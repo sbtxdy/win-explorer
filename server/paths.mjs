@@ -204,7 +204,6 @@ function withTimeout(promise, timeoutMs, fallbackValue) {
     promise,
     new Promise((resolve) => {
       timer = setTimeout(() => resolve(fallbackValue), timeoutMs);
-      timer.unref?.();
     }),
   ]).finally(() => {
     if (timer) clearTimeout(timer);

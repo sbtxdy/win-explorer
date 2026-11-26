@@ -36,6 +36,7 @@ export class WinShellWorker {
     this.onReady = typeof options.onReady === 'function' ? options.onReady : null;
     this.proc = null;
     this.rlOut = null;
+    this.readyTimer = null;
     this.readyPromise = null;
     this.isReady = false;
     this.disposed = false;
@@ -70,6 +71,7 @@ export class WinShellWorker {
       let stderrBuf = '';
 
       const readyTimer = setTimeout(() => {
+        if (this.readyTimer === readyTimer) this.readyTimer = null;
         if (!readyResolved) {
           readyResolved = true;
           if (this.proc === child) {
@@ -78,7 +80,7 @@ export class WinShellWorker {
           reject(new Error('Win32 Shell helper startup timed out'));
         }
       }, this.readyTimeoutMs);
-      readyTimer.unref?.();
+      this.readyTimer = readyTimer;
 
       // Prevent unhandled EPIPE errors on stdin from crashing the MCP server.
       child.stdin.on('error', () => {
@@ -106,6 +108,7 @@ export class WinShellWorker {
         if (msg.ready && !readyResolved) {
           readyResolved = true;
           clearTimeout(readyTimer);
+          if (this.readyTimer === readyTimer) this.readyTimer = null;
           if (this.proc === child) {
             this.isReady = true;
             if (this.onReady) this.onReady();
@@ -129,6 +132,7 @@ export class WinShellWorker {
 
       const handleExit = (errOrCode) => {
         clearTimeout(readyTimer);
+        if (this.readyTimer === readyTimer) this.readyTimer = null;
         try {
           rlOut.close();
         } catch {
@@ -189,7 +193,6 @@ export class WinShellWorker {
         this.recycle(`Win32 Shell helper request timed out (${action})`);
         reject(new Error(`Win32 Shell helper request timed out (${action})`));
       }, timeoutMs);
-      timer.unref?.();
 
       this.pending.set(id, { resolve, reject, timer });
       try {
@@ -222,6 +225,10 @@ export class WinShellWorker {
   }
 
   recycle(reason = 'Win32 Shell helper recycled') {
+    if (this.readyTimer) {
+      clearTimeout(this.readyTimer);
+      this.readyTimer = null;
+    }
     if (this.rlOut) {
       try {
         this.rlOut.close();
@@ -350,7 +357,6 @@ export async function probeDriveAsync(letter, timeoutMs = 250, statImpl = fs.pro
       .catch(() => null);
     const timeoutPromise = new Promise((resolve) => {
       timer = setTimeout(() => resolve({ letter, path: root, driveType: 'network' }), timeoutMs);
-      timer.unref?.();
     });
     return await Promise.race([statPromise, timeoutPromise]);
   } finally {
@@ -401,7 +407,6 @@ async function probeWindowsDrives() {
         winShell.readyPromise.catch(() => {}),
         new Promise((resolve) => {
           waitTimer = setTimeout(resolve, WIN_SHELL_DRIVE_WAIT_MS);
-          waitTimer.unref?.();
         }),
       ]);
     } finally {
