@@ -583,6 +583,7 @@ html, body {
 
 /* Batch Action Toolbar */
 .batch-bar {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -619,16 +620,41 @@ html, body {
   border-left: 1px solid var(--border-primary);
 }
 
+@container browser-app (max-width: 540px) {
+  .batch-bar {
+    gap: 4px 5px;
+    padding: 5px 8px;
+  }
+
+  .batch-count {
+    font-size: 11px;
+  }
+
+  .batch-actions {
+    gap: 4px;
+  }
+
+  .batch-bar .pill-btn {
+    padding: 2px 6px;
+    font-size: 11px;
+    min-block-size: 24px;
+  }
+
+  .batch-sep {
+    position: absolute;
+    opacity: 0;
+    width: 0;
+    height: 0;
+    border: 0;
+    margin: 0;
+    pointer-events: none;
+  }
+}
+
 /* Quick Look Dialog */
 .quick-look-dialog {
   width: min(680px, calc(100vw - 24px));
   max-height: calc(100vh - 24px);
-}
-
-.quick-look-dialog[open],
-.quick-look-dialog.open {
-  display: flex;
-  flex-direction: column;
 }
 
 .ql-head {
@@ -740,12 +766,6 @@ html, body {
 /* Action Dialog (New Folder / Trash Confirm) */
 .action-dialog {
   width: min(400px, calc(100vw - 24px));
-}
-
-.action-dialog[open],
-.action-dialog.open {
-  display: flex;
-  flex-direction: column;
 }
 
 .action-dialog-head {

@@ -276,4 +276,12 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.equal(browserCss.includes('.list-container:focus:not(:focus-visible)'), false);
   assert.equal(browserCss.includes('border: 1px solid transparent;'), false);
   assert.match(inlineCss, /container-type:\s*inline-size/);
+  assert.match(themeCss, /dialog\.win-modal\[open\],\s*dialog\.win-modal\.open\s*\{[^}]*display:\s*flex/);
+  assert.equal(questionCss.includes('.img-lightbox[open]'), false);
+  assert.equal(browserCss.includes('.quick-look-dialog[open]'), false);
+  assert.equal(browserCss.includes('.action-dialog[open]'), false);
+  assert.match(questionCss, /\.qcard\.receipt-warning\s*\{[^}]*border-left-color:\s*var\(--text-warning\)/);
+  assert.match(questionCss, /\.qcard\.receipt-failed\s*\{[^}]*border-left-color:\s*var\(--text-danger\)/);
+  assert.match(questionCss, /\.q-empty\.q-notice\.danger\s*\{[^}]*background:\s*var\(--bg-danger\)/);
+  assert.match(browserCss, /@container\s+browser-app\s*\(max-width:\s*540px\)[\s\S]*\.batch-sep\s*\{[^}]*opacity:\s*0/);
 });

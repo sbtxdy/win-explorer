@@ -508,7 +508,17 @@ function render() {
     message: '✓ 已发送', context: '已附到输入框 · 待发送', clipboard: '已复制 · 待粘贴发送',
     failed: '未发送', pending: '发送结果待确认',
   };
-  elCard.className = sent ? 'qcard settled' : 'qcard';
+  let cardClass = 'qcard';
+  if (settled) {
+    if (channel === 'failed') {
+      cardClass = 'qcard receipt-failed';
+    } else if (sent && !showUnsaved && !state.submission.messageUnconfirmed) {
+      cardClass = 'qcard settled';
+    } else {
+      cardClass = 'qcard receipt-warning';
+    }
+  }
+  elCard.className = cardClass;
   elKindBadge.textContent = settled
     ? receiptLabels[channel] || '旧版回执 · 发送未核实'
     : (state.isEditingResubmit ? '修改中' : '提问');
@@ -530,9 +540,15 @@ function render() {
   }
 
   const refFiles = Array.isArray(state.card.files) ? state.card.files : [];
-  if (state.renderedRefCardId !== state.card.cardId || state.renderedRefFiles !== refFiles) {
+  const refCanPreview = rpc.canPreview();
+  if (
+    state.renderedRefCardId !== state.card.cardId ||
+    state.renderedRefFiles !== refFiles ||
+    state.renderedRefCanPreview !== refCanPreview
+  ) {
     state.renderedRefCardId = state.card.cardId;
     state.renderedRefFiles = refFiles;
+    state.renderedRefCanPreview = refCanPreview;
     if (refFiles.length > 0) {
       elRefList.replaceChildren();
       for (const f of refFiles) {
@@ -547,12 +563,18 @@ function render() {
 
   if (settled) {
     elBody.replaceChildren();
-    if (state.submission.messageUnconfirmed || channel === 'pending' || channel === 'send' || showUnsaved) {
+    const needsUnconfirmedNotice =
+      Boolean(state.submission.messageUnconfirmed) || channel === 'pending' || channel === 'send';
+    if (showUnsaved || needsUnconfirmedNotice || channel === 'failed') {
       const notice = document.createElement('div');
-      notice.className = 'q-empty q-notice';
-      notice.textContent = showUnsaved
-        ? '⚠ 投递结果尚未保存。点击「重试保存回执」可保存这次结果。'
-        : '⚠ 宿主未确认是否收到消息。重试发送前请先查看对话记录。';
+      notice.className = channel === 'failed' ? 'q-empty q-notice danger' : 'q-empty q-notice';
+      if (showUnsaved) {
+        notice.textContent = '⚠ 投递结果尚未保存。点击「重试保存回执」可保存这次结果。';
+      } else if (needsUnconfirmedNotice) {
+        notice.textContent = '⚠ 宿主未确认是否收到消息。重试发送前请先查看对话记录。';
+      } else {
+        notice.textContent = '⚠ 未能自动投递回答。可点击上方「重试发送」重试，或点击「复制回答」手动发送。';
+      }
       elBody.appendChild(notice);
     }
     elBody.appendChild(renderSettledReceipt());

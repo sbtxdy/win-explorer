@@ -18,29 +18,18 @@ const IMAGE_MIME_MAP = new Map([
   ['.svg', 'image/svg+xml'],
 ]);
 
-const TEXT_EXTENSIONS = new Set([
-  '.txt', '.md', '.mdx', '.markdown', '.json', '.jsonc', '.jsonl',
-  '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.vue', '.svelte',
-  '.html', '.htm', '.css', '.scss', '.less', '.xml', '.svg',
-  '.yaml', '.yml', '.toml', '.ini', '.cfg', '.conf', '.env', '.properties',
-  '.py', '.rb', '.go', '.rs', '.java', '.kt', '.cs', '.c', '.h', '.cpp', '.hpp',
-  '.php', '.sh', '.bash', '.zsh', '.ps1', '.psm1', '.bat', '.cmd',
-  '.sql', '.graphql', '.csv', '.tsv', '.log', '.diff', '.patch',
-  '.gitignore', '.gitattributes', '.editorconfig', '.npmrc', '.dockerfile',
-]);
-
 const WIN_RESERVED_NAMES = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
 const WIN_ILLEGAL_CHARS = /[<>:"/\\|?*\x00-\x1f]/;
 
-export const MAX_TEXT_PREVIEW_BYTES = 128 * 1024;
-export const MAX_DIRECT_IMAGE_BYTES = 2 * 1024 * 1024;
-export const MAX_DIRECT_THUMB_BYTES = 200 * 1024;
+const MAX_TEXT_PREVIEW_BYTES = 128 * 1024;
+const MAX_DIRECT_IMAGE_BYTES = 2 * 1024 * 1024;
+const MAX_DIRECT_THUMB_BYTES = 200 * 1024;
 
 export function isImageExt(ext) {
   return IMAGE_MIME_MAP.has(String(ext || '').toLowerCase());
 }
 
-export function getImageMimeType(ext) {
+function getImageMimeType(ext) {
   return IMAGE_MIME_MAP.get(String(ext || '').toLowerCase()) || null;
 }
 
@@ -149,6 +138,35 @@ function looksBinaryBuffer(buf) {
   return len > 0 && suspicious / len > 0.1;
 }
 
+function decodeUtf16BomText(slice) {
+  if (slice.length < 2) return null;
+  const isLe =
+    slice[0] === 0xff &&
+    slice[1] === 0xfe &&
+    !(slice.length >= 4 && slice[2] === 0x00 && slice[3] === 0x00);
+  const isBe = slice[0] === 0xfe && slice[1] === 0xff;
+  if (!isLe && !isBe) return null;
+
+  const bodyLen = (slice.length - 2) & ~1;
+  const body = slice.subarray(2, 2 + bodyLen);
+  const scanBytes = Math.min(body.length, 8192) & ~1;
+  let suspicious = 0;
+  let units = 0;
+  for (let i = 0; i < scanBytes; i += 2) {
+    const code = isLe ? body.readUInt16LE(i) : body.readUInt16BE(i);
+    units += 1;
+    if (code === 0) return { isBinary: true, text: '' };
+    if (code < 7 || (code > 14 && code < 32 && code !== 27)) {
+      suspicious += 1;
+    }
+  }
+  if (units > 0 && suspicious / units > 0.1) {
+    return { isBinary: true, text: '' };
+  }
+  const text = isLe ? body.toString('utf16le') : Buffer.from(body).swap16().toString('utf16le');
+  return { isBinary: false, text };
+}
+
 export async function readQuickLookPreview(
   targetPath,
   { shell = null, maxBytes = MAX_TEXT_PREVIEW_BYTES, knownDrives = [], remoteTimeoutMs = REMOTE_ACTION_TIMEOUT_MS } = {}
@@ -223,8 +241,8 @@ export async function readQuickLookPreview(
     const buf = Buffer.allocUnsafe(readLen);
     const { bytesRead } = readLen > 0 ? await handle.read(buf, 0, readLen, 0) : { bytesRead: 0 };
     const slice = buf.subarray(0, bytesRead);
-    const knownText = TEXT_EXTENSIONS.has(meta.ext) || !meta.ext;
-    if (looksBinaryBuffer(slice) && !(knownText && bytesRead === 0)) {
+    const utf16 = decodeUtf16BomText(slice);
+    if (utf16 ? utf16.isBinary : looksBinaryBuffer(slice)) {
       return {
         ok: true,
         preview: {
@@ -234,7 +252,7 @@ export async function readQuickLookPreview(
         },
       };
     }
-    const text = slice.toString('utf8');
+    const text = utf16 ? utf16.text : slice.toString('utf8');
     const truncated = meta.size > bytesRead;
     const lineCount = text ? text.split(/\r?\n/).length : 0;
     return {

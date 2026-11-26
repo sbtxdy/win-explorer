@@ -856,3 +856,53 @@ test('P1-1, P1-2 & Cleanup: focus continuity, roving tabindex recovery, action-d
   assert.equal(perQPasteBtn.disabled, false);
   assert.equal(qEnv.elements.get('status-bar').classList.contains('show'), false);
 });
+
+test('P1-4: Quick Look decodes UTF-16LE/BE BOM text files while rejecting UTF-32LE and NUL-bearing binaries', async () => {
+  const tmpDir = makeTempDir();
+  try {
+    const lePath = path.join(tmpDir, 'ps-log.txt');
+    const leContent = '第一行 PowerShell 输出\r\n第二行 OK';
+    fs.writeFileSync(lePath, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(leContent, 'utf16le')]));
+
+    const bePath = path.join(tmpDir, 'export-be.reg');
+    const beContent = 'Windows Registry Editor\n中文键=值';
+    const beBody = Buffer.from(beContent, 'utf16le');
+    beBody.swap16();
+    fs.writeFileSync(bePath, Buffer.concat([Buffer.from([0xfe, 0xff]), beBody]));
+
+    const emptyBomPath = path.join(tmpDir, 'empty-utf16.txt');
+    fs.writeFileSync(emptyBomPath, Buffer.from([0xff, 0xfe]));
+
+    const utf32Path = path.join(tmpDir, 'utf32.bin');
+    fs.writeFileSync(utf32Path, Buffer.from([0xff, 0xfe, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00]));
+
+    const nulUtf16Path = path.join(tmpDir, 'bad-utf16.bin');
+    fs.writeFileSync(nulUtf16Path, Buffer.from([0xff, 0xfe, 0x41, 0x00, 0x00, 0x00, 0x42, 0x00]));
+
+    const leRes = await readQuickLookPreview(lePath);
+    assert.equal(leRes.ok, true);
+    assert.equal(leRes.preview.kind, 'text');
+    assert.equal(leRes.preview.text, leContent);
+    assert.equal(leRes.preview.lineCount, 2);
+
+    const beRes = await readQuickLookPreview(bePath);
+    assert.equal(beRes.ok, true);
+    assert.equal(beRes.preview.kind, 'text');
+    assert.equal(beRes.preview.text, beContent);
+
+    const emptyRes = await readQuickLookPreview(emptyBomPath);
+    assert.equal(emptyRes.ok, true);
+    assert.equal(emptyRes.preview.kind, 'text');
+    assert.equal(emptyRes.preview.text, '');
+
+    const utf32Res = await readQuickLookPreview(utf32Path);
+    assert.equal(utf32Res.ok, true);
+    assert.equal(utf32Res.preview.kind, 'binary');
+
+    const nulRes = await readQuickLookPreview(nulUtf16Path);
+    assert.equal(nulRes.ok, true);
+    assert.equal(nulRes.preview.kind, 'binary');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

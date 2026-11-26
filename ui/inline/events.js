@@ -1,9 +1,18 @@
-elBtnRefresh.addEventListener('click', refreshFiles);
-
-elBtnClearCheck.addEventListener('click', () => {
+function clearInlineCheckedSelection() {
+  const hadFocus = document.activeElement === elBtnClearCheck;
   state.checkedPaths.clear();
   render();
-});
+  if (hadFocus) {
+    const fallback = [elBtnAttachAll, elBtnCopyFiles, elBtnCopyAll, elBtnDir, elBtnRefresh, elList].find(
+      (node) => node && !node.disabled && node.style?.display !== 'none' && typeof node.focus === 'function'
+    );
+    if (fallback) fallback.focus({ preventScroll: true });
+  }
+}
+
+elBtnRefresh.addEventListener('click', refreshFiles);
+
+elBtnClearCheck.addEventListener('click', clearInlineCheckedSelection);
 
 elBtnAttachAll.addEventListener('click', () => {
   const list = getActionScopeItems();
@@ -93,8 +102,7 @@ window.addEventListener('keydown', (e) => {
 
   if (e.key === 'Escape' && state.checkedPaths.size > 0) {
     e.preventDefault();
-    state.checkedPaths.clear();
-    render();
+    clearInlineCheckedSelection();
     return;
   }
 

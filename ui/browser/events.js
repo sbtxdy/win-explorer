@@ -99,11 +99,29 @@ async function submitActionDialog() {
       const res = await rpc.callServerTool('trash_entries', { paths });
       closeModalDialog(el.actionDialog);
       clearSelection();
+      if (typeof el.listContainer.focus === 'function') {
+        el.listContainer.focus({ preventScroll: true });
+      }
       const count = res?.structuredContent?.count || paths.length;
       showToast(count > 1 ? `已将 ${count} 项移入回收站` : '已移入回收站');
       await loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
     } catch (err) {
+      closeModalDialog(el.actionDialog);
       showToast(`移入回收站失败：${err.message}`, true);
+      await loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
+      const activeEl = document.activeElement;
+      if (
+        typeof el.listContainer.focus === 'function' &&
+        (!activeEl ||
+          activeEl === document.body ||
+          activeEl === document.documentElement ||
+          activeEl === el.btnActionConfirm ||
+          activeEl === el.btnActionCancel ||
+          activeEl === el.actionDialogInput ||
+          el.actionDialog.contains(activeEl))
+      ) {
+        el.listContainer.focus({ preventScroll: true });
+      }
     } finally {
       el.btnActionConfirm.disabled = false;
     }
@@ -270,19 +288,33 @@ function bindToolbarEvents() {
     if (state.editingPath) {
       el.pathInput.focus();
       el.pathInput.select();
+    } else if (typeof el.btnEditPath.focus === 'function') {
+      el.btnEditPath.focus({ preventScroll: true });
     }
   });
 
   el.pathInput.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter') {
+      e.preventDefault();
       const val = el.pathInput.value.trim();
       state.editingPath = false;
       renderBreadcrumbs();
-      if (val) loadDirectory(val);
+      if (val) {
+        if (typeof el.listContainer.focus === 'function') {
+          el.listContainer.focus({ preventScroll: true });
+        }
+        loadDirectory(val);
+      } else if (typeof el.btnEditPath.focus === 'function') {
+        el.btnEditPath.focus({ preventScroll: true });
+      }
     } else if (e.key === 'Escape') {
+      e.preventDefault();
       state.editingPath = false;
       renderBreadcrumbs();
+      if (typeof el.btnEditPath.focus === 'function') {
+        el.btnEditPath.focus({ preventScroll: true });
+      }
     }
   });
 
@@ -482,7 +514,7 @@ function handleGlobalKeydown(e) {
   if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowDown') {
     e.preventDefault();
     const next = curIdx < 0 ? 0 : Math.min(items.length - 1, curIdx + 1);
-    if (e.shiftKey) selectRangeToPath(items[next].path);
+    if (e.shiftKey) selectRangeToPath(items[next].path, true);
     else selectItemByPath(items[next].path, true);
     return;
   }
@@ -490,7 +522,7 @@ function handleGlobalKeydown(e) {
   if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowUp') {
     e.preventDefault();
     const next = curIdx <= 0 ? 0 : curIdx - 1;
-    if (e.shiftKey) selectRangeToPath(items[next].path);
+    if (e.shiftKey) selectRangeToPath(items[next].path, true);
     else selectItemByPath(items[next].path, true);
     return;
   }

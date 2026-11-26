@@ -590,7 +590,7 @@ export function disposeActivePickers() {
 export function pickLocalFiles({
   initialDir = '',
   multiple = true,
-  title = 'Select local files',
+  title = '选择本地文件',
   timeoutMs = 175000,
   spawnImpl = spawn,
 } = {}) {
@@ -650,7 +650,7 @@ export function pickLocalFiles({
         env: {
           ...process.env,
           WIN_EXPLORER_PICKER_DIR: initialDir || '',
-          WIN_EXPLORER_PICKER_TITLE: title || 'Select local files',
+          WIN_EXPLORER_PICKER_TITLE: title || '选择本地文件',
         },
       }
     );

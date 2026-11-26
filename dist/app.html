@@ -293,6 +293,12 @@ dialog.win-modal {
   overflow: hidden;
 }
 
+dialog.win-modal[open],
+dialog.win-modal.open {
+  display: flex;
+  flex-direction: column;
+}
+
 dialog.win-modal:modal {
   overscroll-behavior: contain;
 }
@@ -905,6 +911,7 @@ html, body {
 
 /* Batch Action Toolbar */
 .batch-bar {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -941,16 +948,41 @@ html, body {
   border-left: 1px solid var(--border-primary);
 }
 
+@container browser-app (max-width: 540px) {
+  .batch-bar {
+    gap: 4px 5px;
+    padding: 5px 8px;
+  }
+
+  .batch-count {
+    font-size: 11px;
+  }
+
+  .batch-actions {
+    gap: 4px;
+  }
+
+  .batch-bar .pill-btn {
+    padding: 2px 6px;
+    font-size: 11px;
+    min-block-size: 24px;
+  }
+
+  .batch-sep {
+    position: absolute;
+    opacity: 0;
+    width: 0;
+    height: 0;
+    border: 0;
+    margin: 0;
+    pointer-events: none;
+  }
+}
+
 /* Quick Look Dialog */
 .quick-look-dialog {
   width: min(680px, calc(100vw - 24px));
   max-height: calc(100vh - 24px);
-}
-
-.quick-look-dialog[open],
-.quick-look-dialog.open {
-  display: flex;
-  flex-direction: column;
 }
 
 .ql-head {
@@ -1062,12 +1094,6 @@ html, body {
 /* Action Dialog (New Folder / Trash Confirm) */
 .action-dialog {
   width: min(400px, calc(100vw - 24px));
-}
-
-.action-dialog[open],
-.action-dialog.open {
-  display: flex;
-  flex-direction: column;
 }
 
 .action-dialog-head {
@@ -3155,7 +3181,6 @@ function syncSelectionDom() {
     const key = normalizeUiPath(r.dataset.path);
     const isSel = state.selectedPaths.has(key);
     r.classList.toggle('selected', isSel);
-    r.setAttribute('aria-selected', String(isSel));
     if (samePath(r.dataset.path, state.selectedPath)) matchedRow = r;
   }
   renderBatchBar();
@@ -3189,10 +3214,10 @@ function toggleSelectItem(targetPath) {
   syncSelectionDom();
 }
 
-function selectRangeToPath(targetPath) {
+function selectRangeToPath(targetPath, scrollIntoView = false) {
   const items = getCurrentItems();
   const targetIdx = items.findIndex((it) => samePath(it.path, targetPath));
-  if (targetIdx < 0) return;
+  if (targetIdx < 0) return null;
   const anchorIdx = state.selectionAnchorPath
     ? items.findIndex((it) => samePath(it.path, state.selectionAnchorPath))
     : -1;
@@ -3204,7 +3229,11 @@ function selectRangeToPath(targetPath) {
   }
   state.selectedPath = targetPath;
   if (anchorIdx < 0) state.selectionAnchorPath = targetPath;
-  syncSelectionDom();
+  const matchedRow = syncSelectionDom();
+  if (scrollIntoView && matchedRow && typeof matchedRow.scrollIntoView === 'function') {
+    matchedRow.scrollIntoView({ block: 'nearest' });
+  }
+  return matchedRow;
 }
 
 function selectAllItems() {
@@ -3477,7 +3506,7 @@ function openRootContextMenu(root, chipEl, clientX, clientY) {
     label: '复制完整路径',
     action: () => actions.copyText(root.path, '已复制完整路径'),
   });
-  if (root.category !== 'artifacts') {
+  if (root.category !== 'artifacts' || isPinned) {
     entries.push({ type: 'sep' });
     entries.push({
       label: isPinned ? '取消收藏此目录' : '收藏到快捷栏',
@@ -3630,8 +3659,17 @@ function syncBatchToolbarTabindex() {
 function renderBatchBar() {
   const selected = getSelectedItems();
   const show = selected.length >= 2;
+  const activeEl = document.activeElement;
+  const focusInBatchBar = Boolean(
+    activeEl && (el.batchBar.contains(activeEl) || getAllBatchButtons().includes(activeEl))
+  );
   el.batchBar.style.display = show ? 'flex' : 'none';
-  if (!show) return;
+  if (!show) {
+    if (focusInBatchBar && typeof el.listContainer.focus === 'function') {
+      el.listContainer.focus({ preventScroll: true });
+    }
+    return;
+  }
   const caps = rpc.getHostCapabilities();
   const existing = selected.filter((it) => it.exists !== false && !it.isBrokenLink);
   el.batchCount.textContent = `已选 ${selected.length} 项`;
@@ -3698,7 +3736,6 @@ function createBrowserRow(item, isDirMode) {
     (item.isDirectory ? ' is-dir' : '') +
     (isSelected ? ' selected' : '');
   row.dataset.path = item.path;
-  row.setAttribute('aria-selected', String(isSelected));
   row.title = `${item.path}\n右键打开快捷菜单 · Space 快速预览`;
 
   const icon = document.createElement('div');
@@ -3994,11 +4031,29 @@ async function submitActionDialog() {
       const res = await rpc.callServerTool('trash_entries', { paths });
       closeModalDialog(el.actionDialog);
       clearSelection();
+      if (typeof el.listContainer.focus === 'function') {
+        el.listContainer.focus({ preventScroll: true });
+      }
       const count = res?.structuredContent?.count || paths.length;
       showToast(count > 1 ? `已将 ${count} 项移入回收站` : '已移入回收站');
       await loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
     } catch (err) {
+      closeModalDialog(el.actionDialog);
       showToast(`移入回收站失败：${err.message}`, true);
+      await loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
+      const activeEl = document.activeElement;
+      if (
+        typeof el.listContainer.focus === 'function' &&
+        (!activeEl ||
+          activeEl === document.body ||
+          activeEl === document.documentElement ||
+          activeEl === el.btnActionConfirm ||
+          activeEl === el.btnActionCancel ||
+          activeEl === el.actionDialogInput ||
+          el.actionDialog.contains(activeEl))
+      ) {
+        el.listContainer.focus({ preventScroll: true });
+      }
     } finally {
       el.btnActionConfirm.disabled = false;
     }
@@ -4165,19 +4220,33 @@ function bindToolbarEvents() {
     if (state.editingPath) {
       el.pathInput.focus();
       el.pathInput.select();
+    } else if (typeof el.btnEditPath.focus === 'function') {
+      el.btnEditPath.focus({ preventScroll: true });
     }
   });
 
   el.pathInput.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter') {
+      e.preventDefault();
       const val = el.pathInput.value.trim();
       state.editingPath = false;
       renderBreadcrumbs();
-      if (val) loadDirectory(val);
+      if (val) {
+        if (typeof el.listContainer.focus === 'function') {
+          el.listContainer.focus({ preventScroll: true });
+        }
+        loadDirectory(val);
+      } else if (typeof el.btnEditPath.focus === 'function') {
+        el.btnEditPath.focus({ preventScroll: true });
+      }
     } else if (e.key === 'Escape') {
+      e.preventDefault();
       state.editingPath = false;
       renderBreadcrumbs();
+      if (typeof el.btnEditPath.focus === 'function') {
+        el.btnEditPath.focus({ preventScroll: true });
+      }
     }
   });
 
@@ -4377,7 +4446,7 @@ function handleGlobalKeydown(e) {
   if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowDown') {
     e.preventDefault();
     const next = curIdx < 0 ? 0 : Math.min(items.length - 1, curIdx + 1);
-    if (e.shiftKey) selectRangeToPath(items[next].path);
+    if (e.shiftKey) selectRangeToPath(items[next].path, true);
     else selectItemByPath(items[next].path, true);
     return;
   }
@@ -4385,7 +4454,7 @@ function handleGlobalKeydown(e) {
   if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowUp') {
     e.preventDefault();
     const next = curIdx <= 0 ? 0 : curIdx - 1;
-    if (e.shiftKey) selectRangeToPath(items[next].path);
+    if (e.shiftKey) selectRangeToPath(items[next].path, true);
     else selectItemByPath(items[next].path, true);
     return;
   }

@@ -97,7 +97,7 @@ function openRootContextMenu(root, chipEl, clientX, clientY) {
     label: '复制完整路径',
     action: () => actions.copyText(root.path, '已复制完整路径'),
   });
-  if (root.category !== 'artifacts') {
+  if (root.category !== 'artifacts' || isPinned) {
     entries.push({ type: 'sep' });
     entries.push({
       label: isPinned ? '取消收藏此目录' : '收藏到快捷栏',
@@ -250,8 +250,17 @@ function syncBatchToolbarTabindex() {
 function renderBatchBar() {
   const selected = getSelectedItems();
   const show = selected.length >= 2;
+  const activeEl = document.activeElement;
+  const focusInBatchBar = Boolean(
+    activeEl && (el.batchBar.contains(activeEl) || getAllBatchButtons().includes(activeEl))
+  );
   el.batchBar.style.display = show ? 'flex' : 'none';
-  if (!show) return;
+  if (!show) {
+    if (focusInBatchBar && typeof el.listContainer.focus === 'function') {
+      el.listContainer.focus({ preventScroll: true });
+    }
+    return;
+  }
   const caps = rpc.getHostCapabilities();
   const existing = selected.filter((it) => it.exists !== false && !it.isBrokenLink);
   el.batchCount.textContent = `已选 ${selected.length} 项`;
@@ -318,7 +327,6 @@ function createBrowserRow(item, isDirMode) {
     (item.isDirectory ? ' is-dir' : '') +
     (isSelected ? ' selected' : '');
   row.dataset.path = item.path;
-  row.setAttribute('aria-selected', String(isSelected));
   row.title = `${item.path}\n右键打开快捷菜单 · Space 快速预览`;
 
   const icon = document.createElement('div');

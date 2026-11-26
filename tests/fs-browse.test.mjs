@@ -377,3 +377,33 @@ test('resolveExplicitPath and readDefaultDirectory bound hanging UNC and mapped 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('getQuickRoots prioritizes explicit pinnedPaths over recentDirs so pinned recent folders display as pinned', async () => {
+  const dir = makeTempDir();
+  try {
+    const pinnedAndRecent = path.join(dir, 'shared-dir');
+    const recentOnly = path.join(dir, 'recent-only');
+    fs.mkdirSync(pinnedAndRecent);
+    fs.mkdirSync(recentOnly);
+
+    const stateStore = createStateStore(path.join(dir, 'state.json'));
+    stateStore.mutate((draft) => {
+      draft.recentDirs = [pinnedAndRecent, recentOnly];
+      draft.pinnedPaths = [pinnedAndRecent];
+      return true;
+    });
+
+    const browserService = createBrowserService({ stateStore, getDrives: async () => [] });
+    const roots = await browserService.getQuickRoots(true);
+    const sharedRoot = roots.find((r) => samePath(r.path, pinnedAndRecent));
+    const recentRoot = roots.find((r) => samePath(r.path, recentOnly));
+    assert.ok(sharedRoot);
+    assert.ok(recentRoot);
+    assert.equal(sharedRoot.category, 'pinned');
+    assert.equal(sharedRoot.badge, '收藏');
+    assert.equal(recentRoot.category, 'recent-dir');
+    assert.ok(roots.indexOf(sharedRoot) < roots.indexOf(recentRoot));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -510,7 +510,6 @@ function syncSelectionDom() {
     const key = normalizeUiPath(r.dataset.path);
     const isSel = state.selectedPaths.has(key);
     r.classList.toggle('selected', isSel);
-    r.setAttribute('aria-selected', String(isSel));
     if (samePath(r.dataset.path, state.selectedPath)) matchedRow = r;
   }
   renderBatchBar();
@@ -544,10 +543,10 @@ function toggleSelectItem(targetPath) {
   syncSelectionDom();
 }
 
-function selectRangeToPath(targetPath) {
+function selectRangeToPath(targetPath, scrollIntoView = false) {
   const items = getCurrentItems();
   const targetIdx = items.findIndex((it) => samePath(it.path, targetPath));
-  if (targetIdx < 0) return;
+  if (targetIdx < 0) return null;
   const anchorIdx = state.selectionAnchorPath
     ? items.findIndex((it) => samePath(it.path, state.selectionAnchorPath))
     : -1;
@@ -559,7 +558,11 @@ function selectRangeToPath(targetPath) {
   }
   state.selectedPath = targetPath;
   if (anchorIdx < 0) state.selectionAnchorPath = targetPath;
-  syncSelectionDom();
+  const matchedRow = syncSelectionDom();
+  if (scrollIntoView && matchedRow && typeof matchedRow.scrollIntoView === 'function') {
+    matchedRow.scrollIntoView({ block: 'nearest' });
+  }
+  return matchedRow;
 }
 
 function selectAllItems() {

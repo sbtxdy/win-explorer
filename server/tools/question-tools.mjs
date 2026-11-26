@@ -128,6 +128,21 @@ export async function handleGetQuestionState(args, { questionStore, shell } = {}
 const DELIVERY_CHANNELS = new Set(['message', 'context', 'clipboard', 'failed']);
 const DELIVERY_LEASE_MS = 90_000;
 
+function collectRawAttachmentPaths(answers, extraFiles) {
+  const paths = [];
+  if (answers && typeof answers === 'object') {
+    for (const val of Object.values(answers)) {
+      if (val && typeof val === 'object' && Array.isArray(val.files)) {
+        paths.push(...val.files);
+      }
+    }
+  }
+  if (Array.isArray(extraFiles)) {
+    paths.push(...extraFiles);
+  }
+  return paths;
+}
+
 function submissionResult(submission, alreadySubmitted = false) {
   return {
     content: [{ type: 'text', text: alreadySubmitted ? '该卡片已有回答记录' : '回答已处理' }],
@@ -170,17 +185,7 @@ export async function handleSubmitQuestionAnswer(args, { questionStore, shell } 
     const staleEdit = preparing && args.previousDeliveryId !== previous.deliveryId;
     if (!args.allowOverwrite || busy || staleEdit) return submissionResult(previous, true);
   }
-  const rawAttachmentPaths = [];
-  if (args.answers && typeof args.answers === 'object') {
-    for (const val of Object.values(args.answers)) {
-      if (val && typeof val === 'object' && Array.isArray(val.files)) {
-        rawAttachmentPaths.push(...val.files);
-      }
-    }
-  }
-  if (Array.isArray(args.extraFiles)) {
-    rawAttachmentPaths.push(...args.extraFiles);
-  }
+  const rawAttachmentPaths = collectRawAttachmentPaths(args.answers, args.extraFiles);
   const knownDrives = await resolveDrivesForPaths(rawAttachmentPaths, shell);
   const validated = await validateAndNormalizeAnswers(card, args.answers, args.extraFiles, {
     knownDrives,
@@ -273,7 +278,7 @@ async function handleReadClipboardFiles(args, { shell, questionStore, pastedImag
   };
 }
 
-export async function handleSaveQuestionDraft(args, { questionStore, shell } = {}) {
+async function handleSaveQuestionDraft(args, { questionStore, shell } = {}) {
   const cardId = typeof args.cardId === 'string' ? args.cardId.trim() : '';
   if (!cardId) return errorResult('缺少提问卡片 ID');
   if (args.clear) {
@@ -294,17 +299,7 @@ export async function handleSaveQuestionDraft(args, { questionStore, shell } = {
   if (!card || card.cardId !== cardId) {
     return errorResult('未找到对应的提问卡片定义');
   }
-  const rawAttachmentPaths = [];
-  if (args.answers && typeof args.answers === 'object') {
-    for (const val of Object.values(args.answers)) {
-      if (val && typeof val === 'object' && Array.isArray(val.files)) {
-        rawAttachmentPaths.push(...val.files);
-      }
-    }
-  }
-  if (Array.isArray(args.extraFiles)) {
-    rawAttachmentPaths.push(...args.extraFiles);
-  }
+  const rawAttachmentPaths = collectRawAttachmentPaths(args.answers, args.extraFiles);
   const knownDrives = await resolveDrivesForPaths(rawAttachmentPaths, shell);
   const normalized = await normalizeDraftInput(card, args.answers, args.extraFiles, {
     knownDrives,
@@ -324,7 +319,7 @@ export async function handleSaveQuestionDraft(args, { questionStore, shell } = {
   };
 }
 
-export async function handleGetImagePreview(args, { shell } = {}) {
+async function handleGetImagePreview(args, { shell } = {}) {
   const knownDrives = await resolveDrivesForPaths([args.path], shell);
   const check = await requireExistingPath(args.path, '图片文件不存在', {
     shell,
@@ -352,7 +347,7 @@ export async function handleGetImagePreview(args, { shell } = {}) {
   };
 }
 
-export async function handlePickLocalFiles(args, { shell } = {}) {
+async function handlePickLocalFiles(args, { shell } = {}) {
   if (!shell || typeof shell.pickLocalFiles !== 'function') {
     return errorResult('当前环境不支持原生文件选择弹窗');
   }

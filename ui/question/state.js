@@ -29,6 +29,9 @@ const state = {
   receivedInitial: false,
   thumbCache: new Map(),
   lightboxItem: null,
+  renderedRefCardId: null,
+  renderedRefFiles: null,
+  renderedRefCanPreview: null,
 };
 
 let draftSaveTimer = null;
@@ -193,7 +196,7 @@ function cancelDraftSave() {
   draftSaveTimer = null;
 }
 
-function collectAutoDraftPayload() {
+function collectDraftPayload({ includeCustomOpen = false } = {}) {
   const answers = {};
   for (const q of (state.card && state.card.questions) || []) {
     const d = state.drafts[q.id];
@@ -202,12 +205,13 @@ function collectAutoDraftPayload() {
       answers[q.id] = { text: d.text || '', files: (d.files || []).map((f) => f.path) };
     } else {
       const customOpen = Boolean(d.customOpen);
-      answers[q.id] = {
+      const entry = {
         selected: Array.isArray(d.selected) ? d.selected : [],
-        customOpen,
         custom: customOpen ? (d.custom || '') : '',
         files: customOpen ? (d.files || []).map((f) => f.path) : [],
       };
+      if (includeCustomOpen) entry.customOpen = customOpen;
+      answers[q.id] = entry;
     }
   }
   return {
@@ -226,7 +230,7 @@ function scheduleDraftSave() {
     if (state.disposed || state.card !== targetCard || state.submission || state.isEditingResubmit || state.submitting) {
       return;
     }
-    const { answers, extraFiles } = collectAutoDraftPayload();
+    const { answers, extraFiles } = collectDraftPayload({ includeCustomOpen: true });
     rpc.callServerTool('save_question_draft', {
       cardId: targetCard.cardId,
       answers,
@@ -504,6 +508,62 @@ function shouldInterceptPasteEvent(e) {
   return hasFiles || hasFileType || !plainText;
 }
 
+function captureQuestionFocus() {
+  const activeEl = document.activeElement;
+  if (!activeEl || activeEl === document.body || activeEl === document.documentElement) {
+    return null;
+  }
+  if (elBody.contains(activeEl)) {
+    if (activeEl.classList.contains('q-paste-btn') && activeEl.dataset?.qid) {
+      return {
+        kind: 'paste',
+        qid: activeEl.dataset.qid,
+        btnKind: activeEl.dataset.btnKind || 'paste',
+      };
+    }
+    if (activeEl.classList.contains('q-textarea') && activeEl.dataset?.qid) {
+      return { kind: 'textarea', qid: activeEl.dataset.qid };
+    }
+  }
+  return { kind: 'el', el: activeEl };
+}
+
+function restoreQuestionFocus(snapshot) {
+  if (!snapshot) return;
+  const activeEl = document.activeElement;
+  const focusLost =
+    !activeEl ||
+    activeEl === document.body ||
+    activeEl === document.documentElement ||
+    activeEl.isConnected === false ||
+    activeEl.style?.display === 'none';
+  if (!focusLost) return;
+
+  let target = null;
+  if (snapshot.kind === 'paste') {
+    target =
+      Array.from(elBody.querySelectorAll('.q-paste-btn')).find(
+        (b) =>
+          b.dataset?.qid === snapshot.qid &&
+          (b.dataset?.btnKind || 'paste') === snapshot.btnKind
+      ) ||
+      elBody.querySelector(`[data-qid="${snapshot.qid}"] .q-textarea`);
+  } else if (snapshot.kind === 'textarea') {
+    target = elBody.querySelector(`[data-qid="${snapshot.qid}"] .q-textarea`);
+  } else if (snapshot.kind === 'el') {
+    target = snapshot.el;
+  }
+  if (
+    target &&
+    target.isConnected !== false &&
+    !target.disabled &&
+    target.style?.display !== 'none' &&
+    typeof target.focus === 'function'
+  ) {
+    target.focus({ preventScroll: true });
+  }
+}
+
 function applyAttachedItems(items, { questionId = null, sourceKind = 'files' } = {}) {
   seedThumbCache(items);
   if (questionId && state.drafts[questionId]) {
@@ -518,7 +578,7 @@ function applyAttachedItems(items, { questionId = null, sourceKind = 'files' } =
     if (added > 0) scheduleDraftSave();
     render();
     const nextTa = elBody.querySelector(`[data-qid="${questionId}"] .q-textarea`);
-    if (nextTa) nextTa.focus();
+    if (nextTa) nextTa.focus({ preventScroll: true });
     const capNote = dropped > 0 ? `（单题上限 ${maxCount} 个，已忽略 ${dropped} 个）` : '';
     const label = sourceKind === 'image'
       ? (added > 0 ? `已粘贴截图并附带：${items[0].name}${capNote}` : `已达单题附件上限（${maxCount} 个）`)
@@ -556,6 +616,7 @@ async function pickLocalFilesForTarget({ questionId = null } = {}) {
     : null;
   const requireCustomOpen = Boolean(startQuestion && startQuestion.type !== 'text' && startDraft?.customOpen);
 
+  const focusSnapshot = captureQuestionFocus();
   state.picking = true;
   syncSubmitDisabled();
   showStatus('正在等待系统文件选择窗口…', false, { persist: true });
@@ -578,6 +639,9 @@ async function pickLocalFilesForTarget({ questionId = null } = {}) {
   } finally {
     state.picking = false;
     syncSubmitDisabled();
+    if (!state.disposed && state.card === targetCard && !state.submission) {
+      restoreQuestionFocus(focusSnapshot);
+    }
     if (!statusHandled && !state.disposed && typeof showStatus.clear === 'function') {
       showStatus.clear();
     }
@@ -623,6 +687,7 @@ async function pasteClipboardFiles({
     return true;
   }
 
+  const focusSnapshot = captureQuestionFocus();
   state.pasting = true;
   syncSubmitDisabled();
   try {
@@ -656,5 +721,8 @@ async function pasteClipboardFiles({
   } finally {
     state.pasting = false;
     syncSubmitDisabled();
+    if (!state.disposed && state.card === targetCard && !state.submission) {
+      restoreQuestionFocus(focusSnapshot);
+    }
   }
 }

@@ -377,12 +377,6 @@ export function createBrowserService({ stateStore, getDrives, getCachedDrives = 
       pushRoot(path.basename(cwd) || '当前工作区', cwd, 'workspace', '工作区');
     }
 
-    for (const recentDir of appState.recentDirs) {
-      pushRoot(path.basename(recentDir) || recentDir, recentDir, 'recent-dir', '最近');
-    }
-
-    pushRoot('反重力产出 (brain)', getBrainDir(), 'artifacts', '产物');
-
     for (const p of appState.pinnedPaths) {
       const label = path.basename(p) || p;
       if (isInvalidPin(p, drives)) {
@@ -391,6 +385,12 @@ export function createBrowserService({ stateStore, getDrives, getCachedDrives = 
         pushRoot(label, p, 'pinned', '收藏');
       }
     }
+
+    for (const recentDir of appState.recentDirs) {
+      pushRoot(path.basename(recentDir) || recentDir, recentDir, 'recent-dir', '最近');
+    }
+
+    pushRoot('反重力产出 (brain)', getBrainDir(), 'artifacts', '产物');
 
     const desktopDir = resolveUserFolder(home, 'Desktop');
     const downloadsDir = resolveUserFolder(home, 'Downloads');

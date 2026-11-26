@@ -10,6 +10,7 @@ import {
   getWindowsDrivesFast,
   openFolderInSystemExplorer,
   openTerminalInDir,
+  pickLocalFiles,
   probeDriveAsync,
   resetDriveCache,
   spawnDetachedSafe,
@@ -313,4 +314,28 @@ test('openFolderInSystemExplorer and openTerminalInDir reuse caller isDirectory 
   // Omitting isDirectory preserves backward-compatible fs probe fallback.
   await assert.rejects(() => openTerminalInDir('\\\\nas\\share\\docs\\missing.txt'), /目录不存在/);
   assert.ok(probeHits >= 2);
+});
+
+test('pickLocalFiles passes localized Chinese default dialog title via environment variable', async (t) => {
+  if (process.platform !== 'win32') return t.skip('Windows file picker');
+  let capturedEnv = null;
+  const fakeSpawn = (_cmd, _args, opts) => {
+    capturedEnv = opts.env;
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.killed = false;
+    child.kill = () => {
+      child.killed = true;
+    };
+    setImmediate(() => {
+      const payload = Buffer.from(JSON.stringify({ cancelled: true, paths: [] }), 'utf8').toString('base64');
+      child.stdout.end(`${payload}\n`);
+      child.emit('close', 0);
+    });
+    return child;
+  };
+  const res = await pickLocalFiles({ spawnImpl: fakeSpawn });
+  assert.equal(res.cancelled, true);
+  assert.equal(capturedEnv.WIN_EXPLORER_PICKER_TITLE, '选择本地文件');
 });

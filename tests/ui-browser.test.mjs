@@ -880,3 +880,163 @@ test('browser supports horizontal wheel scroll on roots/breadcrumbs, syncs tabpa
   await flush();
   assert.equal(listEl.getAttribute('aria-labelledby'), 'tab-artifacts');
 });
+
+test('browser scrolls on Shift+Arrow range selection, omits invalid aria-selected on rows, restores focus, and refreshes on trash error', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const entries = [
+    { name: 'a.txt', path: 'D:\\repo\\a.txt', exists: true, isDirectory: false, ext: '.txt', size: 10 },
+    { name: 'b.txt', path: 'D:\\repo\\b.txt', exists: true, isDirectory: false, ext: '.txt', size: 20 },
+    { name: 'c.txt', path: 'D:\\repo\\c.txt', exists: true, isDirectory: false, ext: '.txt', size: 30 },
+  ];
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        mode: 'directory',
+        listing: {
+          currentPath: 'D:\\repo',
+          parentPath: 'D:\\',
+          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+          entries,
+          totalCount: 3,
+          truncated: false,
+        },
+        roots: [
+          { label: 'repo', path: 'D:\\repo', category: 'workspace', badge: '工作区' },
+          { label: '反重力产出 (brain)', path: 'C:\\brain', category: 'artifacts', badge: '产物' },
+        ],
+        prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: ['C:\\brain'] },
+      },
+    },
+  });
+
+  const listEl = env.elements.get('list-container');
+  const rows = listEl.querySelectorAll('.file-row');
+  assert.equal(rows.length, 3);
+  // P1-3: .file-row has no option/row ARIA role, so it must not carry aria-selected.
+  assert.equal(rows.every((r) => r.getAttribute('aria-selected') === null), true);
+
+  // P0-2: Shift+ArrowDown / Shift+ArrowUp range selection must scroll matched row into view.
+  const scrolled = [];
+  for (const r of rows) {
+    r.scrollIntoView = (opts) => scrolled.push({ path: r.dataset.path, opts });
+  }
+  rows[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: 'ArrowDown', shiftKey: true, preventDefault() {} });
+  assert.equal(rows[1].classList.contains('selected'), true);
+  assert.equal(rows[1].getAttribute('aria-selected'), null);
+  assert.equal(scrolled.at(-1)?.path, 'D:\\repo\\b.txt');
+  assert.equal(scrolled.at(-1)?.opts?.block, 'nearest');
+
+  env.emitWindowEvent('keydown', { key: 'ArrowDown', shiftKey: true, preventDefault() {} });
+  assert.equal(rows[2].classList.contains('selected'), true);
+  assert.equal(scrolled.at(-1)?.path, 'D:\\repo\\c.txt');
+  assert.equal(scrolled.at(-1)?.opts?.block, 'nearest');
+
+  env.emitWindowEvent('keydown', { key: 'ArrowUp', shiftKey: true, preventDefault() {} });
+  assert.equal(scrolled.at(-1)?.path, 'D:\\repo\\b.txt');
+  assert.equal(scrolled.at(-1)?.opts?.block, 'nearest');
+
+  // P1-3: btn-batch-clear hiding batch-bar returns focus to list-container.
+  const btnBatchClear = env.elements.get('btn-batch-clear');
+  btnBatchClear.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, btnBatchClear);
+  btnBatchClear.click();
+  assert.equal(env.elements.get('batch-bar').style.display, 'none');
+  assert.strictEqual(env.sandbox.document.activeElement, listEl);
+
+  // P1-3: path-input Escape returns focus to btn-edit-path; Enter returns focus to list-container.
+  const btnEditPath = env.elements.get('btn-edit-path');
+  const pathInput = env.elements.get('path-input');
+  btnEditPath.click();
+  assert.strictEqual(env.sandbox.document.activeElement, pathInput);
+  pathInput.dispatch('keydown', { key: 'Escape', preventDefault() {} });
+  assert.equal(pathInput.style.display, 'none');
+  assert.strictEqual(env.sandbox.document.activeElement, btnEditPath);
+
+  btnEditPath.click();
+  pathInput.value = 'D:\\repo';
+  pathInput.dispatch('keydown', { key: 'Enter', preventDefault() {} });
+  assert.equal(pathInput.style.display, 'none');
+  assert.strictEqual(env.sandbox.document.activeElement, listEl);
+  const navReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: navReq.id,
+    result: {
+      structuredContent: {
+        mode: 'directory',
+        listing: {
+          currentPath: 'D:\\repo',
+          parentPath: 'D:\\',
+          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+          entries,
+          totalCount: 3,
+          truncated: false,
+        },
+        roots: [
+          { label: 'repo', path: 'D:\\repo', category: 'workspace', badge: '工作区' },
+          { label: '反重力产出 (brain)', path: 'C:\\brain', category: 'artifacts', badge: '产物' },
+        ],
+        prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: ['C:\\brain'] },
+      },
+    },
+  });
+  await flush();
+
+  // P1-5: pinned artifacts root still exposes "取消收藏此目录" in its context menu.
+  const rootChips = env.elements.get('roots-bar').querySelectorAll('.root-chip');
+  const artChip = rootChips.find((c) => c.textContent.includes('brain'));
+  assert.ok(artChip);
+  artChip.dispatch('contextmenu', { clientX: 20, clientY: 20, preventDefault() {}, stopPropagation() {} });
+  const menuText = env.elements.get('ctx-menu').textContent;
+  assert.match(menuText, /取消收藏此目录/);
+  env.emitWindowEvent('keydown', { key: 'Escape', preventDefault() {} });
+
+  // P1-5 & P1-3: batch trash failure closes dialog, refreshes directory, and keeps focus on list-container.
+  const freshRows = listEl.querySelectorAll('.file-row');
+  freshRows[0].dispatch('click');
+  freshRows[1].dispatch('click', { shiftKey: true });
+  env.elements.get('btn-batch-trash').click();
+  const listCallsBefore = env.posted.filter((m) => m.params?.name === 'list_directory').length;
+  env.elements.get('btn-action-confirm').click();
+  const trashReq = env.posted.filter((m) => m.params?.name === 'trash_entries').at(-1);
+  assert.ok(trashReq);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: trashReq.id,
+    result: { isError: true, content: [{ type: 'text', text: 'b.txt 正在被占用' }] },
+  });
+  await flush();
+  assert.equal(env.elements.get('action-dialog').open, false);
+  assert.equal(env.posted.filter((m) => m.params?.name === 'list_directory').length, listCallsBefore + 1);
+  const refreshReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: refreshReq.id,
+    result: {
+      structuredContent: {
+        mode: 'directory',
+        listing: {
+          currentPath: 'D:\\repo',
+          parentPath: 'D:\\',
+          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+          entries: [entries[1], entries[2]],
+          totalCount: 2,
+          truncated: false,
+        },
+      },
+    },
+  });
+  await flush();
+  assert.equal(listEl.querySelectorAll('.file-row').length, 2);
+  assert.strictEqual(env.sandbox.document.activeElement, listEl);
+});

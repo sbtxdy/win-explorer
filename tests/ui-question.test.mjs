@@ -1233,3 +1233,145 @@ test('question card restores focus when hiding edit/cancel buttons or removing p
   btnEdit.click();
   assert.strictEqual(env.sandbox.document.activeElement, body.querySelector('.q-opt'));
 });
+
+test('question card refreshes ref-files chips after connect capability downgrade, differentiates receipt tones, and restores focus after pick/paste', async () => {
+  // 1) P0-1: tool-result arrives before rpc.connect() resolves without preview capability.
+  const env = createPageSandbox(getTarget('question'));
+  const card = {
+    cardId: 'qcard_race_and_tones_01',
+    title: '能力竞态与回执语义色',
+    files: [
+      {
+        name: 'design.md',
+        path: 'D:\\repo\\design.md',
+        exists: true,
+        isDirectory: false,
+        ext: '.md',
+        fileUri: 'file:///D:/repo/design.md',
+      },
+    ],
+    questions: [
+      {
+        id: 'q1',
+        prompt: '补充说明',
+        type: 'text',
+      },
+    ],
+  };
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: { card, submission: null } },
+  });
+  const initStateReq = env.posted.find((m) => m.params?.name === 'get_question_state');
+  if (initStateReq) {
+    env.emitWindowMessage({ jsonrpc: '2.0', id: initStateReq.id, result: { structuredContent: { submission: null } } });
+  }
+  await flush();
+
+  const refList = env.elements.get('ref-files-list');
+  assert.equal(refList.querySelector('.file-chip-btn')?.textContent, '预览');
+
+  // Host connect completes with empty hostCapabilities -> canPreview() becomes false.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: {}, hostContext: { theme: 'dark' } },
+  });
+  await flush();
+  assert.equal(refList.querySelector('.file-chip-btn')?.textContent, '定位');
+
+  // 2) P1-3: focus recovery after disabling buttons during pickLocalFiles / pasteClipboardFiles.
+  const btnPickGlobal = env.elements.get('btn-pick-global');
+  const btnPasteGlobal = env.elements.get('btn-paste-global');
+  const body = env.elements.get('q-body');
+
+  btnPickGlobal.focus();
+  btnPickGlobal.click();
+  // Simulate browser dropping focus to body when button becomes disabled.
+  env.sandbox.document.activeElement = env.sandbox.document.body;
+  const pickReq1 = env.posted.filter((m) => m.params?.name === 'pick_local_files').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: pickReq1.id,
+    result: { structuredContent: { cancelled: true, items: [] } },
+  });
+  await flush();
+  assert.strictEqual(env.sandbox.document.activeElement, btnPickGlobal);
+
+  const perQPick = body.querySelector('.q-pick-btn');
+  perQPick.focus();
+  perQPick.click();
+  env.sandbox.document.activeElement = env.sandbox.document.body;
+  const pickReq2 = env.posted.filter((m) => m.params?.name === 'pick_local_files').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: pickReq2.id,
+    result: { structuredContent: { cancelled: true, items: [] } },
+  });
+  await flush();
+  assert.strictEqual(env.sandbox.document.activeElement, body.querySelector('.q-pick-btn'));
+
+  btnPasteGlobal.focus();
+  btnPasteGlobal.click();
+  env.sandbox.document.activeElement = env.sandbox.document.body;
+  const pasteReq1 = env.posted.filter((m) => m.params?.name === 'read_clipboard_files').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: pasteReq1.id,
+    result: {
+      structuredContent: {
+        kind: 'files',
+        items: [{ name: 'extra.txt', path: 'D:\\repo\\extra.txt', exists: true, isDirectory: false, ext: '.txt' }],
+      },
+    },
+  });
+  await flush();
+  assert.strictEqual(env.sandbox.document.activeElement, btnPasteGlobal);
+
+  // 3) P1-1: receipt status semantic classes and failed notice bar.
+  const qcardEl = env.elements.get('qcard');
+  const badgeEl = env.elements.get('q-kind-badge');
+  const showReceiptState = (cardId, deliveredVia) => {
+    env.emitWindowMessage({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: {
+        structuredContent: {
+          card: { ...card, cardId },
+          submission: {
+            deliveryId: `del-${deliveredVia}`,
+            deliveredVia,
+            answers: { q1: { text: 'OK', files: [] } },
+            extraFiles: [],
+            formattedText: 'OK',
+          },
+        },
+      },
+    });
+  };
+
+  showReceiptState('qcard_tone_msg', 'message');
+  assert.equal(qcardEl.className, 'qcard settled');
+  assert.equal(body.querySelector('.q-notice'), null);
+
+  showReceiptState('qcard_tone_ctx', 'context');
+  assert.equal(qcardEl.className, 'qcard receipt-warning');
+  assert.equal(badgeEl.textContent, '已附到输入框 · 待发送');
+
+  showReceiptState('qcard_tone_clip', 'clipboard');
+  assert.equal(qcardEl.className, 'qcard receipt-warning');
+  assert.equal(badgeEl.textContent, '已复制 · 待粘贴发送');
+
+  showReceiptState('qcard_tone_pend', 'pending');
+  assert.equal(qcardEl.className, 'qcard receipt-warning');
+  assert.ok(body.querySelector('.q-notice'));
+  assert.equal(body.querySelector('.q-notice').classList.contains('danger'), false);
+
+  showReceiptState('qcard_tone_fail', 'failed');
+  assert.equal(qcardEl.className, 'qcard receipt-failed');
+  assert.equal(badgeEl.textContent, '未发送');
+  const failNotice = body.querySelector('.q-notice.danger');
+  assert.ok(failNotice);
+  assert.match(failNotice.textContent, /重试发送/);
+});

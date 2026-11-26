@@ -293,6 +293,12 @@ dialog.win-modal {
   overflow: hidden;
 }
 
+dialog.win-modal[open],
+dialog.win-modal.open {
+  display: flex;
+  flex-direction: column;
+}
+
 dialog.win-modal:modal {
   overscroll-behavior: contain;
 }
@@ -336,6 +342,14 @@ dialog.win-modal::backdrop {
   border-left-color: var(--text-success);
 }
 
+.qcard.receipt-warning {
+  border-left-color: var(--text-warning);
+}
+
+.qcard.receipt-failed {
+  border-left-color: var(--text-danger);
+}
+
 .q-header {
   display: flex;
   flex-wrap: wrap;
@@ -368,6 +382,16 @@ dialog.win-modal::backdrop {
 .qcard.settled .q-kind-badge {
   background: var(--bg-success);
   color: var(--text-success);
+}
+
+.qcard.receipt-warning .q-kind-badge {
+  background: var(--bg-warning);
+  color: var(--text-warning);
+}
+
+.qcard.receipt-failed .q-kind-badge {
+  background: var(--bg-danger);
+  color: var(--text-danger);
 }
 
 .q-title {
@@ -883,14 +907,13 @@ dialog.win-modal::backdrop {
   line-height: 1.45;
 }
 
-.img-lightbox {
-  width: min(640px, calc(100vw - 24px));
+.q-empty.q-notice.danger {
+  background: var(--bg-danger);
+  border-left-color: var(--text-danger);
 }
 
-.img-lightbox[open],
-.img-lightbox.open {
-  display: flex;
-  flex-direction: column;
+.img-lightbox {
+  width: min(640px, calc(100vw - 24px));
 }
 
 .img-lightbox-head {
@@ -2391,6 +2414,9 @@ const state = {
   receivedInitial: false,
   thumbCache: new Map(),
   lightboxItem: null,
+  renderedRefCardId: null,
+  renderedRefFiles: null,
+  renderedRefCanPreview: null,
 };
 
 let draftSaveTimer = null;
@@ -2555,7 +2581,7 @@ function cancelDraftSave() {
   draftSaveTimer = null;
 }
 
-function collectAutoDraftPayload() {
+function collectDraftPayload({ includeCustomOpen = false } = {}) {
   const answers = {};
   for (const q of (state.card && state.card.questions) || []) {
     const d = state.drafts[q.id];
@@ -2564,12 +2590,13 @@ function collectAutoDraftPayload() {
       answers[q.id] = { text: d.text || '', files: (d.files || []).map((f) => f.path) };
     } else {
       const customOpen = Boolean(d.customOpen);
-      answers[q.id] = {
+      const entry = {
         selected: Array.isArray(d.selected) ? d.selected : [],
-        customOpen,
         custom: customOpen ? (d.custom || '') : '',
         files: customOpen ? (d.files || []).map((f) => f.path) : [],
       };
+      if (includeCustomOpen) entry.customOpen = customOpen;
+      answers[q.id] = entry;
     }
   }
   return {
@@ -2588,7 +2615,7 @@ function scheduleDraftSave() {
     if (state.disposed || state.card !== targetCard || state.submission || state.isEditingResubmit || state.submitting) {
       return;
     }
-    const { answers, extraFiles } = collectAutoDraftPayload();
+    const { answers, extraFiles } = collectDraftPayload({ includeCustomOpen: true });
     rpc.callServerTool('save_question_draft', {
       cardId: targetCard.cardId,
       answers,
@@ -2866,6 +2893,62 @@ function shouldInterceptPasteEvent(e) {
   return hasFiles || hasFileType || !plainText;
 }
 
+function captureQuestionFocus() {
+  const activeEl = document.activeElement;
+  if (!activeEl || activeEl === document.body || activeEl === document.documentElement) {
+    return null;
+  }
+  if (elBody.contains(activeEl)) {
+    if (activeEl.classList.contains('q-paste-btn') && activeEl.dataset?.qid) {
+      return {
+        kind: 'paste',
+        qid: activeEl.dataset.qid,
+        btnKind: activeEl.dataset.btnKind || 'paste',
+      };
+    }
+    if (activeEl.classList.contains('q-textarea') && activeEl.dataset?.qid) {
+      return { kind: 'textarea', qid: activeEl.dataset.qid };
+    }
+  }
+  return { kind: 'el', el: activeEl };
+}
+
+function restoreQuestionFocus(snapshot) {
+  if (!snapshot) return;
+  const activeEl = document.activeElement;
+  const focusLost =
+    !activeEl ||
+    activeEl === document.body ||
+    activeEl === document.documentElement ||
+    activeEl.isConnected === false ||
+    activeEl.style?.display === 'none';
+  if (!focusLost) return;
+
+  let target = null;
+  if (snapshot.kind === 'paste') {
+    target =
+      Array.from(elBody.querySelectorAll('.q-paste-btn')).find(
+        (b) =>
+          b.dataset?.qid === snapshot.qid &&
+          (b.dataset?.btnKind || 'paste') === snapshot.btnKind
+      ) ||
+      elBody.querySelector(`[data-qid="${snapshot.qid}"] .q-textarea`);
+  } else if (snapshot.kind === 'textarea') {
+    target = elBody.querySelector(`[data-qid="${snapshot.qid}"] .q-textarea`);
+  } else if (snapshot.kind === 'el') {
+    target = snapshot.el;
+  }
+  if (
+    target &&
+    target.isConnected !== false &&
+    !target.disabled &&
+    target.style?.display !== 'none' &&
+    typeof target.focus === 'function'
+  ) {
+    target.focus({ preventScroll: true });
+  }
+}
+
 function applyAttachedItems(items, { questionId = null, sourceKind = 'files' } = {}) {
   seedThumbCache(items);
   if (questionId && state.drafts[questionId]) {
@@ -2880,7 +2963,7 @@ function applyAttachedItems(items, { questionId = null, sourceKind = 'files' } =
     if (added > 0) scheduleDraftSave();
     render();
     const nextTa = elBody.querySelector(`[data-qid="${questionId}"] .q-textarea`);
-    if (nextTa) nextTa.focus();
+    if (nextTa) nextTa.focus({ preventScroll: true });
     const capNote = dropped > 0 ? `（单题上限 ${maxCount} 个，已忽略 ${dropped} 个）` : '';
     const label = sourceKind === 'image'
       ? (added > 0 ? `已粘贴截图并附带：${items[0].name}${capNote}` : `已达单题附件上限（${maxCount} 个）`)
@@ -2918,6 +3001,7 @@ async function pickLocalFilesForTarget({ questionId = null } = {}) {
     : null;
   const requireCustomOpen = Boolean(startQuestion && startQuestion.type !== 'text' && startDraft?.customOpen);
 
+  const focusSnapshot = captureQuestionFocus();
   state.picking = true;
   syncSubmitDisabled();
   showStatus('正在等待系统文件选择窗口…', false, { persist: true });
@@ -2940,6 +3024,9 @@ async function pickLocalFilesForTarget({ questionId = null } = {}) {
   } finally {
     state.picking = false;
     syncSubmitDisabled();
+    if (!state.disposed && state.card === targetCard && !state.submission) {
+      restoreQuestionFocus(focusSnapshot);
+    }
     if (!statusHandled && !state.disposed && typeof showStatus.clear === 'function') {
       showStatus.clear();
     }
@@ -2985,6 +3072,7 @@ async function pasteClipboardFiles({
     return true;
   }
 
+  const focusSnapshot = captureQuestionFocus();
   state.pasting = true;
   syncSubmitDisabled();
   try {
@@ -3018,6 +3106,9 @@ async function pasteClipboardFiles({
   } finally {
     state.pasting = false;
     syncSubmitDisabled();
+    if (!state.disposed && state.card === targetCard && !state.submission) {
+      restoreQuestionFocus(focusSnapshot);
+    }
   }
 }
 
@@ -3532,7 +3623,17 @@ function render() {
     message: '✓ 已发送', context: '已附到输入框 · 待发送', clipboard: '已复制 · 待粘贴发送',
     failed: '未发送', pending: '发送结果待确认',
   };
-  elCard.className = sent ? 'qcard settled' : 'qcard';
+  let cardClass = 'qcard';
+  if (settled) {
+    if (channel === 'failed') {
+      cardClass = 'qcard receipt-failed';
+    } else if (sent && !showUnsaved && !state.submission.messageUnconfirmed) {
+      cardClass = 'qcard settled';
+    } else {
+      cardClass = 'qcard receipt-warning';
+    }
+  }
+  elCard.className = cardClass;
   elKindBadge.textContent = settled
     ? receiptLabels[channel] || '旧版回执 · 发送未核实'
     : (state.isEditingResubmit ? '修改中' : '提问');
@@ -3554,9 +3655,15 @@ function render() {
   }
 
   const refFiles = Array.isArray(state.card.files) ? state.card.files : [];
-  if (state.renderedRefCardId !== state.card.cardId || state.renderedRefFiles !== refFiles) {
+  const refCanPreview = rpc.canPreview();
+  if (
+    state.renderedRefCardId !== state.card.cardId ||
+    state.renderedRefFiles !== refFiles ||
+    state.renderedRefCanPreview !== refCanPreview
+  ) {
     state.renderedRefCardId = state.card.cardId;
     state.renderedRefFiles = refFiles;
+    state.renderedRefCanPreview = refCanPreview;
     if (refFiles.length > 0) {
       elRefList.replaceChildren();
       for (const f of refFiles) {
@@ -3571,12 +3678,18 @@ function render() {
 
   if (settled) {
     elBody.replaceChildren();
-    if (state.submission.messageUnconfirmed || channel === 'pending' || channel === 'send' || showUnsaved) {
+    const needsUnconfirmedNotice =
+      Boolean(state.submission.messageUnconfirmed) || channel === 'pending' || channel === 'send';
+    if (showUnsaved || needsUnconfirmedNotice || channel === 'failed') {
       const notice = document.createElement('div');
-      notice.className = 'q-empty q-notice';
-      notice.textContent = showUnsaved
-        ? '⚠ 投递结果尚未保存。点击「重试保存回执」可保存这次结果。'
-        : '⚠ 宿主未确认是否收到消息。重试发送前请先查看对话记录。';
+      notice.className = channel === 'failed' ? 'q-empty q-notice danger' : 'q-empty q-notice';
+      if (showUnsaved) {
+        notice.textContent = '⚠ 投递结果尚未保存。点击「重试保存回执」可保存这次结果。';
+      } else if (needsUnconfirmedNotice) {
+        notice.textContent = '⚠ 宿主未确认是否收到消息。重试发送前请先查看对话记录。';
+      } else {
+        notice.textContent = '⚠ 未能自动投递回答。可点击上方「重试发送」重试，或点击「复制回答」手动发送。';
+      }
       elBody.appendChild(notice);
     }
     elBody.appendChild(renderSettledReceipt());
@@ -3687,28 +3800,6 @@ function render() {
 }
 
 // --- ui/question/events.js ---
-function collectDraftPayload() {
-  const answers = {};
-  for (const q of state.card.questions || []) {
-    const d = state.drafts[q.id];
-    if (!d) continue;
-    if (q.type === 'text') {
-      answers[q.id] = { text: d.text, files: (d.files || []).map((f) => f.path) };
-    } else {
-      // Only include custom text & custom attachments when the custom box is active.
-      answers[q.id] = {
-        selected: d.selected,
-        custom: d.customOpen ? d.custom : '',
-        files: d.customOpen ? (d.files || []).map((f) => f.path) : [],
-      };
-    }
-  }
-  return {
-    answers,
-    extraFiles: state.extraFiles.map((f) => f.path),
-  };
-}
-
 async function deliverAnswer(mode, formattedText) {
   const caps = rpc.getHostCapabilities();
   const content = [{ type: 'text', text: formattedText }];

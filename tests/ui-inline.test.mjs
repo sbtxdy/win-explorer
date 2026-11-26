@@ -288,4 +288,16 @@ test('inline card restores keyboard focus to status filter chip after re-render'
   assert.equal(filterInput.value, '');
   assert.equal(clearFilterBtn.style.display, 'none');
   assert.strictEqual(env.sandbox.document.activeElement, filterInput);
+
+  // P1-3: clearing checkbox selection via btn-clear-check transfers focus instead of dropping to body.
+  const firstChk = env.elements.get('list').querySelector('.row-check');
+  assert.ok(firstChk);
+  firstChk.checked = true;
+  firstChk.dispatch('change');
+  const btnClearCheck = env.elements.get('btn-clear-check');
+  assert.equal(btnClearCheck.style.display, 'inline-block');
+  btnClearCheck.focus();
+  btnClearCheck.click();
+  assert.equal(btnClearCheck.style.display, 'none');
+  assert.strictEqual(env.sandbox.document.activeElement, env.elements.get('btn-attach-all'));
 });

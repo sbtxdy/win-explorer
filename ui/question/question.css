@@ -14,6 +14,14 @@
   border-left-color: var(--text-success);
 }
 
+.qcard.receipt-warning {
+  border-left-color: var(--text-warning);
+}
+
+.qcard.receipt-failed {
+  border-left-color: var(--text-danger);
+}
+
 .q-header {
   display: flex;
   flex-wrap: wrap;
@@ -46,6 +54,16 @@
 .qcard.settled .q-kind-badge {
   background: var(--bg-success);
   color: var(--text-success);
+}
+
+.qcard.receipt-warning .q-kind-badge {
+  background: var(--bg-warning);
+  color: var(--text-warning);
+}
+
+.qcard.receipt-failed .q-kind-badge {
+  background: var(--bg-danger);
+  color: var(--text-danger);
 }
 
 .q-title {
@@ -561,14 +579,13 @@
   line-height: 1.45;
 }
 
-.img-lightbox {
-  width: min(640px, calc(100vw - 24px));
+.q-empty.q-notice.danger {
+  background: var(--bg-danger);
+  border-left-color: var(--text-danger);
 }
 
-.img-lightbox[open],
-.img-lightbox.open {
-  display: flex;
-  flex-direction: column;
+.img-lightbox {
+  width: min(640px, calc(100vw - 24px));
 }
 
 .img-lightbox-head {

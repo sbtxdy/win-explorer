@@ -1,25 +1,3 @@
-function collectDraftPayload() {
-  const answers = {};
-  for (const q of state.card.questions || []) {
-    const d = state.drafts[q.id];
-    if (!d) continue;
-    if (q.type === 'text') {
-      answers[q.id] = { text: d.text, files: (d.files || []).map((f) => f.path) };
-    } else {
-      // Only include custom text & custom attachments when the custom box is active.
-      answers[q.id] = {
-        selected: d.selected,
-        custom: d.customOpen ? d.custom : '',
-        files: d.customOpen ? (d.files || []).map((f) => f.path) : [],
-      };
-    }
-  }
-  return {
-    answers,
-    extraFiles: state.extraFiles.map((f) => f.path),
-  };
-}
-
 async function deliverAnswer(mode, formattedText) {
   const caps = rpc.getHostCapabilities();
   const content = [{ type: 'text', text: formattedText }];
