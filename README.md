@@ -73,30 +73,35 @@ npm run deploy:test
 ## 核心特性
 
 - **消息流内嵌文件卡片（`show_files_inline`）**：
-  - 支持 `paths` 极简路径列表、`items: [{ path, status, note, line }]` 富状态条目（`added`/`modified`/`deleted`/`renamed`/`generated`/`exported`）以及可选 `baseDir` 基准目录。卡片会在路径旁显示 `#L10-L20` / `:45` 等行号，也可用 `items[].line` 指定起始行。打开、复制和引用使用实际文件路径。
-  - 自动去重（先去重再限 200 项）、计算公共祖先目录、超过 5 项默认折叠（展开且超 8 项时可按文本和状态组合筛选），提供顶部一键「引用全部/筛选」「复制全部/筛选文件（多文件 `CF_HDROP`）」「复制全部/筛选路径」「打开目录」和「刷新」。刷新会重查文件是否存在及其大小，保留筛选状态。批量复制会报告已复制和跳过的数量。
+  - 支持 `paths` 极简路径列表、`items: [{ path, status, note, line }]` 富状态条目（`added`/`modified`/`deleted`/`renamed`/`generated`/`exported`）、可选 `baseDir` 基准目录，以及 `directory` 目录快照模式（刷新时重扫目录最新文件）。卡片会在路径旁显示 `#L10-L20` / `:45` 等行号，也可用 `items[].line` 指定起始行。
+  - 自动去重（先去重再限 200 项）、计算公共祖先目录、超过 5 项默认折叠（展开后多状态自动显示状态筛选筹码，超 8 项开启搜索过滤），支持行复选框与键盘多选（`Space` / `Ctrl+A` / `Esc`），顶部一键「引用」「复制文件（多文件 `CF_HDROP`）」「复制路径（含行号）」「打开目录」和「刷新」，窄容器（`<=420px`）自动紧凑化按钮文案避免抖动。
   - 未标 `deleted` 但实际不存在的路径会在工具回执中附带缺失提醒；卡片内自动降级为「打开上级目录」；超短卡片（1–3 项）打开右键菜单时按需临时撑开 iframe 高度避免裁切。
 - **自定义右键上下文菜单**：
-  - 顶部横向快捷栏：`定位`（Win32 `SHOpenFolderAndSelectItems` 弹窗高亮置顶）/ `预览`（`com.google.antigravity/toggle-aux-pane` `fileView`；无侧栏的全局视图与失效链接自动隐藏）/ `打开`（目录在资源管理器打开；文件调用 `ShellExecuteW`，未关联自动弹「打开方式」）/ `终端`（依次尝试 `wt.exe`、`pwsh.exe`、`powershell.exe`）
-  - `复制完整路径` / `复制相对路径`（浏览器剪贴板 + Windows 后端带重试 Unicode 剪贴板）
+  - 顶部横向快捷栏：`定位`（Win32 `SHOpenFolderAndSelectItems` 弹窗高亮置顶）/ `预览`（侧栏 `fileView`；全局视图内置 Quick Look 预览；失效链接自动隐藏）/ `打开`（目录在资源管理器打开；文件调用 `ShellExecuteW`，未关联自动弹「打开方式」）/ `终端`（支持偏好指定 Windows Terminal 新标签/新窗口、PowerShell 7、Git Bash、Windows PowerShell）
+  - `复制完整路径` / `复制路径（含行号）` / `复制相对路径` / `复制 Markdown 链接`（浏览器剪贴板 + Windows 后端带重试 Unicode 剪贴板）
   - `复制文件`（单/多文件 Windows 原生 `CF_HDROP`，带占用重试，可直接 `Ctrl+V` 粘贴到微信/QQ/桌面）
   - `引用到当前对话`（串行队列防竞态，瞬时推送当前路径，避免与宿主输入框删除不同步）/ `新开对话分析此文件/目录`（`ui/message` `target: "new"` 后台新会话）
 - **侧边栏 / 全局文件浏览器（`open_explorer_browser`）**：
-  - 支持前进/后退目录历史（`Alt+←` / `Alt+→`，失败不污染历史指针）、无阻塞 Windows 盘符探测（`GetLogicalDrives` + `GetDriveTypeW`，离线网络盘与 UNC 路径不卡主线程）、不可读默认目录自动回退（缺失路径回执提醒）、最近出卡目录记忆、工作区、OneDrive 重定向目录、收藏夹与 `~/.gemini/antigravity/brain` 最近产出浏览（日常扫描前 20 会话、搜索时自动扩展至前 80 会话，默认过滤 `.metadata.json` 与 `.resolved*` 内部快照，始终忽略 `.system_generated` 日志目录）。
-  - 在偏好里可清理已失效的本地目录收藏；断开连接的盘符与网络收藏会保留。
+  - 支持前进/后退目录历史（`Alt+←` / `Alt+→`，失败不污染历史指针）、无阻塞 Windows 盘符探测（`GetLogicalDrives` + `GetDriveTypeW` + 卷标显示，离线网络盘与 UNC 路径不卡主线程）、不可读默认目录自动回退、递归子目录搜索（最多 4 层、2s 超时保护）、排序与终端引擎持久化偏好。
+  - 支持多选批量操作栏（`Ctrl+Click` / `Shift+Click` / `Ctrl+A`，支持 `focusgroup` 及 roving tabindex 键盘导航）、内置 Quick Look 预览（图片 + 128 KB 文本 + 目录统计）、轻量可逆文件操作（新建文件夹、`F2` 内联重命名、`Delete` 经原生 Win32 `IFileOperation` + `FOFX_RECYCLEONDELETE` 安全移入回收站并拦截网络/UNC 路径）。
+  - 偏好设置支持一键清理已失效的本地目录收藏（断开盘符与网络收藏会保留）以及查看/清理未被引用的提问临时截图缓存。
 - **消息流内嵌提问卡片（`ask_card`）**：
-  - 非阻塞式交互提问卡片：支持 1～5 题单选（`single`，选填题支持再次点击取消选中）/多选（`multi`）/自由文本（`text`）混排、选项说明 `hint`、选择题的推荐项和文本题的预填值均用 `recommended`，支持选填标记 `optional`。
-  - 顶部支持可选 `files`「关联参考文件」栏（侧栏一键预览，缺失路径自动显示「不存在」徽标与「上级目录」按钮并提醒模型）。
-  - 每道选择题内置「其他：写下我的想法」输入框，支持**直接 `Ctrl+V` 粘贴 Windows 资源管理器复制的文件（`CF_HDROP`）、剪贴板中的真实本地路径文本（单/多行）或剪贴板截图（存为本地 PNG 并自动定期清理旧图，前后端对齐附件上限提示，超长文本自动截断 64 KB 防卡死）**。
-  - 「提交并发送」收到宿主确认后显示绿色回执。「已附到输入框」「已复制」和投递失败各有对应提示，可重试发送。发送结果未确认时先看对话记录。消息已发出但保存回执失败时，可单独重试保存。回执保存在 `${PLUGIN_DATA}/question-answers.json`，支持修改重填。
+  - 非阻塞式交互提问卡片：支持 1～5 题单选（`single`，选填题支持再次点击取消选中）/多选（`multi`）/自由文本（`text`）混排、选项说明 `hint`、选择题推荐项和文本题预填值均用 `recommended`，支持选填标记 `optional`。
+  - 顶部支持可选 `files`「关联参考文件」栏（侧栏一键预览、图片自动加载缩略图并支持弹窗放大预览，缺失路径自动显示「不存在」徽标与「上级目录」按钮并提醒模型）。
+  - 支持防抖自动草稿保存与跨重开恢复（严格保持单选题互斥，不恢复已放弃的「其他」内容）；每道选择题内置「其他：写下我的想法」输入框，支持**`Ctrl+V` 粘贴文件（`CF_HDROP`）/路径文本/截图**与**原生系统文件选择器多选本地文件**。
+  - 「提交并发送」收到宿主确认后显示绿色回执。「已附到输入框」「已复制」和投递失败各有对应提示，可重试发送。消息已发出但保存回执失败时，可单独重试保存。回执与草稿保存在 `${PLUGIN_DATA}/question-answers.json`，支持修改重填。
 - **Win32 Shell API 静默预热常驻引擎**：
-  - 初始化即后台异步预热 `-STA` PowerShell Helper，JS 侧串行队列防超时误杀、区分崩溃重建（`recycle`）与彻底关闭（`dispose`），全链路 Base64 UTF-8 通信，COM 对象全量显式释放。
+  - 初始化即后台异步预热 `-STA` PowerShell Helper，JS 侧串行队列防超时误杀、区分崩溃重建（`recycle`）与彻底关闭（`dispose`），全链路 Base64 UTF-8 通信，COM 对象全量显式释放；回收站操作基于原生 `IFileOperation` 静默无弹窗且绝不静默永久删除。
 
 ## 快捷键（文件浏览器面板）
 
-- `↑` / `↓`：上下选择文件
+- `↑` / `↓`：上下选择文件（按住 `Shift` 连续多选）
+- `Ctrl + A` / `Esc`：全选 / 取消多选
 - `Enter`：进入目录或定位选中文件
-- `Ctrl + C`：复制选中项完整路径
+- `Space`：内置 Quick Look 快速预览选中文件或目录
+- `F2`：内联重命名当前选中项（目录视图）
+- `Delete`：将选中项安全移入 Windows 回收站（目录视图）
+- `Ctrl + C`：复制选中项完整路径（支持多选）
 - `Shift + F10` / 右键：打开快捷菜单
 - `Ctrl + L`：编辑并跳转路径（支持双引号、`file://` URI、`~/`、Git Bash `/d/...`，支持直接输入文件路径并高亮定位）
 - `Alt + ←` / `Alt + →`：后退 / 前进目录历史
@@ -113,30 +118,31 @@ npm run deploy:test
 server/
 ├── index.mjs              # MCP stdio JSON-RPC 入口、EOF 排空退出与进程生命周期
 ├── paths.mjs              # Windows 路径规范化、resolvePathAsync（含行号后缀容错）、inspectFilePathAsync、面包屑、公共祖先目录
-├── json-store.mjs         # 通用原子 JSON 持久化引擎（mtime+size 外部同步 + Windows rename 重试）
-├── state.mjs              # state.json 浏览器状态存储（白名单字段清洗）
-├── questions.mjs          # 提问卡片规范化、答案校验、回执格式化、截图自动清理与持久化
-├── shell.mjs              # WinShellWorker 串行队列常驻引擎（recycle/dispose 隔离）+ Windows 降级兜底与盘符探测
-├── artifacts.mjs          # brain 产物目录扫描（常规 20 / 搜索 80 会话上限）
-├── inline-card.mjs        # show_files_inline 卡片条目组装、状态徽标与公共目录计算
-├── fs-browse.mjs          # 目录读取、网络盘/UNC 阻塞防护、不可读回退与快捷根目录缓存
-├── win-shell-helper.ps1   # 严格纯 ASCII 的 Win32 STA PowerShell Helper
-└── tools/                 # 按域拆分的 MCP 工具注册表（每文件 ~60-250 行）
+├── json-store.mjs         # 通用原子 JSON 持久化引擎（跨进程锁 + mtime/size 外部同步 + Windows rename 重试）
+├── state.mjs              # state.json 浏览器状态存储（单一真相源白名单与字段清洗）
+├── questions.mjs          # 提问卡片规范化、草稿与答案校验、回执格式化、截图缓存统计/清理与持久化
+├── file-preview.mjs       # Windows 文件名校验、图片缩略图/预览（含远程超时与 WebP 保护）、Quick Look 文本/目录读取
+├── shell.mjs              # WinShellWorker 串行队列常驻引擎 + 独立 STA 文件选择器 + Windows 降级兜底与盘符探测
+├── artifacts.mjs          # 全异步 brain 产物目录扫描（常规 20 / 搜索 80 会话上限）
+├── inline-card.mjs        # show_files_inline 卡片条目组装、目录模式快照、状态徽标与公共目录计算
+├── fs-browse.mjs          # 目录读取、递归子目录搜索（4 层 / 2s 超时）、网络盘/UNC 阻塞防护与快捷根目录缓存
+├── win-shell-helper.ps1   # 严格纯 ASCII 的 Win32 STA PowerShell Helper（含 IFileOperation 静默回收站）
+└── tools/                 # 按域拆分的 24 个 MCP 工具（仅 4 个模型可见、2 个 eager）
     ├── index.mjs          # 汇总 TOOLS 与 createToolHandler
-    ├── common.mjs         # 公共参数校验与错误包装
-    ├── browser-tools.mjs  # open_explorer_browser / list_directory / get_recent_artifacts / update_browser_prefs
+    ├── common.mjs         # 公共参数校验、网络盘探测与错误包装
+    ├── browser-tools.mjs  # open_explorer_browser / list_directory / get_recent_artifacts / update_browser_prefs / create_directory / rename_entry / trash_entries / preview_file_content / manage_pasted_cache
     ├── inline-tools.mjs   # show_files_inline 与仅供卡片调用的 refresh_inline_files
     ├── shell-tools.mjs    # reveal / open_folder / open_in_system / open_terminal / copy_file / copy_text
-    └── question-tools.mjs # ask_card / get_question_state / submit_question_answer / read_clipboard_files
+    └── question-tools.mjs # ask_card / get_question_state / submit_question_answer / read_clipboard_files / save_question_draft / get_image_preview / pick_local_files
 ui/
-├── shared/                # theme.css、rpc.js（含 createSizeReporter）、actions.js（串行引用队列）、context-menu.js、item-ui.js
+├── shared/                # theme.css、rpc.js（含 createSizeReporter）、actions.js（串行引用队列与状态提示）、context-menu.js、item-ui.js
 ├── inline/                # 消息内嵌文件卡片源码（template.html / inline.css / state.js / render.js / events.js）
 ├── question/              # 消息内嵌提问卡片源码（template.html / question.css / state.js / render.js / events.js）
 └── browser/               # 完整浏览器面板源码（template.html / browser.css / state.js / render.js / events.js）
 dist/                      # 由 scripts/build-ui.mjs 自动生成的单文件产物，严禁手改（.ignore 屏蔽搜索，.gitattributes 静默 diff）
 scripts/
 ├── run-tests.mjs          # 跨 shell 测试入口，支持 --fast 及文件名筛选
-├── build-ui.mjs           # 零依赖单文件 HTML 打包器（导出 TARGETS + DOM ID/共享导出静态契约校验 + vm.Script 语法校验）
+├── build-ui.mjs           # 零依赖单文件 HTML 打包器（导出 TARGETS + DOM ID/共享导出/工具调用静态契约校验 + vm.Script 语法校验）
 ├── check-sync.mjs         # 校验版本号、dist/ 最新，以及工作区与已安装插件副本的漂移差异
 ├── deploy.mjs             # 零依赖 Node 一键构建、测试、先校验临时副本，再切换目录或逐项替换；失败回滚，成功后请求热刷新
 └── doctor.mjs             # 一键体检（版本/dist+UI契约/配置与规则双向校验/PS1 ASCII+AST/同步漂移/数据统计）

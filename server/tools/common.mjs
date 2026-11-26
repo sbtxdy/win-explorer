@@ -47,6 +47,10 @@ export function serializePrefs(appState) {
     showHidden: appState.showHidden,
     folderDoubleClick: appState.folderDoubleClick,
     pinnedPaths: appState.pinnedPaths,
+    sortBy: appState.sortBy || 'name',
+    sortDir: appState.sortDir || 'asc',
+    terminalApp: appState.terminalApp || 'auto',
+    wtMode: appState.wtMode || 'new_tab',
   };
 }
 

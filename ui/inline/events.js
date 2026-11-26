@@ -1,21 +1,26 @@
 elBtnRefresh.addEventListener('click', refreshFiles);
 
+elBtnClearCheck.addEventListener('click', () => {
+  state.checkedPaths.clear();
+  render();
+});
+
 elBtnAttachAll.addEventListener('click', () => {
-  const list = getFilteredItems();
+  const list = getActionScopeItems();
   actions.attachManyToContext(list, '文件卡片');
 });
 
 elBtnCopyFiles.addEventListener('click', () => {
-  const existing = getFilteredItems()
+  const existing = getActionScopeItems()
     .filter((it) => it.exists !== false && !it.isBrokenLink)
     .map((it) => it.path);
   actions.copyFiles(existing);
 });
 
 elBtnCopyAll.addEventListener('click', () => {
-  const list = getFilteredItems();
+  const list = getActionScopeItems();
   if (!list.length) return;
-  const text = list.map((it) => it.path).join('\n');
+  const text = list.map((it) => formatItemRef(it)).join('\n');
   actions.copyText(text, `已复制 ${list.length} 条路径`);
 });
 
@@ -51,7 +56,131 @@ elClearFilter.addEventListener('click', () => {
 });
 
 window.addEventListener('keydown', (e) => {
-  ctxMenu.handleKeydown(e);
+  if (ctxMenu.handleKeydown(e)) return;
+
+  const target = e.target;
+  const tag = ((target && target.tagName) || '').toUpperCase();
+  const isTextInput =
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    (tag === 'INPUT' && target.type !== 'checkbox');
+
+  if (isTextInput) {
+    if (target === elFilterInput && e.key === 'Escape' && state.filterQuery) {
+      e.preventDefault();
+      state.filterQuery = '';
+      elFilterInput.value = '';
+      elClearFilter.style.display = 'none';
+      render();
+    }
+    return;
+  }
+
+  const { visibleItems, filtered } = computeViewState();
+  if (!visibleItems.length) return;
+
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+    e.preventDefault();
+    const allChecked = filtered.every((it) => state.checkedPaths.has(normalizeUiPath(it.path)));
+    if (allChecked) {
+      state.checkedPaths.clear();
+    } else {
+      for (const it of filtered) state.checkedPaths.add(normalizeUiPath(it.path));
+    }
+    render();
+    return;
+  }
+
+  if (e.key === 'Escape' && state.checkedPaths.size > 0) {
+    e.preventDefault();
+    state.checkedPaths.clear();
+    render();
+    return;
+  }
+
+  const curIdx = visibleItems.findIndex((it) => samePath(it.path, state.selectedPath));
+
+  if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowDown') {
+    e.preventDefault();
+    const next = curIdx < 0 ? 0 : Math.min(visibleItems.length - 1, curIdx + 1);
+    selectInlineRowByPath(visibleItems[next].path, true);
+    return;
+  }
+
+  if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowUp') {
+    e.preventDefault();
+    const next = curIdx <= 0 ? 0 : curIdx - 1;
+    selectInlineRowByPath(visibleItems[next].path, true);
+    return;
+  }
+
+  if (curIdx < 0) return;
+  const selectedItem = visibleItems[curIdx];
+  const selectedRow = elList.querySelector('.row.selected');
+
+  if (e.key === 'Enter') {
+    if (
+      tag === 'BUTTON' ||
+      tag === 'A' ||
+      tag === 'INPUT' ||
+      (target && typeof target.closest === 'function' && (target.closest('button') || target.closest('a')))
+    ) {
+      return;
+    }
+    e.preventDefault();
+    const exists = selectedItem.exists !== false;
+    const canOpenParent = !exists && selectedItem.parentDir && selectedItem.parentExists !== false;
+    if (!exists) {
+      if (canOpenParent) actions.openFolder(selectedItem.parentDir, selectedRow);
+      else showStatus('文件与所在目录均不存在', true);
+    } else if (selectedItem.isDirectory) {
+      actions.openFolder(selectedItem.path, selectedRow);
+    } else {
+      actions.reveal(selectedItem.path, selectedRow);
+    }
+    return;
+  }
+
+  if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (
+      tag === 'BUTTON' ||
+      tag === 'A' ||
+      tag === 'INPUT' ||
+      (target && typeof target.closest === 'function' && target.closest('button'))
+    ) {
+      return;
+    }
+    e.preventDefault();
+    toggleCheckedPath(selectedItem.path);
+    render();
+    return;
+  }
+
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c') {
+    const selText = window.getSelection ? window.getSelection().toString() : '';
+    if (!selText) {
+      e.preventDefault();
+      const checked = getCheckedItems();
+      if (checked.length > 0) {
+        const text = checked.map((it) => formatItemRef(it)).join('\n');
+        actions.copyText(text, `已复制 ${checked.length} 条路径`);
+      } else {
+        actions.copyText(
+          formatItemRef(selectedItem),
+          selectedItem.location ? '已复制路径（含行号）' : '已复制完整路径'
+        );
+      }
+    }
+    return;
+  }
+
+  if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
+    e.preventDefault();
+    if (selectedRow) {
+      const r = selectedRow.getBoundingClientRect();
+      openItemMenu(selectedItem, selectedRow, r.left + 48, r.bottom - 4, { focusFirst: true });
+    }
+  }
 });
 
 async function init() {

@@ -85,14 +85,18 @@ function createBridge(options = {}) {
     window.parent.postMessage(payload, '*');
   }
 
-  function sendRequest(method, params) {
+  function sendRequest(method, params, requestOptions = {}) {
     if (disposed) return Promise.reject(teardownError());
     const id = rpcId++;
+    const timeoutMs =
+      Number.isFinite(requestOptions?.timeoutMs) && requestOptions.timeoutMs > 0
+        ? requestOptions.timeoutMs
+        : 15000;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(id);
         reject(new Error(`请求超时: ${method}`));
-      }, 15000);
+      }, timeoutMs);
       pending.set(id, {
         resolve: (res) => {
           clearTimeout(timer);
@@ -111,7 +115,7 @@ function createBridge(options = {}) {
     while (!disposed && inFlightToolCalls < maxInFlight && toolCallQueue.length > 0) {
       const next = toolCallQueue.shift();
       inFlightToolCalls += 1;
-      sendRequest('tools/call', { name: next.name, arguments: next.args })
+      sendRequest('tools/call', { name: next.name, arguments: next.args }, next.options)
         .then((res) => {
           const errMsg = getToolResultError(res);
           if (errMsg) {
@@ -127,10 +131,10 @@ function createBridge(options = {}) {
     }
   }
 
-  function callServerTool(name, args) {
+  function callServerTool(name, args, callOptions = {}) {
     if (disposed) return Promise.reject(teardownError());
     return new Promise((resolve, reject) => {
-      toolCallQueue.push({ name, args: args || {}, resolve, reject });
+      toolCallQueue.push({ name, args: args || {}, options: callOptions || {}, resolve, reject });
       drainToolCallQueue();
     });
   }

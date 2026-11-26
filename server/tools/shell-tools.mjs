@@ -35,12 +35,18 @@ async function handleOpenInSystem(args, { shell }) {
   };
 }
 
-async function handleOpenTerminal(args, { shell }) {
+async function handleOpenTerminal(args, { shell, stateStore }) {
   const check = await requireExistingPath(args.path, '路径不存在', { shell });
   if (!check.ok) return check.error;
-  const meta = await shell.openTerminalInDir(check.targetPath, {
-    isDirectory: check.isDirectory,
-  });
+  const appState = stateStore?.getState?.();
+  const opts = { isDirectory: check.isDirectory };
+  if (appState?.terminalApp && appState.terminalApp !== 'auto') {
+    opts.terminalApp = appState.terminalApp;
+  }
+  if (appState?.wtMode && appState.wtMode !== 'new_tab') {
+    opts.wtMode = appState.wtMode;
+  }
+  const meta = await shell.openTerminalInDir(check.targetPath, opts);
   return {
     content: [{ type: 'text', text: `已在终端打开目录：${meta.dir}` }],
     structuredContent: { ok: true, path: meta.dir, action: 'open_terminal', ...meta },

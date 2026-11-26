@@ -1,3 +1,5 @@
+const { formatItemRef, formatMarkdownLink } = window.WinExplorerUtils;
+
 function compactMenuSeparators(entries) {
   const out = [];
   for (const entry of entries) {
@@ -23,6 +25,9 @@ function buildItemContextMenu({
   actions,
   onEnterDir = null,
   onTogglePin = null,
+  onQuickLook = null,
+  onRename = null,
+  onTrash = null,
 }) {
   const entries = [];
   const exists = item.exists !== false;
@@ -58,6 +63,8 @@ function buildItemContextMenu({
     }
     if (exists && !broken && canPreview && item.fileUri) {
       quickActions.push({ label: '预览', title: '在反重力侧栏预览', tone: 'preview', action: () => actions.previewInAuxPane(item, rowEl) });
+    } else if (exists && !broken && typeof onQuickLook === 'function') {
+      quickActions.push({ label: '预览', title: '快速预览 (Space)', tone: 'preview', action: () => onQuickLook(item, rowEl) });
     }
     if (exists && !broken) {
       quickActions.push({ label: '打开', title: '用默认程序打开', action: () => actions.openDefault(item.path) });
@@ -73,20 +80,59 @@ function buildItemContextMenu({
     entries.push({ type: 'sep' });
   }
 
+  if (exists && !broken && typeof onQuickLook === 'function' && (item.isDirectory || (canPreview && item.fileUri))) {
+    entries.push({
+      label: item.isDirectory ? '查看属性' : '快速预览',
+      hint: 'Space',
+      action: () => onQuickLook(item, rowEl),
+    });
+    entries.push({ type: 'sep' });
+  }
+
   entries.push({
     label: '复制完整路径',
     hint: copyHint,
     action: () => actions.copyText(item.path, '已复制完整路径'),
   });
+  if (item.location) {
+    entries.push({
+      label: '复制路径（含行号）',
+      hint: item.location,
+      action: () => actions.copyText(formatItemRef(item), '已复制路径（含行号）'),
+    });
+  }
   if (showRelative) {
     entries.push({ label: '复制相对路径', action: () => actions.copyText(relPath, '已复制相对路径') });
   }
+  entries.push({
+    label: '复制 Markdown 链接',
+    action: () => actions.copyText(formatMarkdownLink(item), '已复制 Markdown 链接'),
+  });
   if (exists && !broken) {
     entries.push({
       label: item.isDirectory ? '复制文件夹' : '复制文件',
       hint: '可 Ctrl+V 发送',
       action: () => actions.copyFile(item, rowEl),
     });
+  }
+
+  if (exists && (typeof onRename === 'function' || typeof onTrash === 'function')) {
+    entries.push({ type: 'sep' });
+    if (typeof onRename === 'function') {
+      entries.push({
+        label: '重命名',
+        hint: 'F2',
+        action: () => onRename(item, rowEl),
+      });
+    }
+    if (typeof onTrash === 'function') {
+      entries.push({
+        label: '移入回收站',
+        hint: 'Delete',
+        tone: 'danger',
+        action: () => onTrash(item, rowEl),
+      });
+    }
   }
 
   if (item.isDirectory && exists && typeof onTogglePin === 'function') {
@@ -126,6 +172,7 @@ function createItemRowActions({
   rowEl,
   canPreview = true,
   actions,
+  onQuickLook = null,
   className = 'actions',
 }) {
   const exists = item.exists !== false;
@@ -160,17 +207,30 @@ function createItemRowActions({
     wrap.appendChild(btnParent);
   }
 
-  if (!item.isDirectory && exists && !broken && canPreview && item.fileUri) {
-    const btnPreview = document.createElement('button');
-    btnPreview.type = 'button';
-    btnPreview.className = 'mini-btn preview';
-    btnPreview.textContent = '预览';
-    btnPreview.title = '在 Antigravity 侧栏直接预览此文件';
-    btnPreview.addEventListener('click', (e) => {
-      e.stopPropagation();
-      actions.previewInAuxPane(item, rowEl);
-    });
-    wrap.appendChild(btnPreview);
+  if (!item.isDirectory && exists && !broken) {
+    if (canPreview && item.fileUri) {
+      const btnPreview = document.createElement('button');
+      btnPreview.type = 'button';
+      btnPreview.className = 'mini-btn preview';
+      btnPreview.textContent = '预览';
+      btnPreview.title = '在 Antigravity 侧栏直接预览此文件';
+      btnPreview.addEventListener('click', (e) => {
+        e.stopPropagation();
+        actions.previewInAuxPane(item, rowEl);
+      });
+      wrap.appendChild(btnPreview);
+    } else if (typeof onQuickLook === 'function') {
+      const btnQuickLook = document.createElement('button');
+      btnQuickLook.type = 'button';
+      btnQuickLook.className = 'mini-btn preview';
+      btnQuickLook.textContent = '预览';
+      btnQuickLook.title = '快速预览此文件 (Space)';
+      btnQuickLook.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onQuickLook(item, rowEl);
+      });
+      wrap.appendChild(btnQuickLook);
+    }
   }
 
   if (!item.isDirectory && exists && !broken) {
@@ -190,10 +250,13 @@ function createItemRowActions({
   btnCopy.type = 'button';
   btnCopy.className = 'mini-btn secondary-action';
   btnCopy.textContent = '路径';
-  btnCopy.title = '复制绝对路径';
+  btnCopy.title = item.location ? `复制路径（含行号 ${item.location}）` : '复制绝对路径';
   btnCopy.addEventListener('click', (e) => {
     e.stopPropagation();
-    actions.copyText(item.path, '已复制完整路径');
+    actions.copyText(
+      formatItemRef(item),
+      item.location ? '已复制路径（含行号）' : '已复制完整路径'
+    );
   });
   wrap.appendChild(btnCopy);
 

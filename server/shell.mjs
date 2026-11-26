@@ -301,14 +301,22 @@ function spawnStartProcessFallback(targetPath) {
   );
 }
 
-async function spawnTerminalFallbackWindows(dir) {
-  const candidates = [
-    ['wt.exe', ['-d', dir.replace(/;/g, '\\;')], 'wt_fallback'],
-    ['pwsh.exe', ['-NoLogo'], 'pwsh_fallback'],
-    ['powershell.exe', ['-NoLogo'], 'powershell_fallback'],
-  ];
+async function spawnTerminalFallbackWindows(dir, { terminalApp = 'auto', wtMode = 'new_tab' } = {}) {
+  const wtDir = dir.replace(/;/g, '\\;');
+  const wtArgs = wtMode === 'new_window' ? ['-d', wtDir] : ['-w', '0', 'nt', '-d', wtDir];
+  const all = {
+    wt: ['wt.exe', wtArgs, 'wt_fallback'],
+    pwsh: ['pwsh.exe', ['-NoLogo'], 'pwsh_fallback'],
+    powershell: ['powershell.exe', ['-NoLogo'], 'powershell_fallback'],
+  };
+  const order =
+    terminalApp === 'powershell'
+      ? [all.powershell]
+      : terminalApp === 'pwsh'
+        ? [all.pwsh, all.powershell]
+        : [all.wt, all.pwsh, all.powershell];
   let lastError;
-  for (const [command, args, engine] of candidates) {
+  for (const [command, args, engine] of order) {
     try {
       await new Promise((resolve, reject) => {
         const child = spawn(command, args, { cwd: dir, detached: true, stdio: 'ignore' });
@@ -481,7 +489,10 @@ export async function openWithDefaultApp(targetPath) {
   }
 }
 
-export async function openTerminalInDir(targetPath, { isDirectory } = {}) {
+export async function openTerminalInDir(
+  targetPath,
+  { isDirectory, terminalApp, wtMode } = {}
+) {
   assertWindows();
   const isTargetDir = typeof isDirectory === 'boolean'
     ? isDirectory
@@ -490,12 +501,15 @@ export async function openTerminalInDir(targetPath, { isDirectory } = {}) {
   if (typeof isDirectory !== 'boolean' && !isTargetDir && !(await isDirectoryPathAsync(dir))) {
     throw new Error(`目录不存在：${dir}`);
   }
+  const payload = { path: dir };
+  if (terminalApp) payload.terminalApp = terminalApp;
+  if (wtMode) payload.wtMode = wtMode;
   try {
-    const res = await winShell.send('open_terminal', { path: dir });
+    const res = await winShell.send('open_terminal', payload);
     return { engine: res.engine || 'wt', dir };
   } catch (err) {
     logShellWarn(`open_terminal via winShell failed, starting terminal directly: ${err.message}`);
-    const engine = await spawnTerminalFallbackWindows(dir);
+    const engine = await spawnTerminalFallbackWindows(dir, { terminalApp, wtMode });
     return { engine, dir };
   }
 }
@@ -531,4 +545,163 @@ export async function readFilesFromSystemClipboard(imageDir = '') {
     text: typeof res.text === 'string' ? res.text : '',
     truncated: Boolean(res.truncated),
   };
+}
+
+export async function makeImageThumb(targetPath, { maxDim = 256 } = {}) {
+  assertWindows();
+  const res = await winShell.send('make_image_thumb', { path: targetPath, maxDim }, 10000);
+  return {
+    dataUrl: typeof res.dataUrl === 'string' ? res.dataUrl : null,
+    width: res.width || null,
+    height: res.height || null,
+    origWidth: res.origWidth || null,
+    origHeight: res.origHeight || null,
+  };
+}
+
+export async function moveToRecycleBin(paths) {
+  assertWindows();
+  const list = Array.isArray(paths) ? paths.filter((p) => typeof p === 'string' && p.trim()) : [];
+  if (list.length === 0) {
+    throw new Error('缺少要移入回收站的路径');
+  }
+  const res = await winShell.send('recycle_items', { paths: list }, 20000);
+  return {
+    engine: 'win_recycle_bin',
+    count: res.count || 0,
+    paths: Array.isArray(res.paths) ? res.paths : [],
+    skipped: res.skipped || 0,
+  };
+}
+
+const activePickerProcesses = new Set();
+
+export function disposeActivePickers() {
+  for (const child of activePickerProcesses) {
+    try {
+      if (!child.killed) child.kill();
+    } catch {
+      // Ignore cleanup errors.
+    }
+  }
+  activePickerProcesses.clear();
+}
+
+export function pickLocalFiles({
+  initialDir = '',
+  multiple = true,
+  title = 'Select local files',
+  timeoutMs = 175000,
+  spawnImpl = spawn,
+} = {}) {
+  assertWindows();
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    'Add-Type -AssemblyName System.Windows.Forms',
+    '[System.Windows.Forms.Application]::EnableVisualStyles()',
+    '$dlg = New-Object System.Windows.Forms.OpenFileDialog',
+    `$dlg.Multiselect = $${multiple ? 'true' : 'false'}`,
+    '$dlg.CheckFileExists = $true',
+    '$dlg.DereferenceLinks = $true',
+    'if ($env:WIN_EXPLORER_PICKER_TITLE) { $dlg.Title = $env:WIN_EXPLORER_PICKER_TITLE }',
+    'if ($env:WIN_EXPLORER_PICKER_DIR -and [System.IO.Directory]::Exists($env:WIN_EXPLORER_PICKER_DIR)) { $dlg.InitialDirectory = $env:WIN_EXPLORER_PICKER_DIR }',
+    '$owner = New-Object System.Windows.Forms.Form',
+    '$owner.TopMost = $true',
+    '$owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen',
+    '$owner.ShowInTaskbar = $false',
+    '$owner.Opacity = 0',
+    '$owner.Width = 1',
+    '$owner.Height = 1',
+    'try {',
+    '  $owner.Show()',
+    '  $owner.Activate()',
+    '  $dr = $dlg.ShowDialog($owner)',
+    '  if ($dr -eq [System.Windows.Forms.DialogResult]::OK) {',
+    '    $out = @{ cancelled = $false; paths = @($dlg.FileNames) }',
+    '  } else {',
+    '    $out = @{ cancelled = $true; paths = @() }',
+    '  }',
+    '  $json = $out | ConvertTo-Json -Compress -Depth 4',
+    '  [Console]::Out.WriteLine([System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($json)))',
+    '} finally {',
+    '  $dlg.Dispose()',
+    '  $owner.Close()',
+    '  $owner.Dispose()',
+    '}',
+  ].join('\n');
+  const encodedCommand = Buffer.from(script, 'utf16le').toString('base64');
+
+  return new Promise((resolve, reject) => {
+    const child = spawnImpl(
+      'powershell.exe',
+      [
+        '-NoLogo',
+        '-NoProfile',
+        '-NonInteractive',
+        '-STA',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-EncodedCommand',
+        encodedCommand,
+      ],
+      {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        env: {
+          ...process.env,
+          WIN_EXPLORER_PICKER_DIR: initialDir || '',
+          WIN_EXPLORER_PICKER_TITLE: title || 'Select local files',
+        },
+      }
+    );
+    activePickerProcesses.add(child);
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      activePickerProcesses.delete(child);
+      if (err) reject(err);
+      else resolve(value);
+    };
+
+    const timer = setTimeout(() => {
+      try {
+        if (!child.killed) child.kill();
+      } catch {
+        // Ignore kill error.
+      }
+      finish(new Error('文件选择弹窗已超时'));
+    }, timeoutMs);
+
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString('utf8');
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString('utf8');
+      if (stderr.length > 2000) stderr = stderr.slice(-2000);
+    });
+    child.on('error', (err) => finish(err));
+    child.on('close', (code) => {
+      if (settled) return;
+      const lines = stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      const lastLine = lines[lines.length - 1] || '';
+      if (lastLine) {
+        try {
+          const parsed = JSON.parse(Buffer.from(lastLine, 'base64').toString('utf8'));
+          const paths = Array.isArray(parsed.paths)
+            ? parsed.paths.filter((p) => typeof p === 'string' && p.trim())
+            : [];
+          finish(null, { cancelled: Boolean(parsed.cancelled), paths });
+          return;
+        } catch {
+          // Fall through to error handling.
+        }
+      }
+      finish(new Error(stderr.trim() || `文件选择进程异常退出 (${code})`));
+    });
+  });
 }

@@ -1,6 +1,12 @@
 const {
+  normalizeUiPath,
   samePath,
+  formatSize,
   getIcon,
+  isImageFile,
+  openModalDialog,
+  closeModalDialog,
+  bindLightDismissDialog,
   setEmptyMessage,
   createStatusNotifier,
 } = window.WinExplorerUtils;
@@ -14,12 +20,19 @@ const state = {
   extraFiles: [],
   submitting: false,
   pasting: false,
+  picking: false,
+  hasUserEdited: false,
   unsavedReceipt: null,
   lastToolInputArgs: null,
   disposed: false,
   isEditingResubmit: false,
   receivedInitial: false,
+  thumbCache: new Map(),
+  lightboxItem: null,
 };
+
+let draftSaveTimer = null;
+let lightboxReqSeq = 0;
 
 const elCard = document.getElementById('qcard');
 const elKindBadge = document.getElementById('q-kind-badge');
@@ -37,10 +50,19 @@ const elExtraBar = document.getElementById('extra-files-bar');
 const elExtraList = document.getElementById('extra-files-list');
 const elFooter = document.getElementById('q-footer');
 const elBtnPasteGlobal = document.getElementById('btn-paste-global');
+const elBtnPickGlobal = document.getElementById('btn-pick-global');
 const elBtnAttach = document.getElementById('btn-attach');
 const elBtnSubmit = document.getElementById('btn-submit');
 const elStatus = document.getElementById('status-bar');
 const elCtxMenu = document.getElementById('ctx-menu');
+const elLightbox = document.getElementById('img-lightbox');
+const elLightboxTitle = document.getElementById('img-lightbox-title');
+const elLightboxMeta = document.getElementById('img-lightbox-meta');
+const elLightboxImg = document.getElementById('img-lightbox-img');
+const elLightboxLoading = document.getElementById('img-lightbox-loading');
+const elBtnLightboxClose = document.getElementById('btn-lightbox-close');
+const elBtnLightboxReveal = document.getElementById('btn-lightbox-reveal');
+const elBtnLightboxOpen = document.getElementById('btn-lightbox-open');
 
 let sizeReporter = null;
 function reportSize() {
@@ -95,7 +117,10 @@ const rpc = window.WinExplorerRpc.createBridge({
   },
 });
 
-rpc.onTeardown(() => { state.disposed = true; });
+rpc.onTeardown(() => {
+  state.disposed = true;
+  cancelDraftSave();
+});
 
 const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
   if (state.receivedInitial) return;
@@ -163,6 +188,185 @@ function initDraftsForCard(card, { useRecommended = true } = {}) {
   state.extraFiles = [];
 }
 
+function cancelDraftSave() {
+  clearTimeout(draftSaveTimer);
+  draftSaveTimer = null;
+}
+
+function collectAutoDraftPayload() {
+  const answers = {};
+  for (const q of (state.card && state.card.questions) || []) {
+    const d = state.drafts[q.id];
+    if (!d) continue;
+    if (q.type === 'text') {
+      answers[q.id] = { text: d.text || '', files: (d.files || []).map((f) => f.path) };
+    } else {
+      const customOpen = Boolean(d.customOpen);
+      answers[q.id] = {
+        selected: Array.isArray(d.selected) ? d.selected : [],
+        customOpen,
+        custom: customOpen ? (d.custom || '') : '',
+        files: customOpen ? (d.files || []).map((f) => f.path) : [],
+      };
+    }
+  }
+  return {
+    answers,
+    extraFiles: state.extraFiles.map((f) => f.path),
+  };
+}
+
+function scheduleDraftSave() {
+  state.hasUserEdited = true;
+  cancelDraftSave();
+  if (state.disposed || !state.card || state.submission || state.isEditingResubmit) return;
+  const targetCard = state.card;
+  draftSaveTimer = setTimeout(() => {
+    draftSaveTimer = null;
+    if (state.disposed || state.card !== targetCard || state.submission || state.isEditingResubmit || state.submitting) {
+      return;
+    }
+    const { answers, extraFiles } = collectAutoDraftPayload();
+    rpc.callServerTool('save_question_draft', {
+      cardId: targetCard.cardId,
+      answers,
+      extraFiles,
+      cardSnapshot: targetCard,
+    }).catch(() => {
+      // Non-fatal background draft save error.
+    });
+  }, 500);
+}
+
+function seedThumbCache(items) {
+  for (const it of items || []) {
+    if (it && it.path && it.thumbDataUrl) {
+      state.thumbCache.set(normalizeUiPath(it.path), it.thumbDataUrl);
+    }
+  }
+}
+
+function ensureImageThumb(fileItem, imgEl) {
+  if (!fileItem || !fileItem.path || !imgEl) return;
+  const key = normalizeUiPath(fileItem.path);
+  if (fileItem.thumbDataUrl) {
+    state.thumbCache.set(key, fileItem.thumbDataUrl);
+  }
+  const cached = state.thumbCache.get(key);
+  if (cached && cached !== 'pending' && cached !== 'failed') {
+    imgEl.src = cached;
+    imgEl.style.display = 'block';
+    return;
+  }
+  if (cached === 'pending' || cached === 'failed') return;
+  if (fileItem.exists === false || fileItem.isBrokenLink || !isImageFile(fileItem)) return;
+  state.thumbCache.set(key, 'pending');
+  rpc.callServerTool('get_image_preview', { path: fileItem.path, maxDim: 160 })
+    .then((res) => {
+      if (state.disposed) return;
+      const dataUrl = res?.structuredContent?.dataUrl;
+      if (!dataUrl) {
+        state.thumbCache.set(key, 'failed');
+        return;
+      }
+      state.thumbCache.set(key, dataUrl);
+      const targets = [elRefList, elBody, elExtraList];
+      for (const root of targets) {
+        for (const node of root.querySelectorAll('.file-chip-thumb')) {
+          if (node.dataset?.pathKey === key) {
+            node.src = dataUrl;
+            node.style.display = 'block';
+          }
+        }
+      }
+    })
+    .catch(() => {
+      state.thumbCache.set(key, 'failed');
+    });
+}
+
+function openImageLightbox(fileItem) {
+  if (!fileItem || !fileItem.path) return;
+  state.lightboxItem = fileItem;
+  const key = normalizeUiPath(fileItem.path);
+  const cachedThumb = state.thumbCache.get(key);
+  elLightboxTitle.textContent = fileItem.name || fileItem.relativePath || fileItem.path;
+  elLightboxMeta.textContent = fileItem.size ? formatSize(fileItem.size) : '';
+  elLightboxImg.alt = fileItem.name || '图片预览';
+  if (cachedThumb && cachedThumb !== 'pending' && cachedThumb !== 'failed') {
+    elLightboxImg.src = cachedThumb;
+    elLightboxImg.style.display = 'block';
+  } else {
+    elLightboxImg.src = '';
+    elLightboxImg.style.display = 'none';
+  }
+  elLightboxLoading.style.display = 'block';
+  if (sizeReporter) sizeReporter.expandForMenu(460);
+  openModalDialog(elLightbox);
+
+  const seq = ++lightboxReqSeq;
+  rpc.callServerTool('get_image_preview', { path: fileItem.path, maxDim: 1440 })
+    .then((res) => {
+      if (state.disposed || seq !== lightboxReqSeq || state.lightboxItem !== fileItem) return;
+      const sc = res?.structuredContent;
+      if (sc?.dataUrl) {
+        elLightboxImg.src = sc.dataUrl;
+        elLightboxImg.style.display = 'block';
+      }
+      const dims = sc?.origWidth && sc?.origHeight ? `${sc.origWidth}×${sc.origHeight}` : '';
+      const sz = fileItem.size ? formatSize(fileItem.size) : (sc?.size ? formatSize(sc.size) : '');
+      elLightboxMeta.textContent = [dims, sz].filter(Boolean).join(' · ');
+      elLightboxLoading.style.display = 'none';
+    })
+    .catch((err) => {
+      if (state.disposed || seq !== lightboxReqSeq) return;
+      elLightboxLoading.style.display = 'none';
+      if (!elLightboxImg.src) showStatus(`加载图片失败：${err.message}`, true);
+    });
+}
+
+function restoreDraftsFromDraft(card, draftObj) {
+  initDraftsForCard(card, { useRecommended: false });
+  const answers = (draftObj && draftObj.answers) || {};
+  let hasContent = false;
+  for (const q of card.questions || []) {
+    const saved = answers[q.id];
+    const draft = state.drafts[q.id];
+    if (!saved || !draft) continue;
+    if (q.type === 'text') {
+      draft.files = Array.isArray(saved.files) ? [...saved.files] : [];
+      seedThumbCache(draft.files);
+      draft.text = typeof saved.text === 'string' ? saved.text : '';
+      if (draft.files.length > 0 || draft.text.trim()) hasContent = true;
+    } else {
+      draft.selected = Array.isArray(saved.selected) ? [...saved.selected] : [];
+      if (q.type === 'single' && draft.selected.length > 1) {
+        draft.selected = draft.selected.slice(0, 1);
+      }
+      const savedCustom = typeof saved.custom === 'string' ? saved.custom : '';
+      const savedFiles = Array.isArray(saved.files) ? [...saved.files] : [];
+      const hasExplicitFlag = typeof saved.customOpen === 'boolean';
+      let customOpen = hasExplicitFlag
+        ? saved.customOpen
+        : Boolean(savedCustom || savedFiles.length > 0);
+      if (q.allowCustom === false || (q.type === 'single' && draft.selected.length > 0)) {
+        customOpen = false;
+      }
+      draft.customOpen = customOpen;
+      draft.custom = customOpen ? savedCustom : '';
+      draft.files = customOpen ? savedFiles : [];
+      seedThumbCache(draft.files);
+      if (draft.selected.length > 0 || draft.custom.trim() || draft.customOpen || draft.files.length > 0) {
+        hasContent = true;
+      }
+    }
+  }
+  state.extraFiles = Array.isArray(draftObj && draftObj.extraFiles) ? [...draftObj.extraFiles] : [];
+  seedThumbCache(state.extraFiles);
+  if (state.extraFiles.length > 0) hasContent = true;
+  return hasContent;
+}
+
 function restoreDraftsFromSubmission(card, submission) {
   initDraftsForCard(card, { useRecommended: false });
   const answers = (submission && submission.answers) || {};
@@ -171,6 +375,7 @@ function restoreDraftsFromSubmission(card, submission) {
     const draft = state.drafts[q.id];
     if (!ans || !draft) continue;
     draft.files = Array.isArray(ans.files) ? [...ans.files] : [];
+    seedThumbCache(draft.files);
     if (q.type === 'text') {
       draft.text = ans.text || '';
     } else {
@@ -180,6 +385,7 @@ function restoreDraftsFromSubmission(card, submission) {
     }
   }
   state.extraFiles = Array.isArray(submission && submission.extraFiles) ? [...submission.extraFiles] : [];
+  seedThumbCache(state.extraFiles);
 }
 
 function hydratePersistedState(cardId) {
@@ -187,9 +393,19 @@ function hydratePersistedState(cardId) {
   rpc.callServerTool('get_question_state', { cardId })
     .then((res) => {
       const sc = res && res.structuredContent;
-      if (sc && sc.submission && state.card && state.card.cardId === cardId && !state.isEditingResubmit && !state.submitting && !state.submission) {
+      if (!sc || !state.card || state.card.cardId !== cardId || state.isEditingResubmit || state.submitting || state.submission) {
+        return;
+      }
+      if (sc.submission) {
+        cancelDraftSave();
         state.submission = sc.submission;
         render();
+        return;
+      }
+      if (sc.draft && !state.hasUserEdited) {
+        const restored = restoreDraftsFromDraft(state.card, sc.draft);
+        render();
+        if (restored) showStatus('已恢复上次未提交的草稿');
       }
     })
     .catch(() => {
@@ -199,12 +415,19 @@ function hydratePersistedState(cardId) {
 
 function applyPayload(sc) {
   if (!sc || typeof sc !== 'object' || !sc.card) return;
+  cancelDraftSave();
   state.unsavedReceipt = null;
+  state.hasUserEdited = false;
   state.card = sc.card;
   state.submission = sc.submission || null;
   state.savedSubmission = null;
   state.isEditingResubmit = false;
-  initDraftsForCard(sc.card);
+  seedThumbCache(sc.card.files);
+  if (!state.submission && sc.draft) {
+    restoreDraftsFromDraft(sc.card, sc.draft);
+  } else {
+    initDraftsForCard(sc.card);
+  }
   render();
   if (!state.submission) {
     hydratePersistedState(sc.card.cardId);
@@ -256,10 +479,14 @@ function looksLikeLocalPathText(rawText) {
 }
 
 function syncSubmitDisabled() {
-  const locked = state.submitting || state.pasting;
+  const locked = state.submitting || state.pasting || state.picking;
   elBtnSubmit.disabled = locked;
   elBtnAttach.disabled = locked;
   elBtnPasteGlobal.disabled = locked;
+  elBtnPickGlobal.disabled = locked;
+  for (const btn of elBody.querySelectorAll('.q-paste-btn')) {
+    btn.disabled = locked;
+  }
 }
 
 function syncActionControls() {
@@ -277,13 +504,93 @@ function shouldInterceptPasteEvent(e) {
   return hasFiles || hasFileType || !plainText;
 }
 
+function applyAttachedItems(items, { questionId = null, sourceKind = 'files' } = {}) {
+  seedThumbCache(items);
+  if (questionId && state.drafts[questionId]) {
+    const draft = state.drafts[questionId];
+    const q = (state.card.questions || []).find((it) => it.id === questionId);
+    if (q && q.type !== 'text') {
+      if (q.type === 'single') draft.selected = [];
+      draft.customOpen = true;
+    }
+    const maxCount = getAttachmentLimit(true);
+    const { added, dropped } = mergeFileList(draft.files, items, maxCount);
+    if (added > 0) scheduleDraftSave();
+    render();
+    const nextTa = elBody.querySelector(`[data-qid="${questionId}"] .q-textarea`);
+    if (nextTa) nextTa.focus();
+    const capNote = dropped > 0 ? `（单题上限 ${maxCount} 个，已忽略 ${dropped} 个）` : '';
+    const label = sourceKind === 'image'
+      ? (added > 0 ? `已粘贴截图并附带：${items[0].name}${capNote}` : `已达单题附件上限（${maxCount} 个）`)
+      : added > 0
+        ? `已附加 ${added} 个文件到当前问题${capNote}`
+        : dropped > 0
+          ? `已达单题附件上限（${maxCount} 个）`
+          : '所选文件已在附件列表中';
+    showStatus(label, added === 0 && dropped > 0);
+    return;
+  }
+
+  const maxCount = getAttachmentLimit(false);
+  const { added, dropped } = mergeFileList(state.extraFiles, items, maxCount);
+  if (added > 0) scheduleDraftSave();
+  render();
+  const capNote = dropped > 0 ? `（附带上限 ${maxCount} 个，已忽略 ${dropped} 个）` : '';
+  const kindNoun = sourceKind === 'text_paths' ? '本地路径' : '参考文件';
+  const label = sourceKind === 'image'
+    ? (added > 0 ? `已粘贴截图并附带：${items[0].name}${capNote}` : `已达附带文件上限（${maxCount} 个）`)
+    : added > 0
+      ? `已附加 ${added} 个${kindNoun}${capNote}`
+      : dropped > 0
+        ? `已达附带文件上限（${maxCount} 个）`
+        : '所选文件已在附带列表中';
+  showStatus(label, added === 0 && dropped > 0);
+}
+
+async function pickLocalFilesForTarget({ questionId = null } = {}) {
+  if (state.submission || state.submitting || state.pasting || state.picking || !state.card) return;
+  const targetCard = state.card;
+  const startDraft = questionId ? state.drafts[questionId] : null;
+  const startQuestion = questionId
+    ? (targetCard.questions || []).find((it) => it.id === questionId)
+    : null;
+  const requireCustomOpen = Boolean(startQuestion && startQuestion.type !== 'text' && startDraft?.customOpen);
+
+  state.picking = true;
+  syncSubmitDisabled();
+  showStatus('正在等待系统文件选择窗口…', false, { persist: true });
+  let statusHandled = false;
+  try {
+    const res = await rpc.callServerTool('pick_local_files', { multiple: true }, { timeoutMs: 180000 });
+    if (state.disposed || state.submission || state.submitting || state.card !== targetCard) return;
+    if (requireCustomOpen && !state.drafts[questionId]?.customOpen) return;
+    const sc = (res && res.structuredContent) || {};
+    const items = Array.isArray(sc.items) ? sc.items : [];
+    if (!sc.cancelled && items.length > 0) {
+      applyAttachedItems(items, { questionId, sourceKind: 'picker' });
+      statusHandled = true;
+    }
+  } catch (err) {
+    if (!state.disposed) {
+      showStatus(`选择本地文件失败：${err.message}`, true);
+      statusHandled = true;
+    }
+  } finally {
+    state.picking = false;
+    syncSubmitDisabled();
+    if (!statusHandled && !state.disposed && typeof showStatus.clear === 'function') {
+      showStatus.clear();
+    }
+  }
+}
+
 async function pasteClipboardFiles({
   questionId = null,
   textareaEl = null,
   parseTextPaths = false,
   fallbackText = '',
 } = {}) {
-  if (state.submission || state.submitting || state.pasting || !state.card) return;
+  if (state.submission || state.submitting || state.pasting || state.picking || !state.card) return;
   const targetCard = state.card;
   const startDraft = questionId ? state.drafts[questionId] : null;
   const startQuestion = questionId
@@ -308,6 +615,7 @@ async function pasteClipboardFiles({
       const q = (state.card.questions || []).find((it) => it.id === questionId);
       if (q && q.type === 'text') state.drafts[questionId].text = liveTa.value;
       else state.drafts[questionId].custom = liveTa.value;
+      scheduleDraftSave();
     }
     if (truncated) {
       showStatus('剪贴板文本过长，已截取前 64 KB 粘贴');
@@ -327,43 +635,7 @@ async function pasteClipboardFiles({
     const items = Array.isArray(sc.items) ? sc.items : [];
 
     if (items.length > 0) {
-      if (questionId && state.drafts[questionId]) {
-        const draft = state.drafts[questionId];
-        const q = (state.card.questions || []).find((it) => it.id === questionId);
-        if (q && q.type !== 'text') {
-          if (q.type === 'single') draft.selected = [];
-          draft.customOpen = true;
-        }
-        const maxCount = getAttachmentLimit(true);
-        const { added, dropped } = mergeFileList(draft.files, items, maxCount);
-        render();
-        const nextTa = elBody.querySelector(`[data-qid="${questionId}"] .q-textarea`);
-        if (nextTa) nextTa.focus();
-        const capNote = dropped > 0 ? `（单题上限 ${maxCount} 个，已忽略 ${dropped} 个）` : '';
-        const label = sc.kind === 'image'
-          ? (added > 0 ? `已粘贴截图并附带：${items[0].name}${capNote}` : `已达单题附件上限（${maxCount} 个）`)
-          : added > 0
-            ? `已附加 ${added} 个文件到当前问题${capNote}`
-            : dropped > 0
-              ? `已达单题附件上限（${maxCount} 个）`
-              : '剪贴板中的文件已在附件列表中';
-        showStatus(label, added === 0 && dropped > 0);
-        return;
-      }
-
-      const maxCount = getAttachmentLimit(false);
-      const { added, dropped } = mergeFileList(state.extraFiles, items, maxCount);
-      render();
-      const capNote = dropped > 0 ? `（附带上限 ${maxCount} 个，已忽略 ${dropped} 个）` : '';
-      const kindNoun = sc.kind === 'text_paths' ? '本地路径' : '参考文件';
-      const label = sc.kind === 'image'
-        ? (added > 0 ? `已粘贴截图并附带：${items[0].name}${capNote}` : `已达附带文件上限（${maxCount} 个）`)
-        : added > 0
-          ? `已附加 ${added} 个${kindNoun}${capNote}`
-          : dropped > 0
-            ? `已达附带文件上限（${maxCount} 个）`
-            : '剪贴板中的文件已在附带列表中';
-      showStatus(label, added === 0 && dropped > 0);
+      applyAttachedItems(items, { questionId, sourceKind: sc.kind || 'files' });
       return;
     }
 

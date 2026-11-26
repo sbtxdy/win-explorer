@@ -36,11 +36,87 @@ function formatTime(ms) {
   return `${d.getMonth() + 1}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+function formatFullTime(ms) {
+  if (!ms) return '';
+  const d = new Date(ms);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function formatItemRef(item) {
+  if (!item || !item.path) return '';
+  return item.location ? `${item.path}#${item.location}` : item.path;
+}
+
+function formatMarkdownLink(item) {
+  if (!item || !item.path) return '';
+  const rawName = item.name || getBaseName(item.path) || item.path;
+  const safeName = String(rawName).replace(/([\[\]])/g, '\\$1');
+  let uri = item.fileUri;
+  if (!uri) {
+    const slashed = String(item.path).replace(/\\/g, '/');
+    const encoded = slashed.split('/').map((seg, idx) => (idx === 0 && /^[a-zA-Z]:$/.test(seg) ? seg : encodeURIComponent(seg))).join('/');
+    uri = encoded.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`;
+  }
+  const suffix = item.location ? `#${item.location}` : '';
+  return `[${safeName}](${uri}${suffix})`;
+}
+
+function isImageFile(item) {
+  if (!item || item.isDirectory) return false;
+  const ext = (item.ext || '').toLowerCase();
+  return ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.svg'].includes(ext);
+}
+
+function openModalDialog(dialogEl) {
+  if (!dialogEl) return;
+  if (typeof dialogEl.showModal === 'function') {
+    if (!dialogEl.open) dialogEl.showModal();
+  } else {
+    dialogEl.open = true;
+    dialogEl.setAttribute('open', '');
+    dialogEl.classList.add('open');
+  }
+}
+
+function closeModalDialog(dialogEl, returnValue) {
+  if (!dialogEl) return;
+  if (typeof dialogEl.close === 'function') {
+    if (dialogEl.open) dialogEl.close(returnValue);
+  } else if (dialogEl.open || dialogEl.classList.contains('open')) {
+    dialogEl.open = false;
+    dialogEl.removeAttribute('open');
+    dialogEl.classList.remove('open');
+    if (typeof dialogEl.dispatch === 'function') {
+      dialogEl.dispatch('close');
+    }
+  }
+}
+
+function bindLightDismissDialog(dialogEl) {
+  if (!dialogEl) return;
+  const supportsClosedBy = typeof HTMLDialogElement !== 'undefined' && ('closedBy' in HTMLDialogElement.prototype);
+  if (supportsClosedBy) return;
+  dialogEl.addEventListener('click', (event) => {
+    if (event.target !== dialogEl) return;
+    if (typeof dialogEl.getBoundingClientRect === 'function') {
+      const rect = dialogEl.getBoundingClientRect();
+      const inside =
+        rect.top <= event.clientY &&
+        event.clientY <= rect.top + rect.height &&
+        rect.left <= event.clientX &&
+        event.clientX <= rect.left + rect.width;
+      if (inside) return;
+    }
+    closeModalDialog(dialogEl);
+  });
+}
+
 function getIcon(item) {
   if (item.isDirectory) return '📁';
   const ext = (item.ext || '').toLowerCase();
   if (['.md', '.mdx', '.txt', '.rtf'].includes(ext)) return '📝';
-  if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.ico'].includes(ext)) return '🖼️';
+  if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.ico', '.bmp'].includes(ext)) return '🖼️';
   if (['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.go', '.rs', '.java', '.c', '.cpp', '.cs', '.ps1', '.bat', '.cmd', '.sh'].includes(ext)) return '💻';
   if (['.json', '.yaml', '.yml', '.toml', '.xml', '.env', '.ini'].includes(ext)) return '⚙️';
   if (['.pdf'].includes(ext)) return '📕';
@@ -67,16 +143,29 @@ function setEmptyMessage(container, text, className) {
 
 function createStatusNotifier(statusEl, { durationMs = 2800, onToggle = null } = {}) {
   let timer = null;
-  return function showStatus(text, isError = false) {
+  function showStatus(text, isError = false, { persist = false } = {}) {
     statusEl.textContent = text;
     statusEl.className = isError ? 'status-bar show error' : 'status-bar show';
     if (onToggle) onToggle();
     clearTimeout(timer);
-    timer = setTimeout(() => {
+    timer = null;
+    if (!persist) {
+      timer = setTimeout(() => {
+        timer = null;
+        statusEl.className = 'status-bar';
+        if (onToggle) onToggle();
+      }, durationMs);
+    }
+  }
+  showStatus.clear = () => {
+    clearTimeout(timer);
+    timer = null;
+    if (statusEl.className !== 'status-bar') {
       statusEl.className = 'status-bar';
       if (onToggle) onToggle();
-    }, durationMs);
+    }
   };
+  return showStatus;
 }
 
 function createActions({ rpc, notify }) {
@@ -110,8 +199,8 @@ function createActions({ rpc, notify }) {
 
   async function pushModelContext(items, sourceLabel) {
     const text = items.length === 1
-      ? `用户从${sourceLabel}引用了${items[0].isDirectory ? '目录' : '文件'}：${items[0].path}`
-      : `用户从${sourceLabel}引用了 ${items.length} 个路径：\n${items.map((it) => `- ${it.path}`).join('\n')}`;
+      ? `用户从${sourceLabel}引用了${items[0].isDirectory ? '目录' : '文件'}：${formatItemRef(items[0])}`
+      : `用户从${sourceLabel}引用了 ${items.length} 个路径：\n${items.map((it) => `- ${formatItemRef(it)}`).join('\n')}`;
     const result = await rpc.sendRequest('ui/update-model-context', {
       content: [{ type: 'text', text }],
     });
@@ -238,6 +327,7 @@ function createActions({ rpc, notify }) {
     if (!item || !item.path) return Promise.resolve();
     const entry = {
       path: item.path,
+      location: item.location || null,
       name: item.name || getBaseName(item.path),
       isDirectory: Boolean(item.isDirectory),
     };
@@ -256,9 +346,10 @@ function createActions({ rpc, notify }) {
     const raw = Array.isArray(items) ? items.filter((it) => it && it.path) : [];
     const entries = [];
     for (const it of raw) {
-      if (!entries.some((ex) => samePath(ex.path, it.path))) {
+      if (!entries.some((ex) => samePath(ex.path, it.path) && (ex.location || '') === (it.location || ''))) {
         entries.push({
           path: it.path,
+          location: it.location || null,
           name: it.name || getBaseName(it.path),
           isDirectory: Boolean(it.isDirectory),
         });
@@ -285,9 +376,10 @@ function createActions({ rpc, notify }) {
   async function startNewConversation(item, rowEl, sourceLabel = '文件卡片') {
     if (!item || !item.path) return;
     const kindLabel = item.isDirectory ? '目录' : '文件';
+    const refStr = formatItemRef(item);
     const promptText = item.isDirectory
-      ? `请结合目录「${item.path}」（来自${sourceLabel}）梳理其结构、主要文件与核心内容，并给出简要说明。`
-      : `请阅读并分析文件「${item.path}」（来自${sourceLabel}），概括其核心内容、关键结构与值得关注的问题。`;
+      ? `请结合目录「${refStr}」（来自${sourceLabel}）梳理其结构、主要文件与核心内容，并给出简要说明。`
+      : `请阅读并分析文件「${refStr}」（来自${sourceLabel}），概括其核心内容、关键结构与值得关注的问题。`;
     try {
       const res = await rpc.sendRequest('ui/message', {
         role: 'user',
@@ -328,9 +420,17 @@ function createActions({ rpc, notify }) {
 }
 
 window.WinExplorerUtils = {
+  normalizeUiPath,
   samePath,
   formatSize,
   formatTime,
+  formatFullTime,
+  formatItemRef,
+  formatMarkdownLink,
+  isImageFile,
+  openModalDialog,
+  closeModalDialog,
+  bindLightDismissDialog,
   getIcon,
   setEmptyMessage,
   createStatusNotifier,

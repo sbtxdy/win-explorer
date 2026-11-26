@@ -407,6 +407,85 @@ export async function validateAndNormalizeAnswers(
   return { ok: true, answers: normalized, extraFiles };
 }
 
+export async function normalizeDraftInput(
+  card,
+  rawAnswers = {},
+  rawExtraFiles = [],
+  { knownDrives = [], remoteTimeoutMs = 0 } = {}
+) {
+  if (!card || !Array.isArray(card.questions)) {
+    return { ok: false, error: '无效的提问卡片定义' };
+  }
+  const inputMap = rawAnswers && typeof rawAnswers === 'object' ? rawAnswers : {};
+  const normalized = {};
+
+  for (const q of card.questions) {
+    const raw = inputMap[q.id];
+    const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+    const rawFiles = obj && Array.isArray(obj.files) ? obj.files : [];
+    const files = await resolveFileList(rawFiles, {
+      maxLen: MAX_ATTACHMENTS_PER_Q,
+      knownDrives,
+      remoteTimeoutMs,
+    });
+
+    if (q.type === 'text') {
+      const textVal = (typeof raw === 'string' ? raw : obj && typeof obj.text === 'string' ? obj.text : '').slice(0, MAX_ANSWER_LEN);
+      normalized[q.id] = { text: textVal, files };
+      continue;
+    }
+
+    const rawSelected = Array.isArray(raw)
+      ? raw
+      : typeof raw === 'string'
+        ? [raw]
+        : obj && Array.isArray(obj.selected)
+          ? obj.selected
+          : obj && typeof obj.selected === 'string'
+            ? [obj.selected]
+            : [];
+    const validValues = new Set((q.options || []).map((o) => o.value));
+    const selected = [];
+    for (const v of rawSelected) {
+      if (typeof v === 'string' && validValues.has(v) && !selected.includes(v)) {
+        selected.push(v);
+        if (q.type === 'single') break;
+      }
+    }
+    const rawCustom = q.allowCustom !== false && obj && typeof obj.custom === 'string'
+      ? obj.custom.slice(0, MAX_ANSWER_LEN)
+      : '';
+    const hasExplicitOpen = obj && typeof obj.customOpen === 'boolean';
+    let customOpen = q.allowCustom !== false && (
+      hasExplicitOpen ? obj.customOpen : Boolean(rawCustom || files.length > 0)
+    );
+    if (q.type === 'single' && selected.length > 0) {
+      customOpen = false;
+    }
+    normalized[q.id] = {
+      selected,
+      customOpen,
+      custom: customOpen ? rawCustom : '',
+      files: customOpen ? files : [],
+    };
+  }
+
+  const extraFiles = await resolveFileList(rawExtraFiles, {
+    maxLen: MAX_CARD_ATTACHMENTS,
+    knownDrives,
+    remoteTimeoutMs,
+  });
+
+  return {
+    ok: true,
+    draft: {
+      answers: normalized,
+      extraFiles,
+      updatedAt: Date.now(),
+    },
+  };
+}
+
 export function formatAnswerMessage(card, answers = {}, extraFiles = []) {
   const indent = (text) => text.replace(/\r\n?|\n/g, '\n     ');
   const lines = [`【回答 · ${card.title}】`];
@@ -452,6 +531,43 @@ export function formatAnswerMessage(card, answers = {}, extraFiles = []) {
   return lines.join('\n');
 }
 
+export function inspectPastedImagesCache(imageDir, { keepPaths = [] } = {}) {
+  if (!imageDir || !isDirectoryPath(imageDir)) {
+    return { totalCount: 0, totalBytes: 0, unreferencedCount: 0, unreferencedBytes: 0 };
+  }
+  const keepKeys = new Set();
+  for (const p of keepPaths || []) {
+    if (typeof p === 'string' && p.trim()) keepKeys.add(pathKey(p));
+  }
+  let entries;
+  try {
+    entries = fs.readdirSync(imageDir, { withFileTypes: true });
+  } catch {
+    return { totalCount: 0, totalBytes: 0, unreferencedCount: 0, unreferencedBytes: 0 };
+  }
+  let totalCount = 0;
+  let totalBytes = 0;
+  let unreferencedCount = 0;
+  let unreferencedBytes = 0;
+  for (const ent of entries) {
+    if (!ent.isFile() || !/^clipboard-.*\.png$/i.test(ent.name)) continue;
+    const full = path.join(imageDir, ent.name);
+    let size = 0;
+    try {
+      size = fs.statSync(full).size;
+    } catch {
+      continue;
+    }
+    totalCount += 1;
+    totalBytes += size;
+    if (!keepKeys.has(pathKey(full))) {
+      unreferencedCount += 1;
+      unreferencedBytes += size;
+    }
+  }
+  return { totalCount, totalBytes, unreferencedCount, unreferencedBytes };
+}
+
 export function prunePastedImages(
   imageDir,
   {
@@ -461,7 +577,7 @@ export function prunePastedImages(
     nowMs = Date.now(),
   } = {}
 ) {
-  if (!imageDir || !isDirectoryPath(imageDir)) return { removed: 0, kept: 0 };
+  if (!imageDir || !isDirectoryPath(imageDir)) return { removed: 0, kept: 0, freedBytes: 0 };
   const keepKeys = new Set();
   for (const p of keepPaths || []) {
     if (typeof p === 'string' && p.trim()) keepKeys.add(pathKey(p));
@@ -471,7 +587,7 @@ export function prunePastedImages(
   try {
     entries = fs.readdirSync(imageDir, { withFileTypes: true });
   } catch {
-    return { removed: 0, kept: 0 };
+    return { removed: 0, kept: 0, freedBytes: 0 };
   }
 
   const files = [];
@@ -480,7 +596,7 @@ export function prunePastedImages(
     const full = path.join(imageDir, ent.name);
     try {
       const st = fs.statSync(full);
-      files.push({ full, key: pathKey(full), mtimeMs: st.mtimeMs });
+      files.push({ full, key: pathKey(full), mtimeMs: st.mtimeMs, size: st.size });
     } catch {
       // Ignore unreadable file.
     }
@@ -491,6 +607,7 @@ export function prunePastedImages(
 
   let removed = 0;
   let kept = 0;
+  let freedBytes = 0;
   for (const f of files) {
     const isProtected = keepKeys.has(f.key);
     const tooOld = maxAgeMs > 0 && nowMs - f.mtimeMs > maxAgeMs;
@@ -499,6 +616,7 @@ export function prunePastedImages(
       try {
         fs.unlinkSync(f.full);
         removed += 1;
+        freedBytes += f.size;
       } catch {
         kept += 1;
       }
@@ -506,7 +624,7 @@ export function prunePastedImages(
       kept += 1;
     }
   }
-  return { removed, kept };
+  return { removed, kept, freedBytes };
 }
 
 function sanitizeQuestionStore(parsed) {
@@ -538,6 +656,7 @@ export function createQuestionStore(storeFile) {
       draft.cards[card.cardId] = {
         card,
         submission: existing ? existing.submission : null,
+        ...(existing && existing.draft ? { draft: existing.draft } : {}),
         updatedAt: Date.now(),
       };
       draft.order = draft.order.filter((id) => id !== card.cardId);
@@ -583,20 +702,56 @@ export function createQuestionStore(storeFile) {
     return saved;
   }
 
+  function saveDraft(cardId, cardSnapshot, draftPayload) {
+    if (!cardId || typeof cardId !== 'string') return null;
+    let saved = null;
+    store.mutate((storeDraft) => {
+      const existing = storeDraft.cards[cardId];
+      const card = (existing && existing.card) || cardSnapshot;
+      if (!card || existing?.submission) return false;
+      storeDraft.cards[cardId] = {
+        card,
+        submission: null,
+        draft: draftPayload || null,
+        updatedAt: Date.now(),
+      };
+      storeDraft.order = storeDraft.order.filter((id) => id !== cardId);
+      storeDraft.order.push(cardId);
+      saved = storeDraft.cards[cardId];
+      return true;
+    });
+    return saved;
+  }
+
+  function clearDraft(cardId) {
+    if (!cardId || typeof cardId !== 'string') return false;
+    return store.mutate((storeDraft) => {
+      const existing = storeDraft.cards[cardId];
+      if (!existing || !existing.draft) return false;
+      const next = { ...existing, updatedAt: Date.now() };
+      delete next.draft;
+      storeDraft.cards[cardId] = next;
+      return true;
+    }).changed;
+  }
+
   function getReferencedFilePaths() {
     const data = store.getData();
     const paths = [];
-    for (const rec of Object.values(data.cards || {})) {
-      const sub = rec && rec.submission;
-      if (!sub) continue;
-      for (const ans of Object.values(sub.answers || {})) {
+    const collectFromContainer = (container) => {
+      if (!container) return;
+      for (const ans of Object.values(container.answers || {})) {
         for (const f of ans?.files || []) {
           if (f?.path) paths.push(f.path);
         }
       }
-      for (const f of sub.extraFiles || []) {
+      for (const f of container.extraFiles || []) {
         if (f?.path) paths.push(f.path);
       }
+    };
+    for (const rec of Object.values(data.cards || {})) {
+      collectFromContainer(rec && rec.submission);
+      collectFromContainer(rec && rec.draft);
     }
     return paths;
   }
@@ -606,6 +761,8 @@ export function createQuestionStore(storeFile) {
     getRecord,
     findMatchingRecord,
     saveSubmission,
+    saveDraft,
+    clearDraft,
     getReferencedFilePaths,
   };
 }

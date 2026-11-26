@@ -1,13 +1,41 @@
 function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
   const exists = fileItem.exists !== false;
+  const isImg = exists && !fileItem.isBrokenLink && isImageFile(fileItem);
   const chip = document.createElement('div');
-  chip.className = 'file-chip';
-  chip.title = `${fileItem.path}\n双击在资源管理器定位 · 右键更多操作`;
+  chip.className = 'file-chip' + (isImg ? ' has-thumb' : '');
+  chip.title = isImg
+    ? `${fileItem.path}\n点击缩略图放大预览 · 双击在资源管理器定位 · 右键更多操作`
+    : `${fileItem.path}\n双击在资源管理器定位 · 右键更多操作`;
 
-  const icon = document.createElement('span');
-  icon.setAttribute('aria-hidden', 'true');
-  icon.textContent = getIcon(fileItem);
-  chip.appendChild(icon);
+  if (isImg) {
+    const thumbBtn = document.createElement('button');
+    thumbBtn.type = 'button';
+    thumbBtn.className = 'file-chip-thumb-btn';
+    thumbBtn.title = '点击放大查看图片';
+    thumbBtn.setAttribute('aria-label', `放大预览 ${fileItem.name || '图片'}`);
+    const thumbImg = document.createElement('img');
+    thumbImg.className = 'file-chip-thumb';
+    thumbImg.alt = fileItem.name || '图片缩略图';
+    thumbImg.dataset.pathKey = normalizeUiPath(fileItem.path);
+    thumbImg.style.display = 'none';
+    const fallbackIcon = document.createElement('span');
+    fallbackIcon.className = 'file-chip-thumb-icon';
+    fallbackIcon.setAttribute('aria-hidden', 'true');
+    fallbackIcon.textContent = getIcon(fileItem);
+    thumbBtn.appendChild(fallbackIcon);
+    thumbBtn.appendChild(thumbImg);
+    thumbBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openImageLightbox(fileItem);
+    });
+    chip.appendChild(thumbBtn);
+    ensureImageThumb(fileItem, thumbImg);
+  } else {
+    const icon = document.createElement('span');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.textContent = getIcon(fileItem);
+    chip.appendChild(icon);
+  }
 
   const nameSpan = document.createElement('span');
   nameSpan.className = 'file-chip-name';
@@ -163,6 +191,7 @@ function renderInputBox({ questionId, label, value, placeholder, files, onInput 
             const removedIdx = draft.files.findIndex((it) => samePath(it.path, target.path));
             if (removedIdx < 0) return;
             draft.files = draft.files.filter((_, idx) => idx !== removedIdx);
+            scheduleDraftSave();
             render();
             focusAfterChipRemove({ questionId, removedIdx });
           },
@@ -175,14 +204,32 @@ function renderInputBox({ questionId, label, value, placeholder, files, onInput 
   const bar = document.createElement('div');
   bar.className = 'q-input-toolbar';
 
+  const btnGroup = document.createElement('div');
+  btnGroup.className = 'q-input-toolbar-actions';
+
+  const locked = state.submitting || state.pasting || state.picking;
+
   const btnPaste = document.createElement('button');
   btnPaste.type = 'button';
   btnPaste.className = 'q-paste-btn';
   btnPaste.dataset.qid = questionId;
+  btnPaste.dataset.btnKind = 'paste';
   btnPaste.textContent = '📎 粘贴剪贴板文件/截图';
+  btnPaste.disabled = locked;
   btnPaste.addEventListener('click', () => pasteClipboardFiles({ questionId, textareaEl: ta, parseTextPaths: true }));
-  bar.appendChild(btnPaste);
+  btnGroup.appendChild(btnPaste);
 
+  const btnPick = document.createElement('button');
+  btnPick.type = 'button';
+  btnPick.className = 'q-paste-btn q-pick-btn';
+  btnPick.dataset.qid = questionId;
+  btnPick.dataset.btnKind = 'pick';
+  btnPick.textContent = '📂 选择本地文件';
+  btnPick.disabled = locked;
+  btnPick.addEventListener('click', () => pickLocalFilesForTarget({ questionId }));
+  btnGroup.appendChild(btnPick);
+
+  bar.appendChild(btnGroup);
   box.appendChild(bar);
   return { box, textarea: ta };
 }
@@ -229,6 +276,7 @@ function renderQuestionBlock(q, index) {
       files: draft.files,
       onInput: (val) => {
         draft.text = val;
+        scheduleDraftSave();
       },
     });
     block.appendChild(box);
@@ -296,6 +344,7 @@ function renderQuestionBlock(q, index) {
       } else {
         draft.selected = [...draft.selected, opt.value];
       }
+      scheduleDraftSave();
       render();
     });
     optsWrap.appendChild(btn);
@@ -335,6 +384,7 @@ function renderQuestionBlock(q, index) {
       } else {
         draft.customOpen = !draft.customOpen;
       }
+      scheduleDraftSave();
       render();
       const targetTa = elBody.querySelector(`[data-qid="${q.id}"] .q-textarea`);
       if (targetTa) targetTa.focus();
@@ -350,6 +400,7 @@ function renderQuestionBlock(q, index) {
         files: draft.files,
         onInput: (val) => {
           draft.custom = val;
+          scheduleDraftSave();
         },
       });
       optsWrap.appendChild(box);
@@ -479,15 +530,19 @@ function render() {
   }
 
   const refFiles = Array.isArray(state.card.files) ? state.card.files : [];
-  if (refFiles.length > 0) {
-    elRefList.replaceChildren();
-    for (const f of refFiles) {
-      elRefList.appendChild(createFileChip(f, { removable: false }));
+  if (state.renderedRefCardId !== state.card.cardId || state.renderedRefFiles !== refFiles) {
+    state.renderedRefCardId = state.card.cardId;
+    state.renderedRefFiles = refFiles;
+    if (refFiles.length > 0) {
+      elRefList.replaceChildren();
+      for (const f of refFiles) {
+        elRefList.appendChild(createFileChip(f, { removable: false }));
+      }
+      elRefBar.style.display = 'flex';
+    } else {
+      elRefList.replaceChildren();
+      elRefBar.style.display = 'none';
     }
-    elRefBar.style.display = 'flex';
-  } else {
-    elRefList.replaceChildren();
-    elRefBar.style.display = 'none';
   }
 
   if (settled) {
@@ -523,7 +578,11 @@ function render() {
           direction: activeEl.selectionDirection || 'none',
         };
       } else if (activeEl.classList.contains('q-paste-btn') && activeEl.dataset?.qid) {
-        focusRestore = { kind: 'paste', qid: activeEl.dataset.qid };
+        focusRestore = {
+          kind: 'paste',
+          qid: activeEl.dataset.qid,
+          btnKind: activeEl.dataset.btnKind || 'paste',
+        };
       }
     }
 
@@ -550,7 +609,9 @@ function render() {
         );
       } else if (focusRestore.kind === 'paste') {
         nextFocus = Array.from(elBody.querySelectorAll('.q-paste-btn')).find(
-          (b) => b.dataset?.qid === focusRestore.qid
+          (b) =>
+            b.dataset?.qid === focusRestore.qid &&
+            (b.dataset?.btnKind || 'paste') === focusRestore.btnKind
         );
       }
       if (nextFocus && typeof nextFocus.focus === 'function') {
@@ -580,6 +641,7 @@ function render() {
               const removedIdx = state.extraFiles.findIndex((it) => samePath(it.path, target.path));
               if (removedIdx < 0) return;
               state.extraFiles = state.extraFiles.filter((_, idx) => idx !== removedIdx);
+              scheduleDraftSave();
               render();
               focusAfterChipRemove({ removedIdx });
             },

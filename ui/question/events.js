@@ -154,10 +154,11 @@ function focusMissingQuestion(question, { moveFocus = false } = {}) {
 async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } = {}) {
   const card = state.card;
   if (!card || state.submitting || (state.submission && !retry)) return;
-  if (state.pasting && !retry) {
-    showStatus('正在读取剪贴板附件，请稍候再提交');
+  if ((state.pasting || state.picking) && !retry) {
+    showStatus(state.pasting ? '正在读取剪贴板附件，请稍候再提交' : '正在选择本地文件，请稍候再提交');
     return;
   }
+  cancelDraftSave();
   const prevFocused = document.activeElement;
   const restoreFocusTarget =
     prevFocused &&
@@ -316,9 +317,24 @@ elBtnRetry.addEventListener('click', () => handleSubmit('send', true));
 elBtnSubmit.addEventListener('click', () => handleSubmit('send', false, { routeInvalidFocus: true }));
 elBtnAttach.addEventListener('click', () => handleSubmit('attach', false, { routeInvalidFocus: true }));
 elBtnPasteGlobal.addEventListener('click', () => pasteClipboardFiles({ questionId: null, parseTextPaths: true }));
+elBtnPickGlobal.addEventListener('click', () => pickLocalFilesForTarget({ questionId: null }));
+
+bindLightDismissDialog(elLightbox);
+elBtnLightboxClose.addEventListener('click', () => closeModalDialog(elLightbox));
+elBtnLightboxReveal.addEventListener('click', () => {
+  if (state.lightboxItem) actions.reveal(state.lightboxItem.path);
+});
+elBtnLightboxOpen.addEventListener('click', () => {
+  if (state.lightboxItem) actions.openDefault(state.lightboxItem.path);
+});
+elLightbox.addEventListener('close', () => {
+  state.lightboxItem = null;
+  if (sizeReporter) sizeReporter.resetMenuHeight();
+});
 
 elBtnEditAnswer.addEventListener('click', () => {
   if (!state.card || !state.submission || state.submitting || state.unsavedReceipt) return;
+  cancelDraftSave();
   state.savedSubmission = state.submission;
   restoreDraftsFromSubmission(state.card, state.submission);
   state.submission = null;
@@ -330,6 +346,7 @@ elBtnEditAnswer.addEventListener('click', () => {
 
 elBtnCancelEdit.addEventListener('click', () => {
   if (!state.card || state.submitting || !state.isEditingResubmit || !state.savedSubmission) return;
+  cancelDraftSave();
   state.submission = state.savedSubmission;
   state.savedSubmission = null;
   state.isEditingResubmit = false;

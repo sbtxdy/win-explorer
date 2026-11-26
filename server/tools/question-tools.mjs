@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import { isImageExt, readImagePreviewDataUrl } from '../file-preview.mjs';
 import { isRemoteOrNetworkPath } from '../fs-browse.mjs';
 import { QUESTION_URI, parsePathReferenceLexical, pathExistsAsync } from '../paths.mjs';
 import {
   MAX_CARD_ATTACHMENTS,
   formatAnswerMessage,
+  normalizeDraftInput,
   normalizeQuestionCardInput,
   prunePastedImages,
   resolveFileList,
@@ -12,6 +14,7 @@ import {
 import {
   REMOTE_PROBE_TIMEOUT_MS,
   errorResult,
+  requireExistingPath,
   resolveDrivesForPaths,
   resolveKnownDrives,
 } from './common.mjs';
@@ -117,6 +120,7 @@ export async function handleGetQuestionState(args, { questionStore, shell } = {}
     structuredContent: {
       ...(args.cardInput && record ? { card: record.card } : {}),
       submission: record?.submission || null,
+      draft: record?.submission ? null : (record?.draft || null),
     },
   };
 }
@@ -239,6 +243,17 @@ async function handleReadClipboardFiles(args, { shell, questionStore, pastedImag
     }
   }
 
+  if (kind === 'image' && items.length > 0 && items[0].exists) {
+    try {
+      const thumb = await readImagePreviewDataUrl(items[0].path, { maxDim: 160, shell });
+      if (thumb.ok && thumb.dataUrl) {
+        items[0].thumbDataUrl = thumb.dataUrl;
+      }
+    } catch {
+      // Non-fatal thumbnail generation error.
+    }
+  }
+
   if (kind === 'image' && pastedImagesDir) {
     const keepPaths = [
       ...(questionStore?.getReferencedFilePaths?.() || []),
@@ -254,6 +269,135 @@ async function handleReadClipboardFiles(args, { shell, questionStore, pastedImag
       items,
       text: raw.text || '',
       truncated: Boolean(raw.truncated),
+    },
+  };
+}
+
+export async function handleSaveQuestionDraft(args, { questionStore, shell } = {}) {
+  const cardId = typeof args.cardId === 'string' ? args.cardId.trim() : '';
+  if (!cardId) return errorResult('缺少提问卡片 ID');
+  if (args.clear) {
+    questionStore?.clearDraft?.(cardId);
+    return {
+      content: [{ type: 'text', text: '草稿已清理' }],
+      structuredContent: { ok: true, cleared: true },
+    };
+  }
+  const record = questionStore?.getRecord?.(cardId);
+  if (record?.submission) {
+    return {
+      content: [{ type: 'text', text: '卡片已提交，跳过草稿保存' }],
+      structuredContent: { ok: true, skipped: true },
+    };
+  }
+  const card = record?.card || args.cardSnapshot;
+  if (!card || card.cardId !== cardId) {
+    return errorResult('未找到对应的提问卡片定义');
+  }
+  const rawAttachmentPaths = [];
+  if (args.answers && typeof args.answers === 'object') {
+    for (const val of Object.values(args.answers)) {
+      if (val && typeof val === 'object' && Array.isArray(val.files)) {
+        rawAttachmentPaths.push(...val.files);
+      }
+    }
+  }
+  if (Array.isArray(args.extraFiles)) {
+    rawAttachmentPaths.push(...args.extraFiles);
+  }
+  const knownDrives = await resolveDrivesForPaths(rawAttachmentPaths, shell);
+  const normalized = await normalizeDraftInput(card, args.answers, args.extraFiles, {
+    knownDrives,
+    remoteTimeoutMs: REMOTE_PROBE_TIMEOUT_MS,
+  });
+  if (!normalized.ok) {
+    return errorResult(normalized.error);
+  }
+  const saved = questionStore?.saveDraft?.(cardId, card, normalized.draft);
+  return {
+    content: [{ type: 'text', text: saved ? '草稿已暂存' : '跳过草稿暂存' }],
+    structuredContent: {
+      ok: true,
+      saved: Boolean(saved),
+      updatedAt: normalized.draft.updatedAt,
+    },
+  };
+}
+
+export async function handleGetImagePreview(args, { shell } = {}) {
+  const knownDrives = await resolveDrivesForPaths([args.path], shell);
+  const check = await requireExistingPath(args.path, '图片文件不存在', {
+    shell,
+    knownDrives,
+    remoteTimeoutMs: REMOTE_PROBE_TIMEOUT_MS,
+  });
+  if (!check.ok) return check.error;
+  const maxDim = Number.isFinite(args.maxDim) ? args.maxDim : 160;
+  const preview = await readImagePreviewDataUrl(check.targetPath, {
+    maxDim,
+    shell,
+    knownDrives,
+    remoteTimeoutMs: REMOTE_PROBE_TIMEOUT_MS,
+  });
+  if (!preview.ok) {
+    return errorResult(preview.error || '无法生成图片预览');
+  }
+  return {
+    content: [{ type: 'text', text: '已生成图片预览' }],
+    structuredContent: {
+      ok: true,
+      path: check.targetPath,
+      ...preview,
+    },
+  };
+}
+
+export async function handlePickLocalFiles(args, { shell } = {}) {
+  if (!shell || typeof shell.pickLocalFiles !== 'function') {
+    return errorResult('当前环境不支持原生文件选择弹窗');
+  }
+  const res = await shell.pickLocalFiles({
+    initialDir: typeof args.initialDir === 'string' ? args.initialDir : '',
+    multiple: args.multiple !== false,
+  });
+  const rawPaths = !res?.cancelled && Array.isArray(res?.paths) ? res.paths : [];
+  if (res?.cancelled || rawPaths.length === 0) {
+    return {
+      content: [{ type: 'text', text: '已取消文件选择' }],
+      structuredContent: { cancelled: true, items: [] },
+    };
+  }
+  const knownDrives = await resolveDrivesForPaths(rawPaths, shell);
+  const items = await resolveFileList(rawPaths, {
+    maxLen: MAX_CARD_ATTACHMENTS,
+    knownDrives,
+    remoteTimeoutMs: REMOTE_PROBE_TIMEOUT_MS,
+    literalOnly: true,
+  });
+  let thumbCount = 0;
+  for (const item of items) {
+    if (thumbCount >= 6) break;
+    if (item.exists && !item.isDirectory && isImageExt(item.ext)) {
+      if (isRemoteOrNetworkPath(item.path, knownDrives)) continue;
+      thumbCount += 1;
+      try {
+        const thumb = await readImagePreviewDataUrl(item.path, {
+          maxDim: 160,
+          shell,
+          knownDrives,
+          isRemote: false,
+        });
+        if (thumb.ok && thumb.dataUrl) item.thumbDataUrl = thumb.dataUrl;
+      } catch {
+        // Non-fatal thumbnail error.
+      }
+    }
+  }
+  return {
+    content: [{ type: 'text', text: `已选择 ${items.length} 个本地文件` }],
+    structuredContent: {
+      cancelled: false,
+      items,
     },
   };
 }
@@ -378,5 +522,58 @@ export const QUESTION_TOOLS = [
       _meta: { ui: { visibility: ['app'] } },
     },
     handler: handleReadClipboardFiles,
+  },
+  {
+    schema: {
+      name: 'save_question_draft',
+      title: '暂存提问卡片未提交草稿',
+      description: '供提问卡片前端防抖自动保存未提交的作答草稿与附件列表。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          cardId: { type: 'string' },
+          answers: { type: 'object' },
+          extraFiles: { type: 'array', items: { type: 'string' } },
+          clear: { type: 'boolean' },
+          cardSnapshot: { type: 'object' },
+        },
+        required: ['cardId'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleSaveQuestionDraft,
+  },
+  {
+    schema: {
+      name: 'get_image_preview',
+      title: '获取图片缩略图或放大预览',
+      description: '供前端按需读取本地图片或截图的 data URL 缩略图与放大图。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          maxDim: { type: 'integer' },
+        },
+        required: ['path'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleGetImagePreview,
+  },
+  {
+    schema: {
+      name: 'pick_local_files',
+      title: '原生弹窗选择本地文件',
+      description: '启动独立 STA 进程打开 Windows OpenFileDialog 供用户多选本地文件。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          initialDir: { type: 'string' },
+          multiple: { type: 'boolean' },
+        },
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handlePickLocalFiles,
   },
 ];

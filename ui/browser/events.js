@@ -16,6 +16,100 @@ function bindHorizontalWheel(container) {
   }, { passive: false });
 }
 
+function bindBatchToolbarRovingTabindex() {
+  if (typeof HTMLElement !== 'undefined' && 'focusGroup' in HTMLElement.prototype) return;
+  syncBatchToolbarTabindex();
+
+  el.batchBar.addEventListener('focusin', (e) => {
+    const btns = getVisibleBatchButtons();
+    if (!btns.includes(e.target)) return;
+    for (const b of getAllBatchButtons()) {
+      b.tabIndex = b === e.target ? 0 : -1;
+    }
+  });
+
+  el.batchBar.addEventListener('keydown', (e) => {
+    const btns = getVisibleBatchButtons();
+    if (!btns.length) return;
+    const cur = btns.indexOf(document.activeElement);
+    const rtl = typeof getComputedStyle === 'function' && getComputedStyle(el.batchBar).direction === 'rtl';
+    let next = -1;
+    if (e.key === 'ArrowRight') {
+      const step = rtl ? -1 : 1;
+      next = cur < 0 ? 0 : (cur + step + btns.length) % btns.length;
+    } else if (e.key === 'ArrowLeft') {
+      const step = rtl ? 1 : -1;
+      next = cur < 0 ? btns.length - 1 : (cur + step + btns.length) % btns.length;
+    } else if (e.key === 'Home') {
+      next = 0;
+    } else if (e.key === 'End') {
+      next = btns.length - 1;
+    }
+    if (next < 0) return;
+    e.preventDefault();
+    for (const b of getAllBatchButtons()) {
+      b.tabIndex = b === btns[next] ? 0 : -1;
+    }
+    btns[next].focus();
+  });
+}
+
+async function applySortChange(nextBy, nextDir) {
+  state.sortBy = nextBy;
+  state.sortDir = nextDir;
+  syncSortControls();
+  loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true, saveSort: true });
+}
+
+async function submitActionDialog() {
+  if (el.btnActionConfirm.disabled) return;
+  const pending = state.pendingDialogAction;
+  if (!pending) return;
+  if (pending.type === 'new_folder') {
+    const name = el.actionDialogInput.value.trim();
+    if (!name) {
+      showToast('文件夹名称不能为空', true);
+      return;
+    }
+    el.btnActionConfirm.disabled = true;
+    try {
+      const res = await rpc.callServerTool('create_directory', {
+        parentDir: pending.parentDir,
+        name,
+      });
+      closeModalDialog(el.actionDialog);
+      showToast(`已新建文件夹：${name}`);
+      await loadDirectory(state.currentPath, {
+        recordHistory: false,
+        preserveQuery: true,
+        highlightPath: res?.structuredContent?.path || null,
+      });
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      el.btnActionConfirm.disabled = false;
+    }
+    return;
+  }
+
+  if (pending.type === 'trash') {
+    const paths = pending.items.map((it) => it.path);
+    el.btnActionConfirm.disabled = true;
+    try {
+      const res = await rpc.callServerTool('trash_entries', { paths });
+      closeModalDialog(el.actionDialog);
+      clearSelection();
+      const count = res?.structuredContent?.count || paths.length;
+      showToast(count > 1 ? `已将 ${count} 项移入回收站` : '已移入回收站');
+      await loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
+    } catch (err) {
+      showToast(`移入回收站失败：${err.message}`, true);
+    } finally {
+      el.btnActionConfirm.disabled = false;
+    }
+  }
+}
+
 function bindToolbarEvents() {
   el.tabDir.addEventListener('click', () => {
     if (state.mode === 'directory') return;
@@ -39,6 +133,8 @@ function bindToolbarEvents() {
   };
   bindTabArrow(el.tabDir, el.tabArtifacts);
   bindTabArrow(el.tabArtifacts, el.tabDir);
+
+  el.btnNewFolder.addEventListener('click', openNewFolderDialog);
 
   el.btnOpenCurrent.addEventListener('click', () => {
     if (state.currentPath) {
@@ -68,10 +164,13 @@ function bindToolbarEvents() {
     }
   });
 
+  el.btnCleanCache.addEventListener('click', cleanPastedCache);
+
   el.btnPrefs.addEventListener('click', () => {
     const isOpen = el.prefsBar.classList.toggle('open');
     el.btnPrefs.classList.toggle('active', isOpen);
     el.btnPrefs.setAttribute('aria-expanded', String(isOpen));
+    if (isOpen) refreshCacheStatsUi();
     reportBrowserSize();
   });
 
@@ -106,6 +205,42 @@ function bindToolbarEvents() {
     } catch (err) {
       state.prefs.folderDoubleClick = prevVal;
       el.selFolderDbl.value = prevVal;
+      showToast(`保存偏好失败：${err.message}`, true);
+    }
+  });
+
+  el.selTerminalApp.addEventListener('change', async () => {
+    const prevVal = state.prefs.terminalApp;
+    const nextVal = el.selTerminalApp.value;
+    state.prefs.terminalApp = nextVal;
+    syncTerminalPrefControls();
+    try {
+      const res = await rpc.callServerTool('update_browser_prefs', { terminalApp: nextVal });
+      if (res?.structuredContent?.prefs) {
+        state.prefs = { ...state.prefs, ...res.structuredContent.prefs };
+        syncTerminalPrefControls();
+      }
+      showToast('终端偏好已保存');
+    } catch (err) {
+      state.prefs.terminalApp = prevVal;
+      syncTerminalPrefControls();
+      showToast(`保存偏好失败：${err.message}`, true);
+    }
+  });
+
+  el.selWtMode.addEventListener('change', async () => {
+    const prevVal = state.prefs.wtMode;
+    const nextVal = el.selWtMode.value;
+    state.prefs.wtMode = nextVal;
+    try {
+      const res = await rpc.callServerTool('update_browser_prefs', { wtMode: nextVal });
+      if (res?.structuredContent?.prefs) {
+        state.prefs = { ...state.prefs, ...res.structuredContent.prefs };
+      }
+      showToast('Windows Terminal 窗口模式已保存');
+    } catch (err) {
+      state.prefs.wtMode = prevVal;
+      el.selWtMode.value = prevVal;
       showToast(`保存偏好失败：${err.message}`, true);
     }
   });
@@ -187,20 +322,100 @@ function bindToolbarEvents() {
     }
   });
 
+  el.btnRecursive.addEventListener('click', () => {
+    state.recursiveSearch = !state.recursiveSearch;
+    el.btnRecursive.setAttribute('aria-pressed', String(state.recursiveSearch));
+    if (state.mode === 'directory' && state.query.trim()) {
+      loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
+    } else {
+      showToast(state.recursiveSearch ? '已开启含子目录搜索（输入关键字生效）' : '已关闭含子目录搜索');
+    }
+  });
+
   el.selSort.addEventListener('change', () => {
     const [by, dir] = el.selSort.value.split(':');
-    state.sortBy = by;
-    state.sortDir = dir;
-    loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
+    applySortChange(by, dir);
+  });
+
+  // Floating batch toolbar events.
+  el.btnBatchAttach.addEventListener('click', () => {
+    const selected = getSelectedItems();
+    if (selected.length) actions.attachManyToContext(selected, '文件浏览器');
+  });
+  el.btnBatchCopyFiles.addEventListener('click', () => {
+    const paths = getSelectedItems()
+      .filter((it) => it.exists !== false && !it.isBrokenLink)
+      .map((it) => it.path);
+    actions.copyFiles(paths);
+  });
+  el.btnBatchCopyPaths.addEventListener('click', () => {
+    const selected = getSelectedItems();
+    if (!selected.length) return;
+    actions.copyText(selected.map((it) => it.path).join('\n'), `已复制 ${selected.length} 条完整路径`);
+  });
+  el.btnBatchTrash.addEventListener('click', () => {
+    const selected = getSelectedItems();
+    if (selected.length) openTrashConfirmDialog(selected);
+  });
+  el.btnBatchSelectAll.addEventListener('click', selectAllItems);
+  el.btnBatchClear.addEventListener('click', clearSelection);
+  bindBatchToolbarRovingTabindex();
+
+  // Quick Look dialog events.
+  bindLightDismissDialog(el.quickLookDialog);
+  el.btnQlClose.addEventListener('click', () => closeModalDialog(el.quickLookDialog));
+  el.btnQlAux.addEventListener('click', () => {
+    if (state.quickLookItem) actions.previewInAuxPane(state.quickLookItem);
+  });
+  el.btnQlReveal.addEventListener('click', () => {
+    if (state.quickLookItem) actions.reveal(state.quickLookItem.path);
+  });
+  el.btnQlOpen.addEventListener('click', () => {
+    if (state.quickLookItem) actions.openDefault(state.quickLookItem.path);
+  });
+  el.btnQlCopy.addEventListener('click', () => {
+    if (state.quickLookItem) actions.copyText(state.quickLookItem.path, '已复制完整路径');
+  });
+  el.quickLookDialog.addEventListener('close', () => {
+    state.quickLookItem = null;
+  });
+
+  // Action dialog (New Folder / Trash confirm) events.
+  bindLightDismissDialog(el.actionDialog);
+  el.btnActionCancel.addEventListener('click', () => closeModalDialog(el.actionDialog));
+  el.btnActionConfirm.addEventListener('click', submitActionDialog);
+  el.actionDialogInput.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (el.btnActionConfirm.disabled) return;
+      submitActionDialog();
+    }
+  });
+  el.actionDialog.addEventListener('close', () => {
+    state.pendingDialogAction = null;
   });
 
   bindHorizontalWheel(el.rootsBar);
   bindHorizontalWheel(el.breadcrumbs);
 }
 
+function isAnyModalOpen() {
+  return Boolean(
+    el.quickLookDialog.open ||
+    el.quickLookDialog.classList.contains('open') ||
+    el.actionDialog.open ||
+    el.actionDialog.classList.contains('open')
+  );
+}
+
 function handleGlobalKeydown(e) {
   if (ctxMenu.isOpen()) {
     ctxMenu.handleKeydown(e);
+    return;
+  }
+
+  if (isAnyModalOpen()) {
     return;
   }
 
@@ -249,34 +464,50 @@ function handleGlobalKeydown(e) {
   const items = getCurrentItems();
   if (!items.length) return;
 
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+    e.preventDefault();
+    selectAllItems();
+    return;
+  }
+
+  if (e.key === 'Escape' && state.selectedPaths.size > 1) {
+    e.preventDefault();
+    if (state.selectedPath) selectItemByPath(state.selectedPath, false);
+    else clearSelection();
+    return;
+  }
+
   const curIdx = items.findIndex((it) => samePath(it.path, state.selectedPath));
 
   if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowDown') {
     e.preventDefault();
     const next = curIdx < 0 ? 0 : Math.min(items.length - 1, curIdx + 1);
-    selectItemByPath(items[next].path, true);
+    if (e.shiftKey) selectRangeToPath(items[next].path);
+    else selectItemByPath(items[next].path, true);
     return;
   }
 
   if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowUp') {
     e.preventDefault();
     const next = curIdx <= 0 ? 0 : curIdx - 1;
-    selectItemByPath(items[next].path, true);
+    if (e.shiftKey) selectRangeToPath(items[next].path);
+    else selectItemByPath(items[next].path, true);
     return;
   }
 
   if (curIdx < 0) return;
   const selectedItem = items[curIdx];
-  const selectedRow = el.listContainer.querySelector('.file-row.selected');
+  const selectedRow =
+    Array.from(el.listContainer.querySelectorAll('.file-row')).find((r) => samePath(r.dataset.path, selectedItem.path)) ||
+    el.listContainer.querySelector('.file-row.selected');
+
+  const onInteractiveControl =
+    tag === 'BUTTON' ||
+    tag === 'A' ||
+    (e.target && typeof e.target.closest === 'function' && (e.target.closest('button') || e.target.closest('a')));
 
   if (e.key === 'Enter') {
-    if (
-      tag === 'BUTTON' ||
-      tag === 'A' ||
-      (e.target && typeof e.target.closest === 'function' && (e.target.closest('button') || e.target.closest('a')))
-    ) {
-      return;
-    }
+    if (onInteractiveControl) return;
     e.preventDefault();
     if (selectedItem.isDirectory) {
       if (state.prefs.folderDoubleClick === 'reveal') {
@@ -290,11 +521,36 @@ function handleGlobalKeydown(e) {
     return;
   }
 
+  if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (onInteractiveControl) return;
+    e.preventDefault();
+    openQuickLook(selectedItem);
+    return;
+  }
+
+  if (e.key === 'F2' && state.mode === 'directory') {
+    e.preventDefault();
+    startInlineRename(selectedItem);
+    return;
+  }
+
+  if (e.key === 'Delete' && state.mode === 'directory') {
+    e.preventDefault();
+    const targets = getSelectedItems();
+    openTrashConfirmDialog(targets.length ? targets : [selectedItem]);
+    return;
+  }
+
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c') {
     const selText = window.getSelection ? window.getSelection().toString() : '';
     if (!selText) {
       e.preventDefault();
-      actions.copyText(selectedItem.path, '已复制完整路径');
+      const selected = getSelectedItems();
+      if (selected.length > 1) {
+        actions.copyText(selected.map((it) => it.path).join('\n'), `已复制 ${selected.length} 条完整路径`);
+      } else {
+        actions.copyText(selectedItem.path, '已复制完整路径');
+      }
     }
     return;
   }

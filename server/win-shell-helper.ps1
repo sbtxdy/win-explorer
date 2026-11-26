@@ -12,10 +12,56 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
+
+[ComImport]
+[Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IShellItem {
+    [PreserveSig] int BindToHandler(IntPtr pbc, [In] ref Guid bhid, [In] ref Guid riid, out IntPtr ppv);
+    [PreserveSig] int GetParent(out IShellItem ppsi);
+    [PreserveSig] int GetDisplayName(uint sigdnName, [MarshalAs(UnmanagedType.LPWStr)] out string ppszName);
+    [PreserveSig] int GetAttributes(uint sfgaoMask, out uint psfgaoAttribs);
+    [PreserveSig] int Compare(IShellItem psi, uint hint, out int piOrder);
+}
+
+[ComImport]
+[Guid("947aab5f-0a5c-4c13-b4d6-4bf7836fc9f8")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IFileOperation {
+    [PreserveSig] int Advise(IntPtr pfops, out uint pdwCookie);
+    [PreserveSig] int Unadvise(uint dwCookie);
+    [PreserveSig] int SetOperationFlags(uint dwOperationFlags);
+    [PreserveSig] int SetProgressMessage([MarshalAs(UnmanagedType.LPWStr)] string pszMessage);
+    [PreserveSig] int SetProgressDialog(IntPtr popd);
+    [PreserveSig] int SetProperties(IntPtr pproparray);
+    [PreserveSig] int SetOwnerWindow(IntPtr hwndOwner);
+    [PreserveSig] int ApplyPropertiesToItem(IShellItem psiItem);
+    [PreserveSig] int ApplyPropertiesToItems(IntPtr punkItems);
+    [PreserveSig] int RenameItem(IShellItem psiItem, [MarshalAs(UnmanagedType.LPWStr)] string pszNewName, IntPtr pfopsItem);
+    [PreserveSig] int RenameItems(IntPtr pUnkItems, [MarshalAs(UnmanagedType.LPWStr)] string pszNewName);
+    [PreserveSig] int MoveItem(IShellItem psiItem, IShellItem psiDestinationFolder, [MarshalAs(UnmanagedType.LPWStr)] string pszNewName, IntPtr pfopsItem);
+    [PreserveSig] int MoveItems(IntPtr punkItems, IShellItem psiDestinationFolder);
+    [PreserveSig] int CopyItem(IShellItem psiItem, IShellItem psiDestinationFolder, [MarshalAs(UnmanagedType.LPWStr)] string pszCopyName, IntPtr pfopsItem);
+    [PreserveSig] int CopyItems(IntPtr punkItems, IShellItem psiDestinationFolder);
+    [PreserveSig] int DeleteItem(IShellItem psiItem, IntPtr pfopsItem);
+    [PreserveSig] int DeleteItems(IntPtr punkItems);
+    [PreserveSig] int NewItem(IShellItem psiDestinationFolder, uint dwFileAttributes, [MarshalAs(UnmanagedType.LPWStr)] string pszName, [MarshalAs(UnmanagedType.LPWStr)] string pszTemplateName, IntPtr pfopsItem);
+    [PreserveSig] int PerformOperations();
+    [PreserveSig] int GetAnyOperationsAborted([MarshalAs(UnmanagedType.Bool)] out bool pfAnyOperationsAborted);
+}
 
 public static class WinExplorerNative {
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     public static extern IntPtr ILCreateFromPathW(string pszPath);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = true)]
+    public static extern int SHCreateItemFromParsingName(
+        [MarshalAs(UnmanagedType.LPWStr)] string pszPath,
+        IntPtr pbc,
+        [In] ref Guid riid,
+        [MarshalAs(UnmanagedType.Interface)] out IShellItem ppv
+    );
 
     [DllImport("shell32.dll")]
     public static extern void ILFree(IntPtr pidl);
@@ -43,6 +89,18 @@ public static class WinExplorerNative {
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     public static extern uint GetDriveTypeW(string lpRootPathName);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool GetVolumeInformationW(
+        string lpRootPathName,
+        StringBuilder lpVolumeNameBuffer,
+        int nVolumeNameSize,
+        out uint lpVolumeSerialNumber,
+        out uint lpMaximumComponentLength,
+        out uint lpFileSystemFlags,
+        StringBuilder lpFileSystemNameBuffer,
+        int nFileSystemNameSize
+    );
 
     [DllImport("user32.dll")]
     public static extern bool AllowSetForegroundWindow(int dwProcessId);
@@ -80,6 +138,25 @@ public static class WinExplorerNative {
     public const uint DRIVE_REMOTE = 4;
     public const uint DRIVE_RAMDISK = 6;
 
+    public static string GetVolumeLabelSafe(string root) {
+        try {
+            StringBuilder volName = new StringBuilder(261);
+            StringBuilder fsName = new StringBuilder(261);
+            uint serial;
+            uint maxComp;
+            uint flags;
+            if (GetVolumeInformationW(root, volName, volName.Capacity, out serial, out maxComp, out flags, fsName, fsName.Capacity)) {
+                string label = volName.ToString().Trim();
+                if (label.Length > 0) {
+                    return label.Replace("|", " ").Replace("\r", "").Replace("\n", "");
+                }
+            }
+        } catch {
+            // Ignore unreadable volume labels.
+        }
+        return "";
+    }
+
     public static string[] ListDrivesCompact() {
         uint mask = GetLogicalDrives();
         List<string> list = new List<string>();
@@ -90,15 +167,15 @@ public static class WinExplorerNative {
             string root = letter + ":\\";
             uint dt = GetDriveTypeW(root);
             if (dt == DRIVE_FIXED || dt == DRIVE_RAMDISK) {
-                list.Add(letter + "|fixed");
+                list.Add(letter + "|fixed|" + GetVolumeLabelSafe(root));
             } else if (dt == DRIVE_REMOVABLE) {
                 // Local removable check avoids empty card reader slots
                 if (Directory.Exists(root)) {
-                    list.Add(letter + "|removable");
+                    list.Add(letter + "|removable|" + GetVolumeLabelSafe(root));
                 }
             } else if (dt == DRIVE_REMOTE) {
                 // Avoid blocking I/O on offline mapped network drives
-                list.Add(letter + "|network");
+                list.Add(letter + "|network|");
             }
         }
         return list.ToArray();
@@ -142,6 +219,57 @@ public static class WinExplorerNative {
             return SHOpenFolderAndSelectItems(pidl, 0, null, 0);
         } finally {
             ILFree(pidl);
+        }
+    }
+
+    private static readonly Guid CLSID_FileOperation = new Guid("3ad05575-8857-4850-9277-11b85bdb8e09");
+    private static readonly Guid IID_IShellItem = new Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe");
+    public const uint FOF_SILENT = 0x0004;
+    public const uint FOF_NOCONFIRMATION = 0x0010;
+    public const uint FOF_ALLOWUNDO = 0x0040;
+    public const uint FOF_NOERRORUI = 0x0400;
+    public const uint FOFX_RECYCLEONDELETE = 0x00080000;
+    public const uint FOFX_EARLYFAILURE = 0x00100000;
+
+    public static int RecycleItem(string path, out bool aborted) {
+        aborted = false;
+        if (string.IsNullOrWhiteSpace(path)) {
+            return unchecked((int)0x80070057);
+        }
+        if (path.StartsWith("\\\\")) {
+            return unchecked((int)0x80070032);
+        }
+        string root = Path.GetPathRoot(path);
+        if (!string.IsNullOrEmpty(root) && GetDriveTypeW(root) == DRIVE_REMOTE) {
+            return unchecked((int)0x80070032);
+        }
+        Type fileOpType = Type.GetTypeFromCLSID(CLSID_FileOperation, true);
+        IFileOperation fileOp = null;
+        IShellItem item = null;
+        try {
+            fileOp = (IFileOperation)Activator.CreateInstance(fileOpType);
+            uint flags = FOF_SILENT | FOF_NOCONFIRMATION | FOF_ALLOWUNDO | FOF_NOERRORUI | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE;
+            int hr = fileOp.SetOperationFlags(flags);
+            if (hr < 0) return hr;
+            Guid iid = IID_IShellItem;
+            hr = SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out item);
+            if (hr < 0 || item == null) {
+                return hr < 0 ? hr : unchecked((int)0x80070002);
+            }
+            hr = fileOp.DeleteItem(item, IntPtr.Zero);
+            if (hr < 0) return hr;
+            hr = fileOp.PerformOperations();
+            bool anyAborted = false;
+            fileOp.GetAnyOperationsAborted(out anyAborted);
+            aborted = anyAborted;
+            return hr;
+        } finally {
+            if (item != null && Marshal.IsComObject(item)) {
+                try { Marshal.FinalReleaseComObject(item); } catch {}
+            }
+            if (fileOp != null && Marshal.IsComObject(fileOp)) {
+                try { Marshal.FinalReleaseComObject(fileOp); } catch {}
+            }
         }
     }
 
@@ -304,6 +432,136 @@ function Read-ClipboardPngBytes {
     return $null
 }
 
+function Find-GitBashExe {
+    $cmd = Get-Command 'git-bash.exe' -CommandType Application -ErrorAction SilentlyContinue
+    if ($null -ne $cmd -and [System.IO.File]::Exists($cmd.Source)) {
+        return $cmd.Source
+    }
+    $candidates = @()
+    if ($env:ProgramFiles) { $candidates += (Join-Path $env:ProgramFiles 'Git\git-bash.exe') }
+    $pf86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+    if ($pf86) { $candidates += (Join-Path $pf86 'Git\git-bash.exe') }
+    if ($env:LOCALAPPDATA) { $candidates += (Join-Path $env:LOCALAPPDATA 'Programs\Git\git-bash.exe') }
+    $gitCmd = Get-Command 'git.exe' -CommandType Application -ErrorAction SilentlyContinue
+    if ($null -ne $gitCmd -and $gitCmd.Source) {
+        $gitDir = [System.IO.Path]::GetDirectoryName($gitCmd.Source)
+        if ($gitDir) {
+            $gitParent = [System.IO.Path]::GetDirectoryName($gitDir)
+            if ($gitParent) { $candidates += (Join-Path $gitParent 'git-bash.exe') }
+        }
+    }
+    foreach ($p in $candidates) {
+        if ($p -and [System.IO.File]::Exists($p)) { return $p }
+    }
+    return $null
+}
+
+function Start-WtInDir([string]$dirPath, [string]$wtMode) {
+    $wt = Get-Command 'wt.exe' -ErrorAction SilentlyContinue
+    if ($null -eq $wt) { return $false }
+    $wtDir = $dirPath
+    if ($wtDir.Length -gt 3) {
+        $wtDir = $wtDir.TrimEnd('\')
+    } elseif ($wtDir.EndsWith('\')) {
+        $wtDir = $wtDir + '\'
+    }
+    # Escape semicolons because wt.exe parses ';' as a subcommand delimiter even inside quotes.
+    $wtDirEscaped = $wtDir.Replace(';', '\;')
+    $argStr = if ($wtMode -eq 'new_tab') { '-w 0 nt -d "' + $wtDirEscaped + '"' } else { '-d "' + $wtDirEscaped + '"' }
+    $rc = [WinExplorerNative]::ShellExecuteW([IntPtr]::Zero, 'open', $wt.Source, $argStr, $dirPath, [WinExplorerNative]::SW_SHOWNORMAL).ToInt64()
+    return ($rc -gt 32)
+}
+
+function Start-PwshInDir([string]$dirPath) {
+    $pwsh = Get-Command 'pwsh.exe' -CommandType Application -ErrorAction SilentlyContinue
+    if ($null -eq $pwsh) { return $false }
+    try {
+        Start-Process -FilePath $pwsh.Source -WorkingDirectory $dirPath -WindowStyle Normal
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Start-GitBashInDir([string]$dirPath) {
+    $gb = Find-GitBashExe
+    if (-not $gb) { return $false }
+    $gbDir = $dirPath
+    if ($gbDir.Length -gt 3) { $gbDir = $gbDir.TrimEnd('\') }
+    try {
+        Start-Process -FilePath $gb -ArgumentList @('--cd=' + $gbDir) -WorkingDirectory $dirPath -WindowStyle Normal
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function New-ImageThumbnailDataUrl([string]$filePath, [int]$maxDim) {
+    if ($maxDim -lt 48) { $maxDim = 48 }
+    if ($maxDim -gt 1920) { $maxDim = 1920 }
+    $fs = [System.IO.File]::Open($filePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    $src = $null
+    $bmp = $null
+    $g = $null
+    $ms = $null
+    try {
+        $src = [System.Drawing.Image]::FromStream($fs, $false, $false)
+        $origW = [int]$src.Width
+        $origH = [int]$src.Height
+        if ($origW -le 0 -or $origH -le 0) { throw 'Invalid image dimensions' }
+        $scale = 1.0
+        $longest = [Math]::Max($origW, $origH)
+        if ($longest -gt $maxDim) {
+            $scale = [double]$maxDim / [double]$longest
+        }
+        $tw = [Math]::Max(1, [int][Math]::Round($origW * $scale))
+        $th = [Math]::Max(1, [int][Math]::Round($origH * $scale))
+
+        $ext = [System.IO.Path]::GetExtension($filePath).ToLowerInvariant()
+        $usePng = ($ext -eq '.png' -or $ext -eq '.ico') -and ($tw * $th -le 131072)
+        $pixFmt = if ($usePng) { [System.Drawing.Imaging.PixelFormat]::Format32bppArgb } else { [System.Drawing.Imaging.PixelFormat]::Format24bppRgb }
+        $bmp = New-Object System.Drawing.Bitmap($tw, $th, $pixFmt)
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+        $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+        if (-not $usePng) {
+            $g.Clear([System.Drawing.Color]::White)
+        }
+        $g.DrawImage($src, 0, 0, $tw, $th)
+        $ms = New-Object System.IO.MemoryStream
+        $mime = 'image/png'
+        if ($usePng) {
+            $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+        } else {
+            $jpegCodec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
+            if ($null -ne $jpegCodec) {
+                $encParams = New-Object System.Drawing.Imaging.EncoderParameters(1)
+                $encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [int64]84)
+                $bmp.Save($ms, $jpegCodec, $encParams)
+                $encParams.Dispose()
+                $mime = 'image/jpeg'
+            } else {
+                $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+            }
+        }
+        $b64 = [System.Convert]::ToBase64String($ms.ToArray())
+        return @{
+            dataUrl = ('data:' + $mime + ';base64,' + $b64)
+            width = $tw
+            height = $th
+            origWidth = $origW
+            origHeight = $origH
+        }
+    } finally {
+        if ($null -ne $ms) { $ms.Dispose() }
+        if ($null -ne $g) { $g.Dispose() }
+        if ($null -ne $bmp) { $bmp.Dispose() }
+        if ($null -ne $src) { $src.Dispose() }
+        if ($null -ne $fs) { $fs.Dispose() }
+    }
+}
+
 function Write-B64Response($obj) {
     $json = $obj | ConvertTo-Json -Compress -Depth 6
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
@@ -339,10 +597,12 @@ while ($true) {
             foreach ($item in $rawDrives) {
                 $parts = $item.Split('|')
                 if ($parts.Length -ge 2) {
+                    $volLabel = if ($parts.Length -ge 3) { $parts[2] } else { '' }
                     $drives += @{
                         letter = $parts[0]
                         path = ($parts[0] + ':\')
                         driveType = $parts[1]
+                        label = $volLabel
                     }
                 }
             }
@@ -403,36 +663,112 @@ while ($true) {
             if (-not [System.IO.Directory]::Exists($full)) {
                 throw "Directory does not exist: $full"
             }
+            $termApp = if ($null -ne $req.terminalApp -and -not [string]::IsNullOrWhiteSpace([string]$req.terminalApp)) { ([string]$req.terminalApp).ToLowerInvariant() } else { 'auto' }
+            $wtMode = if ($null -ne $req.wtMode -and ([string]$req.wtMode) -eq 'new_window') { 'new_window' } else { 'new_tab' }
             [WinExplorerNative]::AllowSetForegroundWindow([WinExplorerNative]::ASFW_ANY) | Out-Null
-            $wt = Get-Command 'wt.exe' -ErrorAction SilentlyContinue
-            if ($null -ne $wt) {
-                $wtDir = $full
-                if ($wtDir.Length -gt 3) {
-                    $wtDir = $wtDir.TrimEnd('\')
-                } elseif ($wtDir.EndsWith('\')) {
-                    $wtDir = $wtDir + '\'
-                }
-                # Escape semicolons because wt.exe parses ';' as a subcommand delimiter even inside quotes.
-                $wtDirEscaped = $wtDir.Replace(';', '\;')
-                $argStr = '-d "' + $wtDirEscaped + '"'
-                $rc = [WinExplorerNative]::ShellExecuteW([IntPtr]::Zero, 'open', $wt.Source, $argStr, $full, [WinExplorerNative]::SW_SHOWNORMAL).ToInt64()
-                if ($rc -gt 32) {
-                    Write-B64Response @{ id = $reqId; ok = $true; action = 'open_terminal'; engine = 'wt' }
-                    continue
-                }
+
+            if ($termApp -eq 'gitbash' -and (Start-GitBashInDir $full)) {
+                Write-B64Response @{ id = $reqId; ok = $true; action = 'open_terminal'; engine = 'gitbash' }
+                continue
             }
-            $pwsh = Get-Command 'pwsh.exe' -CommandType Application -ErrorAction SilentlyContinue
-            if ($null -ne $pwsh) {
-                try {
-                    Start-Process -FilePath $pwsh.Source -WorkingDirectory $full -WindowStyle Normal
-                    Write-B64Response @{ id = $reqId; ok = $true; action = 'open_terminal'; engine = 'pwsh' }
-                    continue
-                } catch {
-                    # Fall through to the built-in Windows PowerShell host.
-                }
+            if ($termApp -eq 'pwsh' -and (Start-PwshInDir $full)) {
+                Write-B64Response @{ id = $reqId; ok = $true; action = 'open_terminal'; engine = 'pwsh' }
+                continue
+            }
+            if ($termApp -eq 'powershell') {
+                Start-Process -FilePath 'powershell.exe' -WorkingDirectory $full -WindowStyle Normal
+                Write-B64Response @{ id = $reqId; ok = $true; action = 'open_terminal'; engine = 'powershell' }
+                continue
+            }
+            if (($termApp -eq 'auto' -or $termApp -eq 'wt' -or $termApp -eq 'gitbash') -and (Start-WtInDir $full $wtMode)) {
+                Write-B64Response @{ id = $reqId; ok = $true; action = 'open_terminal'; engine = 'wt'; wtMode = $wtMode }
+                continue
+            }
+            if (Start-PwshInDir $full) {
+                Write-B64Response @{ id = $reqId; ok = $true; action = 'open_terminal'; engine = 'pwsh' }
+                continue
             }
             Start-Process -FilePath 'powershell.exe' -WorkingDirectory $full -WindowStyle Normal
             Write-B64Response @{ id = $reqId; ok = $true; action = 'open_terminal'; engine = 'powershell' }
+            continue
+        }
+
+        if ($action -eq 'make_image_thumb') {
+            $full = [System.IO.Path]::GetFullPath($target)
+            if (-not [System.IO.File]::Exists($full)) {
+                throw "Image file does not exist: $full"
+            }
+            $maxDim = if ($null -ne $req.maxDim) { [int]$req.maxDim } else { 256 }
+            $thumb = New-ImageThumbnailDataUrl $full $maxDim
+            Write-B64Response @{
+                id = $reqId
+                ok = $true
+                action = 'make_image_thumb'
+                dataUrl = $thumb.dataUrl
+                width = $thumb.width
+                height = $thumb.height
+                origWidth = $thumb.origWidth
+                origHeight = $thumb.origHeight
+            }
+            continue
+        }
+
+        if ($action -eq 'recycle_items') {
+            $rawList = @()
+            if ($null -ne $req.paths) {
+                foreach ($p in @($req.paths)) {
+                    if ($null -ne $p -and -not [string]::IsNullOrWhiteSpace([string]$p)) {
+                        $rawList += [string]$p
+                    }
+                }
+            }
+            if ($rawList.Count -eq 0 -and -not [string]::IsNullOrWhiteSpace($target)) {
+                $rawList += $target
+            }
+            if ($rawList.Count -eq 0) {
+                throw 'No paths provided for recycle_items'
+            }
+            $validated = New-Object 'System.Collections.Generic.List[string]'
+            foreach ($itemPath in $rawList) {
+                $trimmed = $itemPath.Trim()
+                if ($trimmed.StartsWith('\\') -or $trimmed.StartsWith('//')) {
+                    throw "Refusing to recycle network path: $trimmed"
+                }
+                $full = [System.IO.Path]::GetFullPath($trimmed)
+                $root = [System.IO.Path]::GetPathRoot($full)
+                if ($full.TrimEnd('\').Equals($root.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase)) {
+                    throw "Refusing to recycle root directory: $full"
+                }
+                if ([WinExplorerNative]::GetDriveTypeW($root) -eq [WinExplorerNative]::DRIVE_REMOTE) {
+                    throw "Refusing to recycle network drive path: $full"
+                }
+                $validated.Add($full)
+            }
+            $moved = New-Object 'System.Collections.Generic.List[string]'
+            $skipped = 0
+            foreach ($full in $validated) {
+                if (-not ([System.IO.File]::Exists($full) -or [System.IO.Directory]::Exists($full))) {
+                    $skipped++
+                    continue
+                }
+                $aborted = $false
+                $hr = [WinExplorerNative]::RecycleItem($full, [ref]$aborted)
+                if ($hr -lt 0 -or $aborted) {
+                    throw ("Failed to move to Recycle Bin (HRESULT 0x{0:X8}, aborted={1}): {2}" -f ($hr -band 0xFFFFFFFF), $aborted, $full)
+                }
+                if ([System.IO.File]::Exists($full) -or [System.IO.Directory]::Exists($full)) {
+                    throw "Failed to move to Recycle Bin (item still exists): $full"
+                }
+                $moved.Add($full)
+            }
+            Write-B64Response @{
+                id = $reqId
+                ok = $true
+                action = 'recycle_items'
+                count = $moved.Count
+                paths = @($moved)
+                skipped = $skipped
+            }
             continue
         }
 

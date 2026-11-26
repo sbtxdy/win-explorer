@@ -51,6 +51,67 @@ export function createJsonStore({
     return false;
   }
 
+  const retrySleep = (ms) => {
+    try {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    } catch {
+      // Ignore if SharedArrayBuffer is unavailable.
+    }
+  };
+
+  function acquireFileLock() {
+    if (!filePath) return null;
+    const lockPath = `${filePath}.lock`;
+    const dir = path.dirname(filePath);
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+    } catch {
+      return null;
+    }
+    const deadline = Date.now() + 1500;
+    const staleMs = 5000;
+    while (true) {
+      try {
+        const fd = fs.openSync(lockPath, 'wx');
+        try {
+          fs.writeSync(fd, `${process.pid}:${Date.now()}`);
+        } finally {
+          fs.closeSync(fd);
+        }
+        return lockPath;
+      } catch (err) {
+        if (err.code !== 'EEXIST') return null;
+        try {
+          const st = fs.statSync(lockPath);
+          if (Date.now() - st.mtimeMs > staleMs) {
+            try {
+              fs.unlinkSync(lockPath);
+            } catch {
+              // Another process may have already removed the stale lock.
+            }
+            continue;
+          }
+        } catch {
+          // Lock disappeared between EEXIST and stat; retry immediately.
+          continue;
+        }
+        if (Date.now() >= deadline) {
+          return null;
+        }
+        retrySleep(12 + Math.floor(Math.random() * 14));
+      }
+    }
+  }
+
+  function releaseFileLock(lockPath) {
+    if (!lockPath) return;
+    try {
+      fs.unlinkSync(lockPath);
+    } catch {
+      // Ignore cleanup failure.
+    }
+  }
+
   function saveAtomic(nextData) {
     if (!filePath) return;
     const payload = JSON.stringify(nextData, null, 2);
@@ -59,13 +120,6 @@ export function createJsonStore({
       dir,
       `${path.basename(filePath)}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`
     );
-    const retrySleep = (ms) => {
-      try {
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-      } catch {
-        // Ignore if SharedArrayBuffer is unavailable.
-      }
-    };
     try {
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(tmpFile, payload, 'utf8');
@@ -103,15 +157,20 @@ export function createJsonStore({
   }
 
   function mutate(updater) {
-    sync();
-    const draft = clone(data);
-    const changed = updater(draft);
-    if (changed === false) return { changed: false, data };
-    const next = sanitize(draft);
-    saveAtomic(next);
-    data = next;
-    version += 1;
-    return { changed: true, data };
+    const lockPath = acquireFileLock();
+    try {
+      sync();
+      const draft = clone(data);
+      const changed = updater(draft);
+      if (changed === false) return { changed: false, data };
+      const next = sanitize(draft);
+      saveAtomic(next);
+      data = next;
+      version += 1;
+      return { changed: true, data };
+    } finally {
+      releaseFileLock(lockPath);
+    }
   }
 
   const initial = readFromDisk();

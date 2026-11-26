@@ -17,11 +17,15 @@ import { createQuestionStore, prunePastedImages } from './questions.mjs';
 import {
   copyFilesToSystemClipboard,
   copyTextToSystemClipboard,
+  disposeActivePickers,
   getCachedWindowsDrives,
   getWindowsDrivesFast,
+  makeImageThumb,
+  moveToRecycleBin,
   openFolderInSystemExplorer,
   openTerminalInDir,
   openWithDefaultApp,
+  pickLocalFiles,
   readFilesFromSystemClipboard,
   revealInSystemExplorer,
   winShell,
@@ -69,6 +73,9 @@ const handleToolCall = createToolHandler({
     copyFilesToSystemClipboard,
     copyTextToSystemClipboard,
     readFilesFromSystemClipboard,
+    pickLocalFiles,
+    makeImageThumb,
+    moveToRecycleBin,
     getDrives: getWindowsDrivesFast,
     getCachedDrives: getCachedWindowsDrives,
   },
@@ -107,9 +114,22 @@ const RESOURCE_CATALOG = [
 
 const RESOURCE_MAP = new Map(RESOURCE_CATALOG.map((r) => [r.uri, r]));
 
+const resourceHtmlCache = new Map();
+
 function readResourceHtml(resource) {
-  const htmlPath = process.env[resource.envVar] || path.join(PLUGIN_ROOT, 'dist', resource.distFile);
-  return fs.readFileSync(htmlPath, 'utf8');
+  const overridePath = process.env[resource.envVar];
+  if (overridePath) {
+    return fs.readFileSync(overridePath, 'utf8');
+  }
+  const htmlPath = path.join(PLUGIN_ROOT, 'dist', resource.distFile);
+  const stat = fs.statSync(htmlPath);
+  const cached = resourceHtmlCache.get(htmlPath);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    return cached.text;
+  }
+  const text = fs.readFileSync(htmlPath, 'utf8');
+  resourceHtmlCache.set(htmlPath, { mtimeMs: stat.mtimeMs, size: stat.size, text });
+  return text;
 }
 
 function writeJsonLine(obj) {
@@ -225,6 +245,7 @@ let eofReceived = false;
 let inFlightCount = 0;
 
 function cleanup() {
+  disposeActivePickers();
   winShell.dispose();
 }
 

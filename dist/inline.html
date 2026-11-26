@@ -255,6 +255,15 @@ html, body {
   background: var(--bg-menu-hover);
 }
 
+.ctx-item.danger {
+  color: var(--text-danger);
+}
+
+.ctx-item.danger:hover,
+.ctx-item.danger.active {
+  background: var(--bg-danger);
+}
+
 .ctx-item-hint {
   font-size: 10.5px;
   color: var(--text-tertiary);
@@ -270,6 +279,28 @@ html, body {
   height: 1px;
   margin: 3px 6px;
   background: var(--border-menu);
+}
+
+dialog.win-modal {
+  padding: 0;
+  border: 1px solid var(--border-primary);
+  border-radius: 10px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-menu);
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
+  overflow: hidden;
+}
+
+dialog.win-modal:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.win-modal::backdrop {
+  background: rgba(15, 23, 42, 0.52);
+  overflow: hidden;
+  overscroll-behavior: contain;
 }
 
 .status-bar {
@@ -352,6 +383,26 @@ html, body {
   .title-wrap { flex-basis: 100%; }
 }
 
+@container inline-card (max-width: 420px) {
+  .header {
+    padding: 6px 10px;
+    gap: 5px;
+  }
+
+  .header-actions {
+    gap: 4px;
+  }
+
+  .header-actions > button {
+    padding: 2px 6px;
+    font-size: 11px;
+  }
+
+  .hdr-btn-scope {
+    display: none;
+  }
+}
+
 .filter-bar {
   position: relative;
   display: flex;
@@ -425,6 +476,11 @@ html, body {
   padding: 4px 6px;
 }
 
+.list:focus-visible {
+  outline: 2px solid var(--ring-primary);
+  outline-offset: -2px;
+}
+
 .collapse-bar {
   display: none;
   flex-shrink: 0;
@@ -465,12 +521,31 @@ html, body {
   background: var(--bg-secondary);
 }
 
-.row.selected {
+.row.selected,
+.row.checked {
   background: var(--bg-info);
 }
 
 .row.flash {
   animation: flashOk 0.75s ease;
+}
+
+.row-check {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  flex-shrink: 0;
+  cursor: pointer;
+  accent-color: var(--bg-primary-solid);
+  opacity: 0.45;
+  transition: opacity 0.1s ease;
+}
+
+.row:hover .row-check,
+.row:focus-within .row-check,
+.row.checked .row-check,
+.row-check:checked {
+  opacity: 1;
 }
 
 .icon {
@@ -545,12 +620,14 @@ html, body {
   white-space: nowrap;
 }
 
+.mtime,
 .size {
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   color: var(--text-tertiary);
   flex-shrink: 0;
   margin-right: 2px;
+  white-space: nowrap;
 }
 
 .actions {
@@ -558,6 +635,12 @@ html, body {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+}
+
+@container inline-card (max-width: 540px) {
+  .mtime {
+    display: none;
+  }
 }
 
 @container inline-card (max-width: 460px) {
@@ -583,10 +666,11 @@ html, body {
         <span class="count-pill" id="count-pill" style="display:none;"></span>
       </div>
       <div class="header-actions">
-        <button class="hdr-btn" id="btn-attach-all" type="button" style="display:none;" title="将当前展示的全部路径引用到下一条消息上下文">引用全部</button>
-        <button class="hdr-btn" id="btn-copy-files" type="button" style="display:none;" title="复制卡片内全部现存文件本体（可直接 Ctrl+V 发送/粘贴）">复制全部文件</button>
-        <button class="hdr-btn" id="btn-copy-all" type="button" style="display:none;" title="复制卡片内全部文件完整路径">复制全部路径</button>
-        <button class="hdr-btn" id="btn-open-dir" type="button" style="display:none;">打开目录</button>
+        <button class="hdr-btn" id="btn-clear-check" type="button" style="display:none;" title="取消当前勾选"><span>取消</span><span class="hdr-btn-scope">选择</span></button>
+        <button class="hdr-btn" id="btn-attach-all" type="button" style="display:none;" title="将当前展示或已选路径引用到下一条消息上下文"><span>引用</span><span class="hdr-btn-scope">全部</span></button>
+        <button class="hdr-btn" id="btn-copy-files" type="button" style="display:none;" title="复制卡片内现存文件本体（可直接 Ctrl+V 发送/粘贴）"><span>复制</span><span class="hdr-btn-scope">全部</span><span>文件</span></button>
+        <button class="hdr-btn" id="btn-copy-all" type="button" style="display:none;" title="复制卡片内文件完整路径"><span>复制</span><span class="hdr-btn-scope">全部</span><span>路径</span></button>
+        <button class="hdr-btn" id="btn-open-dir" type="button" style="display:none;"><span class="hdr-btn-scope">打开</span><span>目录</span></button>
         <button class="hdr-btn" id="btn-refresh" type="button" title="重新检查文件是否存在、大小和修改时间" style="display:none;">刷新</button>
       </div>
     </div>
@@ -595,7 +679,7 @@ html, body {
       <button class="filter-clear" id="btn-clear-filter" type="button" style="display:none;" aria-label="清除筛选">✕</button>
     </div>
     <div class="status-filters" id="status-filters" style="display:none;" role="group" aria-label="按文件状态筛选"></div>
-    <div class="list" id="list">
+    <div class="list" id="list" tabindex="0">
       <div class="empty">正在加载文件列表...</div>
     </div>
     <button class="collapse-bar" id="collapse-bar" type="button" aria-expanded="false"></button>
@@ -666,7 +750,7 @@ function getToolResultError(res, fallback = '工具调用失败') {
 function createBridge(options = {}) {
   const {
     appName = 'Win Explorer',
-    appVersion = '1.0.0',
+    appVersion = '1.1.0',
     maxConcurrentToolCalls = 4,
     onToolInput = null,
     onToolResult = null,
@@ -694,14 +778,18 @@ function createBridge(options = {}) {
     window.parent.postMessage(payload, '*');
   }
 
-  function sendRequest(method, params) {
+  function sendRequest(method, params, requestOptions = {}) {
     if (disposed) return Promise.reject(teardownError());
     const id = rpcId++;
+    const timeoutMs =
+      Number.isFinite(requestOptions?.timeoutMs) && requestOptions.timeoutMs > 0
+        ? requestOptions.timeoutMs
+        : 15000;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(id);
         reject(new Error(`请求超时: ${method}`));
-      }, 15000);
+      }, timeoutMs);
       pending.set(id, {
         resolve: (res) => {
           clearTimeout(timer);
@@ -720,7 +808,7 @@ function createBridge(options = {}) {
     while (!disposed && inFlightToolCalls < maxInFlight && toolCallQueue.length > 0) {
       const next = toolCallQueue.shift();
       inFlightToolCalls += 1;
-      sendRequest('tools/call', { name: next.name, arguments: next.args })
+      sendRequest('tools/call', { name: next.name, arguments: next.args }, next.options)
         .then((res) => {
           const errMsg = getToolResultError(res);
           if (errMsg) {
@@ -736,10 +824,10 @@ function createBridge(options = {}) {
     }
   }
 
-  function callServerTool(name, args) {
+  function callServerTool(name, args, callOptions = {}) {
     if (disposed) return Promise.reject(teardownError());
     return new Promise((resolve, reject) => {
-      toolCallQueue.push({ name, args: args || {}, resolve, reject });
+      toolCallQueue.push({ name, args: args || {}, options: callOptions || {}, resolve, reject });
       drainToolCallQueue();
     });
   }
@@ -1003,11 +1091,87 @@ function formatTime(ms) {
   return `${d.getMonth() + 1}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+function formatFullTime(ms) {
+  if (!ms) return '';
+  const d = new Date(ms);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function formatItemRef(item) {
+  if (!item || !item.path) return '';
+  return item.location ? `${item.path}#${item.location}` : item.path;
+}
+
+function formatMarkdownLink(item) {
+  if (!item || !item.path) return '';
+  const rawName = item.name || getBaseName(item.path) || item.path;
+  const safeName = String(rawName).replace(/([\[\]])/g, '\\$1');
+  let uri = item.fileUri;
+  if (!uri) {
+    const slashed = String(item.path).replace(/\\/g, '/');
+    const encoded = slashed.split('/').map((seg, idx) => (idx === 0 && /^[a-zA-Z]:$/.test(seg) ? seg : encodeURIComponent(seg))).join('/');
+    uri = encoded.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`;
+  }
+  const suffix = item.location ? `#${item.location}` : '';
+  return `[${safeName}](${uri}${suffix})`;
+}
+
+function isImageFile(item) {
+  if (!item || item.isDirectory) return false;
+  const ext = (item.ext || '').toLowerCase();
+  return ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.svg'].includes(ext);
+}
+
+function openModalDialog(dialogEl) {
+  if (!dialogEl) return;
+  if (typeof dialogEl.showModal === 'function') {
+    if (!dialogEl.open) dialogEl.showModal();
+  } else {
+    dialogEl.open = true;
+    dialogEl.setAttribute('open', '');
+    dialogEl.classList.add('open');
+  }
+}
+
+function closeModalDialog(dialogEl, returnValue) {
+  if (!dialogEl) return;
+  if (typeof dialogEl.close === 'function') {
+    if (dialogEl.open) dialogEl.close(returnValue);
+  } else if (dialogEl.open || dialogEl.classList.contains('open')) {
+    dialogEl.open = false;
+    dialogEl.removeAttribute('open');
+    dialogEl.classList.remove('open');
+    if (typeof dialogEl.dispatch === 'function') {
+      dialogEl.dispatch('close');
+    }
+  }
+}
+
+function bindLightDismissDialog(dialogEl) {
+  if (!dialogEl) return;
+  const supportsClosedBy = typeof HTMLDialogElement !== 'undefined' && ('closedBy' in HTMLDialogElement.prototype);
+  if (supportsClosedBy) return;
+  dialogEl.addEventListener('click', (event) => {
+    if (event.target !== dialogEl) return;
+    if (typeof dialogEl.getBoundingClientRect === 'function') {
+      const rect = dialogEl.getBoundingClientRect();
+      const inside =
+        rect.top <= event.clientY &&
+        event.clientY <= rect.top + rect.height &&
+        rect.left <= event.clientX &&
+        event.clientX <= rect.left + rect.width;
+      if (inside) return;
+    }
+    closeModalDialog(dialogEl);
+  });
+}
+
 function getIcon(item) {
   if (item.isDirectory) return '📁';
   const ext = (item.ext || '').toLowerCase();
   if (['.md', '.mdx', '.txt', '.rtf'].includes(ext)) return '📝';
-  if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.ico'].includes(ext)) return '🖼️';
+  if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.ico', '.bmp'].includes(ext)) return '🖼️';
   if (['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.go', '.rs', '.java', '.c', '.cpp', '.cs', '.ps1', '.bat', '.cmd', '.sh'].includes(ext)) return '💻';
   if (['.json', '.yaml', '.yml', '.toml', '.xml', '.env', '.ini'].includes(ext)) return '⚙️';
   if (['.pdf'].includes(ext)) return '📕';
@@ -1034,16 +1198,29 @@ function setEmptyMessage(container, text, className) {
 
 function createStatusNotifier(statusEl, { durationMs = 2800, onToggle = null } = {}) {
   let timer = null;
-  return function showStatus(text, isError = false) {
+  function showStatus(text, isError = false, { persist = false } = {}) {
     statusEl.textContent = text;
     statusEl.className = isError ? 'status-bar show error' : 'status-bar show';
     if (onToggle) onToggle();
     clearTimeout(timer);
-    timer = setTimeout(() => {
+    timer = null;
+    if (!persist) {
+      timer = setTimeout(() => {
+        timer = null;
+        statusEl.className = 'status-bar';
+        if (onToggle) onToggle();
+      }, durationMs);
+    }
+  }
+  showStatus.clear = () => {
+    clearTimeout(timer);
+    timer = null;
+    if (statusEl.className !== 'status-bar') {
       statusEl.className = 'status-bar';
       if (onToggle) onToggle();
-    }, durationMs);
+    }
   };
+  return showStatus;
 }
 
 function createActions({ rpc, notify }) {
@@ -1077,8 +1254,8 @@ function createActions({ rpc, notify }) {
 
   async function pushModelContext(items, sourceLabel) {
     const text = items.length === 1
-      ? `用户从${sourceLabel}引用了${items[0].isDirectory ? '目录' : '文件'}：${items[0].path}`
-      : `用户从${sourceLabel}引用了 ${items.length} 个路径：\n${items.map((it) => `- ${it.path}`).join('\n')}`;
+      ? `用户从${sourceLabel}引用了${items[0].isDirectory ? '目录' : '文件'}：${formatItemRef(items[0])}`
+      : `用户从${sourceLabel}引用了 ${items.length} 个路径：\n${items.map((it) => `- ${formatItemRef(it)}`).join('\n')}`;
     const result = await rpc.sendRequest('ui/update-model-context', {
       content: [{ type: 'text', text }],
     });
@@ -1205,6 +1382,7 @@ function createActions({ rpc, notify }) {
     if (!item || !item.path) return Promise.resolve();
     const entry = {
       path: item.path,
+      location: item.location || null,
       name: item.name || getBaseName(item.path),
       isDirectory: Boolean(item.isDirectory),
     };
@@ -1223,9 +1401,10 @@ function createActions({ rpc, notify }) {
     const raw = Array.isArray(items) ? items.filter((it) => it && it.path) : [];
     const entries = [];
     for (const it of raw) {
-      if (!entries.some((ex) => samePath(ex.path, it.path))) {
+      if (!entries.some((ex) => samePath(ex.path, it.path) && (ex.location || '') === (it.location || ''))) {
         entries.push({
           path: it.path,
+          location: it.location || null,
           name: it.name || getBaseName(it.path),
           isDirectory: Boolean(it.isDirectory),
         });
@@ -1252,9 +1431,10 @@ function createActions({ rpc, notify }) {
   async function startNewConversation(item, rowEl, sourceLabel = '文件卡片') {
     if (!item || !item.path) return;
     const kindLabel = item.isDirectory ? '目录' : '文件';
+    const refStr = formatItemRef(item);
     const promptText = item.isDirectory
-      ? `请结合目录「${item.path}」（来自${sourceLabel}）梳理其结构、主要文件与核心内容，并给出简要说明。`
-      : `请阅读并分析文件「${item.path}」（来自${sourceLabel}），概括其核心内容、关键结构与值得关注的问题。`;
+      ? `请结合目录「${refStr}」（来自${sourceLabel}）梳理其结构、主要文件与核心内容，并给出简要说明。`
+      : `请阅读并分析文件「${refStr}」（来自${sourceLabel}），概括其核心内容、关键结构与值得关注的问题。`;
     try {
       const res = await rpc.sendRequest('ui/message', {
         role: 'user',
@@ -1295,9 +1475,17 @@ function createActions({ rpc, notify }) {
 }
 
 window.WinExplorerUtils = {
+  normalizeUiPath,
   samePath,
   formatSize,
   formatTime,
+  formatFullTime,
+  formatItemRef,
+  formatMarkdownLink,
+  isImageFile,
+  openModalDialog,
+  closeModalDialog,
+  bindLightDismissDialog,
   getIcon,
   setEmptyMessage,
   createStatusNotifier,
@@ -1414,7 +1602,7 @@ function createContextMenu({
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.id = `${idPrefix}-item-${itemSeq++}`;
-      btn.className = 'ctx-item ctx-menuitem';
+      btn.className = 'ctx-item ctx-menuitem' + (entry.tone ? ` ${entry.tone}` : '');
       btn.setAttribute('role', 'menuitem');
       btn.setAttribute('tabindex', '-1');
 
@@ -1556,6 +1744,8 @@ window.WinExplorerMenu = { createContextMenu };
 
 // --- ui/shared/item-ui.js ---
 (function () {
+const { formatItemRef, formatMarkdownLink } = window.WinExplorerUtils;
+
 function compactMenuSeparators(entries) {
   const out = [];
   for (const entry of entries) {
@@ -1581,6 +1771,9 @@ function buildItemContextMenu({
   actions,
   onEnterDir = null,
   onTogglePin = null,
+  onQuickLook = null,
+  onRename = null,
+  onTrash = null,
 }) {
   const entries = [];
   const exists = item.exists !== false;
@@ -1616,6 +1809,8 @@ function buildItemContextMenu({
     }
     if (exists && !broken && canPreview && item.fileUri) {
       quickActions.push({ label: '预览', title: '在反重力侧栏预览', tone: 'preview', action: () => actions.previewInAuxPane(item, rowEl) });
+    } else if (exists && !broken && typeof onQuickLook === 'function') {
+      quickActions.push({ label: '预览', title: '快速预览 (Space)', tone: 'preview', action: () => onQuickLook(item, rowEl) });
     }
     if (exists && !broken) {
       quickActions.push({ label: '打开', title: '用默认程序打开', action: () => actions.openDefault(item.path) });
@@ -1631,20 +1826,59 @@ function buildItemContextMenu({
     entries.push({ type: 'sep' });
   }
 
+  if (exists && !broken && typeof onQuickLook === 'function' && (item.isDirectory || (canPreview && item.fileUri))) {
+    entries.push({
+      label: item.isDirectory ? '查看属性' : '快速预览',
+      hint: 'Space',
+      action: () => onQuickLook(item, rowEl),
+    });
+    entries.push({ type: 'sep' });
+  }
+
   entries.push({
     label: '复制完整路径',
     hint: copyHint,
     action: () => actions.copyText(item.path, '已复制完整路径'),
   });
+  if (item.location) {
+    entries.push({
+      label: '复制路径（含行号）',
+      hint: item.location,
+      action: () => actions.copyText(formatItemRef(item), '已复制路径（含行号）'),
+    });
+  }
   if (showRelative) {
     entries.push({ label: '复制相对路径', action: () => actions.copyText(relPath, '已复制相对路径') });
   }
+  entries.push({
+    label: '复制 Markdown 链接',
+    action: () => actions.copyText(formatMarkdownLink(item), '已复制 Markdown 链接'),
+  });
   if (exists && !broken) {
     entries.push({
       label: item.isDirectory ? '复制文件夹' : '复制文件',
       hint: '可 Ctrl+V 发送',
       action: () => actions.copyFile(item, rowEl),
     });
+  }
+
+  if (exists && (typeof onRename === 'function' || typeof onTrash === 'function')) {
+    entries.push({ type: 'sep' });
+    if (typeof onRename === 'function') {
+      entries.push({
+        label: '重命名',
+        hint: 'F2',
+        action: () => onRename(item, rowEl),
+      });
+    }
+    if (typeof onTrash === 'function') {
+      entries.push({
+        label: '移入回收站',
+        hint: 'Delete',
+        tone: 'danger',
+        action: () => onTrash(item, rowEl),
+      });
+    }
   }
 
   if (item.isDirectory && exists && typeof onTogglePin === 'function') {
@@ -1684,6 +1918,7 @@ function createItemRowActions({
   rowEl,
   canPreview = true,
   actions,
+  onQuickLook = null,
   className = 'actions',
 }) {
   const exists = item.exists !== false;
@@ -1718,17 +1953,30 @@ function createItemRowActions({
     wrap.appendChild(btnParent);
   }
 
-  if (!item.isDirectory && exists && !broken && canPreview && item.fileUri) {
-    const btnPreview = document.createElement('button');
-    btnPreview.type = 'button';
-    btnPreview.className = 'mini-btn preview';
-    btnPreview.textContent = '预览';
-    btnPreview.title = '在 Antigravity 侧栏直接预览此文件';
-    btnPreview.addEventListener('click', (e) => {
-      e.stopPropagation();
-      actions.previewInAuxPane(item, rowEl);
-    });
-    wrap.appendChild(btnPreview);
+  if (!item.isDirectory && exists && !broken) {
+    if (canPreview && item.fileUri) {
+      const btnPreview = document.createElement('button');
+      btnPreview.type = 'button';
+      btnPreview.className = 'mini-btn preview';
+      btnPreview.textContent = '预览';
+      btnPreview.title = '在 Antigravity 侧栏直接预览此文件';
+      btnPreview.addEventListener('click', (e) => {
+        e.stopPropagation();
+        actions.previewInAuxPane(item, rowEl);
+      });
+      wrap.appendChild(btnPreview);
+    } else if (typeof onQuickLook === 'function') {
+      const btnQuickLook = document.createElement('button');
+      btnQuickLook.type = 'button';
+      btnQuickLook.className = 'mini-btn preview';
+      btnQuickLook.textContent = '预览';
+      btnQuickLook.title = '快速预览此文件 (Space)';
+      btnQuickLook.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onQuickLook(item, rowEl);
+      });
+      wrap.appendChild(btnQuickLook);
+    }
   }
 
   if (!item.isDirectory && exists && !broken) {
@@ -1748,10 +1996,13 @@ function createItemRowActions({
   btnCopy.type = 'button';
   btnCopy.className = 'mini-btn secondary-action';
   btnCopy.textContent = '路径';
-  btnCopy.title = '复制绝对路径';
+  btnCopy.title = item.location ? `复制路径（含行号 ${item.location}）` : '复制绝对路径';
   btnCopy.addEventListener('click', (e) => {
     e.stopPropagation();
-    actions.copyText(item.path, '已复制完整路径');
+    actions.copyText(
+      formatItemRef(item),
+      item.location ? '已复制路径（含行号）' : '已复制完整路径'
+    );
   });
   wrap.appendChild(btnCopy);
 
@@ -1767,8 +2018,12 @@ window.WinExplorerItemUi = {
 (function () {
 // --- ui/inline/state.js ---
 const {
+  normalizeUiPath,
   samePath,
   formatSize,
+  formatTime,
+  formatFullTime,
+  formatItemRef,
   getIcon,
   setEmptyMessage,
   createStatusNotifier,
@@ -1781,12 +2036,15 @@ const {
 const state = {
   title: '产出文件列表',
   sourceDir: null,
+  sourceMode: 'list',
+  sourceDirectory: null,
   items: [],
   maxVisible: 5,
   collapsed: true,
   filterQuery: '',
   statusFilter: null,
   selectedPath: null,
+  checkedPaths: new Set(),
   receivedInitial: false,
   hasPayload: false,
   receivedToolInput: false,
@@ -1795,6 +2053,7 @@ const state = {
 
 const elTitle = document.getElementById('title');
 const elCountPill = document.getElementById('count-pill');
+const elBtnClearCheck = document.getElementById('btn-clear-check');
 const elBtnAttachAll = document.getElementById('btn-attach-all');
 const elBtnCopyFiles = document.getElementById('btn-copy-files');
 const elBtnCopyAll = document.getElementById('btn-copy-all');
@@ -1814,7 +2073,7 @@ let refreshGeneration = 0;
 
 const rpc = window.WinExplorerRpc.createBridge({
   appName: 'Win Explorer Inline Card',
-  appVersion: '1.0.0',
+  appVersion: '1.1.0',
   onToolInput: (params) => {
     state.receivedToolInput = true;
     const args = params && params.arguments;
@@ -1895,9 +2154,12 @@ function applyPayload(sc) {
   elBtnRefresh.disabled = false;
   state.title = sc.title || '产出文件列表';
   state.sourceDir = sc.sourceDir || null;
+  state.sourceMode = sc.sourceMode || 'list';
+  state.sourceDirectory = sc.sourceDirectory || (state.sourceMode === 'directory' ? state.sourceDir : null);
   state.items = Array.isArray(sc.items) ? sc.items : [];
   state.maxVisible = Number.isInteger(sc.maxVisible) && sc.maxVisible > 0 ? sc.maxVisible : 5;
   state.selectedPath = null;
+  state.checkedPaths.clear();
   state.filterQuery = '';
   state.statusFilter = null;
   elFilterInput.value = '';
@@ -1905,6 +2167,11 @@ function applyPayload(sc) {
   state.collapsed = state.items.length > state.maxVisible;
   elList.scrollTop = 0;
   render();
+}
+
+function getCheckedItems() {
+  if (!state.checkedPaths.size) return [];
+  return state.items.filter((item) => state.checkedPaths.has(normalizeUiPath(item.path)));
 }
 
 function getFilteredItems() {
@@ -1924,6 +2191,32 @@ function getFilteredItems() {
   });
 }
 
+function getActionScopeItems() {
+  const checked = getCheckedItems();
+  return checked.length > 0 ? checked : getFilteredItems();
+}
+
+function toggleCheckedPath(targetPath) {
+  const key = normalizeUiPath(targetPath);
+  if (!key) return;
+  if (state.checkedPaths.has(key)) state.checkedPaths.delete(key);
+  else state.checkedPaths.add(key);
+}
+
+function selectInlineRowByPath(targetPath, scrollIntoView = false) {
+  state.selectedPath = targetPath;
+  let matchedRow = null;
+  for (const r of elList.querySelectorAll('.row')) {
+    const isMatch = samePath(r.dataset.path, targetPath);
+    r.classList.toggle('selected', isMatch);
+    if (isMatch) matchedRow = r;
+  }
+  if (scrollIntoView && matchedRow && typeof matchedRow.scrollIntoView === 'function') {
+    matchedRow.scrollIntoView({ block: 'nearest' });
+  }
+  return matchedRow;
+}
+
 function computeViewState() {
   const totalAll = state.items.length;
   const limit = state.maxVisible || 5;
@@ -1933,21 +2226,34 @@ function computeViewState() {
   }
   const filtered = getFilteredItems();
   const showFilter = !state.collapsed && totalAll > 8;
+  const showStatusFilter = !state.collapsed;
   const visibleItems = hasOverflow && state.collapsed ? filtered.slice(0, limit) : filtered;
-  return { totalAll, limit, hasOverflow, filtered, showFilter, visibleItems };
+  return { totalAll, limit, hasOverflow, filtered, showFilter, showStatusFilter, visibleItems };
 }
 
 async function refreshFiles() {
-  if (elBtnRefresh.disabled || !state.items.length) return;
+  const canRescanDir = state.sourceMode === 'directory' && Boolean(state.sourceDirectory);
+  if (elBtnRefresh.disabled || (!state.items.length && !canRescanDir)) return;
   const generation = refreshGeneration;
   elBtnRefresh.disabled = true;
   try {
-    const res = await rpc.callServerTool('refresh_inline_files', {
-      paths: state.items.map((item) => item.path),
-    });
+    const args = canRescanDir
+      ? { directory: state.sourceDirectory }
+      : { paths: state.items.map((item) => item.path) };
+    const res = await rpc.callServerTool('refresh_inline_files', args);
     if (generation !== refreshGeneration) return;
     const updates = res?.structuredContent?.items;
     if (!Array.isArray(updates)) throw new Error('缺少文件信息');
+    if (canRescanDir && res?.structuredContent?.mode === 'directory') {
+      state.items = updates;
+      const presentKeys = new Set(state.items.map((it) => normalizeUiPath(it.path)));
+      for (const k of [...state.checkedPaths]) {
+        if (!presentKeys.has(k)) state.checkedPaths.delete(k);
+      }
+      render();
+      showStatus(`已重新扫描目录（共 ${updates.length} 项）`);
+      return;
+    }
     state.items = state.items.map((item) => {
       const update = updates.find((entry) => samePath(entry.path, item.path));
       return update ? { ...item, ...update } : item;
@@ -1962,7 +2268,7 @@ async function refreshFiles() {
 }
 
 // --- ui/inline/render.js ---
-function openItemMenu(item, rowEl, clientX, clientY) {
+function openItemMenu(item, rowEl, clientX, clientY, options) {
   const caps = rpc.getHostCapabilities();
   const entries = buildItemContextMenu({
     item,
@@ -1973,7 +2279,7 @@ function openItemMenu(item, rowEl, clientX, clientY) {
     canStartNewChat: Boolean(caps && caps.message),
     actions,
   });
-  ctxMenu.open(clientX, clientY, entries);
+  ctxMenu.open(clientX, clientY, entries, options);
 }
 
 function renderStatusFilters(showFilter) {
@@ -2056,13 +2362,38 @@ function createInlineRow(item) {
   const exists = item.exists !== false;
   const broken = Boolean(item.isBrokenLink);
   const canOpenParent = !exists && item.parentDir && item.parentExists !== false;
+  const isChecked = state.checkedPaths.has(normalizeUiPath(item.path));
   const row = document.createElement('div');
-  row.className = 'row' + (samePath(state.selectedPath, item.path) ? ' selected' : '');
+  row.className =
+    'row' +
+    (samePath(state.selectedPath, item.path) ? ' selected' : '') +
+    (isChecked ? ' checked' : '');
+  row.dataset.path = item.path;
+  const mtimeFull = exists && item.mtimeMs ? `\n修改时间：${formatFullTime(item.mtimeMs)}` : '';
+  const sizeLine = !item.isDirectory && exists && !broken ? ` · ${formatSize(item.size)}` : '';
   row.title = !exists
-    ? (canOpenParent ? `${item.path}\n文件不存在 · 双击打开上级目录` : `${item.path}\n文件不存在`)
+    ? (canOpenParent ? `${formatItemRef(item)}\n文件不存在 · 双击打开上级目录` : `${formatItemRef(item)}\n文件不存在`)
     : item.isDirectory
-      ? `${item.path}\n双击打开目录 · 右键更多操作`
-      : `${item.path}\n双击在资源管理器定位 · 右键更多操作`;
+      ? `${formatItemRef(item)}${mtimeFull}\n双击打开目录 · 右键更多操作`
+      : `${formatItemRef(item)}${sizeLine}${mtimeFull}\n双击在资源管理器定位 · 右键更多操作`;
+
+  const check = document.createElement('input');
+  check.type = 'checkbox';
+  check.className = 'row-check';
+  check.checked = isChecked;
+  check.title = '勾选以批量引用或复制';
+  check.setAttribute('aria-label', `勾选 ${item.name}`);
+  check.addEventListener('click', (e) => {
+    e.stopPropagation();
+  });
+  check.addEventListener('dblclick', (e) => {
+    e.stopPropagation();
+  });
+  check.addEventListener('change', () => {
+    toggleCheckedPath(item.path);
+    render();
+  });
+  row.appendChild(check);
 
   const icon = document.createElement('div');
   icon.className = 'icon';
@@ -2104,10 +2435,21 @@ function createInlineRow(item) {
   main.appendChild(sub);
   row.appendChild(main);
 
+  if (exists && !broken && item.mtimeMs) {
+    const mtime = document.createElement('div');
+    mtime.className = 'mtime';
+    mtime.textContent = formatTime(item.mtimeMs);
+    mtime.title = `修改时间：${formatFullTime(item.mtimeMs)}`;
+    row.appendChild(mtime);
+  }
+
   if (!item.isDirectory && exists && !broken) {
     const size = document.createElement('div');
     size.className = 'size';
     size.textContent = formatSize(item.size);
+    if (item.mtimeMs) {
+      size.title = `${formatSize(item.size)} · 修改于 ${formatFullTime(item.mtimeMs)}`;
+    }
     row.appendChild(size);
   }
 
@@ -2121,17 +2463,19 @@ function createInlineRow(item) {
     })
   );
 
-  row.addEventListener('click', () => {
+  row.addEventListener('click', (e) => {
     ctxMenu.close();
-    state.selectedPath = item.path;
-    for (const r of elList.querySelectorAll('.row.selected')) {
-      r.classList.remove('selected');
+    if (e.ctrlKey || e.metaKey) {
+      toggleCheckedPath(item.path);
+      state.selectedPath = item.path;
+      render();
+      return;
     }
-    row.classList.add('selected');
+    selectInlineRowByPath(item.path, false);
   });
 
   row.addEventListener('dblclick', (e) => {
-    if (e.target?.closest?.('button')) return;
+    if (e.target?.closest?.('button') || e.target?.closest?.('input')) return;
     e.preventDefault();
     ctxMenu.close();
     if (!exists) {
@@ -2149,46 +2493,93 @@ function createInlineRow(item) {
   row.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    state.selectedPath = item.path;
-    for (const r of elList.querySelectorAll('.row.selected')) {
-      r.classList.remove('selected');
-    }
-    row.classList.add('selected');
+    selectInlineRowByPath(item.path, false);
     openItemMenu(item, row, e.clientX, e.clientY);
   });
 
   return row;
 }
 
+function setScopedButtonLabel(btn, prefix, scope, suffix = '') {
+  const parts = [];
+  if (prefix) {
+    const p = document.createElement('span');
+    p.textContent = prefix;
+    parts.push(p);
+  }
+  if (scope) {
+    const s = document.createElement('span');
+    s.className = 'hdr-btn-scope';
+    s.textContent = scope;
+    parts.push(s);
+  }
+  if (suffix) {
+    const t = document.createElement('span');
+    t.textContent = suffix;
+    parts.push(t);
+  }
+  btn.replaceChildren(...parts);
+}
+
 function render() {
   ctxMenu.close();
   const prevScrollTop = typeof elList.scrollTop === 'number' ? elList.scrollTop : 0;
-  const { totalAll, limit, hasOverflow, filtered, showFilter, visibleItems } = computeViewState();
-  const existingFiltered = filtered.filter((it) => it.exists !== false && !it.isBrokenLink);
+  const activeEl = document.activeElement;
+  const focusCheckPath =
+    activeEl && elList.contains(activeEl) && activeEl.classList.contains('row-check')
+      ? activeEl.closest('.row')?.dataset?.path || null
+      : null;
+
+  const { totalAll, limit, hasOverflow, filtered, showFilter, showStatusFilter, visibleItems } = computeViewState();
+  const checkedItems = getCheckedItems();
+  const checkedCount = checkedItems.length;
+  const actionScope = checkedCount > 0 ? checkedItems : filtered;
+  const existingScope = actionScope.filter((it) => it.exists !== false && !it.isBrokenLink);
   const isFiltered = Boolean(state.filterQuery.trim() || state.statusFilter);
   const scopeLabel = isFiltered ? '筛选' : '全部';
   const caps = rpc.getHostCapabilities();
+  const canRescanDir = state.sourceMode === 'directory' && Boolean(state.sourceDirectory);
 
   elTitle.textContent = state.title || '产出文件列表';
   if (totalAll > 0) {
-    elCountPill.textContent = isFiltered ? `${filtered.length} / ${totalAll}` : `共 ${totalAll} 个`;
+    elCountPill.textContent = checkedCount > 0
+      ? `已选 ${checkedCount} / ${totalAll}`
+      : isFiltered
+        ? `${filtered.length} / ${totalAll}`
+        : `共 ${totalAll} 个`;
     elCountPill.style.display = 'inline-block';
   } else {
     elCountPill.style.display = 'none';
   }
 
-  elBtnAttachAll.textContent = `引用${scopeLabel}`;
-  elBtnAttachAll.style.display = Boolean(caps && caps.updateModelContext) && filtered.length > 0 ? 'inline-block' : 'none';
-  elBtnCopyFiles.textContent = `复制${scopeLabel}文件`;
-  elBtnCopyFiles.style.display = existingFiltered.length > 0 ? 'inline-block' : 'none';
-  elBtnCopyAll.textContent = `复制${scopeLabel}路径`;
-  elBtnCopyAll.style.display = filtered.length > 0 ? 'inline-block' : 'none';
-  elBtnRefresh.style.display = totalAll ? 'inline-block' : 'none';
+  elBtnClearCheck.style.display = checkedCount > 0 ? 'inline-block' : 'none';
+  if (checkedCount > 0) {
+    setScopedButtonLabel(elBtnAttachAll, '引用', '已选', ` (${checkedCount})`);
+  } else {
+    setScopedButtonLabel(elBtnAttachAll, '引用', scopeLabel);
+  }
+  elBtnAttachAll.style.display = Boolean(caps && caps.updateModelContext) && actionScope.length > 0 ? 'inline-block' : 'none';
+  if (checkedCount > 0) {
+    setScopedButtonLabel(elBtnCopyFiles, '复制', '已选', `文件 (${existingScope.length})`);
+  } else {
+    setScopedButtonLabel(elBtnCopyFiles, '复制', scopeLabel, '文件');
+  }
+  elBtnCopyFiles.style.display = existingScope.length > 0 ? 'inline-block' : 'none';
+  if (checkedCount > 0) {
+    setScopedButtonLabel(elBtnCopyAll, '复制', '已选', `路径 (${checkedCount})`);
+  } else {
+    setScopedButtonLabel(elBtnCopyAll, '复制', scopeLabel, '路径');
+  }
+  elBtnCopyAll.style.display = actionScope.length > 0 ? 'inline-block' : 'none';
+  elBtnRefresh.style.display = totalAll || canRescanDir ? 'inline-block' : 'none';
+  elBtnRefresh.title = canRescanDir
+    ? '重新扫描当前目录的最新文件列表、大小和修改时间'
+    : '重新检查文件是否存在、大小和修改时间';
   elBtnDir.title = state.sourceDir || '';
   elBtnDir.style.display = state.sourceDir ? 'inline-block' : 'none';
   elFilterBar.style.display = showFilter ? 'flex' : 'none';
 
-  renderStatusFilters(showFilter);
+  renderStatusFilters(showStatusFilter);
 
   if (totalAll === 0) {
     renderCollapseBar(false, 0, limit);
@@ -2212,28 +2603,43 @@ function render() {
   }
   elList.replaceChildren(frag);
   elList.scrollTop = prevScrollTop;
+
+  if (focusCheckPath) {
+    const targetRow = Array.from(elList.querySelectorAll('.row')).find((r) =>
+      samePath(r.dataset.path, focusCheckPath)
+    );
+    const nextCheck = targetRow?.querySelector('.row-check');
+    if (nextCheck && typeof nextCheck.focus === 'function') {
+      nextCheck.focus({ preventScroll: true });
+    }
+  }
   reportSize();
 }
 
 // --- ui/inline/events.js ---
 elBtnRefresh.addEventListener('click', refreshFiles);
 
+elBtnClearCheck.addEventListener('click', () => {
+  state.checkedPaths.clear();
+  render();
+});
+
 elBtnAttachAll.addEventListener('click', () => {
-  const list = getFilteredItems();
+  const list = getActionScopeItems();
   actions.attachManyToContext(list, '文件卡片');
 });
 
 elBtnCopyFiles.addEventListener('click', () => {
-  const existing = getFilteredItems()
+  const existing = getActionScopeItems()
     .filter((it) => it.exists !== false && !it.isBrokenLink)
     .map((it) => it.path);
   actions.copyFiles(existing);
 });
 
 elBtnCopyAll.addEventListener('click', () => {
-  const list = getFilteredItems();
+  const list = getActionScopeItems();
   if (!list.length) return;
-  const text = list.map((it) => it.path).join('\n');
+  const text = list.map((it) => formatItemRef(it)).join('\n');
   actions.copyText(text, `已复制 ${list.length} 条路径`);
 });
 
@@ -2269,7 +2675,131 @@ elClearFilter.addEventListener('click', () => {
 });
 
 window.addEventListener('keydown', (e) => {
-  ctxMenu.handleKeydown(e);
+  if (ctxMenu.handleKeydown(e)) return;
+
+  const target = e.target;
+  const tag = ((target && target.tagName) || '').toUpperCase();
+  const isTextInput =
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    (tag === 'INPUT' && target.type !== 'checkbox');
+
+  if (isTextInput) {
+    if (target === elFilterInput && e.key === 'Escape' && state.filterQuery) {
+      e.preventDefault();
+      state.filterQuery = '';
+      elFilterInput.value = '';
+      elClearFilter.style.display = 'none';
+      render();
+    }
+    return;
+  }
+
+  const { visibleItems, filtered } = computeViewState();
+  if (!visibleItems.length) return;
+
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+    e.preventDefault();
+    const allChecked = filtered.every((it) => state.checkedPaths.has(normalizeUiPath(it.path)));
+    if (allChecked) {
+      state.checkedPaths.clear();
+    } else {
+      for (const it of filtered) state.checkedPaths.add(normalizeUiPath(it.path));
+    }
+    render();
+    return;
+  }
+
+  if (e.key === 'Escape' && state.checkedPaths.size > 0) {
+    e.preventDefault();
+    state.checkedPaths.clear();
+    render();
+    return;
+  }
+
+  const curIdx = visibleItems.findIndex((it) => samePath(it.path, state.selectedPath));
+
+  if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowDown') {
+    e.preventDefault();
+    const next = curIdx < 0 ? 0 : Math.min(visibleItems.length - 1, curIdx + 1);
+    selectInlineRowByPath(visibleItems[next].path, true);
+    return;
+  }
+
+  if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowUp') {
+    e.preventDefault();
+    const next = curIdx <= 0 ? 0 : curIdx - 1;
+    selectInlineRowByPath(visibleItems[next].path, true);
+    return;
+  }
+
+  if (curIdx < 0) return;
+  const selectedItem = visibleItems[curIdx];
+  const selectedRow = elList.querySelector('.row.selected');
+
+  if (e.key === 'Enter') {
+    if (
+      tag === 'BUTTON' ||
+      tag === 'A' ||
+      tag === 'INPUT' ||
+      (target && typeof target.closest === 'function' && (target.closest('button') || target.closest('a')))
+    ) {
+      return;
+    }
+    e.preventDefault();
+    const exists = selectedItem.exists !== false;
+    const canOpenParent = !exists && selectedItem.parentDir && selectedItem.parentExists !== false;
+    if (!exists) {
+      if (canOpenParent) actions.openFolder(selectedItem.parentDir, selectedRow);
+      else showStatus('文件与所在目录均不存在', true);
+    } else if (selectedItem.isDirectory) {
+      actions.openFolder(selectedItem.path, selectedRow);
+    } else {
+      actions.reveal(selectedItem.path, selectedRow);
+    }
+    return;
+  }
+
+  if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (
+      tag === 'BUTTON' ||
+      tag === 'A' ||
+      tag === 'INPUT' ||
+      (target && typeof target.closest === 'function' && target.closest('button'))
+    ) {
+      return;
+    }
+    e.preventDefault();
+    toggleCheckedPath(selectedItem.path);
+    render();
+    return;
+  }
+
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c') {
+    const selText = window.getSelection ? window.getSelection().toString() : '';
+    if (!selText) {
+      e.preventDefault();
+      const checked = getCheckedItems();
+      if (checked.length > 0) {
+        const text = checked.map((it) => formatItemRef(it)).join('\n');
+        actions.copyText(text, `已复制 ${checked.length} 条路径`);
+      } else {
+        actions.copyText(
+          formatItemRef(selectedItem),
+          selectedItem.location ? '已复制路径（含行号）' : '已复制完整路径'
+        );
+      }
+    }
+    return;
+  }
+
+  if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
+    e.preventDefault();
+    if (selectedRow) {
+      const r = selectedRow.getBoundingClientRect();
+      openItemMenu(selectedItem, selectedRow, r.left + 48, r.bottom - 4, { focusFirst: true });
+    }
+  }
 });
 
 async function init() {

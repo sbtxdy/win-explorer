@@ -255,6 +255,15 @@ html, body {
   background: var(--bg-menu-hover);
 }
 
+.ctx-item.danger {
+  color: var(--text-danger);
+}
+
+.ctx-item.danger:hover,
+.ctx-item.danger.active {
+  background: var(--bg-danger);
+}
+
 .ctx-item-hint {
   font-size: 10.5px;
   color: var(--text-tertiary);
@@ -270,6 +279,28 @@ html, body {
   height: 1px;
   margin: 3px 6px;
   background: var(--border-menu);
+}
+
+dialog.win-modal {
+  padding: 0;
+  border: 1px solid var(--border-primary);
+  border-radius: 10px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-menu);
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
+  overflow: hidden;
+}
+
+dialog.win-modal:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.win-modal::backdrop {
+  background: rgba(15, 23, 42, 0.52);
+  overflow: hidden;
+  overscroll-behavior: contain;
 }
 
 .status-bar {
@@ -431,6 +462,39 @@ html, body {
   animation: flashOk 0.75s ease;
 }
 
+.file-chip-thumb-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--border-primary);
+  border-radius: 4px;
+  background: var(--bg-secondary);
+  overflow: hidden;
+  flex-shrink: 0;
+  cursor: zoom-in;
+}
+
+.file-chip-thumb-btn:hover {
+  border-color: var(--ring-primary);
+}
+
+.file-chip-thumb {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.file-chip-thumb-icon {
+  font-size: 12px;
+  line-height: 1;
+}
+
 .file-chip-name {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -556,7 +620,7 @@ html, body {
   width: 15px;
   height: 15px;
   margin-top: 1px;
-  border: 1.5px solid var(--border-primary);
+  border: 1.5px solid var(--text-tertiary);
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
@@ -660,6 +724,13 @@ html, body {
   gap: 8px;
   border-top: 1px dashed var(--border-secondary);
   padding-top: 5px;
+}
+
+.q-input-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .q-paste-btn {
@@ -811,6 +882,86 @@ html, body {
   border-radius: 6px;
   line-height: 1.45;
 }
+
+.img-lightbox {
+  width: min(640px, calc(100vw - 24px));
+}
+
+.img-lightbox[open],
+.img-lightbox.open {
+  display: flex;
+  flex-direction: column;
+}
+
+.img-lightbox-head {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-secondary);
+}
+
+.img-lightbox-head-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.img-lightbox-title {
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.img-lightbox-meta {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.img-lightbox-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  overflow: auto;
+  background: var(--bg-tertiary);
+}
+
+.img-lightbox-img {
+  max-width: 100%;
+  max-height: max(48px, calc(100vh - 130px));
+  object-fit: contain;
+  border-radius: 4px;
+}
+
+.img-lightbox-loading {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  margin-top: 6px;
+}
+
+.img-lightbox-foot {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 7px 12px;
+  background: var(--bg-secondary);
+  border-top: 1px solid var(--border-secondary);
+}
   </style>
 </head>
 <body>
@@ -848,6 +999,7 @@ html, body {
     <div class="q-footer" id="q-footer" style="display:none;">
       <div class="q-footer-left">
         <button class="q-btn subtle" id="btn-paste-global" type="button" title="从剪贴板附加已复制的本地文件或截图（也可直接按 Ctrl+V）">📎 粘贴文件</button>
+        <button class="q-btn subtle" id="btn-pick-global" type="button" title="打开系统文件选择器多选本地文件">📂 选择文件</button>
         <span class="q-footer-hint">支持 Ctrl+V 粘贴文件/截图 · Ctrl+Enter 提交</span>
       </div>
       <div class="q-footer-actions">
@@ -858,6 +1010,24 @@ html, body {
 
     <div class="status-bar" id="status-bar" role="status" aria-live="polite" aria-atomic="true"></div>
   </div>
+
+  <dialog class="win-modal img-lightbox" id="img-lightbox" closedby="any" aria-labelledby="img-lightbox-title">
+    <div class="img-lightbox-head">
+      <div class="img-lightbox-head-main">
+        <span class="img-lightbox-title" id="img-lightbox-title">图片预览</span>
+        <span class="img-lightbox-meta" id="img-lightbox-meta"></span>
+      </div>
+      <button class="q-hdr-btn" id="btn-lightbox-close" type="button" aria-label="关闭图片预览">关闭</button>
+    </div>
+    <div class="img-lightbox-body">
+      <img class="img-lightbox-img" id="img-lightbox-img" alt="" />
+      <div class="img-lightbox-loading" id="img-lightbox-loading" style="display:none;">正在加载高清预览...</div>
+    </div>
+    <div class="img-lightbox-foot">
+      <button class="q-hdr-btn" id="btn-lightbox-reveal" type="button">定位文件</button>
+      <button class="q-hdr-btn" id="btn-lightbox-open" type="button">默认程序打开</button>
+    </div>
+  </dialog>
 
   <div class="ctx-menu" id="ctx-menu" role="menu" tabindex="-1"></div>
 
@@ -923,7 +1093,7 @@ function getToolResultError(res, fallback = '工具调用失败') {
 function createBridge(options = {}) {
   const {
     appName = 'Win Explorer',
-    appVersion = '1.0.0',
+    appVersion = '1.1.0',
     maxConcurrentToolCalls = 4,
     onToolInput = null,
     onToolResult = null,
@@ -951,14 +1121,18 @@ function createBridge(options = {}) {
     window.parent.postMessage(payload, '*');
   }
 
-  function sendRequest(method, params) {
+  function sendRequest(method, params, requestOptions = {}) {
     if (disposed) return Promise.reject(teardownError());
     const id = rpcId++;
+    const timeoutMs =
+      Number.isFinite(requestOptions?.timeoutMs) && requestOptions.timeoutMs > 0
+        ? requestOptions.timeoutMs
+        : 15000;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(id);
         reject(new Error(`请求超时: ${method}`));
-      }, 15000);
+      }, timeoutMs);
       pending.set(id, {
         resolve: (res) => {
           clearTimeout(timer);
@@ -977,7 +1151,7 @@ function createBridge(options = {}) {
     while (!disposed && inFlightToolCalls < maxInFlight && toolCallQueue.length > 0) {
       const next = toolCallQueue.shift();
       inFlightToolCalls += 1;
-      sendRequest('tools/call', { name: next.name, arguments: next.args })
+      sendRequest('tools/call', { name: next.name, arguments: next.args }, next.options)
         .then((res) => {
           const errMsg = getToolResultError(res);
           if (errMsg) {
@@ -993,10 +1167,10 @@ function createBridge(options = {}) {
     }
   }
 
-  function callServerTool(name, args) {
+  function callServerTool(name, args, callOptions = {}) {
     if (disposed) return Promise.reject(teardownError());
     return new Promise((resolve, reject) => {
-      toolCallQueue.push({ name, args: args || {}, resolve, reject });
+      toolCallQueue.push({ name, args: args || {}, options: callOptions || {}, resolve, reject });
       drainToolCallQueue();
     });
   }
@@ -1260,11 +1434,87 @@ function formatTime(ms) {
   return `${d.getMonth() + 1}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+function formatFullTime(ms) {
+  if (!ms) return '';
+  const d = new Date(ms);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function formatItemRef(item) {
+  if (!item || !item.path) return '';
+  return item.location ? `${item.path}#${item.location}` : item.path;
+}
+
+function formatMarkdownLink(item) {
+  if (!item || !item.path) return '';
+  const rawName = item.name || getBaseName(item.path) || item.path;
+  const safeName = String(rawName).replace(/([\[\]])/g, '\\$1');
+  let uri = item.fileUri;
+  if (!uri) {
+    const slashed = String(item.path).replace(/\\/g, '/');
+    const encoded = slashed.split('/').map((seg, idx) => (idx === 0 && /^[a-zA-Z]:$/.test(seg) ? seg : encodeURIComponent(seg))).join('/');
+    uri = encoded.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`;
+  }
+  const suffix = item.location ? `#${item.location}` : '';
+  return `[${safeName}](${uri}${suffix})`;
+}
+
+function isImageFile(item) {
+  if (!item || item.isDirectory) return false;
+  const ext = (item.ext || '').toLowerCase();
+  return ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.svg'].includes(ext);
+}
+
+function openModalDialog(dialogEl) {
+  if (!dialogEl) return;
+  if (typeof dialogEl.showModal === 'function') {
+    if (!dialogEl.open) dialogEl.showModal();
+  } else {
+    dialogEl.open = true;
+    dialogEl.setAttribute('open', '');
+    dialogEl.classList.add('open');
+  }
+}
+
+function closeModalDialog(dialogEl, returnValue) {
+  if (!dialogEl) return;
+  if (typeof dialogEl.close === 'function') {
+    if (dialogEl.open) dialogEl.close(returnValue);
+  } else if (dialogEl.open || dialogEl.classList.contains('open')) {
+    dialogEl.open = false;
+    dialogEl.removeAttribute('open');
+    dialogEl.classList.remove('open');
+    if (typeof dialogEl.dispatch === 'function') {
+      dialogEl.dispatch('close');
+    }
+  }
+}
+
+function bindLightDismissDialog(dialogEl) {
+  if (!dialogEl) return;
+  const supportsClosedBy = typeof HTMLDialogElement !== 'undefined' && ('closedBy' in HTMLDialogElement.prototype);
+  if (supportsClosedBy) return;
+  dialogEl.addEventListener('click', (event) => {
+    if (event.target !== dialogEl) return;
+    if (typeof dialogEl.getBoundingClientRect === 'function') {
+      const rect = dialogEl.getBoundingClientRect();
+      const inside =
+        rect.top <= event.clientY &&
+        event.clientY <= rect.top + rect.height &&
+        rect.left <= event.clientX &&
+        event.clientX <= rect.left + rect.width;
+      if (inside) return;
+    }
+    closeModalDialog(dialogEl);
+  });
+}
+
 function getIcon(item) {
   if (item.isDirectory) return '📁';
   const ext = (item.ext || '').toLowerCase();
   if (['.md', '.mdx', '.txt', '.rtf'].includes(ext)) return '📝';
-  if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.ico'].includes(ext)) return '🖼️';
+  if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.ico', '.bmp'].includes(ext)) return '🖼️';
   if (['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.go', '.rs', '.java', '.c', '.cpp', '.cs', '.ps1', '.bat', '.cmd', '.sh'].includes(ext)) return '💻';
   if (['.json', '.yaml', '.yml', '.toml', '.xml', '.env', '.ini'].includes(ext)) return '⚙️';
   if (['.pdf'].includes(ext)) return '📕';
@@ -1291,16 +1541,29 @@ function setEmptyMessage(container, text, className) {
 
 function createStatusNotifier(statusEl, { durationMs = 2800, onToggle = null } = {}) {
   let timer = null;
-  return function showStatus(text, isError = false) {
+  function showStatus(text, isError = false, { persist = false } = {}) {
     statusEl.textContent = text;
     statusEl.className = isError ? 'status-bar show error' : 'status-bar show';
     if (onToggle) onToggle();
     clearTimeout(timer);
-    timer = setTimeout(() => {
+    timer = null;
+    if (!persist) {
+      timer = setTimeout(() => {
+        timer = null;
+        statusEl.className = 'status-bar';
+        if (onToggle) onToggle();
+      }, durationMs);
+    }
+  }
+  showStatus.clear = () => {
+    clearTimeout(timer);
+    timer = null;
+    if (statusEl.className !== 'status-bar') {
       statusEl.className = 'status-bar';
       if (onToggle) onToggle();
-    }, durationMs);
+    }
   };
+  return showStatus;
 }
 
 function createActions({ rpc, notify }) {
@@ -1334,8 +1597,8 @@ function createActions({ rpc, notify }) {
 
   async function pushModelContext(items, sourceLabel) {
     const text = items.length === 1
-      ? `用户从${sourceLabel}引用了${items[0].isDirectory ? '目录' : '文件'}：${items[0].path}`
-      : `用户从${sourceLabel}引用了 ${items.length} 个路径：\n${items.map((it) => `- ${it.path}`).join('\n')}`;
+      ? `用户从${sourceLabel}引用了${items[0].isDirectory ? '目录' : '文件'}：${formatItemRef(items[0])}`
+      : `用户从${sourceLabel}引用了 ${items.length} 个路径：\n${items.map((it) => `- ${formatItemRef(it)}`).join('\n')}`;
     const result = await rpc.sendRequest('ui/update-model-context', {
       content: [{ type: 'text', text }],
     });
@@ -1462,6 +1725,7 @@ function createActions({ rpc, notify }) {
     if (!item || !item.path) return Promise.resolve();
     const entry = {
       path: item.path,
+      location: item.location || null,
       name: item.name || getBaseName(item.path),
       isDirectory: Boolean(item.isDirectory),
     };
@@ -1480,9 +1744,10 @@ function createActions({ rpc, notify }) {
     const raw = Array.isArray(items) ? items.filter((it) => it && it.path) : [];
     const entries = [];
     for (const it of raw) {
-      if (!entries.some((ex) => samePath(ex.path, it.path))) {
+      if (!entries.some((ex) => samePath(ex.path, it.path) && (ex.location || '') === (it.location || ''))) {
         entries.push({
           path: it.path,
+          location: it.location || null,
           name: it.name || getBaseName(it.path),
           isDirectory: Boolean(it.isDirectory),
         });
@@ -1509,9 +1774,10 @@ function createActions({ rpc, notify }) {
   async function startNewConversation(item, rowEl, sourceLabel = '文件卡片') {
     if (!item || !item.path) return;
     const kindLabel = item.isDirectory ? '目录' : '文件';
+    const refStr = formatItemRef(item);
     const promptText = item.isDirectory
-      ? `请结合目录「${item.path}」（来自${sourceLabel}）梳理其结构、主要文件与核心内容，并给出简要说明。`
-      : `请阅读并分析文件「${item.path}」（来自${sourceLabel}），概括其核心内容、关键结构与值得关注的问题。`;
+      ? `请结合目录「${refStr}」（来自${sourceLabel}）梳理其结构、主要文件与核心内容，并给出简要说明。`
+      : `请阅读并分析文件「${refStr}」（来自${sourceLabel}），概括其核心内容、关键结构与值得关注的问题。`;
     try {
       const res = await rpc.sendRequest('ui/message', {
         role: 'user',
@@ -1552,9 +1818,17 @@ function createActions({ rpc, notify }) {
 }
 
 window.WinExplorerUtils = {
+  normalizeUiPath,
   samePath,
   formatSize,
   formatTime,
+  formatFullTime,
+  formatItemRef,
+  formatMarkdownLink,
+  isImageFile,
+  openModalDialog,
+  closeModalDialog,
+  bindLightDismissDialog,
   getIcon,
   setEmptyMessage,
   createStatusNotifier,
@@ -1671,7 +1945,7 @@ function createContextMenu({
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.id = `${idPrefix}-item-${itemSeq++}`;
-      btn.className = 'ctx-item ctx-menuitem';
+      btn.className = 'ctx-item ctx-menuitem' + (entry.tone ? ` ${entry.tone}` : '');
       btn.setAttribute('role', 'menuitem');
       btn.setAttribute('tabindex', '-1');
 
@@ -1813,6 +2087,8 @@ window.WinExplorerMenu = { createContextMenu };
 
 // --- ui/shared/item-ui.js ---
 (function () {
+const { formatItemRef, formatMarkdownLink } = window.WinExplorerUtils;
+
 function compactMenuSeparators(entries) {
   const out = [];
   for (const entry of entries) {
@@ -1838,6 +2114,9 @@ function buildItemContextMenu({
   actions,
   onEnterDir = null,
   onTogglePin = null,
+  onQuickLook = null,
+  onRename = null,
+  onTrash = null,
 }) {
   const entries = [];
   const exists = item.exists !== false;
@@ -1873,6 +2152,8 @@ function buildItemContextMenu({
     }
     if (exists && !broken && canPreview && item.fileUri) {
       quickActions.push({ label: '预览', title: '在反重力侧栏预览', tone: 'preview', action: () => actions.previewInAuxPane(item, rowEl) });
+    } else if (exists && !broken && typeof onQuickLook === 'function') {
+      quickActions.push({ label: '预览', title: '快速预览 (Space)', tone: 'preview', action: () => onQuickLook(item, rowEl) });
     }
     if (exists && !broken) {
       quickActions.push({ label: '打开', title: '用默认程序打开', action: () => actions.openDefault(item.path) });
@@ -1888,20 +2169,59 @@ function buildItemContextMenu({
     entries.push({ type: 'sep' });
   }
 
+  if (exists && !broken && typeof onQuickLook === 'function' && (item.isDirectory || (canPreview && item.fileUri))) {
+    entries.push({
+      label: item.isDirectory ? '查看属性' : '快速预览',
+      hint: 'Space',
+      action: () => onQuickLook(item, rowEl),
+    });
+    entries.push({ type: 'sep' });
+  }
+
   entries.push({
     label: '复制完整路径',
     hint: copyHint,
     action: () => actions.copyText(item.path, '已复制完整路径'),
   });
+  if (item.location) {
+    entries.push({
+      label: '复制路径（含行号）',
+      hint: item.location,
+      action: () => actions.copyText(formatItemRef(item), '已复制路径（含行号）'),
+    });
+  }
   if (showRelative) {
     entries.push({ label: '复制相对路径', action: () => actions.copyText(relPath, '已复制相对路径') });
   }
+  entries.push({
+    label: '复制 Markdown 链接',
+    action: () => actions.copyText(formatMarkdownLink(item), '已复制 Markdown 链接'),
+  });
   if (exists && !broken) {
     entries.push({
       label: item.isDirectory ? '复制文件夹' : '复制文件',
       hint: '可 Ctrl+V 发送',
       action: () => actions.copyFile(item, rowEl),
     });
+  }
+
+  if (exists && (typeof onRename === 'function' || typeof onTrash === 'function')) {
+    entries.push({ type: 'sep' });
+    if (typeof onRename === 'function') {
+      entries.push({
+        label: '重命名',
+        hint: 'F2',
+        action: () => onRename(item, rowEl),
+      });
+    }
+    if (typeof onTrash === 'function') {
+      entries.push({
+        label: '移入回收站',
+        hint: 'Delete',
+        tone: 'danger',
+        action: () => onTrash(item, rowEl),
+      });
+    }
   }
 
   if (item.isDirectory && exists && typeof onTogglePin === 'function') {
@@ -1941,6 +2261,7 @@ function createItemRowActions({
   rowEl,
   canPreview = true,
   actions,
+  onQuickLook = null,
   className = 'actions',
 }) {
   const exists = item.exists !== false;
@@ -1975,17 +2296,30 @@ function createItemRowActions({
     wrap.appendChild(btnParent);
   }
 
-  if (!item.isDirectory && exists && !broken && canPreview && item.fileUri) {
-    const btnPreview = document.createElement('button');
-    btnPreview.type = 'button';
-    btnPreview.className = 'mini-btn preview';
-    btnPreview.textContent = '预览';
-    btnPreview.title = '在 Antigravity 侧栏直接预览此文件';
-    btnPreview.addEventListener('click', (e) => {
-      e.stopPropagation();
-      actions.previewInAuxPane(item, rowEl);
-    });
-    wrap.appendChild(btnPreview);
+  if (!item.isDirectory && exists && !broken) {
+    if (canPreview && item.fileUri) {
+      const btnPreview = document.createElement('button');
+      btnPreview.type = 'button';
+      btnPreview.className = 'mini-btn preview';
+      btnPreview.textContent = '预览';
+      btnPreview.title = '在 Antigravity 侧栏直接预览此文件';
+      btnPreview.addEventListener('click', (e) => {
+        e.stopPropagation();
+        actions.previewInAuxPane(item, rowEl);
+      });
+      wrap.appendChild(btnPreview);
+    } else if (typeof onQuickLook === 'function') {
+      const btnQuickLook = document.createElement('button');
+      btnQuickLook.type = 'button';
+      btnQuickLook.className = 'mini-btn preview';
+      btnQuickLook.textContent = '预览';
+      btnQuickLook.title = '快速预览此文件 (Space)';
+      btnQuickLook.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onQuickLook(item, rowEl);
+      });
+      wrap.appendChild(btnQuickLook);
+    }
   }
 
   if (!item.isDirectory && exists && !broken) {
@@ -2005,10 +2339,13 @@ function createItemRowActions({
   btnCopy.type = 'button';
   btnCopy.className = 'mini-btn secondary-action';
   btnCopy.textContent = '路径';
-  btnCopy.title = '复制绝对路径';
+  btnCopy.title = item.location ? `复制路径（含行号 ${item.location}）` : '复制绝对路径';
   btnCopy.addEventListener('click', (e) => {
     e.stopPropagation();
-    actions.copyText(item.path, '已复制完整路径');
+    actions.copyText(
+      formatItemRef(item),
+      item.location ? '已复制路径（含行号）' : '已复制完整路径'
+    );
   });
   wrap.appendChild(btnCopy);
 
@@ -2024,8 +2361,14 @@ window.WinExplorerItemUi = {
 (function () {
 // --- ui/question/state.js ---
 const {
+  normalizeUiPath,
   samePath,
+  formatSize,
   getIcon,
+  isImageFile,
+  openModalDialog,
+  closeModalDialog,
+  bindLightDismissDialog,
   setEmptyMessage,
   createStatusNotifier,
 } = window.WinExplorerUtils;
@@ -2039,12 +2382,19 @@ const state = {
   extraFiles: [],
   submitting: false,
   pasting: false,
+  picking: false,
+  hasUserEdited: false,
   unsavedReceipt: null,
   lastToolInputArgs: null,
   disposed: false,
   isEditingResubmit: false,
   receivedInitial: false,
+  thumbCache: new Map(),
+  lightboxItem: null,
 };
+
+let draftSaveTimer = null;
+let lightboxReqSeq = 0;
 
 const elCard = document.getElementById('qcard');
 const elKindBadge = document.getElementById('q-kind-badge');
@@ -2062,10 +2412,19 @@ const elExtraBar = document.getElementById('extra-files-bar');
 const elExtraList = document.getElementById('extra-files-list');
 const elFooter = document.getElementById('q-footer');
 const elBtnPasteGlobal = document.getElementById('btn-paste-global');
+const elBtnPickGlobal = document.getElementById('btn-pick-global');
 const elBtnAttach = document.getElementById('btn-attach');
 const elBtnSubmit = document.getElementById('btn-submit');
 const elStatus = document.getElementById('status-bar');
 const elCtxMenu = document.getElementById('ctx-menu');
+const elLightbox = document.getElementById('img-lightbox');
+const elLightboxTitle = document.getElementById('img-lightbox-title');
+const elLightboxMeta = document.getElementById('img-lightbox-meta');
+const elLightboxImg = document.getElementById('img-lightbox-img');
+const elLightboxLoading = document.getElementById('img-lightbox-loading');
+const elBtnLightboxClose = document.getElementById('btn-lightbox-close');
+const elBtnLightboxReveal = document.getElementById('btn-lightbox-reveal');
+const elBtnLightboxOpen = document.getElementById('btn-lightbox-open');
 
 let sizeReporter = null;
 function reportSize() {
@@ -2076,7 +2435,7 @@ const showStatus = createStatusNotifier(elStatus, { durationMs: 3200, onToggle: 
 
 const rpc = window.WinExplorerRpc.createBridge({
   appName: 'Win Explorer Question Card',
-  appVersion: '1.0.0',
+  appVersion: '1.1.0',
   onToolInput: (params) => {
     const args = params && params.arguments;
     state.lastToolInputArgs = args;
@@ -2120,7 +2479,10 @@ const rpc = window.WinExplorerRpc.createBridge({
   },
 });
 
-rpc.onTeardown(() => { state.disposed = true; });
+rpc.onTeardown(() => {
+  state.disposed = true;
+  cancelDraftSave();
+});
 
 const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
   if (state.receivedInitial) return;
@@ -2188,6 +2550,185 @@ function initDraftsForCard(card, { useRecommended = true } = {}) {
   state.extraFiles = [];
 }
 
+function cancelDraftSave() {
+  clearTimeout(draftSaveTimer);
+  draftSaveTimer = null;
+}
+
+function collectAutoDraftPayload() {
+  const answers = {};
+  for (const q of (state.card && state.card.questions) || []) {
+    const d = state.drafts[q.id];
+    if (!d) continue;
+    if (q.type === 'text') {
+      answers[q.id] = { text: d.text || '', files: (d.files || []).map((f) => f.path) };
+    } else {
+      const customOpen = Boolean(d.customOpen);
+      answers[q.id] = {
+        selected: Array.isArray(d.selected) ? d.selected : [],
+        customOpen,
+        custom: customOpen ? (d.custom || '') : '',
+        files: customOpen ? (d.files || []).map((f) => f.path) : [],
+      };
+    }
+  }
+  return {
+    answers,
+    extraFiles: state.extraFiles.map((f) => f.path),
+  };
+}
+
+function scheduleDraftSave() {
+  state.hasUserEdited = true;
+  cancelDraftSave();
+  if (state.disposed || !state.card || state.submission || state.isEditingResubmit) return;
+  const targetCard = state.card;
+  draftSaveTimer = setTimeout(() => {
+    draftSaveTimer = null;
+    if (state.disposed || state.card !== targetCard || state.submission || state.isEditingResubmit || state.submitting) {
+      return;
+    }
+    const { answers, extraFiles } = collectAutoDraftPayload();
+    rpc.callServerTool('save_question_draft', {
+      cardId: targetCard.cardId,
+      answers,
+      extraFiles,
+      cardSnapshot: targetCard,
+    }).catch(() => {
+      // Non-fatal background draft save error.
+    });
+  }, 500);
+}
+
+function seedThumbCache(items) {
+  for (const it of items || []) {
+    if (it && it.path && it.thumbDataUrl) {
+      state.thumbCache.set(normalizeUiPath(it.path), it.thumbDataUrl);
+    }
+  }
+}
+
+function ensureImageThumb(fileItem, imgEl) {
+  if (!fileItem || !fileItem.path || !imgEl) return;
+  const key = normalizeUiPath(fileItem.path);
+  if (fileItem.thumbDataUrl) {
+    state.thumbCache.set(key, fileItem.thumbDataUrl);
+  }
+  const cached = state.thumbCache.get(key);
+  if (cached && cached !== 'pending' && cached !== 'failed') {
+    imgEl.src = cached;
+    imgEl.style.display = 'block';
+    return;
+  }
+  if (cached === 'pending' || cached === 'failed') return;
+  if (fileItem.exists === false || fileItem.isBrokenLink || !isImageFile(fileItem)) return;
+  state.thumbCache.set(key, 'pending');
+  rpc.callServerTool('get_image_preview', { path: fileItem.path, maxDim: 160 })
+    .then((res) => {
+      if (state.disposed) return;
+      const dataUrl = res?.structuredContent?.dataUrl;
+      if (!dataUrl) {
+        state.thumbCache.set(key, 'failed');
+        return;
+      }
+      state.thumbCache.set(key, dataUrl);
+      const targets = [elRefList, elBody, elExtraList];
+      for (const root of targets) {
+        for (const node of root.querySelectorAll('.file-chip-thumb')) {
+          if (node.dataset?.pathKey === key) {
+            node.src = dataUrl;
+            node.style.display = 'block';
+          }
+        }
+      }
+    })
+    .catch(() => {
+      state.thumbCache.set(key, 'failed');
+    });
+}
+
+function openImageLightbox(fileItem) {
+  if (!fileItem || !fileItem.path) return;
+  state.lightboxItem = fileItem;
+  const key = normalizeUiPath(fileItem.path);
+  const cachedThumb = state.thumbCache.get(key);
+  elLightboxTitle.textContent = fileItem.name || fileItem.relativePath || fileItem.path;
+  elLightboxMeta.textContent = fileItem.size ? formatSize(fileItem.size) : '';
+  elLightboxImg.alt = fileItem.name || '图片预览';
+  if (cachedThumb && cachedThumb !== 'pending' && cachedThumb !== 'failed') {
+    elLightboxImg.src = cachedThumb;
+    elLightboxImg.style.display = 'block';
+  } else {
+    elLightboxImg.src = '';
+    elLightboxImg.style.display = 'none';
+  }
+  elLightboxLoading.style.display = 'block';
+  if (sizeReporter) sizeReporter.expandForMenu(460);
+  openModalDialog(elLightbox);
+
+  const seq = ++lightboxReqSeq;
+  rpc.callServerTool('get_image_preview', { path: fileItem.path, maxDim: 1440 })
+    .then((res) => {
+      if (state.disposed || seq !== lightboxReqSeq || state.lightboxItem !== fileItem) return;
+      const sc = res?.structuredContent;
+      if (sc?.dataUrl) {
+        elLightboxImg.src = sc.dataUrl;
+        elLightboxImg.style.display = 'block';
+      }
+      const dims = sc?.origWidth && sc?.origHeight ? `${sc.origWidth}×${sc.origHeight}` : '';
+      const sz = fileItem.size ? formatSize(fileItem.size) : (sc?.size ? formatSize(sc.size) : '');
+      elLightboxMeta.textContent = [dims, sz].filter(Boolean).join(' · ');
+      elLightboxLoading.style.display = 'none';
+    })
+    .catch((err) => {
+      if (state.disposed || seq !== lightboxReqSeq) return;
+      elLightboxLoading.style.display = 'none';
+      if (!elLightboxImg.src) showStatus(`加载图片失败：${err.message}`, true);
+    });
+}
+
+function restoreDraftsFromDraft(card, draftObj) {
+  initDraftsForCard(card, { useRecommended: false });
+  const answers = (draftObj && draftObj.answers) || {};
+  let hasContent = false;
+  for (const q of card.questions || []) {
+    const saved = answers[q.id];
+    const draft = state.drafts[q.id];
+    if (!saved || !draft) continue;
+    if (q.type === 'text') {
+      draft.files = Array.isArray(saved.files) ? [...saved.files] : [];
+      seedThumbCache(draft.files);
+      draft.text = typeof saved.text === 'string' ? saved.text : '';
+      if (draft.files.length > 0 || draft.text.trim()) hasContent = true;
+    } else {
+      draft.selected = Array.isArray(saved.selected) ? [...saved.selected] : [];
+      if (q.type === 'single' && draft.selected.length > 1) {
+        draft.selected = draft.selected.slice(0, 1);
+      }
+      const savedCustom = typeof saved.custom === 'string' ? saved.custom : '';
+      const savedFiles = Array.isArray(saved.files) ? [...saved.files] : [];
+      const hasExplicitFlag = typeof saved.customOpen === 'boolean';
+      let customOpen = hasExplicitFlag
+        ? saved.customOpen
+        : Boolean(savedCustom || savedFiles.length > 0);
+      if (q.allowCustom === false || (q.type === 'single' && draft.selected.length > 0)) {
+        customOpen = false;
+      }
+      draft.customOpen = customOpen;
+      draft.custom = customOpen ? savedCustom : '';
+      draft.files = customOpen ? savedFiles : [];
+      seedThumbCache(draft.files);
+      if (draft.selected.length > 0 || draft.custom.trim() || draft.customOpen || draft.files.length > 0) {
+        hasContent = true;
+      }
+    }
+  }
+  state.extraFiles = Array.isArray(draftObj && draftObj.extraFiles) ? [...draftObj.extraFiles] : [];
+  seedThumbCache(state.extraFiles);
+  if (state.extraFiles.length > 0) hasContent = true;
+  return hasContent;
+}
+
 function restoreDraftsFromSubmission(card, submission) {
   initDraftsForCard(card, { useRecommended: false });
   const answers = (submission && submission.answers) || {};
@@ -2196,6 +2737,7 @@ function restoreDraftsFromSubmission(card, submission) {
     const draft = state.drafts[q.id];
     if (!ans || !draft) continue;
     draft.files = Array.isArray(ans.files) ? [...ans.files] : [];
+    seedThumbCache(draft.files);
     if (q.type === 'text') {
       draft.text = ans.text || '';
     } else {
@@ -2205,6 +2747,7 @@ function restoreDraftsFromSubmission(card, submission) {
     }
   }
   state.extraFiles = Array.isArray(submission && submission.extraFiles) ? [...submission.extraFiles] : [];
+  seedThumbCache(state.extraFiles);
 }
 
 function hydratePersistedState(cardId) {
@@ -2212,9 +2755,19 @@ function hydratePersistedState(cardId) {
   rpc.callServerTool('get_question_state', { cardId })
     .then((res) => {
       const sc = res && res.structuredContent;
-      if (sc && sc.submission && state.card && state.card.cardId === cardId && !state.isEditingResubmit && !state.submitting && !state.submission) {
+      if (!sc || !state.card || state.card.cardId !== cardId || state.isEditingResubmit || state.submitting || state.submission) {
+        return;
+      }
+      if (sc.submission) {
+        cancelDraftSave();
         state.submission = sc.submission;
         render();
+        return;
+      }
+      if (sc.draft && !state.hasUserEdited) {
+        const restored = restoreDraftsFromDraft(state.card, sc.draft);
+        render();
+        if (restored) showStatus('已恢复上次未提交的草稿');
       }
     })
     .catch(() => {
@@ -2224,12 +2777,19 @@ function hydratePersistedState(cardId) {
 
 function applyPayload(sc) {
   if (!sc || typeof sc !== 'object' || !sc.card) return;
+  cancelDraftSave();
   state.unsavedReceipt = null;
+  state.hasUserEdited = false;
   state.card = sc.card;
   state.submission = sc.submission || null;
   state.savedSubmission = null;
   state.isEditingResubmit = false;
-  initDraftsForCard(sc.card);
+  seedThumbCache(sc.card.files);
+  if (!state.submission && sc.draft) {
+    restoreDraftsFromDraft(sc.card, sc.draft);
+  } else {
+    initDraftsForCard(sc.card);
+  }
   render();
   if (!state.submission) {
     hydratePersistedState(sc.card.cardId);
@@ -2281,10 +2841,14 @@ function looksLikeLocalPathText(rawText) {
 }
 
 function syncSubmitDisabled() {
-  const locked = state.submitting || state.pasting;
+  const locked = state.submitting || state.pasting || state.picking;
   elBtnSubmit.disabled = locked;
   elBtnAttach.disabled = locked;
   elBtnPasteGlobal.disabled = locked;
+  elBtnPickGlobal.disabled = locked;
+  for (const btn of elBody.querySelectorAll('.q-paste-btn')) {
+    btn.disabled = locked;
+  }
 }
 
 function syncActionControls() {
@@ -2302,13 +2866,93 @@ function shouldInterceptPasteEvent(e) {
   return hasFiles || hasFileType || !plainText;
 }
 
+function applyAttachedItems(items, { questionId = null, sourceKind = 'files' } = {}) {
+  seedThumbCache(items);
+  if (questionId && state.drafts[questionId]) {
+    const draft = state.drafts[questionId];
+    const q = (state.card.questions || []).find((it) => it.id === questionId);
+    if (q && q.type !== 'text') {
+      if (q.type === 'single') draft.selected = [];
+      draft.customOpen = true;
+    }
+    const maxCount = getAttachmentLimit(true);
+    const { added, dropped } = mergeFileList(draft.files, items, maxCount);
+    if (added > 0) scheduleDraftSave();
+    render();
+    const nextTa = elBody.querySelector(`[data-qid="${questionId}"] .q-textarea`);
+    if (nextTa) nextTa.focus();
+    const capNote = dropped > 0 ? `（单题上限 ${maxCount} 个，已忽略 ${dropped} 个）` : '';
+    const label = sourceKind === 'image'
+      ? (added > 0 ? `已粘贴截图并附带：${items[0].name}${capNote}` : `已达单题附件上限（${maxCount} 个）`)
+      : added > 0
+        ? `已附加 ${added} 个文件到当前问题${capNote}`
+        : dropped > 0
+          ? `已达单题附件上限（${maxCount} 个）`
+          : '所选文件已在附件列表中';
+    showStatus(label, added === 0 && dropped > 0);
+    return;
+  }
+
+  const maxCount = getAttachmentLimit(false);
+  const { added, dropped } = mergeFileList(state.extraFiles, items, maxCount);
+  if (added > 0) scheduleDraftSave();
+  render();
+  const capNote = dropped > 0 ? `（附带上限 ${maxCount} 个，已忽略 ${dropped} 个）` : '';
+  const kindNoun = sourceKind === 'text_paths' ? '本地路径' : '参考文件';
+  const label = sourceKind === 'image'
+    ? (added > 0 ? `已粘贴截图并附带：${items[0].name}${capNote}` : `已达附带文件上限（${maxCount} 个）`)
+    : added > 0
+      ? `已附加 ${added} 个${kindNoun}${capNote}`
+      : dropped > 0
+        ? `已达附带文件上限（${maxCount} 个）`
+        : '所选文件已在附带列表中';
+  showStatus(label, added === 0 && dropped > 0);
+}
+
+async function pickLocalFilesForTarget({ questionId = null } = {}) {
+  if (state.submission || state.submitting || state.pasting || state.picking || !state.card) return;
+  const targetCard = state.card;
+  const startDraft = questionId ? state.drafts[questionId] : null;
+  const startQuestion = questionId
+    ? (targetCard.questions || []).find((it) => it.id === questionId)
+    : null;
+  const requireCustomOpen = Boolean(startQuestion && startQuestion.type !== 'text' && startDraft?.customOpen);
+
+  state.picking = true;
+  syncSubmitDisabled();
+  showStatus('正在等待系统文件选择窗口…', false, { persist: true });
+  let statusHandled = false;
+  try {
+    const res = await rpc.callServerTool('pick_local_files', { multiple: true }, { timeoutMs: 180000 });
+    if (state.disposed || state.submission || state.submitting || state.card !== targetCard) return;
+    if (requireCustomOpen && !state.drafts[questionId]?.customOpen) return;
+    const sc = (res && res.structuredContent) || {};
+    const items = Array.isArray(sc.items) ? sc.items : [];
+    if (!sc.cancelled && items.length > 0) {
+      applyAttachedItems(items, { questionId, sourceKind: 'picker' });
+      statusHandled = true;
+    }
+  } catch (err) {
+    if (!state.disposed) {
+      showStatus(`选择本地文件失败：${err.message}`, true);
+      statusHandled = true;
+    }
+  } finally {
+    state.picking = false;
+    syncSubmitDisabled();
+    if (!statusHandled && !state.disposed && typeof showStatus.clear === 'function') {
+      showStatus.clear();
+    }
+  }
+}
+
 async function pasteClipboardFiles({
   questionId = null,
   textareaEl = null,
   parseTextPaths = false,
   fallbackText = '',
 } = {}) {
-  if (state.submission || state.submitting || state.pasting || !state.card) return;
+  if (state.submission || state.submitting || state.pasting || state.picking || !state.card) return;
   const targetCard = state.card;
   const startDraft = questionId ? state.drafts[questionId] : null;
   const startQuestion = questionId
@@ -2333,6 +2977,7 @@ async function pasteClipboardFiles({
       const q = (state.card.questions || []).find((it) => it.id === questionId);
       if (q && q.type === 'text') state.drafts[questionId].text = liveTa.value;
       else state.drafts[questionId].custom = liveTa.value;
+      scheduleDraftSave();
     }
     if (truncated) {
       showStatus('剪贴板文本过长，已截取前 64 KB 粘贴');
@@ -2352,43 +2997,7 @@ async function pasteClipboardFiles({
     const items = Array.isArray(sc.items) ? sc.items : [];
 
     if (items.length > 0) {
-      if (questionId && state.drafts[questionId]) {
-        const draft = state.drafts[questionId];
-        const q = (state.card.questions || []).find((it) => it.id === questionId);
-        if (q && q.type !== 'text') {
-          if (q.type === 'single') draft.selected = [];
-          draft.customOpen = true;
-        }
-        const maxCount = getAttachmentLimit(true);
-        const { added, dropped } = mergeFileList(draft.files, items, maxCount);
-        render();
-        const nextTa = elBody.querySelector(`[data-qid="${questionId}"] .q-textarea`);
-        if (nextTa) nextTa.focus();
-        const capNote = dropped > 0 ? `（单题上限 ${maxCount} 个，已忽略 ${dropped} 个）` : '';
-        const label = sc.kind === 'image'
-          ? (added > 0 ? `已粘贴截图并附带：${items[0].name}${capNote}` : `已达单题附件上限（${maxCount} 个）`)
-          : added > 0
-            ? `已附加 ${added} 个文件到当前问题${capNote}`
-            : dropped > 0
-              ? `已达单题附件上限（${maxCount} 个）`
-              : '剪贴板中的文件已在附件列表中';
-        showStatus(label, added === 0 && dropped > 0);
-        return;
-      }
-
-      const maxCount = getAttachmentLimit(false);
-      const { added, dropped } = mergeFileList(state.extraFiles, items, maxCount);
-      render();
-      const capNote = dropped > 0 ? `（附带上限 ${maxCount} 个，已忽略 ${dropped} 个）` : '';
-      const kindNoun = sc.kind === 'text_paths' ? '本地路径' : '参考文件';
-      const label = sc.kind === 'image'
-        ? (added > 0 ? `已粘贴截图并附带：${items[0].name}${capNote}` : `已达附带文件上限（${maxCount} 个）`)
-        : added > 0
-          ? `已附加 ${added} 个${kindNoun}${capNote}`
-          : dropped > 0
-            ? `已达附带文件上限（${maxCount} 个）`
-            : '剪贴板中的文件已在附带列表中';
-      showStatus(label, added === 0 && dropped > 0);
+      applyAttachedItems(items, { questionId, sourceKind: sc.kind || 'files' });
       return;
     }
 
@@ -2415,14 +3024,42 @@ async function pasteClipboardFiles({
 // --- ui/question/render.js ---
 function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
   const exists = fileItem.exists !== false;
+  const isImg = exists && !fileItem.isBrokenLink && isImageFile(fileItem);
   const chip = document.createElement('div');
-  chip.className = 'file-chip';
-  chip.title = `${fileItem.path}\n双击在资源管理器定位 · 右键更多操作`;
+  chip.className = 'file-chip' + (isImg ? ' has-thumb' : '');
+  chip.title = isImg
+    ? `${fileItem.path}\n点击缩略图放大预览 · 双击在资源管理器定位 · 右键更多操作`
+    : `${fileItem.path}\n双击在资源管理器定位 · 右键更多操作`;
 
-  const icon = document.createElement('span');
-  icon.setAttribute('aria-hidden', 'true');
-  icon.textContent = getIcon(fileItem);
-  chip.appendChild(icon);
+  if (isImg) {
+    const thumbBtn = document.createElement('button');
+    thumbBtn.type = 'button';
+    thumbBtn.className = 'file-chip-thumb-btn';
+    thumbBtn.title = '点击放大查看图片';
+    thumbBtn.setAttribute('aria-label', `放大预览 ${fileItem.name || '图片'}`);
+    const thumbImg = document.createElement('img');
+    thumbImg.className = 'file-chip-thumb';
+    thumbImg.alt = fileItem.name || '图片缩略图';
+    thumbImg.dataset.pathKey = normalizeUiPath(fileItem.path);
+    thumbImg.style.display = 'none';
+    const fallbackIcon = document.createElement('span');
+    fallbackIcon.className = 'file-chip-thumb-icon';
+    fallbackIcon.setAttribute('aria-hidden', 'true');
+    fallbackIcon.textContent = getIcon(fileItem);
+    thumbBtn.appendChild(fallbackIcon);
+    thumbBtn.appendChild(thumbImg);
+    thumbBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openImageLightbox(fileItem);
+    });
+    chip.appendChild(thumbBtn);
+    ensureImageThumb(fileItem, thumbImg);
+  } else {
+    const icon = document.createElement('span');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.textContent = getIcon(fileItem);
+    chip.appendChild(icon);
+  }
 
   const nameSpan = document.createElement('span');
   nameSpan.className = 'file-chip-name';
@@ -2578,6 +3215,7 @@ function renderInputBox({ questionId, label, value, placeholder, files, onInput 
             const removedIdx = draft.files.findIndex((it) => samePath(it.path, target.path));
             if (removedIdx < 0) return;
             draft.files = draft.files.filter((_, idx) => idx !== removedIdx);
+            scheduleDraftSave();
             render();
             focusAfterChipRemove({ questionId, removedIdx });
           },
@@ -2590,14 +3228,32 @@ function renderInputBox({ questionId, label, value, placeholder, files, onInput 
   const bar = document.createElement('div');
   bar.className = 'q-input-toolbar';
 
+  const btnGroup = document.createElement('div');
+  btnGroup.className = 'q-input-toolbar-actions';
+
+  const locked = state.submitting || state.pasting || state.picking;
+
   const btnPaste = document.createElement('button');
   btnPaste.type = 'button';
   btnPaste.className = 'q-paste-btn';
   btnPaste.dataset.qid = questionId;
+  btnPaste.dataset.btnKind = 'paste';
   btnPaste.textContent = '📎 粘贴剪贴板文件/截图';
+  btnPaste.disabled = locked;
   btnPaste.addEventListener('click', () => pasteClipboardFiles({ questionId, textareaEl: ta, parseTextPaths: true }));
-  bar.appendChild(btnPaste);
+  btnGroup.appendChild(btnPaste);
 
+  const btnPick = document.createElement('button');
+  btnPick.type = 'button';
+  btnPick.className = 'q-paste-btn q-pick-btn';
+  btnPick.dataset.qid = questionId;
+  btnPick.dataset.btnKind = 'pick';
+  btnPick.textContent = '📂 选择本地文件';
+  btnPick.disabled = locked;
+  btnPick.addEventListener('click', () => pickLocalFilesForTarget({ questionId }));
+  btnGroup.appendChild(btnPick);
+
+  bar.appendChild(btnGroup);
   box.appendChild(bar);
   return { box, textarea: ta };
 }
@@ -2644,6 +3300,7 @@ function renderQuestionBlock(q, index) {
       files: draft.files,
       onInput: (val) => {
         draft.text = val;
+        scheduleDraftSave();
       },
     });
     block.appendChild(box);
@@ -2711,6 +3368,7 @@ function renderQuestionBlock(q, index) {
       } else {
         draft.selected = [...draft.selected, opt.value];
       }
+      scheduleDraftSave();
       render();
     });
     optsWrap.appendChild(btn);
@@ -2750,6 +3408,7 @@ function renderQuestionBlock(q, index) {
       } else {
         draft.customOpen = !draft.customOpen;
       }
+      scheduleDraftSave();
       render();
       const targetTa = elBody.querySelector(`[data-qid="${q.id}"] .q-textarea`);
       if (targetTa) targetTa.focus();
@@ -2765,6 +3424,7 @@ function renderQuestionBlock(q, index) {
         files: draft.files,
         onInput: (val) => {
           draft.custom = val;
+          scheduleDraftSave();
         },
       });
       optsWrap.appendChild(box);
@@ -2894,15 +3554,19 @@ function render() {
   }
 
   const refFiles = Array.isArray(state.card.files) ? state.card.files : [];
-  if (refFiles.length > 0) {
-    elRefList.replaceChildren();
-    for (const f of refFiles) {
-      elRefList.appendChild(createFileChip(f, { removable: false }));
+  if (state.renderedRefCardId !== state.card.cardId || state.renderedRefFiles !== refFiles) {
+    state.renderedRefCardId = state.card.cardId;
+    state.renderedRefFiles = refFiles;
+    if (refFiles.length > 0) {
+      elRefList.replaceChildren();
+      for (const f of refFiles) {
+        elRefList.appendChild(createFileChip(f, { removable: false }));
+      }
+      elRefBar.style.display = 'flex';
+    } else {
+      elRefList.replaceChildren();
+      elRefBar.style.display = 'none';
     }
-    elRefBar.style.display = 'flex';
-  } else {
-    elRefList.replaceChildren();
-    elRefBar.style.display = 'none';
   }
 
   if (settled) {
@@ -2938,7 +3602,11 @@ function render() {
           direction: activeEl.selectionDirection || 'none',
         };
       } else if (activeEl.classList.contains('q-paste-btn') && activeEl.dataset?.qid) {
-        focusRestore = { kind: 'paste', qid: activeEl.dataset.qid };
+        focusRestore = {
+          kind: 'paste',
+          qid: activeEl.dataset.qid,
+          btnKind: activeEl.dataset.btnKind || 'paste',
+        };
       }
     }
 
@@ -2965,7 +3633,9 @@ function render() {
         );
       } else if (focusRestore.kind === 'paste') {
         nextFocus = Array.from(elBody.querySelectorAll('.q-paste-btn')).find(
-          (b) => b.dataset?.qid === focusRestore.qid
+          (b) =>
+            b.dataset?.qid === focusRestore.qid &&
+            (b.dataset?.btnKind || 'paste') === focusRestore.btnKind
         );
       }
       if (nextFocus && typeof nextFocus.focus === 'function') {
@@ -2995,6 +3665,7 @@ function render() {
               const removedIdx = state.extraFiles.findIndex((it) => samePath(it.path, target.path));
               if (removedIdx < 0) return;
               state.extraFiles = state.extraFiles.filter((_, idx) => idx !== removedIdx);
+              scheduleDraftSave();
               render();
               focusAfterChipRemove({ removedIdx });
             },
@@ -3172,10 +3843,11 @@ function focusMissingQuestion(question, { moveFocus = false } = {}) {
 async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } = {}) {
   const card = state.card;
   if (!card || state.submitting || (state.submission && !retry)) return;
-  if (state.pasting && !retry) {
-    showStatus('正在读取剪贴板附件，请稍候再提交');
+  if ((state.pasting || state.picking) && !retry) {
+    showStatus(state.pasting ? '正在读取剪贴板附件，请稍候再提交' : '正在选择本地文件，请稍候再提交');
     return;
   }
+  cancelDraftSave();
   const prevFocused = document.activeElement;
   const restoreFocusTarget =
     prevFocused &&
@@ -3334,9 +4006,24 @@ elBtnRetry.addEventListener('click', () => handleSubmit('send', true));
 elBtnSubmit.addEventListener('click', () => handleSubmit('send', false, { routeInvalidFocus: true }));
 elBtnAttach.addEventListener('click', () => handleSubmit('attach', false, { routeInvalidFocus: true }));
 elBtnPasteGlobal.addEventListener('click', () => pasteClipboardFiles({ questionId: null, parseTextPaths: true }));
+elBtnPickGlobal.addEventListener('click', () => pickLocalFilesForTarget({ questionId: null }));
+
+bindLightDismissDialog(elLightbox);
+elBtnLightboxClose.addEventListener('click', () => closeModalDialog(elLightbox));
+elBtnLightboxReveal.addEventListener('click', () => {
+  if (state.lightboxItem) actions.reveal(state.lightboxItem.path);
+});
+elBtnLightboxOpen.addEventListener('click', () => {
+  if (state.lightboxItem) actions.openDefault(state.lightboxItem.path);
+});
+elLightbox.addEventListener('close', () => {
+  state.lightboxItem = null;
+  if (sizeReporter) sizeReporter.resetMenuHeight();
+});
 
 elBtnEditAnswer.addEventListener('click', () => {
   if (!state.card || !state.submission || state.submitting || state.unsavedReceipt) return;
+  cancelDraftSave();
   state.savedSubmission = state.submission;
   restoreDraftsFromSubmission(state.card, state.submission);
   state.submission = null;
@@ -3348,6 +4035,7 @@ elBtnEditAnswer.addEventListener('click', () => {
 
 elBtnCancelEdit.addEventListener('click', () => {
   if (!state.card || state.submitting || !state.isEditingResubmit || !state.savedSubmission) return;
+  cancelDraftSave();
   state.submission = state.savedSubmission;
   state.savedSubmission = null;
   state.isEditingResubmit = false;

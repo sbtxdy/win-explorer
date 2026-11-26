@@ -1,7 +1,7 @@
-import { getRemoteProbeTimeoutMs } from '../fs-browse.mjs';
+import { getRemoteProbeTimeoutMs, readDirectoryEntries, resolveExplicitPath } from '../fs-browse.mjs';
 import { buildInlineItems } from '../inline-card.mjs';
 import { INLINE_URI, dedupePaths, inspectFilePathAsync, mapWithConcurrency } from '../paths.mjs';
-import { REMOTE_PROBE_TIMEOUT_MS, resolveDrivesForPaths } from './common.mjs';
+import { REMOTE_ACTION_TIMEOUT_MS, REMOTE_PROBE_TIMEOUT_MS, resolveDrivesForPaths } from './common.mjs';
 
 async function handleShowFilesInline(args, { stateStore, shell }) {
   shell.warmUp();
@@ -34,7 +34,33 @@ async function handleShowFilesInline(args, { stateStore, shell }) {
   };
 }
 
-async function refreshInlineFiles({ paths }, { shell } = {}) {
+async function refreshInlineFiles({ paths, directory }, { shell, stateStore } = {}) {
+  if (typeof directory === 'string' && directory.trim()) {
+    const knownDrives = await resolveDrivesForPaths([directory], shell);
+    const { dirPath } = await resolveExplicitPath(directory, {
+      knownDrives,
+      remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+    });
+    const listing = await readDirectoryEntries(dirPath, {
+      showHidden: Boolean(stateStore?.getState?.().showHidden),
+      sortBy: 'mtime',
+      sortDir: 'desc',
+      limit: 80,
+    });
+    const items = listing.entries.map((e) => ({
+      ...e,
+      parentDir: listing.currentPath,
+      parentExists: true,
+      relativePath: e.name,
+      exists: true,
+      status: null,
+      note: null,
+    }));
+    return {
+      content: [{ type: 'text', text: `已重新扫描目录（共 ${items.length} 项）` }],
+      structuredContent: { mode: 'directory', sourceDir: listing.currentPath, items },
+    };
+  }
   const deduped = dedupePaths(paths, 200);
   const knownDrives = await resolveDrivesForPaths(deduped, shell);
   const items = await mapWithConcurrency(deduped, 16, (p) => {
@@ -92,8 +118,10 @@ export const INLINE_TOOLS = [
       description: '重新读取卡片内路径的文件信息。',
       inputSchema: {
         type: 'object',
-        properties: { paths: { type: 'array', items: { type: 'string' } } },
-        required: ['paths'],
+        properties: {
+          paths: { type: 'array', items: { type: 'string' } },
+          directory: { type: 'string' },
+        },
       },
       _meta: { ui: { visibility: ['app'] } },
     },

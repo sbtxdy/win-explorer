@@ -87,11 +87,28 @@ export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
       }
     },
   };
+  let ownText = '';
+  let tabIndexVal = ['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'A'].includes(tag.toUpperCase()) ? 0 : -1;
   const el = {
     tagName: tag.toUpperCase(),
     id,
     type: '',
-    textContent: '',
+    get textContent() {
+      if (children.length > 0) {
+        return children.map((ch) => (typeof ch === 'string' ? ch : ch.textContent || '')).join('');
+      }
+      return ownText;
+    },
+    set textContent(val) {
+      if (children.length > 0) clearChildren();
+      ownText = String(val ?? '');
+    },
+    get tabIndex() {
+      return tabIndexVal;
+    },
+    set tabIndex(val) {
+      tabIndexVal = Number(val);
+    },
     title: '',
     checked: false,
     dataset: {},

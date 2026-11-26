@@ -545,6 +545,15 @@ test('browser renders tool-result isError and lets Enter activate focused button
 
   btnPrefs.click();
   assert.equal(btnPrefs.getAttribute('aria-expanded'), 'true');
+  const cacheStatsReq = env.posted.find((m) => m.params?.name === 'manage_pasted_cache');
+  assert.ok(cacheStatsReq);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: cacheStatsReq.id,
+    result: { structuredContent: { ok: true, totalCount: 1, unreferencedCount: 1, unreferencedBytes: 128 } },
+  });
+  await flush();
+  assert.equal(env.elements.get('btn-clean-cache').textContent, '清理截图缓存 (1)');
   btnPrefs.click();
   assert.equal(btnPrefs.getAttribute('aria-expanded'), 'false');
 

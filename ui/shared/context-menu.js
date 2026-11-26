@@ -105,7 +105,7 @@ function createContextMenu({
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.id = `${idPrefix}-item-${itemSeq++}`;
-      btn.className = 'ctx-item ctx-menuitem';
+      btn.className = 'ctx-item ctx-menuitem' + (entry.tone ? ` ${entry.tone}` : '');
       btn.setAttribute('role', 'menuitem');
       btn.setAttribute('tabindex', '-1');
 

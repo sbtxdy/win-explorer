@@ -1,5 +1,44 @@
 function openBrowserItemMenu(item, rowEl, clientX, clientY, options) {
   const caps = rpc.getHostCapabilities();
+  const isDirMode = state.mode === 'directory';
+  const selected = getSelectedItems();
+  const isMultiSelected =
+    selected.length > 1 && selected.some((it) => samePath(it.path, item.path));
+
+  if (isMultiSelected) {
+    const existing = selected.filter((it) => it.exists !== false && !it.isBrokenLink);
+    const entries = [];
+    if (caps && caps.updateModelContext) {
+      entries.push({
+        label: `引用已选 ${selected.length} 项到当前对话`,
+        action: () => actions.attachManyToContext(selected, '文件浏览器'),
+      });
+    }
+    if (existing.length > 0) {
+      entries.push({
+        label: `复制已选 ${existing.length} 个文件本体`,
+        hint: '可 Ctrl+V 发送',
+        action: () => actions.copyFiles(existing.map((it) => it.path)),
+      });
+    }
+    entries.push({
+      label: `复制已选 ${selected.length} 条完整路径`,
+      hint: 'Ctrl+C',
+      action: () => actions.copyText(selected.map((it) => it.path).join('\n'), `已复制 ${selected.length} 条完整路径`),
+    });
+    if (isDirMode) {
+      entries.push({ type: 'sep' });
+      entries.push({
+        label: `将已选 ${selected.length} 项移入回收站`,
+        hint: 'Delete',
+        tone: 'danger',
+        action: () => openTrashConfirmDialog(selected),
+      });
+    }
+    ctxMenu.open(clientX, clientY, compactMenuSeparators(entries), options);
+    return;
+  }
+
   const pinned = Array.isArray(state.prefs.pinnedPaths)
     && state.prefs.pinnedPaths.some((p) => samePath(p, item.path));
 
@@ -14,8 +53,58 @@ function openBrowserItemMenu(item, rowEl, clientX, clientY, options) {
     actions,
     onEnterDir: (dirItem) => loadDirectory(dirItem.path),
     onTogglePin: (dirPath) => togglePinPath(dirPath),
+    onQuickLook: (targetItem) => openQuickLook(targetItem),
+    onRename: isDirMode ? (targetItem) => startInlineRename(targetItem) : null,
+    onTrash: isDirMode ? (targetItem) => openTrashConfirmDialog([targetItem]) : null,
   });
   ctxMenu.open(clientX, clientY, entries, options);
+}
+
+function openRootContextMenu(root, chipEl, clientX, clientY) {
+  const isInvalid = root.category === 'pinned-invalid';
+  const isPinned =
+    root.category === 'pinned' ||
+    isInvalid ||
+    (Array.isArray(state.prefs.pinnedPaths) &&
+      state.prefs.pinnedPaths.some((p) => samePath(p, root.path)));
+
+  const entries = [];
+  if (isInvalid) {
+    entries.push({
+      label: '移除此失效收藏',
+      tone: 'danger',
+      action: () => unpinExplicitPath(root.path),
+    });
+    entries.push({ type: 'sep' });
+    entries.push({
+      label: '复制完整路径',
+      action: () => actions.copyText(root.path, '已复制完整路径'),
+    });
+    ctxMenu.open(clientX, clientY, compactMenuSeparators(entries));
+    return;
+  }
+
+  entries.push({
+    type: 'bar',
+    items: [
+      { label: '进入', title: '在浏览器中打开此目录', tone: 'explorer', action: () => loadDirectory(root.path) },
+      { label: '打开', title: '在资源管理器中打开', action: () => actions.openFolder(root.path, chipEl) },
+      { label: '终端', title: '在此处打开终端', action: () => actions.openTerminal(root.path, chipEl) },
+    ],
+  });
+  entries.push({ type: 'sep' });
+  entries.push({
+    label: '复制完整路径',
+    action: () => actions.copyText(root.path, '已复制完整路径'),
+  });
+  if (root.category !== 'artifacts') {
+    entries.push({ type: 'sep' });
+    entries.push({
+      label: isPinned ? '取消收藏此目录' : '收藏到快捷栏',
+      action: () => (isPinned ? unpinExplicitPath(root.path) : togglePinPath(root.path)),
+    });
+  }
+  ctxMenu.open(clientX, clientY, compactMenuSeparators(entries));
 }
 
 function renderTabsAndToolbar() {
@@ -27,11 +116,16 @@ function renderTabsAndToolbar() {
   el.listContainer.setAttribute('aria-labelledby', isDirMode ? 'tab-dir' : 'tab-artifacts');
   el.pathRow.style.display = isDirMode ? 'flex' : 'none';
   el.selSort.style.display = isDirMode ? 'inline-block' : 'none';
+  el.btnRecursive.style.display = isDirMode ? 'inline-flex' : 'none';
+  el.btnRecursive.setAttribute('aria-pressed', String(state.recursiveSearch));
+  el.btnNewFolder.style.display = isDirMode ? 'inline-flex' : 'none';
   el.btnOpenCurrent.style.display = isDirMode ? 'inline-flex' : 'none';
   el.wrapInternal.style.display = isDirMode ? 'none' : 'inline-flex';
   el.hintText.textContent = isDirMode
-    ? '双击定位 · 右键菜单 · Alt+←/→ 历史 · Ctrl+L 跳转'
-    : '已扫描 brain 目录 · 双击定位 · 右键更多操作';
+    ? '双击定位 · Ctrl/Shift 多选 · Space 预览 · F2 重命名 · Delete 回收站'
+    : '已扫描 brain 目录 · 双击定位 · Space 预览 · Ctrl/Shift 多选';
+  syncSortControls();
+  syncTerminalPrefControls();
 }
 
 function renderRoots() {
@@ -40,12 +134,19 @@ function renderRoots() {
   el.btnClearInvalidPins.textContent = `清理失效收藏 (${invalidCount})`;
   el.btnClearInvalidPins.style.display = invalidCount ? 'inline-flex' : 'none';
   for (const root of state.roots) {
+    const isInvalid = root.category === 'pinned-invalid';
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'root-chip'
-      + (state.mode === 'directory' && samePath(state.currentPath, root.path) ? ' active' : '');
-    btn.disabled = root.category === 'pinned-invalid';
-    btn.title = btn.disabled ? `${root.path} · 可在偏好设置中清理` : root.path;
+    btn.className =
+      'root-chip' +
+      (isInvalid ? ' invalid' : '') +
+      (!isInvalid && state.mode === 'directory' && samePath(state.currentPath, root.path) ? ' active' : '');
+    if (isInvalid) {
+      btn.setAttribute('aria-disabled', 'true');
+    }
+    btn.title = isInvalid
+      ? `${root.path} · 已失效（右键移除或在偏好设置中清理）`
+      : `${root.path}\n左键进入 · 右键管理收藏/打开终端`;
 
     const labelSpan = document.createElement('span');
     labelSpan.textContent = root.label;
@@ -59,8 +160,13 @@ function renderRoots() {
     }
 
     btn.addEventListener('click', () => {
-      if (btn.disabled) return;
+      if (isInvalid) return;
       loadDirectory(root.path);
+    });
+    btn.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openRootContextMenu(root, btn, e.clientX, e.clientY);
     });
     el.rootsBar.appendChild(btn);
   }
@@ -109,13 +215,111 @@ function renderBreadcrumbs() {
   el.breadcrumbs.scrollLeft = el.breadcrumbs.scrollWidth;
 }
 
+function getAllBatchButtons() {
+  return [
+    el.btnBatchAttach,
+    el.btnBatchCopyFiles,
+    el.btnBatchCopyPaths,
+    el.btnBatchTrash,
+    el.btnBatchSelectAll,
+    el.btnBatchClear,
+  ].filter(Boolean);
+}
+
+function getVisibleBatchButtons() {
+  return getAllBatchButtons().filter((b) => b.style.display !== 'none' && !b.disabled);
+}
+
+function syncBatchToolbarTabindex() {
+  if (typeof HTMLElement !== 'undefined' && 'focusGroup' in HTMLElement.prototype) return;
+  const allBtns = getAllBatchButtons();
+  const visible = getVisibleBatchButtons();
+  if (!visible.length) return;
+  const activeEl = document.activeElement;
+  const activeWasInBar = Boolean(activeEl && allBtns.includes(activeEl));
+  const currentZero = visible.find((b) => b.tabIndex === 0);
+  const target = (activeWasInBar && visible.includes(activeEl) ? activeEl : currentZero) || visible[0];
+  for (const b of allBtns) {
+    b.tabIndex = b === target ? 0 : -1;
+  }
+  if (activeWasInBar && !visible.includes(activeEl) && typeof target.focus === 'function') {
+    target.focus({ preventScroll: true });
+  }
+}
+
+function renderBatchBar() {
+  const selected = getSelectedItems();
+  const show = selected.length >= 2;
+  el.batchBar.style.display = show ? 'flex' : 'none';
+  if (!show) return;
+  const caps = rpc.getHostCapabilities();
+  const existing = selected.filter((it) => it.exists !== false && !it.isBrokenLink);
+  el.batchCount.textContent = `已选 ${selected.length} 项`;
+  el.btnBatchAttach.style.display = Boolean(caps && caps.updateModelContext) ? 'inline-flex' : 'none';
+  el.btnBatchCopyFiles.style.display = existing.length > 0 ? 'inline-flex' : 'none';
+  el.btnBatchTrash.style.display = state.mode === 'directory' ? 'inline-flex' : 'none';
+  syncBatchToolbarTabindex();
+}
+
+function renderQuickLookBody(preview) {
+  const meta = preview.meta || {};
+  el.qlTitle.textContent = meta.name || meta.path || '快速预览';
+  el.qlBadge.textContent = preview.kind === 'directory' ? '文件夹' : (meta.ext || '文件');
+  el.qlBadge.style.display = 'inline-block';
+
+  el.qlBody.replaceChildren();
+  if (preview.kind === 'image' && preview.dataUrl) {
+    const wrap = document.createElement('div');
+    wrap.className = 'ql-img-wrap';
+    const img = document.createElement('img');
+    img.className = 'ql-img';
+    img.src = preview.dataUrl;
+    img.alt = meta.name || '图片预览';
+    wrap.appendChild(img);
+    el.qlBody.appendChild(wrap);
+  } else if (preview.kind === 'text') {
+    if (preview.truncated) {
+      const note = document.createElement('div');
+      note.className = 'ql-trunc-note';
+      note.textContent = `文件较大（${formatSize(meta.size)}），仅预览前 128 KB（约 ${preview.lineCount} 行）`;
+      el.qlBody.appendChild(note);
+    }
+    const pre = document.createElement('pre');
+    pre.className = 'ql-code';
+    const code = document.createElement('code');
+    code.textContent = preview.text || '（空文件）';
+    pre.appendChild(code);
+    el.qlBody.appendChild(pre);
+  } else {
+    const info = document.createElement('div');
+    info.className = 'ql-placeholder';
+    info.textContent = preview.kind === 'directory'
+      ? `文件夹${typeof preview.childCount === 'number' ? ` · 包含 ${preview.childCount} 个直接子项` : ''}`
+      : (preview.reason || '此类型文件暂不支持内置预览，可使用系统默认程序打开');
+    el.qlBody.appendChild(info);
+  }
+
+  const metaParts = [meta.path];
+  if (preview.width && preview.height) metaParts.push(`${preview.width}×${preview.height}`);
+  if (!meta.isDirectory && typeof meta.size === 'number') {
+    metaParts.push(`${formatSize(meta.size)} (${meta.size.toLocaleString()} B)`);
+  }
+  if (meta.mtimeMs) metaParts.push(`修改于 ${formatFullTime(meta.mtimeMs)}`);
+  if (meta.isSymlink) metaParts.push(meta.isBrokenLink ? '失效符号链接' : '符号链接');
+  el.qlMeta.textContent = metaParts.filter(Boolean).join(' · ');
+}
+
 function createBrowserRow(item, isDirMode) {
+  const isSelected = state.selectedPaths.has(normalizeUiPath(item.path));
+  const isRenaming = isDirMode && Boolean(state.renamingPath && samePath(state.renamingPath, item.path));
   const row = document.createElement('div');
-  row.className = 'file-row'
-    + (item.isDirectory ? ' is-dir' : '')
-    + (samePath(state.selectedPath, item.path) ? ' selected' : '');
+  row.className =
+    'file-row' +
+    (item.isDirectory ? ' is-dir' : '') +
+    (isSelected ? ' selected' : '');
   row.dataset.path = item.path;
-  row.title = `${item.path}\n右键打开快捷菜单`;
+  row.setAttribute('aria-selected', String(isSelected));
+  row.title = `${item.path}\n右键打开快捷菜单 · Space 快速预览`;
 
   const icon = document.createElement('div');
   icon.className = 'file-icon';
@@ -129,10 +333,47 @@ function createBrowserRow(item, isDirMode) {
   const nameLine = document.createElement('div');
   nameLine.className = 'file-name-line';
 
-  const nameSpan = document.createElement('span');
-  nameSpan.className = 'file-name';
-  nameSpan.textContent = item.name;
-  nameLine.appendChild(nameSpan);
+  if (isRenaming) {
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'inline-rename-input';
+    input.value = item.name;
+    input.setAttribute('aria-label', `重命名 ${item.name}`);
+    let settled = false;
+    const finish = (commit, restoreFocus = false) => {
+      if (settled) return;
+      settled = true;
+      if (commit) commitInlineRename(item, input.value, { restoreFocus });
+      else {
+        state.renamingPath = null;
+        renderList();
+        if (restoreFocus && typeof el.listContainer.focus === 'function') {
+          el.listContainer.focus({ preventScroll: true });
+        }
+      }
+    };
+    input.addEventListener('click', (e) => e.stopPropagation());
+    input.addEventListener('dblclick', (e) => e.stopPropagation());
+    input.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        finish(true, true);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        finish(false, true);
+      }
+    });
+    input.addEventListener('blur', () => finish(false, false));
+    nameLine.appendChild(input);
+  } else {
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'file-name';
+    nameSpan.textContent = item.name;
+    nameLine.appendChild(nameSpan);
+  }
 
   if (item.isSymlink) {
     const sym = document.createElement('span');
@@ -146,6 +387,12 @@ function createBrowserRow(item, isDirMode) {
     const sub = document.createElement('div');
     sub.className = 'file-sub';
     sub.textContent = `${item.conversationId.slice(0, 8)} · ${item.relativePath}`;
+    main.appendChild(sub);
+  } else if (item.relativePath && item.relativePath !== item.name) {
+    const sub = document.createElement('div');
+    sub.className = 'file-sub';
+    sub.textContent = item.relativePath;
+    sub.title = item.relativePath;
     main.appendChild(sub);
   }
 
@@ -163,23 +410,33 @@ function createBrowserRow(item, isDirMode) {
   }
   row.appendChild(meta);
 
-  row.appendChild(
-    createItemRowActions({
-      item,
-      rowEl: row,
-      canPreview: rpc.canPreview(),
-      actions,
-      className: 'row-actions',
-    })
-  );
+  if (!isRenaming) {
+    row.appendChild(
+      createItemRowActions({
+        item,
+        rowEl: row,
+        canPreview: rpc.canPreview(),
+        actions,
+        onQuickLook: (targetItem) => openQuickLook(targetItem),
+        className: 'row-actions',
+      })
+    );
+  }
 
-  row.addEventListener('click', () => {
+  row.addEventListener('click', (e) => {
+    if (isRenaming) return;
     ctxMenu.close();
-    selectItemByPath(item.path, false);
+    if (e.shiftKey) {
+      selectRangeToPath(item.path);
+    } else if (e.ctrlKey || e.metaKey) {
+      toggleSelectItem(item.path);
+    } else {
+      selectItemByPath(item.path, false);
+    }
   });
 
   row.addEventListener('dblclick', (e) => {
-    if (e.target?.closest?.('button')) return;
+    if (isRenaming || e.target?.closest?.('button') || e.target?.closest?.('input')) return;
     e.preventDefault();
     ctxMenu.close();
     if (item.isDirectory) {
@@ -194,9 +451,14 @@ function createBrowserRow(item, isDirMode) {
   });
 
   row.addEventListener('contextmenu', (e) => {
+    if (isRenaming) return;
     e.preventDefault();
     e.stopPropagation();
-    selectItemByPath(item.path, false);
+    if (!state.selectedPaths.has(normalizeUiPath(item.path))) {
+      selectItemByPath(item.path, false);
+    } else {
+      state.selectedPath = item.path;
+    }
     openBrowserItemMenu(item, row, e.clientX, e.clientY);
   });
 
@@ -212,12 +474,16 @@ function renderList() {
   const items = getCurrentItems();
 
   if (isDirMode) {
+    const recPrefix = state.lastSearchRecursive ? '含子目录 · ' : '';
+    const timeoutSuffix = state.lastSearchTimedOut ? '（已达 2s 上限）' : '';
     el.countText.textContent = state.truncated
-      ? `显示前 ${items.length} / ${state.totalCount} 项`
-      : `${items.length} 项`;
+      ? `${recPrefix}显示前 ${items.length} / ${state.totalCount} 项${timeoutSuffix}`
+      : `${recPrefix}${items.length} 项${timeoutSuffix}`;
   } else {
     el.countText.textContent = `${items.length} 个最近产物`;
   }
+
+  renderBatchBar();
 
   if (!items || items.length === 0) {
     const msg = state.query

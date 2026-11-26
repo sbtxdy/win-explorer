@@ -92,6 +92,20 @@ html, body {
   font-weight: 500;
 }
 
+.pill-btn.danger-btn {
+  background: var(--bg-danger);
+  color: var(--text-danger);
+  border-color: transparent;
+  font-weight: 500;
+}
+
+.pill-btn.toggle-btn[aria-pressed="true"] {
+  background: var(--bg-info);
+  color: var(--text-info);
+  border-color: var(--ring-primary);
+  font-weight: 500;
+}
+
 .icon-btn.active {
   background: var(--bg-info);
   color: var(--text-info);
@@ -128,12 +142,13 @@ html, body {
   transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
 }
 
-.root-chip:disabled {
+.root-chip:disabled,
+.root-chip.invalid {
   opacity: 0.65;
   cursor: default;
 }
 
-.root-chip:hover:not(:disabled) {
+.root-chip:hover:not(:disabled):not(.invalid) {
   color: var(--text-primary);
   border-color: var(--ring-primary);
 }
@@ -480,6 +495,41 @@ html, body {
   }
 }
 
+@container browser-app (max-width: 380px) {
+  .header {
+    padding: 7px 10px 6px;
+    gap: 6px;
+  }
+
+  .header-actions {
+    gap: 4px;
+  }
+
+  .header-actions .pill-btn {
+    padding: 3px 6px;
+    font-size: 11.5px;
+  }
+
+  .toolbar {
+    padding: 6px 10px;
+  }
+
+  .filter-row {
+    gap: 4px;
+  }
+
+  .filter-row .pill-btn {
+    padding: 4px 6px;
+    font-size: 11.5px;
+  }
+
+  .select-sort {
+    max-width: 82px;
+    padding: 0 4px;
+    font-size: 11.5px;
+  }
+}
+
 @container browser-app (max-width: 360px) {
   .row-actions {
     gap: 3px;
@@ -516,6 +566,243 @@ html, body {
   color: var(--text-tertiary);
   text-align: center;
   gap: 6px;
+}
+
+.inline-rename-input {
+  width: 100%;
+  max-width: 320px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--ring-primary);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12.5px;
+}
+
+/* Batch Action Toolbar */
+.batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-top: 1px solid var(--border-primary);
+  background: var(--bg-secondary);
+  flex-shrink: 0;
+}
+
+.batch-count {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-info);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.batch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.batch-bar .pill-btn {
+  min-inline-size: 24px;
+  min-block-size: 26px;
+}
+
+.batch-sep {
+  width: 1px;
+  height: 18px;
+  border-left: 1px solid var(--border-primary);
+}
+
+/* Quick Look Dialog */
+.quick-look-dialog {
+  width: min(680px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+}
+
+.quick-look-dialog[open],
+.quick-look-dialog.open {
+  display: flex;
+  flex-direction: column;
+}
+
+.ql-head {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-secondary);
+}
+
+.ql-head-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ql-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ql-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg-primary);
+}
+
+.ql-img-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  background: var(--bg-tertiary);
+}
+
+.ql-img {
+  max-width: 100%;
+  max-height: max(48px, calc(100vh - 180px));
+  object-fit: contain;
+  border-radius: 4px;
+}
+
+.ql-trunc-note {
+  padding: 5px 12px;
+  font-size: 11px;
+  color: var(--text-warning);
+  background: var(--bg-warning);
+  border-bottom: 1px solid var(--border-secondary);
+}
+
+.ql-code {
+  margin: 0;
+  padding: 10px 12px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  font-family: ui-monospace, "Cascadia Code", "Consolas", SFMono-Regular, Menlo, monospace;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ql-placeholder {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.ql-meta {
+  flex-shrink: 0;
+  max-height: 54px;
+  overflow-y: auto;
+  padding: 6px 12px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  background: var(--bg-secondary);
+  border-top: 1px solid var(--border-secondary);
+  word-break: break-all;
+}
+
+.ql-foot {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 7px 12px;
+  background: var(--bg-secondary);
+  border-top: 1px solid var(--border-secondary);
+}
+
+.ql-foot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Action Dialog (New Folder / Trash Confirm) */
+.action-dialog {
+  width: min(400px, calc(100vw - 24px));
+}
+
+.action-dialog[open],
+.action-dialog.open {
+  display: flex;
+  flex-direction: column;
+}
+
+.action-dialog-head {
+  flex-shrink: 0;
+  padding: 10px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-secondary);
+}
+
+.action-dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.action-dialog-desc {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+.action-dialog-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-primary);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12.5px;
+}
+
+.action-dialog-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 11.5px;
+  color: var(--text-primary);
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.action-dialog-foot {
+  flex-shrink: 0;
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 8px 12px;
+  background: var(--bg-secondary);
+  border-top: 1px solid var(--border-secondary);
 }
 
 /* Toast */

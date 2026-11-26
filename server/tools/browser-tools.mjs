@@ -1,15 +1,23 @@
+import fs from 'node:fs';
 import { win32 as path } from 'node:path';
-import { resolvePathWithRemoteTimeout } from '../fs-browse.mjs';
+import { readQuickLookPreview, validateWindowsEntryName } from '../file-preview.mjs';
+import { isRemoteOrNetworkPath, resolvePathWithRemoteTimeout } from '../fs-browse.mjs';
 import {
   APP_URI,
+  isFsRoot,
   normalizePathValue,
   parsePathReferenceLexical,
+  pathExistsAsync,
   samePath,
 } from '../paths.mjs';
+import { inspectPastedImagesCache, prunePastedImages } from '../questions.mjs';
+import { VALID_SORT_BY, VALID_TERMINAL_APPS } from '../state.mjs';
 import {
   REMOTE_ACTION_TIMEOUT_MS,
   REMOTE_FALLBACK_TIMEOUT_MS,
   errorResult,
+  requireExistingPath,
+  resolveBatchExistingPaths,
   resolveDrivesForPaths,
   serializePrefs,
 } from './common.mjs';
@@ -21,7 +29,7 @@ async function handleOpenExplorerBrowser(args, { stateStore, shell, browserServi
   const roots = await browserService.getQuickRoots();
 
   if (mode === 'artifacts') {
-    const artifacts = browserService.collectRecentArtifacts();
+    const artifacts = await browserService.collectRecentArtifacts();
     return {
       content: [
         {
@@ -55,6 +63,8 @@ async function handleOpenExplorerBrowser(args, { stateStore, shell, browserServi
 
   const listing = await browserService.readDefaultDirectory(requestedTargetDir, {
     showHidden: appState.showHidden,
+    sortBy: appState.sortBy || 'name',
+    sortDir: appState.sortDir || 'asc',
     limit: 800,
   });
 
@@ -93,11 +103,14 @@ async function handleOpenExplorerBrowser(args, { stateStore, shell, browserServi
 async function handleListDirectory(args, { stateStore, shell, browserService }) {
   const appState = stateStore.getState();
   const showHidden = typeof args.showHidden === 'boolean' ? args.showHidden : appState.showHidden;
+  const nextSortBy = VALID_SORT_BY.has(args.sortBy) ? args.sortBy : (appState.sortBy || 'name');
+  const nextSortDir = args.sortDir === 'desc' ? 'desc' : args.sortDir === 'asc' ? 'asc' : (appState.sortDir || 'asc');
   const listOpts = {
     showHidden,
-    sortBy: args.sortBy || 'name',
-    sortDir: args.sortDir || 'asc',
+    sortBy: nextSortBy,
+    sortDir: nextSortDir,
     query: args.query || '',
+    recursive: Boolean(args.recursive),
     limit: 800,
   };
 
@@ -116,6 +129,14 @@ async function handleListDirectory(args, { stateStore, shell, browserService }) 
   }
 
   stateStore.setLastPath(listing.currentPath);
+  if (args.saveSort) {
+    stateStore.mutate((draft) => {
+      if (draft.sortBy === nextSortBy && draft.sortDir === nextSortDir) return false;
+      draft.sortBy = nextSortBy;
+      draft.sortDir = nextSortDir;
+      return true;
+    });
+  }
   const roots = await browserService.getQuickRoots(Boolean(args.forceRefresh));
 
   return {
@@ -131,7 +152,7 @@ async function handleListDirectory(args, { stateStore, shell, browserService }) 
 }
 
 async function handleGetRecentArtifacts(args, { browserService }) {
-  const artifacts = browserService.collectRecentArtifacts({
+  const artifacts = await browserService.collectRecentArtifacts({
     includeInternal: Boolean(args.includeInternal),
     forceRefresh: Boolean(args.forceRefresh),
     query: args.query || '',
@@ -174,6 +195,22 @@ export async function handleUpdateBrowserPrefs(args, { stateStore, shell, browse
       draft.folderDoubleClick = args.folderDoubleClick;
       changed = true;
     }
+    if (VALID_SORT_BY.has(args.sortBy) && draft.sortBy !== args.sortBy) {
+      draft.sortBy = args.sortBy;
+      changed = true;
+    }
+    if ((args.sortDir === 'asc' || args.sortDir === 'desc') && draft.sortDir !== args.sortDir) {
+      draft.sortDir = args.sortDir;
+      changed = true;
+    }
+    if (VALID_TERMINAL_APPS.has(args.terminalApp) && draft.terminalApp !== args.terminalApp) {
+      draft.terminalApp = args.terminalApp;
+      changed = true;
+    }
+    if ((args.wtMode === 'new_tab' || args.wtMode === 'new_window') && draft.wtMode !== args.wtMode) {
+      draft.wtMode = args.wtMode;
+      changed = true;
+    }
     if (pinInfo && pinInfo.isDirectory && !draft.pinnedPaths.some((p) => samePath(p, pinInfo.path))) {
       draft.pinnedPaths = [...draft.pinnedPaths, pinInfo.path];
       changed = true;
@@ -195,6 +232,153 @@ export async function handleUpdateBrowserPrefs(args, { stateStore, shell, browse
       removedPins,
       prefs: serializePrefs(stateStore.getState()),
       roots: await browserService.getQuickRoots(false),
+    },
+  };
+}
+
+async function handleCreateDirectory(args, { shell }) {
+  const check = await requireExistingPath(args.parentDir, '父目录不存在', { shell });
+  if (!check.ok) return check.error;
+  if (!check.isDirectory) {
+    return errorResult('目标父路径不是文件夹');
+  }
+  const nameCheck = validateWindowsEntryName(args.name);
+  if (!nameCheck.ok) return errorResult(nameCheck.error);
+  const targetPath = normalizePathValue(path.join(check.targetPath, nameCheck.name));
+  if (await pathExistsAsync(targetPath)) {
+    return errorResult(`同名文件或文件夹已存在：${nameCheck.name}`);
+  }
+  try {
+    await fs.promises.mkdir(targetPath);
+  } catch (err) {
+    return errorResult(`新建文件夹失败：${err.code || err.message}`);
+  }
+  return {
+    content: [{ type: 'text', text: `已新建文件夹：${nameCheck.name}` }],
+    structuredContent: { ok: true, path: targetPath, name: nameCheck.name },
+  };
+}
+
+async function handleRenameEntry(args, { shell }) {
+  const check = await requireExistingPath(args.path, '文件或目录不存在', { shell });
+  if (!check.ok) return check.error;
+  if (isFsRoot(check.targetPath)) {
+    return errorResult('不能重命名磁盘根目录');
+  }
+  const nameCheck = validateWindowsEntryName(args.newName);
+  if (!nameCheck.ok) return errorResult(nameCheck.error);
+  const parentDir = normalizePathValue(path.dirname(check.targetPath));
+  const nextPath = normalizePathValue(path.join(parentDir, nameCheck.name));
+  if (check.targetPath === nextPath) {
+    return {
+      content: [{ type: 'text', text: '名称未变化' }],
+      structuredContent: { ok: true, oldPath: check.targetPath, newPath: nextPath, name: nameCheck.name },
+    };
+  }
+  const caseOnlyChange = samePath(check.targetPath, nextPath);
+  if (!caseOnlyChange && (await pathExistsAsync(nextPath))) {
+    return errorResult(`目标名称已存在：${nameCheck.name}`);
+  }
+  try {
+    await fs.promises.rename(check.targetPath, nextPath);
+  } catch (err) {
+    return errorResult(`重命名失败：${err.code || err.message}`);
+  }
+  return {
+    content: [{ type: 'text', text: `已重命名为：${nameCheck.name}` }],
+    structuredContent: { ok: true, oldPath: check.targetPath, newPath: nextPath, name: nameCheck.name },
+  };
+}
+
+async function handleTrashEntries(args, { shell }) {
+  const rawCandidates = [
+    ...(Array.isArray(args.paths) ? args.paths : []),
+    ...(typeof args.path === 'string' && args.path.trim() ? [args.path] : []),
+  ].filter((p) => typeof p === 'string' && p.trim());
+  const knownDrives = await resolveDrivesForPaths(rawCandidates, shell);
+  for (const raw of rawCandidates) {
+    const parsed = parsePathReferenceLexical(raw).literal || raw;
+    if (isRemoteOrNetworkPath(parsed, knownDrives)) {
+      return errorResult(`网络路径不支持安全移入回收站（为防止永久删除已拦截）：${parsed}`);
+    }
+  }
+  const check = await resolveBatchExistingPaths(args, { shell, knownDrives });
+  if (!check.ok) return check.error;
+  for (const p of check.paths) {
+    if (isFsRoot(p)) {
+      return errorResult(`拒绝将磁盘根目录移入回收站：${p}`);
+    }
+    if (isRemoteOrNetworkPath(p, knownDrives)) {
+      return errorResult(`网络路径不支持安全移入回收站（为防止永久删除已拦截）：${p}`);
+    }
+  }
+  if (!shell || typeof shell.moveToRecycleBin !== 'function') {
+    return errorResult('当前环境不支持安全移入回收站');
+  }
+  const meta = await shell.moveToRecycleBin(check.paths);
+  const count = meta.count || 0;
+  const skipped = check.skipped + (meta.skipped || 0);
+  const msg = count > 1
+    ? `已将 ${count} 项移入回收站`
+    : count === 1
+      ? `已移入回收站：${path.basename(meta.paths[0] || check.paths[0])}`
+      : '没有项目被移入回收站';
+  return {
+    content: [{ type: 'text', text: skipped ? `${msg}（跳过 ${skipped} 个失效路径）` : msg }],
+    structuredContent: { ok: true, ...meta, skipped },
+  };
+}
+
+async function handlePreviewFileContent(args, { shell }) {
+  const knownDrives = await resolveDrivesForPaths([args.path], shell);
+  const check = await requireExistingPath(args.path, '文件或目录不存在', {
+    shell,
+    knownDrives,
+    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+  });
+  if (!check.ok) return check.error;
+  const res = await readQuickLookPreview(check.targetPath, {
+    shell,
+    knownDrives,
+    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+  });
+  if (!res.ok) return errorResult(res.error);
+  return {
+    content: [{ type: 'text', text: `已读取文件预览：${res.preview.meta.name}` }],
+    structuredContent: { ok: true, preview: res.preview },
+  };
+}
+
+async function handleManagePastedCache(args, { questionStore, pastedImagesDir }) {
+  const action = args.action === 'prune' ? 'prune' : 'stats';
+  const keepPaths = questionStore?.getReferencedFilePaths?.() || [];
+  let removed = 0;
+  let freedBytes = 0;
+  if (action === 'prune' && pastedImagesDir) {
+    const pruned = prunePastedImages(pastedImagesDir, {
+      maxFiles: 0,
+      maxAgeMs: 0,
+      keepPaths,
+    });
+    removed = pruned.removed;
+    freedBytes = pruned.freedBytes || 0;
+  }
+  const stats = inspectPastedImagesCache(pastedImagesDir, { keepPaths });
+  return {
+    content: [
+      {
+        type: 'text',
+        text: action === 'prune'
+          ? `已清理 ${removed} 个未引用截图缓存`
+          : `截图缓存共 ${stats.totalCount} 个（未引用 ${stats.unreferencedCount} 个）`,
+      },
+    ],
+    structuredContent: {
+      ok: true,
+      action,
+      removed,
+      freedBytes,
+      ...stats,
     },
   };
 }
@@ -240,7 +424,9 @@ export const BROWSER_TOOLS = [
           showHidden: { type: 'boolean' },
           sortBy: { type: 'string', enum: ['name', 'mtime', 'size', 'ext'] },
           sortDir: { type: 'string', enum: ['asc', 'desc'] },
+          saveSort: { type: 'boolean' },
           query: { type: 'string' },
+          recursive: { type: 'boolean' },
           forceRefresh: { type: 'boolean' },
         },
       },
@@ -269,7 +455,7 @@ export const BROWSER_TOOLS = [
     schema: {
       name: 'update_browser_prefs',
       title: '保存面板偏好',
-      description: '保存收藏路径、隐藏文件显示开关与双击文件夹行为。',
+      description: '保存收藏路径、隐藏文件显示开关、排序方式、终端引擎与双击文件夹行为。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -278,10 +464,95 @@ export const BROWSER_TOOLS = [
           clearInvalidPins: { type: 'boolean', description: '清理确认已失效的本地目录收藏' },
           showHidden: { type: 'boolean' },
           folderDoubleClick: { type: 'string', enum: ['enter', 'reveal'] },
+          sortBy: { type: 'string', enum: ['name', 'mtime', 'size', 'ext'] },
+          sortDir: { type: 'string', enum: ['asc', 'desc'] },
+          terminalApp: { type: 'string', enum: ['auto', 'wt', 'pwsh', 'gitbash', 'powershell'] },
+          wtMode: { type: 'string', enum: ['new_tab', 'new_window'] },
         },
       },
       _meta: { ui: { visibility: ['app'] } },
     },
     handler: handleUpdateBrowserPrefs,
+  },
+  {
+    schema: {
+      name: 'create_directory',
+      title: '新建文件夹',
+      description: '在指定父目录下创建新文件夹。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          parentDir: { type: 'string' },
+          name: { type: 'string' },
+        },
+        required: ['parentDir', 'name'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleCreateDirectory,
+  },
+  {
+    schema: {
+      name: 'rename_entry',
+      title: '重命名文件或文件夹',
+      description: '在同级目录下安全重命名单个文件或文件夹。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          newName: { type: 'string' },
+        },
+        required: ['path', 'newName'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleRenameEntry,
+  },
+  {
+    schema: {
+      name: 'trash_entries',
+      title: '安全移入回收站',
+      description: '将一个或多个文件/文件夹移入 Windows 系统回收站（不永久删除）。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          paths: { type: 'array', items: { type: 'string' } },
+        },
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleTrashEntries,
+  },
+  {
+    schema: {
+      name: 'preview_file_content',
+      title: '内置快速预览文件',
+      description: '读取图片缩略图、中小型文本内容或文件属性，供全局视图 Quick Look 预览使用。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+        },
+        required: ['path'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handlePreviewFileContent,
+  },
+  {
+    schema: {
+      name: 'manage_pasted_cache',
+      title: '查看或清理截图缓存',
+      description: '查看或清理 pasted-images 目录中未被任何提问记录或草稿引用的临时截图。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['stats', 'prune'] },
+        },
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleManagePastedCache,
   },
 ];

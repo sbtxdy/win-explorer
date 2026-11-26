@@ -246,6 +246,15 @@ html, body {
   background: var(--bg-menu-hover);
 }
 
+.ctx-item.danger {
+  color: var(--text-danger);
+}
+
+.ctx-item.danger:hover,
+.ctx-item.danger.active {
+  background: var(--bg-danger);
+}
+
 .ctx-item-hint {
   font-size: 10.5px;
   color: var(--text-tertiary);
@@ -261,6 +270,28 @@ html, body {
   height: 1px;
   margin: 3px 6px;
   background: var(--border-menu);
+}
+
+dialog.win-modal {
+  padding: 0;
+  border: 1px solid var(--border-primary);
+  border-radius: 10px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-menu);
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
+  overflow: hidden;
+}
+
+dialog.win-modal:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.win-modal::backdrop {
+  background: rgba(15, 23, 42, 0.52);
+  overflow: hidden;
+  overscroll-behavior: contain;
 }
 
 .status-bar {

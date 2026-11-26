@@ -1,6 +1,10 @@
 const {
+  normalizeUiPath,
   samePath,
   formatSize,
+  formatTime,
+  formatFullTime,
+  formatItemRef,
   getIcon,
   setEmptyMessage,
   createStatusNotifier,
@@ -13,12 +17,15 @@ const {
 const state = {
   title: '产出文件列表',
   sourceDir: null,
+  sourceMode: 'list',
+  sourceDirectory: null,
   items: [],
   maxVisible: 5,
   collapsed: true,
   filterQuery: '',
   statusFilter: null,
   selectedPath: null,
+  checkedPaths: new Set(),
   receivedInitial: false,
   hasPayload: false,
   receivedToolInput: false,
@@ -27,6 +34,7 @@ const state = {
 
 const elTitle = document.getElementById('title');
 const elCountPill = document.getElementById('count-pill');
+const elBtnClearCheck = document.getElementById('btn-clear-check');
 const elBtnAttachAll = document.getElementById('btn-attach-all');
 const elBtnCopyFiles = document.getElementById('btn-copy-files');
 const elBtnCopyAll = document.getElementById('btn-copy-all');
@@ -127,9 +135,12 @@ function applyPayload(sc) {
   elBtnRefresh.disabled = false;
   state.title = sc.title || '产出文件列表';
   state.sourceDir = sc.sourceDir || null;
+  state.sourceMode = sc.sourceMode || 'list';
+  state.sourceDirectory = sc.sourceDirectory || (state.sourceMode === 'directory' ? state.sourceDir : null);
   state.items = Array.isArray(sc.items) ? sc.items : [];
   state.maxVisible = Number.isInteger(sc.maxVisible) && sc.maxVisible > 0 ? sc.maxVisible : 5;
   state.selectedPath = null;
+  state.checkedPaths.clear();
   state.filterQuery = '';
   state.statusFilter = null;
   elFilterInput.value = '';
@@ -137,6 +148,11 @@ function applyPayload(sc) {
   state.collapsed = state.items.length > state.maxVisible;
   elList.scrollTop = 0;
   render();
+}
+
+function getCheckedItems() {
+  if (!state.checkedPaths.size) return [];
+  return state.items.filter((item) => state.checkedPaths.has(normalizeUiPath(item.path)));
 }
 
 function getFilteredItems() {
@@ -156,6 +172,32 @@ function getFilteredItems() {
   });
 }
 
+function getActionScopeItems() {
+  const checked = getCheckedItems();
+  return checked.length > 0 ? checked : getFilteredItems();
+}
+
+function toggleCheckedPath(targetPath) {
+  const key = normalizeUiPath(targetPath);
+  if (!key) return;
+  if (state.checkedPaths.has(key)) state.checkedPaths.delete(key);
+  else state.checkedPaths.add(key);
+}
+
+function selectInlineRowByPath(targetPath, scrollIntoView = false) {
+  state.selectedPath = targetPath;
+  let matchedRow = null;
+  for (const r of elList.querySelectorAll('.row')) {
+    const isMatch = samePath(r.dataset.path, targetPath);
+    r.classList.toggle('selected', isMatch);
+    if (isMatch) matchedRow = r;
+  }
+  if (scrollIntoView && matchedRow && typeof matchedRow.scrollIntoView === 'function') {
+    matchedRow.scrollIntoView({ block: 'nearest' });
+  }
+  return matchedRow;
+}
+
 function computeViewState() {
   const totalAll = state.items.length;
   const limit = state.maxVisible || 5;
@@ -165,21 +207,34 @@ function computeViewState() {
   }
   const filtered = getFilteredItems();
   const showFilter = !state.collapsed && totalAll > 8;
+  const showStatusFilter = !state.collapsed;
   const visibleItems = hasOverflow && state.collapsed ? filtered.slice(0, limit) : filtered;
-  return { totalAll, limit, hasOverflow, filtered, showFilter, visibleItems };
+  return { totalAll, limit, hasOverflow, filtered, showFilter, showStatusFilter, visibleItems };
 }
 
 async function refreshFiles() {
-  if (elBtnRefresh.disabled || !state.items.length) return;
+  const canRescanDir = state.sourceMode === 'directory' && Boolean(state.sourceDirectory);
+  if (elBtnRefresh.disabled || (!state.items.length && !canRescanDir)) return;
   const generation = refreshGeneration;
   elBtnRefresh.disabled = true;
   try {
-    const res = await rpc.callServerTool('refresh_inline_files', {
-      paths: state.items.map((item) => item.path),
-    });
+    const args = canRescanDir
+      ? { directory: state.sourceDirectory }
+      : { paths: state.items.map((item) => item.path) };
+    const res = await rpc.callServerTool('refresh_inline_files', args);
     if (generation !== refreshGeneration) return;
     const updates = res?.structuredContent?.items;
     if (!Array.isArray(updates)) throw new Error('缺少文件信息');
+    if (canRescanDir && res?.structuredContent?.mode === 'directory') {
+      state.items = updates;
+      const presentKeys = new Set(state.items.map((it) => normalizeUiPath(it.path)));
+      for (const k of [...state.checkedPaths]) {
+        if (!presentKeys.has(k)) state.checkedPaths.delete(k);
+      }
+      render();
+      showStatus(`已重新扫描目录（共 ${updates.length} 项）`);
+      return;
+    }
     state.items = state.items.map((item) => {
       const update = updates.find((entry) => samePath(entry.path, item.path));
       return update ? { ...item, ...update } : item;

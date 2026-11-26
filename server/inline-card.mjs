@@ -170,6 +170,7 @@ export async function buildInlineItems(
     return {
       title: args.title || '改动与产出文件',
       sourceDir,
+      sourceMode: 'list',
       maxVisible,
       items,
     };
@@ -192,6 +193,8 @@ export async function buildInlineItems(
     return {
       title: args.title || `目录：${path.basename(listing.currentPath) || listing.currentPath}`,
       sourceDir: listing.currentPath,
+      sourceMode: 'directory',
+      sourceDirectory: listing.currentPath,
       maxVisible,
       items: listing.entries.map((e) => ({
         ...e,
@@ -205,10 +208,11 @@ export async function buildInlineItems(
     };
   }
 
-  const recent = collectRecentArtifacts({ limit: 30 });
+  const recent = await collectRecentArtifacts({ limit: 30 });
   return {
     title: args.title || '最近 Antigravity 产出文件',
     sourceDir: recent.brainDir,
+    sourceMode: 'artifacts',
     maxVisible,
     items: recent.items.map((item) => ({
       name: item.name,

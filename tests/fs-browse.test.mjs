@@ -62,7 +62,7 @@ test('readDirectoryEntries filters hidden files, sorts directories first, and ap
   }
 });
 
-test('collectRecentArtifacts excludes .metadata.json and .resolved* snapshots by default', () => {
+test('collectRecentArtifacts excludes .metadata.json and .resolved* snapshots by default', async () => {
   const brain = makeTempDir();
   try {
     const conv = path.join(brain, 'conv-1234');
@@ -78,10 +78,10 @@ test('collectRecentArtifacts excludes .metadata.json and .resolved* snapshots by
       fs.mkdirSync(path.join(conv, name));
       fs.writeFileSync(path.join(conv, name, 'noise.txt'), 'noise');
     }
-    const clean = collectRecentArtifacts({ brainDirOverride: brain, includeInternal: false });
+    const clean = await collectRecentArtifacts({ brainDirOverride: brain, includeInternal: false });
     assert.deepEqual(clean.items.map((i) => i.name), ['plan.md']);
 
-    const all = collectRecentArtifacts({ brainDirOverride: brain, includeInternal: true });
+    const all = await collectRecentArtifacts({ brainDirOverride: brain, includeInternal: true });
     assert.ok(all.items.every((i) => i.name !== 'noise.txt'));
     assert.ok(all.items.every((i) => i.name !== 'log.txt'));
     assert.ok(all.items.some((i) => i.name === 'plan.md.resolved.0'));
@@ -146,7 +146,7 @@ test('buildInlineItems supports rich items, dedupes before 200 cap, computes com
   }
 });
 
-test('collectRecentArtifacts reports true totalConversations and expands scan cap when searching', () => {
+test('collectRecentArtifacts reports true totalConversations and expands scan cap when searching', async () => {
   const brain = makeTempDir();
   try {
     const now = Date.now();
@@ -160,7 +160,7 @@ test('collectRecentArtifacts reports true totalConversations and expands scan ca
       fs.utimesSync(filePath, ts, ts);
       fs.utimesSync(conv, ts, ts);
     }
-    const res = collectRecentArtifacts({ brainDirOverride: brain });
+    const res = await collectRecentArtifacts({ brainDirOverride: brain });
     assert.equal(res.totalConversations, 25);
     assert.equal(res.items.length, 20);
 
@@ -168,10 +168,10 @@ test('collectRecentArtifacts reports true totalConversations and expands scan ca
     const activeFile = path.join(oldest, 'needle-oldest.md');
     const future = new Date(now + 10000);
     fs.utimesSync(activeFile, future, future);
-    const refreshed = collectRecentArtifacts({ brainDirOverride: brain, forceRefresh: true });
+    const refreshed = await collectRecentArtifacts({ brainDirOverride: brain, forceRefresh: true });
     assert.ok(refreshed.items.some((item) => samePath(item.path, activeFile)));
 
-    const searchRes = collectRecentArtifacts({ brainDirOverride: brain, query: 'needle-oldest' });
+    const searchRes = await collectRecentArtifacts({ brainDirOverride: brain, query: 'needle-oldest' });
     assert.equal(searchRes.items.length, 1);
     assert.equal(searchRes.items[0].name, 'needle-oldest.md');
   } finally {

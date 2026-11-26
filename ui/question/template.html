@@ -45,6 +45,7 @@
     <div class="q-footer" id="q-footer" style="display:none;">
       <div class="q-footer-left">
         <button class="q-btn subtle" id="btn-paste-global" type="button" title="从剪贴板附加已复制的本地文件或截图（也可直接按 Ctrl+V）">📎 粘贴文件</button>
+        <button class="q-btn subtle" id="btn-pick-global" type="button" title="打开系统文件选择器多选本地文件">📂 选择文件</button>
         <span class="q-footer-hint">支持 Ctrl+V 粘贴文件/截图 · Ctrl+Enter 提交</span>
       </div>
       <div class="q-footer-actions">
@@ -55,6 +56,24 @@
 
     <div class="status-bar" id="status-bar" role="status" aria-live="polite" aria-atomic="true"></div>
   </div>
+
+  <dialog class="win-modal img-lightbox" id="img-lightbox" closedby="any" aria-labelledby="img-lightbox-title">
+    <div class="img-lightbox-head">
+      <div class="img-lightbox-head-main">
+        <span class="img-lightbox-title" id="img-lightbox-title">图片预览</span>
+        <span class="img-lightbox-meta" id="img-lightbox-meta"></span>
+      </div>
+      <button class="q-hdr-btn" id="btn-lightbox-close" type="button" aria-label="关闭图片预览">关闭</button>
+    </div>
+    <div class="img-lightbox-body">
+      <img class="img-lightbox-img" id="img-lightbox-img" alt="" />
+      <div class="img-lightbox-loading" id="img-lightbox-loading" style="display:none;">正在加载高清预览...</div>
+    </div>
+    <div class="img-lightbox-foot">
+      <button class="q-hdr-btn" id="btn-lightbox-reveal" type="button">定位文件</button>
+      <button class="q-hdr-btn" id="btn-lightbox-open" type="button">默认程序打开</button>
+    </div>
+  </dialog>
 
   <div class="ctx-menu" id="ctx-menu" role="menu" tabindex="-1"></div>
 

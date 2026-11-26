@@ -18,6 +18,7 @@
         <button class="tab-btn" id="tab-artifacts" type="button" role="tab" aria-selected="false">最近产出</button>
       </div>
       <div class="header-actions">
+        <button class="pill-btn" id="btn-new-folder" type="button" title="在当前目录新建文件夹">＋ 新建文件夹</button>
         <button class="pill-btn primary" id="btn-open-current" type="button" title="在资源管理器中打开当前目录">打开当前目录</button>
         <button class="icon-btn" id="btn-refresh" type="button" title="刷新列表 (F5)" aria-label="刷新列表">↻</button>
         <button class="icon-btn" id="btn-prefs" type="button" title="偏好设置" aria-label="偏好设置" aria-expanded="false" aria-controls="prefs-bar">⚙</button>
@@ -38,7 +39,25 @@
           <option value="reveal">在资源管理器定位</option>
         </select>
       </label>
+      <label class="prefs-label">
+        终端引擎：
+        <select class="select-sort" id="sel-terminal-app">
+          <option value="auto">自动</option>
+          <option value="wt">Windows Terminal</option>
+          <option value="pwsh">PowerShell 7</option>
+          <option value="gitbash">Git Bash</option>
+          <option value="powershell">Windows PowerShell</option>
+        </select>
+      </label>
+      <label class="prefs-label" id="wrap-wt-mode">
+        WT 窗口：
+        <select class="select-sort" id="sel-wt-mode">
+          <option value="new_tab">复用窗口新建标签页</option>
+          <option value="new_window">新建独立窗口</option>
+        </select>
+      </label>
       <button class="pill-btn" id="btn-clear-invalid-pins" style="display:none;" type="button"></button>
+      <button class="pill-btn" id="btn-clean-cache" type="button" title="清理未被任何提问记录或草稿引用的临时截图">清理截图缓存</button>
       <label class="prefs-label" id="wrap-internal" style="display:none;">
         <input type="checkbox" id="chk-internal" />
         包含内部元数据文件
@@ -60,24 +79,79 @@
           <input class="search-input" id="search-input" type="text" aria-label="按名称过滤文件" placeholder="按名称过滤..." />
           <button class="clear-search" id="btn-clear-search" type="button" style="display:none;" aria-label="清除过滤">✕</button>
         </div>
+        <button class="pill-btn toggle-btn" id="btn-recursive" type="button" aria-pressed="false" title="搜索时向下递归扫描最多 4 层子目录（2 秒超时保护）">含子目录</button>
         <select class="select-sort" id="sel-sort" title="排序方式" aria-label="排序方式">
           <option value="name:asc">名称 ↑</option>
-          <option value="mtime:desc">最新修改</option>
-          <option value="size:desc">文件大小</option>
-          <option value="ext:asc">文件类型</option>
+          <option value="name:desc">名称 ↓</option>
+          <option value="mtime:desc">最新修改 ↓</option>
+          <option value="mtime:asc">最早修改 ↑</option>
+          <option value="size:desc">大小 ↓</option>
+          <option value="size:asc">大小 ↑</option>
+          <option value="ext:asc">类型 ↑</option>
+          <option value="ext:desc">类型 ↓</option>
         </select>
       </div>
     </div>
 
     <div class="hint-strip">
-      <span id="hint-text">双击定位 · 右键打开菜单 · 方向键/Enter/Ctrl+C 可操作</span>
+      <span id="hint-text">双击定位 · 右键菜单 · Ctrl/Shift 多选 · Space 快速预览</span>
       <span id="count-text">0 项</span>
     </div>
 
     <div class="list-container" id="list-container" role="tabpanel" aria-labelledby="tab-dir" tabindex="0">
       <div class="empty-state">正在连接文件浏览器服务...</div>
     </div>
+
+    <div class="batch-bar" id="batch-bar" role="toolbar" focusgroup="toolbar wrap" aria-label="批量文件操作" aria-controls="list-container" style="display:none;">
+      <span class="batch-count" id="batch-count">已选 0 项</span>
+      <div class="batch-actions" role="group" aria-label="已选操作">
+        <button class="pill-btn primary" id="btn-batch-attach" type="button">引用到对话</button>
+        <button class="pill-btn" id="btn-batch-copy-files" type="button">复制文件</button>
+        <button class="pill-btn" id="btn-batch-copy-paths" type="button">复制路径</button>
+        <button class="pill-btn danger-btn" id="btn-batch-trash" type="button">移入回收站</button>
+      </div>
+      <span class="batch-sep" role="separator" aria-orientation="vertical"></span>
+      <div class="batch-actions" role="group" aria-label="选择控制">
+        <button class="pill-btn" id="btn-batch-select-all" type="button">全选</button>
+        <button class="pill-btn" id="btn-batch-clear" type="button">取消</button>
+      </div>
+    </div>
   </div>
+
+  <dialog class="win-modal quick-look-dialog" id="quick-look-dialog" closedby="any" aria-labelledby="ql-title">
+    <div class="ql-head">
+      <div class="ql-head-main">
+        <span class="ql-title" id="ql-title">快速预览</span>
+        <span class="tag-pill" id="ql-badge" style="display:none;"></span>
+      </div>
+      <button class="pill-btn" id="btn-ql-close" type="button" aria-label="关闭快速预览">关闭</button>
+    </div>
+    <div class="ql-body" id="ql-body"></div>
+    <div class="ql-meta" id="ql-meta"></div>
+    <div class="ql-foot">
+      <div class="ql-foot-actions">
+        <button class="pill-btn" id="btn-ql-aux" type="button" style="display:none;">侧栏预览</button>
+        <button class="pill-btn primary" id="btn-ql-reveal" type="button">定位</button>
+        <button class="pill-btn" id="btn-ql-open" type="button">默认打开</button>
+        <button class="pill-btn" id="btn-ql-copy" type="button">复制路径</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog class="win-modal action-dialog" id="action-dialog" closedby="any" aria-labelledby="action-dialog-title">
+    <div class="action-dialog-head">
+      <span class="action-dialog-title" id="action-dialog-title">操作确认</span>
+    </div>
+    <div class="action-dialog-body">
+      <p class="action-dialog-desc" id="action-dialog-desc"></p>
+      <input class="action-dialog-input" id="action-dialog-input" type="text" style="display:none;" aria-label="文件夹名称" />
+      <ul class="action-dialog-list" id="action-dialog-list" style="display:none;"></ul>
+    </div>
+    <div class="action-dialog-foot">
+      <button class="pill-btn" id="btn-action-cancel" type="button">取消</button>
+      <button class="pill-btn primary" id="btn-action-confirm" type="button">确认</button>
+    </div>
+  </dialog>
 
   <div class="ctx-menu" id="ctx-menu" role="menu" tabindex="-1"></div>
   <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>

@@ -258,6 +258,15 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.match(browserCss, /\.root-chip\.active\s+\.root-badge\s*\{[^}]*color:\s*inherit/);
   assert.match(browserCss, /\.path-input\s*\{[^}]*min-width:\s*0/);
   assert.match(browserCss, /\.search-wrap\s*\{[^}]*min-width:\s*0/);
+  assert.match(themeCss, /dialog\.win-modal:modal\s*\{[^}]*overscroll-behavior:\s*contain/);
+  assert.equal(themeCss.includes('backdrop-filter:'), false);
+  assert.match(questionCss, /\.q-opt-indicator\s*\{[^}]*border:\s*1\.5px\s+solid\s+var\(--text-tertiary\)/);
+  assert.match(questionCss, /\.img-lightbox-body\s*\{[^}]*min-height:\s*0/);
+  assert.equal(questionCss.includes('min-height: 180px;'), false);
+  assert.match(browserCss, /\.ql-body\s*\{[^}]*min-height:\s*0/);
+  assert.equal(browserCss.includes('min-height: 140px;'), false);
+  assert.match(inlineCss, /@container\s+inline-card\s*\(max-width:\s*420px\)/);
+  assert.match(inlineCss, /\.hdr-btn-scope\s*\{[^}]*display:\s*none/);
   assert.match(browserCss, /\.toast\.error\s*\{[^}]*background:\s*var\(--bg-danger-solid\)/);
   assert.match(browserCss, /container-type:\s*inline-size/);
   assert.match(browserCss, /\.row-actions\s+\.secondary-action/);

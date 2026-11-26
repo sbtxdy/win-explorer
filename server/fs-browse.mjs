@@ -164,6 +164,67 @@ export async function readDefaultDirectory(appState, requestedPath, options = {}
   throw lastError || new Error('无法读取默认目录');
 }
 
+const RECURSIVE_IGNORED_DIRS = new Set([
+  'node_modules',
+  '.git',
+  '__pycache__',
+  '$recycle.bin',
+  'system volume information',
+]);
+
+async function collectRecursiveMatches(
+  rootDir,
+  { showHidden = false, normalizedQuery = '', maxDepth = 4, timeBudgetMs = 2000, maxMatches = 1600 }
+) {
+  const deadline = Date.now() + Math.max(200, timeBudgetMs);
+  const matches = [];
+  let timedOut = false;
+
+  const walk = async (dir, depth) => {
+    if (timedOut || matches.length >= maxMatches) return;
+    if (Date.now() > deadline) {
+      timedOut = true;
+      return;
+    }
+    let dirents;
+    try {
+      dirents = await fs.promises.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    const subdirs = [];
+    for (const dirent of dirents) {
+      if (Date.now() > deadline) {
+        timedOut = true;
+        return;
+      }
+      const name = dirent.name;
+      if (!showHidden && isHiddenName(name)) continue;
+      const fullPath = normalizePathValue(path.join(dir, name));
+      const rel = path.relative(rootDir, fullPath);
+      if (name.toLowerCase().includes(normalizedQuery) || rel.toLowerCase().includes(normalizedQuery)) {
+        matches.push({ dirent, fullPath, relativePath: rel });
+        if (matches.length >= maxMatches) return;
+      }
+      if (
+        depth < maxDepth &&
+        dirent.isDirectory() &&
+        !dirent.isSymbolicLink() &&
+        !RECURSIVE_IGNORED_DIRS.has(name.toLowerCase())
+      ) {
+        subdirs.push(fullPath);
+      }
+    }
+    for (const sub of subdirs) {
+      if (timedOut || matches.length >= maxMatches) break;
+      await walk(sub, depth + 1);
+    }
+  };
+
+  await walk(rootDir, 0);
+  return { matches, timedOut };
+}
+
 export async function readDirectoryEntries(dirPath, options = {}) {
   const {
     showHidden = false,
@@ -171,32 +232,68 @@ export async function readDirectoryEntries(dirPath, options = {}) {
     sortDir = 'asc',
     query = '',
     limit = 800,
+    recursive = false,
+    maxDepth = 4,
+    timeBudgetMs = 2000,
   } = options;
 
   const resolvedDir = normalizePathValue(dirPath);
-  let dirents;
-  try {
-    dirents = await fs.promises.readdir(resolvedDir, { withFileTypes: true });
-  } catch (err) {
-    throw new Error(`读取目录失败 ${resolvedDir}：${err.code || err.message}`);
-  }
-
   const normalizedQuery = query.trim().toLowerCase();
-  const visible = dirents.filter(({ name }) =>
-    (showHidden || !isHiddenName(name)) && name.toLowerCase().includes(normalizedQuery)
-  );
-  const entries = await mapWithConcurrency(visible, 32, async (dirent) => {
-    const fullPath = normalizePathValue(path.join(resolvedDir, dirent.name));
-    const { isDirectory, isSymlink, isBrokenLink, size, mtimeMs } =
-      await readEntryMetadata(fullPath, dirent);
-    return {
-      name: dirent.name,
-      path: fullPath,
-      fileUri: isBrokenLink ? null : toSafeFileUri(fullPath),
-      isDirectory, isSymlink, isBrokenLink, size, mtimeMs,
-      ext: isDirectory ? '' : path.extname(dirent.name).toLowerCase(),
-    };
-  });
+  const useRecursive = Boolean(recursive && normalizedQuery);
+
+  let entries;
+  let searchTimedOut = false;
+
+  if (useRecursive) {
+    try {
+      await fs.promises.readdir(resolvedDir);
+    } catch (err) {
+      throw new Error(`读取目录失败 ${resolvedDir}：${err.code || err.message}`);
+    }
+    const scanned = await collectRecursiveMatches(resolvedDir, {
+      showHidden,
+      normalizedQuery,
+      maxDepth: Math.max(1, Math.min(8, Number.isInteger(maxDepth) ? maxDepth : 4)),
+      timeBudgetMs,
+      maxMatches: Math.max(limit * 2, 1600),
+    });
+    searchTimedOut = scanned.timedOut;
+    entries = await mapWithConcurrency(scanned.matches, 32, async ({ dirent, fullPath, relativePath }) => {
+      const { isDirectory, isSymlink, isBrokenLink, size, mtimeMs } =
+        await readEntryMetadata(fullPath, dirent);
+      return {
+        name: dirent.name,
+        path: fullPath,
+        relativePath,
+        fileUri: isBrokenLink ? null : toSafeFileUri(fullPath),
+        isDirectory, isSymlink, isBrokenLink, size, mtimeMs,
+        ext: isDirectory ? '' : path.extname(dirent.name).toLowerCase(),
+      };
+    });
+  } else {
+    let dirents;
+    try {
+      dirents = await fs.promises.readdir(resolvedDir, { withFileTypes: true });
+    } catch (err) {
+      throw new Error(`读取目录失败 ${resolvedDir}：${err.code || err.message}`);
+    }
+
+    const visible = dirents.filter(({ name }) =>
+      (showHidden || !isHiddenName(name)) && name.toLowerCase().includes(normalizedQuery)
+    );
+    entries = await mapWithConcurrency(visible, 32, async (dirent) => {
+      const fullPath = normalizePathValue(path.join(resolvedDir, dirent.name));
+      const { isDirectory, isSymlink, isBrokenLink, size, mtimeMs } =
+        await readEntryMetadata(fullPath, dirent);
+      return {
+        name: dirent.name,
+        path: fullPath,
+        fileUri: isBrokenLink ? null : toSafeFileUri(fullPath),
+        isDirectory, isSymlink, isBrokenLink, size, mtimeMs,
+        ext: isDirectory ? '' : path.extname(dirent.name).toLowerCase(),
+      };
+    });
+  }
 
   const collator = new Intl.Collator('zh-Hans-CN', { numeric: true, sensitivity: 'base' });
   const direction = sortDir === 'desc' ? -1 : 1;
@@ -228,6 +325,7 @@ export async function readDirectoryEntries(dirPath, options = {}) {
     entries: sliced,
     totalCount,
     truncated,
+    ...(useRecursive ? { recursive: true, searchTimedOut } : {}),
   };
 }
 
@@ -310,7 +408,10 @@ export function createBrowserService({ stateStore, getDrives, getCachedDrives = 
           ? '移动'
           : '磁盘';
       const category = drv.driveType === 'network' ? 'drive-network' : 'drive';
-      pushRoot(`${drv.letter}:`, drv.path, category, badge);
+      const vol = typeof drv.label === 'string' && drv.label.trim()
+        ? ` ${drv.label.trim().slice(0, 20)}`
+        : '';
+      pushRoot(`${drv.letter}:${vol}`, drv.path, category, badge);
     }
 
     if (!drives?.partial) {

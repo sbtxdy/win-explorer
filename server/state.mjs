@@ -7,12 +7,19 @@ import {
   samePath,
 } from './paths.mjs';
 
+export const VALID_SORT_BY = new Set(['name', 'mtime', 'size', 'ext']);
+export const VALID_TERMINAL_APPS = new Set(['auto', 'wt', 'pwsh', 'gitbash', 'powershell']);
+
 const DEFAULT_STATE = Object.freeze({
   pinnedPaths: [],
   recentDirs: [],
   lastPath: null,
   showHidden: false,
   folderDoubleClick: 'enter', // 'enter' | 'reveal'
+  sortBy: 'name', // 'name' | 'mtime' | 'size' | 'ext'
+  sortDir: 'asc', // 'asc' | 'desc'
+  terminalApp: 'auto', // 'auto' | 'wt' | 'pwsh' | 'gitbash' | 'powershell'
+  wtMode: 'new_tab', // 'new_tab' | 'new_window'
 });
 
 function createDefaultState() {
@@ -32,6 +39,10 @@ function sanitizeState(parsed) {
         : null,
     showHidden: Boolean(parsed.showHidden),
     folderDoubleClick: parsed.folderDoubleClick === 'reveal' ? 'reveal' : 'enter',
+    sortBy: VALID_SORT_BY.has(parsed.sortBy) ? parsed.sortBy : 'name',
+    sortDir: parsed.sortDir === 'desc' ? 'desc' : 'asc',
+    terminalApp: VALID_TERMINAL_APPS.has(parsed.terminalApp) ? parsed.terminalApp : 'auto',
+    wtMode: parsed.wtMode === 'new_window' ? 'new_window' : 'new_tab',
   };
 }
 
