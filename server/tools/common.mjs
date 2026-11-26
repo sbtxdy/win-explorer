@@ -1,0 +1,124 @@
+import {
+  REMOTE_ACTION_TIMEOUT_MS,
+  REMOTE_FALLBACK_TIMEOUT_MS,
+  REMOTE_PROBE_TIMEOUT_MS,
+  resolvePathWithRemoteTimeout,
+} from '../fs-browse.mjs';
+import { mapWithConcurrency, pathKey } from '../paths.mjs';
+import { getCachedWindowsDrives } from '../shell.mjs';
+
+export { REMOTE_ACTION_TIMEOUT_MS, REMOTE_FALLBACK_TIMEOUT_MS, REMOTE_PROBE_TIMEOUT_MS };
+
+function hasDriveLetterPath(entries) {
+  if (!Array.isArray(entries)) return false;
+  return entries.some((raw) => {
+    const p = typeof raw === 'string' ? raw : raw && typeof raw === 'object' ? raw.path : '';
+    if (typeof p !== 'string') return false;
+    return /^(?:["']?)(?:[a-zA-Z]:|file:\/\/\/[a-zA-Z]:|\/[a-zA-Z](?:\/|$))/i.test(p.trim());
+  });
+}
+
+export async function resolveKnownDrives(shell) {
+  const fallbackDrives = () =>
+    shell && typeof shell.getCachedDrives === 'function'
+      ? shell.getCachedDrives()
+      : getCachedWindowsDrives();
+  let knownDrives = fallbackDrives();
+  if (
+    (!Array.isArray(knownDrives) || knownDrives.length === 0 || knownDrives.partial) &&
+    shell &&
+    typeof shell.getDrives === 'function'
+  ) {
+    try {
+      knownDrives = await shell.getDrives(false);
+    } catch {
+      knownDrives = fallbackDrives();
+    }
+  }
+  return Array.isArray(knownDrives) ? knownDrives : [];
+}
+
+export async function resolveDrivesForPaths(entries, shell) {
+  return hasDriveLetterPath(entries) ? resolveKnownDrives(shell) : [];
+}
+
+export function serializePrefs(appState) {
+  return {
+    showHidden: appState.showHidden,
+    folderDoubleClick: appState.folderDoubleClick,
+    pinnedPaths: appState.pinnedPaths,
+  };
+}
+
+export function errorResult(text) {
+  return {
+    isError: true,
+    content: [{ type: 'text', text }],
+  };
+}
+
+export async function requireExistingPath(
+  rawPath,
+  notFoundPrefix = '文件或目录不存在',
+  { shell = null, knownDrives = null, remoteTimeoutMs = REMOTE_ACTION_TIMEOUT_MS } = {}
+) {
+  const drives = Array.isArray(knownDrives)
+    ? knownDrives
+    : await resolveDrivesForPaths([rawPath], shell);
+  const info = await resolvePathWithRemoteTimeout(rawPath, {
+    knownDrives: drives,
+    remoteTimeoutMs,
+  });
+  if (!info.path || !info.exists) {
+    return {
+      ok: false,
+      error: errorResult(`${notFoundPrefix}：${rawPath || '(空路径)'}`),
+    };
+  }
+  return { ok: true, targetPath: info.path, isDirectory: info.isDirectory };
+}
+
+export async function resolveBatchExistingPaths(
+  args,
+  { shell = null, knownDrives = null, remoteTimeoutMs = REMOTE_FALLBACK_TIMEOUT_MS } = {}
+) {
+  const rawList = [];
+  if (Array.isArray(args.paths)) {
+    for (const p of args.paths) {
+      if (typeof p === 'string' && p.trim()) rawList.push(p);
+    }
+  }
+  if (rawList.length === 0 && typeof args.path === 'string' && args.path.trim()) {
+    rawList.push(args.path);
+  }
+  if (rawList.length === 0) {
+    return { ok: false, error: errorResult('文件或目录不存在：(空路径)') };
+  }
+
+  const drives = Array.isArray(knownDrives)
+    ? knownDrives
+    : await resolveDrivesForPaths(rawList, shell);
+  const probed = await mapWithConcurrency(rawList, 16, (raw) =>
+    resolvePathWithRemoteTimeout(raw, {
+      knownDrives: drives,
+      remoteTimeoutMs,
+    })
+  );
+  const resolved = [];
+  const seen = new Set();
+  let skipped = 0;
+  for (const info of probed) {
+    const key = pathKey(info.path);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (!info.path || !info.exists) {
+      skipped += 1;
+      continue;
+    }
+    resolved.push(info.path);
+  }
+  if (!resolved.length) {
+    return { ok: false, error: errorResult('文件或目录不存在：' + rawList[0]) };
+  }
+  return { ok: true, paths: resolved, skipped };
+}

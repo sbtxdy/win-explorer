@@ -1,0 +1,270 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { TARGETS, buildAll, getSyncedVersion } from '../scripts/build-ui.mjs';
+import { checkConfigAndRulesConsistency } from '../scripts/doctor.mjs';
+import { PLUGIN_ROOT, readPluginVersion } from '../server/paths.mjs';
+import { createPageSandbox } from './helpers/dom-sandbox.mjs';
+
+function walkJsFiles(dir) {
+  const out = [];
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) out.push(...walkJsFiles(full));
+    else if (ent.isFile() && ent.name.endsWith('.js')) out.push(full);
+  }
+  return out;
+}
+
+test('dist HTML artifacts match ui/ sources, carry generated banner and synced version', () => {
+  const results = buildAll({ checkOnly: true });
+  assert.equal(results.length, 3);
+
+  const version = getSyncedVersion();
+  assert.equal(version, readPluginVersion());
+
+  const inlineHtml = fs.readFileSync(path.join(PLUGIN_ROOT, 'dist', 'inline.html'), 'utf8');
+  const appHtml = fs.readFileSync(path.join(PLUGIN_ROOT, 'dist', 'app.html'), 'utf8');
+  const questionHtml = fs.readFileSync(path.join(PLUGIN_ROOT, 'dist', 'question.html'), 'utf8');
+
+  assert.ok(inlineHtml.includes('GENERATED FILE: DO NOT EDIT'));
+  assert.ok(appHtml.includes('GENERATED FILE: DO NOT EDIT'));
+  assert.ok(questionHtml.includes('GENERATED FILE: DO NOT EDIT'));
+  assert.ok(inlineHtml.includes(`appVersion: '${version}'`));
+  assert.ok(appHtml.includes(`appVersion: '${version}'`));
+  assert.ok(questionHtml.includes(`appVersion: '${version}'`));
+
+  assert.equal(inlineHtml.includes('.mini-btn.more'), false);
+  assert.equal(appHtml.includes('.mini-btn.more'), false);
+  assert.equal(appHtml.includes('.tag-pill.current-conv'), false);
+  assert.equal(inlineHtml.includes('attached-tag'), false);
+  assert.equal(appHtml.includes('attached-tag'), false);
+  assert.equal(inlineHtml.includes('btn-clear-attached'), false);
+  assert.equal(appHtml.includes('btn-clear-attached'), false);
+  assert.equal(inlineHtml.includes('加载失败：${err.message}</div>'), false);
+  assert.equal(inlineHtml.includes('hint-badge'), false);
+  assert.equal(appHtml.includes('min-height: 460px;'), false);
+  assert.ok(appHtml.includes('id="list-container" role="tabpanel" aria-labelledby="tab-dir"'));
+  assert.equal(appHtml.includes('aria-label="文件列表"'), false);
+  for (const html of [inlineHtml, appHtml, questionHtml]) {
+    assert.ok(html.includes('<meta name="color-scheme" content="light dark"'));
+    assert.ok(html.includes('color-scheme: light dark;'));
+    assert.ok(html.includes('light-dark('));
+    assert.ok(html.includes(':focus-visible'));
+    assert.ok(html.includes('@media (prefers-reduced-motion: reduce)'));
+    assert.ok(html.includes('role="status" aria-live="polite"'));
+    assert.equal(html.includes('::-webkit-scrollbar'), false);
+    assert.equal(html.includes('--scrollbar-thumb-hover'), false);
+  }
+});
+
+test('all UI JS source files dynamically discovered under ui/ use top-level functions (no manual outer IIFE)', () => {
+  const uiScripts = walkJsFiles(path.join(PLUGIN_ROOT, 'ui'));
+  assert.ok(uiScripts.length >= 11, `Expected >= 11 UI scripts, found ${uiScripts.length}`);
+
+  for (const absPath of uiScripts) {
+    const rel = path.relative(PLUGIN_ROOT, absPath);
+    const content = fs.readFileSync(absPath, 'utf8').trimStart();
+    assert.equal(
+      content.startsWith('(function'),
+      false,
+      `${rel} should not wrap itself in an outer IIFE (build-ui.mjs wraps it automatically)`
+    );
+  }
+});
+
+test('mcp_config.json eager tools and rules/AGENTS.md tool references stay aligned with server TOOLS', () => {
+  const res = checkConfigAndRulesConsistency();
+  assert.deepEqual(res.issues, []);
+  assert.ok(res.eagerCount >= 2);
+  assert.ok(res.modelVisibleCount >= 4);
+});
+
+test('all 3 built dist/*.html artifacts smoke-boot and handle tool-result cleanly in strict DOM sandbox', async () => {
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const payloads = {
+    inline: {
+      title: '冒烟测试',
+      sourceDir: 'D:\\repo',
+      maxVisible: 5,
+      items: [{ name: 'a.mjs', path: 'D:\\repo\\a.mjs', exists: true, isDirectory: false, size: 12, ext: '.mjs', fileUri: 'file:///D:/repo/a.mjs' }],
+    },
+    browser: {
+      mode: 'directory',
+      listing: { currentPath: 'D:\\repo', parentPath: 'D:\\', breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }], entries: [], totalCount: 0, truncated: false },
+      roots: [{ label: 'C:', path: 'C:\\', category: 'drive', badge: '磁盘' }],
+      prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+    },
+    question: {
+      card: {
+        cardId: 'qcard_smoke_1',
+        title: '冒烟提问',
+        files: [],
+        questions: [{ id: 'q1', prompt: '选择？', type: 'single', options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }] }],
+      },
+      submission: null,
+    },
+  };
+
+  for (const target of TARGETS) {
+    const env = createPageSandbox(target, { loadScripts: false, strictIds: true });
+    env.loadBuiltHtml(target.outPath);
+    const initMsg = env.posted.find((m) => m.method === 'ui/initialize');
+    assert.ok(initMsg, `${target.outPath} should send ui/initialize on boot`);
+    env.emitWindowMessage({
+      jsonrpc: '2.0',
+      id: initMsg.id,
+      result: { hostCapabilities: { message: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
+    });
+    await flush();
+    env.emitWindowMessage({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: { structuredContent: payloads[target.name] },
+    });
+    await flush();
+    assert.ok(
+      env.posted.some((m) => m.method === 'ui/notifications/size-changed'),
+      `${target.outPath} should report size after init/tool-result`
+    );
+  }
+});
+
+test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contrast and modern CSS contracts', () => {
+  const themeCss = fs.readFileSync(path.join(PLUGIN_ROOT, 'ui', 'shared', 'theme.css'), 'utf8');
+  const questionCss = fs.readFileSync(path.join(PLUGIN_ROOT, 'ui', 'question', 'question.css'), 'utf8');
+  const browserCss = fs.readFileSync(path.join(PLUGIN_ROOT, 'ui', 'browser', 'browser.css'), 'utf8');
+  const inlineCss = fs.readFileSync(path.join(PLUGIN_ROOT, 'ui', 'inline', 'inline.css'), 'utf8');
+
+  const rootBlock = themeCss.match(/:root\s*\{([\s\S]*?)\}/)?.[1] || '';
+  assert.ok(rootBlock);
+  assert.match(themeCss, /html\[data-theme="light"\]\s*\{[^}]*color-scheme:\s*light/);
+  assert.match(themeCss, /html\[data-theme="dark"\]\s*\{[^}]*color-scheme:\s*dark/);
+
+  const luminance = (hex) => {
+    const [r, g, b] = [0, 2, 4].map((i) => {
+      const c = parseInt(hex.slice(1 + i, 3 + i), 16) / 255;
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrastRatio = (hexA, hexB) => {
+    const l1 = luminance(hexA);
+    const l2 = luminance(hexB);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  };
+  const parseColorToken = (name) => {
+    const line = rootBlock.match(new RegExp(`${name}:\\s*([^;]+);`))?.[1] || '';
+    const pair = line.match(/light-dark\(\s*(#[0-9a-fA-F]{6})\s*,\s*(#[0-9a-fA-F]{6})\s*\)/);
+    if (pair) return { light: pair[1], dark: pair[2] };
+    const single = line.match(/(#[0-9a-fA-F]{6})\b/);
+    return single ? { light: single[1], dark: single[1] } : null;
+  };
+
+  const primarySolid = parseColorToken('--bg-primary-solid');
+  const dangerSolid = parseColorToken('--bg-danger-solid');
+  const thumb = parseColorToken('--scrollbar-thumb');
+  const textSecondary = parseColorToken('--text-secondary');
+  const textTertiary = parseColorToken('--text-tertiary');
+  const textInfo = parseColorToken('--text-info');
+  const bgPrimary = parseColorToken('--bg-primary');
+  const bgSecondary = parseColorToken('--bg-secondary');
+  const bgInfo = parseColorToken('--bg-info');
+  const bgMenu = parseColorToken('--bg-menu');
+  const bgMenuHover = parseColorToken('--bg-menu-hover');
+
+  assert.ok(
+    primarySolid &&
+      dangerSolid &&
+      thumb &&
+      textSecondary &&
+      textTertiary &&
+      textInfo &&
+      bgPrimary &&
+      bgSecondary &&
+      bgInfo &&
+      bgMenu &&
+      bgMenuHover
+  );
+  for (const mode of ['light', 'dark']) {
+    assert.ok(
+      contrastRatio(primarySolid[mode], '#ffffff') >= 4.5,
+      `${mode} --bg-primary-solid (${primarySolid[mode]}) contrast < 4.5:1`
+    );
+    assert.ok(
+      contrastRatio(dangerSolid[mode], '#ffffff') >= 4.5,
+      `${mode} --bg-danger-solid (${dangerSolid[mode]}) contrast < 4.5:1`
+    );
+    assert.ok(
+      contrastRatio(thumb[mode], bgPrimary[mode]) >= 3.0,
+      `${mode} --scrollbar-thumb (${thumb[mode]}) vs --bg-primary (${bgPrimary[mode]}) contrast < 3:1`
+    );
+    assert.ok(
+      contrastRatio(thumb[mode], bgSecondary[mode]) >= 3.0,
+      `${mode} --scrollbar-thumb (${thumb[mode]}) vs --bg-secondary (${bgSecondary[mode]}) contrast < 3:1`
+    );
+    for (const [surfaceName, surface] of [
+      ['--bg-primary', bgPrimary],
+      ['--bg-secondary', bgSecondary],
+      ['--bg-menu', bgMenu],
+    ]) {
+      assert.ok(
+        contrastRatio(textTertiary[mode], surface[mode]) >= 4.5,
+        `${mode} --text-tertiary (${textTertiary[mode]}) vs ${surfaceName} (${surface[mode]}) contrast < 4.5:1`
+      );
+    }
+    assert.ok(
+      contrastRatio(textInfo[mode], bgInfo[mode]) >= 4.5,
+      `${mode} --text-info (${textInfo[mode]}) vs --bg-info (${bgInfo[mode]}) contrast < 4.5:1`
+    );
+    assert.ok(
+      contrastRatio(textSecondary[mode], bgMenuHover[mode]) >= 4.5,
+      `${mode} --text-secondary (${textSecondary[mode]}) vs --bg-menu-hover (${bgMenuHover[mode]}) contrast < 4.5:1`
+    );
+  }
+
+  assert.match(themeCss, /html,\s*body\s*\{[^}]*line-height:\s*1\.45/);
+  assert.match(themeCss, /\.hdr-btn,\s*\.q-hdr-btn\s*\{[^}]*white-space:\s*nowrap/);
+  assert.match(themeCss, /\.hdr-btn:hover:not\(:disabled\),\s*\.q-hdr-btn:hover:not\(:disabled\)/);
+  assert.match(themeCss, /\.hdr-btn:disabled,\s*\.q-hdr-btn:disabled\s*\{[^}]*cursor:\s*not-allowed/);
+  assert.match(themeCss, /\.missing-tag,\s*\.file-chip-missing\s*\{/);
+  assert.match(
+    themeCss,
+    /\.ctx-item:hover\s+\.ctx-item-hint,\s*\.ctx-item\.active\s+\.ctx-item-hint\s*\{[^}]*color:\s*var\(--text-secondary\)/
+  );
+  assert.equal(/html,\s*body\s*\{/.test(inlineCss), false);
+  assert.equal(/\.hdr-btn\s*\{/.test(inlineCss), false);
+  assert.equal(/\.missing-tag\s*\{/.test(inlineCss), false);
+  assert.equal(/html,\s*body\s*\{/.test(questionCss), false);
+  assert.equal(/\.q-hdr-btn\s*\{/.test(questionCss), false);
+  assert.equal(/\.file-chip-missing\s*\{/.test(questionCss), false);
+  assert.match(questionCss, /container-type:\s*inline-size/);
+  assert.match(questionCss, /@container\s+question-card\s*\(max-width:\s*460px\)/);
+  assert.match(questionCss, /\.q-empty\.q-notice\s*\{/);
+  assert.match(questionCss, /\.q-btn\.primary\s*\{[^}]*background:\s*var\(--bg-primary-solid\)/);
+  assert.match(questionCss, /\.q-opt\.selected\s+\.q-opt-indicator\s*\{[^}]*background:\s*var\(--bg-primary-solid\)/);
+  assert.match(questionCss, /\.file-chip-btn\s*\{[^}]*flex-shrink:\s*0/);
+  assert.match(questionCss, /\.file-chip-btn\s*\{[^}]*white-space:\s*nowrap/);
+  assert.match(questionCss, /\.q-textarea\s*\{[^}]*field-sizing:\s*content/);
+  assert.equal(questionCss.includes('min-height: 54px;'), false);
+  assert.equal(questionCss.includes('max-height: 180px;'), false);
+  assert.match(questionCss, /\.q-input-box:focus-within/);
+  assert.equal(questionCss.includes('.q-input-box.focused'), false);
+  assert.match(browserCss, /\.icon-btn:hover:not\(:disabled\),\s*\.pill-btn:hover:not\(:disabled\)/);
+  assert.match(browserCss, /\.icon-btn:disabled,\s*\.pill-btn:disabled\s*\{[^}]*cursor:\s*not-allowed/);
+  assert.match(browserCss, /\.root-badge\s*\{[^}]*color:\s*var\(--text-tertiary\)/);
+  assert.equal(/\.root-badge\s*\{[^}]*opacity:/.test(browserCss), false);
+  assert.match(browserCss, /\.root-chip\.active\s+\.root-badge\s*\{[^}]*color:\s*inherit/);
+  assert.match(browserCss, /\.path-input\s*\{[^}]*min-width:\s*0/);
+  assert.match(browserCss, /\.search-wrap\s*\{[^}]*min-width:\s*0/);
+  assert.match(browserCss, /\.toast\.error\s*\{[^}]*background:\s*var\(--bg-danger-solid\)/);
+  assert.match(browserCss, /container-type:\s*inline-size/);
+  assert.match(browserCss, /\.row-actions\s+\.secondary-action/);
+  assert.match(browserCss, /\.file-row:focus-within\s+\.row-actions/);
+  assert.match(browserCss, /pointer-events:\s*none/);
+  assert.equal(browserCss.includes('transition: all'), false);
+  assert.equal(browserCss.includes('.list-container:focus:not(:focus-visible)'), false);
+  assert.equal(browserCss.includes('border: 1px solid transparent;'), false);
+  assert.match(inlineCss, /container-type:\s*inline-size/);
+});

@@ -1,0 +1,291 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { TARGETS } from '../scripts/build-ui.mjs';
+import { createPageSandbox } from './helpers/dom-sandbox.mjs';
+
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+const getTarget = (name) => TARGETS.find((t) => t.name === name);
+
+test('inline card updates header labels, pushes stateless context, and preserves empty-filter UI invariants', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+
+  const initId = env.posted[0].id;
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: initId,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await Promise.resolve();
+
+  const items = Array.from({ length: 10 }, (_, i) => ({
+    name: `file-${i}.mjs`,
+    path: `D:\\repo\\file-${i}.mjs`,
+    relativePath: `file-${i}.mjs`,
+    exists: true,
+    isDirectory: false,
+    size: 100,
+    ext: '.mjs',
+    fileUri: `file:///D:/repo/file-${i}.mjs`,
+  }));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        title: '10 files',
+        sourceDir: 'D:\\repo',
+        maxVisible: 10,
+        items,
+      },
+    },
+  });
+
+  const filterBar = env.elements.get('filter-bar');
+  const filterInput = env.elements.get('filter-input');
+  const collapseBar = env.elements.get('collapse-bar');
+  const btnCopyFiles = env.elements.get('btn-copy-files');
+  const btnAttachAll = env.elements.get('btn-attach-all');
+
+  assert.equal(filterBar.style.display, 'flex');
+  assert.equal(collapseBar.classList.contains('show'), false);
+  assert.equal(btnCopyFiles.textContent, '复制全部文件');
+  assert.equal(btnAttachAll.textContent, '引用全部');
+
+  // Matching filter updates header button scope text to "筛选".
+  filterInput.value = 'file-1';
+  filterInput.dispatch('input');
+  assert.equal(btnCopyFiles.textContent, '复制筛选文件');
+  assert.equal(btnAttachAll.textContent, '引用筛选');
+
+  // Non-matching filter keeps collapse bar hidden and filter bar visible.
+  filterInput.value = 'no-such-file-xyz';
+  filterInput.dispatch('input');
+  assert.equal(collapseBar.classList.contains('show'), false);
+  assert.equal(filterBar.style.display, 'flex');
+
+  // Stateless attach sends only the filtered scope without adding stale attached pills or badges.
+  filterInput.value = 'file-1';
+  filterInput.dispatch('input');
+  btnAttachAll.dispatch('click');
+  const attachReq = env.posted.find((m) => m.method === 'ui/update-model-context');
+  assert.ok(attachReq);
+  assert.ok(attachReq.params.content[0].text.includes('file-1.mjs'));
+  env.emitWindowMessage({ jsonrpc: '2.0', id: attachReq.id, result: {} });
+  await flush();
+  assert.equal(env.elements.get('btn-clear-attached'), undefined);
+  assert.equal(env.elements.get('list').querySelector('.attached-tag'), null);
+
+  filterInput.value = 'file-2';
+  filterInput.dispatch('input');
+  btnAttachAll.dispatch('click');
+  const secondAttachReq = env.posted.filter((m) => m.method === 'ui/update-model-context')[1];
+  assert.ok(secondAttachReq.params.content[0].text.includes('file-2.mjs'));
+  assert.equal(secondAttachReq.params.content[0].text.includes('file-1.mjs'), false);
+  env.emitWindowMessage({ jsonrpc: '2.0', id: secondAttachReq.id, result: {} });
+  await flush();
+
+  // Natural height measurement expands past clamped 100vh viewport while respecting 360px list cap.
+  env.elements.get('card').scrollHeight = 220;
+  env.elements.get('list').clientHeight = 140;
+  env.elements.get('list').scrollHeight = 900;
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/host-context-changed',
+    params: { containerDimensions: { maxHeight: 700 } },
+  });
+  const lastSize = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').at(-1);
+  assert.equal(lastSize.params.height, 440);
+
+  // Tall viewport opens context menu with top quick-action bar without expanding iframe height.
+  env.sandbox.window.innerHeight = 260;
+  const sizeCountBeforeTallMenu = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').length;
+  env.elements.get('list').querySelector('.row').dispatch('contextmenu', { clientX: 20, clientY: 20 });
+  const barBtns = env.elements.get('ctx-menu').querySelectorAll('.ctx-bar-btn').map((b) => b.textContent);
+  assert.deepEqual(barBtns, ['定位', '预览', '打开', '终端']);
+  assert.equal(env.posted.filter((m) => m.method === 'ui/notifications/size-changed').length, sizeCountBeforeTallMenu);
+  env.emitWindowEvent('keydown', { key: 'Escape' });
+
+  // Clear filter so multiple rows exist, then verify short-viewport expansion persists across consecutive right-clicks and resets on close.
+  assert.equal(env.elements.get('hint-badge'), undefined);
+  filterInput.value = '';
+  filterInput.dispatch('input');
+  env.elements.get('card').scrollHeight = 96;
+  env.elements.get('list').clientHeight = 50;
+  env.elements.get('list').scrollHeight = 50;
+  env.sandbox.window.innerHeight = 96;
+  const rows = env.elements.get('list').querySelectorAll('.row');
+  assert.ok(rows.length >= 2);
+  rows[0].dispatch('contextmenu', { clientX: 20, clientY: 20 });
+  const expandedSize = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').at(-1);
+  assert.ok(expandedSize.params.height >= 196);
+
+  // Host has now expanded the iframe; right-clicking another row directly must not emit a premature 96px shrink.
+  env.sandbox.window.innerHeight = expandedSize.params.height;
+  const sizeCountBeforeSwitch = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').length;
+  rows[1].dispatch('contextmenu', { clientX: 20, clientY: 50 });
+  const emittedDuringSwitch = env.posted
+    .filter((m) => m.method === 'ui/notifications/size-changed')
+    .slice(sizeCountBeforeSwitch);
+  assert.equal(emittedDuringSwitch.some((m) => m.params.height < expandedSize.params.height), false);
+
+  env.emitWindowEvent('keydown', { key: 'Escape' });
+  const resetSize = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').at(-1);
+  assert.equal(resetSize.params.height, 96);
+
+  // Attaching an item preserves list scroll position instead of jumping back to top.
+  env.elements.get('list').scrollTop = 180;
+  btnAttachAll.dispatch('click');
+  const preserveReq = env.posted.filter((m) => m.method === 'ui/update-model-context').at(-1);
+  env.emitWindowMessage({ jsonrpc: '2.0', id: preserveReq.id, result: {} });
+  await flush();
+  assert.equal(env.elements.get('list').scrollTop, 180);
+
+  // Double-clicking a row action button must not trigger outer row dblclick reveal; double-clicking the row itself still does.
+  const firstRow = env.elements.get('list').querySelector('.row');
+  const previewBtn = firstRow.querySelector('.mini-btn.preview');
+  const revealCountBefore = env.posted.filter((m) => m.params?.name === 'reveal_in_explorer').length;
+  firstRow.dispatch('dblclick', { target: previewBtn });
+  assert.equal(env.posted.filter((m) => m.params?.name === 'reveal_in_explorer').length, revealCountBefore);
+  firstRow.dispatch('dblclick');
+  assert.equal(env.posted.filter((m) => m.params?.name === 'reveal_in_explorer').length, revealCountBefore + 1);
+});
+
+test('inline card renders tool-result isError and reports size instead of staying stuck loading', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const sizeBefore = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').length;
+  env.elements.get('card').scrollHeight = 132;
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      isError: true,
+      content: [{ type: 'text', text: '路径不存在：D:\\missing' }],
+    },
+  });
+
+  const emptyEl = env.elements.get('list').querySelector('.empty');
+  assert.ok(emptyEl);
+  assert.equal(emptyEl.textContent, '加载失败：路径不存在：D:\\missing');
+  assert.ok(env.posted.filter((m) => m.method === 'ui/notifications/size-changed').length > sizeBefore);
+});
+
+test('inline card preserves early tool-result isError across rpc.connect without triggering recovery', async () => {
+  const target = getTarget('inline');
+  const env = createPageSandbox(target, { loadScripts: false });
+  const scheduled = [];
+  env.sandbox.setTimeout = (fn, ms) => {
+    const id = scheduled.length + 1;
+    scheduled.push({ id, fn, ms, cleared: false });
+    return id;
+  };
+  env.sandbox.clearTimeout = (id) => {
+    const entry = scheduled.find((item) => item.id === id);
+    if (entry) entry.cleared = true;
+  };
+  for (const relPath of target.sharedScripts) env.loadScript(relPath);
+  env.loadScriptsTogether(target.pageScripts);
+
+  const initMsg = env.posted.find((m) => m.method === 'ui/initialize');
+  assert.ok(initMsg);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      isError: true,
+      content: [{ type: 'text', text: '路径不存在：Z:\\missing' }],
+    },
+  });
+  assert.equal(env.elements.get('list').querySelector('.empty')?.textContent, '加载失败：路径不存在：Z:\\missing');
+
+  env.elements.get('card').scrollHeight = 128;
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: initMsg.id,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  assert.equal(
+    env.elements.get('list').querySelector('.empty')?.textContent,
+    '加载失败：路径不存在：Z:\\missing',
+    'rpc.connect completion must not overwrite an early error state with empty-list text'
+  );
+  assert.equal(
+    scheduled.some((item) => !item.cleared && item.ms === 1200),
+    false,
+    'early isError tool-result must not schedule bootstrap recovery'
+  );
+  assert.ok(env.posted.some((m) => m.method === 'ui/notifications/size-changed'));
+});
+
+test('inline card restores keyboard focus to status filter chip after re-render', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const items = Array.from({ length: 10 }, (_, i) => ({
+    name: `file-${i}.mjs`,
+    path: `D:\\repo\\file-${i}.mjs`,
+    relativePath: `file-${i}.mjs`,
+    exists: true,
+    isDirectory: false,
+    size: 100,
+    ext: '.mjs',
+    status: i % 2 === 0 ? { key: 'added', label: '新增' } : { key: 'modified', label: '修改' },
+    fileUri: `file:///D:/repo/file-${i}.mjs`,
+  }));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: { title: '状态筛选', sourceDir: 'D:\\repo', maxVisible: 10, items } },
+  });
+
+  const rowIcons = env.elements.get('list').querySelectorAll('.icon');
+  assert.equal(rowIcons.length, 10);
+  assert.equal(rowIcons.every((icon) => icon.getAttribute('aria-hidden') === 'true'), true);
+
+  const filters = env.elements.get('status-filters');
+  const addedChipBefore = filters.querySelectorAll('.filter-chip').find((b) => b.textContent.startsWith('新增'));
+  assert.ok(addedChipBefore);
+  addedChipBefore.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, addedChipBefore);
+
+  addedChipBefore.click();
+  const addedChipAfter = filters.querySelectorAll('.filter-chip').find((b) => b.textContent.startsWith('新增'));
+  assert.ok(addedChipAfter);
+  assert.notStrictEqual(addedChipAfter, addedChipBefore);
+  assert.equal(addedChipAfter.getAttribute('aria-pressed'), 'true');
+  assert.strictEqual(
+    env.sandbox.document.activeElement,
+    addedChipAfter,
+    'toggling status filter chip must preserve keyboard focus on the matching chip'
+  );
+
+  // Toggling the same chip off also keeps focus on it instead of dropping to body.
+  addedChipAfter.click();
+  const addedChipReset = filters.querySelectorAll('.filter-chip').find((b) => b.textContent.startsWith('新增'));
+  assert.equal(addedChipReset.getAttribute('aria-pressed'), 'false');
+  assert.strictEqual(env.sandbox.document.activeElement, addedChipReset);
+
+  // Clicking filter clear button clears text and returns keyboard focus to filter-input.
+  const filterInput = env.elements.get('filter-input');
+  const clearFilterBtn = env.elements.get('btn-clear-filter');
+  filterInput.value = 'file-2';
+  filterInput.dispatch('input');
+  clearFilterBtn.focus();
+  clearFilterBtn.click();
+  assert.equal(filterInput.value, '');
+  assert.equal(clearFilterBtn.style.display, 'none');
+  assert.strictEqual(env.sandbox.document.activeElement, filterInput);
+});

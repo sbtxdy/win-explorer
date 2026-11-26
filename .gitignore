@@ -1,0 +1,7 @@
+node_modules/
+.DS_Store
+Thumbs.db
+state.json
+*.log
+.agent/
+.serena/

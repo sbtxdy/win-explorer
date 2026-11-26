@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <title>文件浏览器</title>
+  <style>
+/*__SHARED_CSS__*/
+/*__PAGE_CSS__*/
+  </style>
+</head>
+<body>
+  <div class="app" id="app">
+    <div class="header">
+      <div class="tabs" role="tablist" aria-label="浏览视图">
+        <button class="tab-btn active" id="tab-dir" type="button" role="tab" aria-selected="true">目录浏览</button>
+        <button class="tab-btn" id="tab-artifacts" type="button" role="tab" aria-selected="false">最近产出</button>
+      </div>
+      <div class="header-actions">
+        <button class="pill-btn primary" id="btn-open-current" type="button" title="在资源管理器中打开当前目录">打开当前目录</button>
+        <button class="icon-btn" id="btn-refresh" type="button" title="刷新列表 (F5)" aria-label="刷新列表">↻</button>
+        <button class="icon-btn" id="btn-prefs" type="button" title="偏好设置" aria-label="偏好设置" aria-expanded="false" aria-controls="prefs-bar">⚙</button>
+      </div>
+    </div>
+
+    <div class="roots-bar" id="roots-bar"></div>
+
+    <div class="prefs-bar" id="prefs-bar">
+      <label class="prefs-label">
+        <input type="checkbox" id="chk-hidden" />
+        显示隐藏/系统文件
+      </label>
+      <label class="prefs-label">
+        双击文件夹：
+        <select class="select-sort" id="sel-folder-dbl">
+          <option value="enter">进入目录</option>
+          <option value="reveal">在资源管理器定位</option>
+        </select>
+      </label>
+      <button class="pill-btn" id="btn-clear-invalid-pins" style="display:none;" type="button"></button>
+      <label class="prefs-label" id="wrap-internal" style="display:none;">
+        <input type="checkbox" id="chk-internal" />
+        包含内部元数据文件
+      </label>
+    </div>
+
+    <div class="toolbar">
+      <div class="path-row" id="path-row">
+        <button class="icon-btn" id="btn-back" type="button" title="后退 (Alt+←)" aria-label="后退" disabled>←</button>
+        <button class="icon-btn" id="btn-forward" type="button" title="前进 (Alt+→)" aria-label="前进" disabled>→</button>
+        <button class="icon-btn" id="btn-up" type="button" title="返回上级目录 (Alt+↑)" aria-label="返回上级目录">↑</button>
+        <div class="breadcrumbs" id="breadcrumbs" title="点击面包屑跳转，点击右侧编辑完整路径"></div>
+        <input class="path-input" id="path-input" type="text" style="display:none;" aria-label="输入目录路径" placeholder="输入路径后回车，例如 C:\Projects\demo 或 ~/.gemini" />
+        <button class="icon-btn" id="btn-edit-path" type="button" title="手动输入路径 (Ctrl+L)" aria-label="手动输入路径">✎</button>
+        <button class="icon-btn" id="btn-pin" type="button" title="收藏/取消收藏当前目录" aria-label="收藏当前目录" aria-pressed="false">☆</button>
+      </div>
+      <div class="filter-row">
+        <div class="search-wrap">
+          <input class="search-input" id="search-input" type="text" aria-label="按名称过滤文件" placeholder="按名称过滤..." />
+          <button class="clear-search" id="btn-clear-search" type="button" style="display:none;" aria-label="清除过滤">✕</button>
+        </div>
+        <select class="select-sort" id="sel-sort" title="排序方式" aria-label="排序方式">
+          <option value="name:asc">名称 ↑</option>
+          <option value="mtime:desc">最新修改</option>
+          <option value="size:desc">文件大小</option>
+          <option value="ext:asc">文件类型</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="hint-strip">
+      <span id="hint-text">双击定位 · 右键打开菜单 · 方向键/Enter/Ctrl+C 可操作</span>
+      <span id="count-text">0 项</span>
+    </div>
+
+    <div class="list-container" id="list-container" role="tabpanel" aria-labelledby="tab-dir" tabindex="0">
+      <div class="empty-state">正在连接文件浏览器服务...</div>
+    </div>
+  </div>
+
+  <div class="ctx-menu" id="ctx-menu" role="menu" tabindex="-1"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <script>
+/*__SHARED_JS__*/
+/*__PAGE_JS__*/
+  </script>
+</body>
+</html>

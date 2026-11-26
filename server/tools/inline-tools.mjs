@@ -1,0 +1,102 @@
+import { getRemoteProbeTimeoutMs } from '../fs-browse.mjs';
+import { buildInlineItems } from '../inline-card.mjs';
+import { INLINE_URI, dedupePaths, inspectFilePathAsync, mapWithConcurrency } from '../paths.mjs';
+import { REMOTE_PROBE_TIMEOUT_MS, resolveDrivesForPaths } from './common.mjs';
+
+async function handleShowFilesInline(args, { stateStore, shell }) {
+  shell.warmUp();
+  const pathCandidates = [
+    args.baseDir,
+    args.directory,
+    ...(Array.isArray(args.items) ? args.items : []),
+    ...(Array.isArray(args.paths) ? args.paths : []),
+  ];
+  const knownDrives = await resolveDrivesForPaths(pathCandidates, shell);
+  const inlineData = await buildInlineItems(args, stateStore, {
+    knownDrives,
+    remoteTimeoutMs: REMOTE_PROBE_TIMEOUT_MS,
+  });
+  const missingItems = inlineData.items.filter(
+    (it) => !it.exists && (!it.status || it.status.key !== 'deleted')
+  );
+  const missingNotice = missingItems.length > 0
+    ? `（注意：${missingItems.length} 个路径不存在：${missingItems.slice(0, 5).map((it) => it.name).join('、')}${missingItems.length > 5 ? ' 等' : ''}）`
+    : '';
+
+  return {
+    content: [
+      {
+        type: 'text',
+        text: `已在消息中展示 ${inlineData.items.length} 个文件（${inlineData.title}）。${missingNotice}（卡片已渲染在当前位置，请仅用简短一句收尾，勿在卡片下方重复长篇汇报）`,
+      },
+    ],
+    structuredContent: inlineData,
+  };
+}
+
+async function refreshInlineFiles({ paths }, { shell } = {}) {
+  const deduped = dedupePaths(paths, 200);
+  const knownDrives = await resolveDrivesForPaths(deduped, shell);
+  const items = await mapWithConcurrency(deduped, 16, (p) => {
+    const timeoutMs = getRemoteProbeTimeoutMs(p, knownDrives, REMOTE_PROBE_TIMEOUT_MS);
+    return inspectFilePathAsync(p, { timeoutMs });
+  });
+  return {
+    content: [{ type: 'text', text: `已刷新 ${items.length} 项文件信息` }],
+    structuredContent: { items },
+  };
+}
+
+export const INLINE_TOOLS = [
+  {
+    schema: {
+      name: 'show_files_inline',
+      title: '消息内嵌文件卡片',
+      description: '在当前调用位置渲染可交互文件列表卡片（双击定位/侧栏预览/右键菜单/批量复制）。必须在同一条回复先输出完整最终汇报正文再调用，禁止空正文提前调用。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          paths: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '绝对或相对 baseDir 的路径列表',
+          },
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                path: { type: 'string', description: '绝对或相对 baseDir 的路径' },
+                line: { type: 'integer', description: '可选起始行号，也可在路径末尾写 #L10-L25' },
+                status: { type: 'string', description: 'added/modified/deleted/renamed/generated/exported 或短标签' },
+                note: { type: 'string', description: '简短备注' },
+              },
+              required: ['path'],
+            },
+            description: '带状态标签和备注的富条目列表（可与 paths 混用）',
+          },
+          baseDir: { type: 'string', description: '解析相对路径的基准目录' },
+          directory: { type: 'string', description: '未传 paths/items 时列出该目录' },
+          title: { type: 'string', description: '卡片标题' },
+          maxVisible: { type: 'integer', description: '折叠默认条数（默认 5）' },
+        },
+      },
+      _meta: { ui: { resourceUri: INLINE_URI } },
+    },
+    handler: handleShowFilesInline,
+  },
+  {
+    schema: {
+      name: 'refresh_inline_files',
+      title: '刷新文件卡片',
+      description: '重新读取卡片内路径的文件信息。',
+      inputSchema: {
+        type: 'object',
+        properties: { paths: { type: 'array', items: { type: 'string' } } },
+        required: ['paths'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: refreshInlineFiles,
+  },
+];

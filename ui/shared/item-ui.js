@@ -1,0 +1,207 @@
+function compactMenuSeparators(entries) {
+  const out = [];
+  for (const entry of entries) {
+    if (entry.type === 'sep') {
+      if (out.length === 0 || out[out.length - 1].type === 'sep') continue;
+    }
+    out.push(entry);
+  }
+  while (out.length > 0 && out[out.length - 1].type === 'sep') {
+    out.pop();
+  }
+  return out;
+}
+
+function buildItemContextMenu({
+  item,
+  rowEl,
+  mode = 'inline',
+  canPreview = true,
+  canAttach = false,
+  canStartNewChat = false,
+  isPinned = false,
+  actions,
+  onEnterDir = null,
+  onTogglePin = null,
+}) {
+  const entries = [];
+  const exists = item.exists !== false;
+  const broken = Boolean(item.isBrokenLink);
+  const relPath = item.relativePath || null;
+  const showRelative = Boolean(
+    relPath && relPath !== item.path && (mode === 'inline' || relPath !== item.name)
+  );
+  const copyHint = mode === 'browser' ? 'Ctrl+C' : null;
+
+  const quickActions = [];
+  if (item.isDirectory) {
+    if (exists && typeof onEnterDir === 'function') {
+      quickActions.push({ label: '进入', title: '进入目录 (Enter)', tone: 'explorer', action: () => onEnterDir(item) });
+    }
+    if (exists) {
+      quickActions.push({
+        label: '打开',
+        title: '在资源管理器中打开',
+        tone: typeof onEnterDir === 'function' ? '' : 'explorer',
+        action: () => actions.openFolder(item.path, rowEl),
+      });
+      quickActions.push({ label: '定位', title: '打开存放位置', action: () => actions.reveal(item.path, rowEl) });
+      quickActions.push({ label: '终端', title: '在此处打开终端', action: () => actions.openTerminal(item.path, rowEl) });
+    } else if (item.parentDir && item.parentExists !== false) {
+      entries.push({ label: '打开上级目录', action: () => actions.openFolder(item.parentDir, rowEl) });
+    }
+  } else {
+    if (exists) {
+      quickActions.push({ label: '定位', title: '打开存放位置', tone: 'explorer', action: () => actions.reveal(item.path, rowEl) });
+    } else if (item.parentDir && item.parentExists !== false) {
+      entries.push({ label: '打开上级目录', action: () => actions.openFolder(item.parentDir, rowEl) });
+    }
+    if (exists && !broken && canPreview && item.fileUri) {
+      quickActions.push({ label: '预览', title: '在反重力侧栏预览', tone: 'preview', action: () => actions.previewInAuxPane(item, rowEl) });
+    }
+    if (exists && !broken) {
+      quickActions.push({ label: '打开', title: '用默认程序打开', action: () => actions.openDefault(item.path) });
+      quickActions.push({ label: '终端', title: '在此处打开终端', action: () => actions.openTerminal(item.path, rowEl) });
+    }
+  }
+
+  if (quickActions.length >= 2) {
+    entries.push({ type: 'bar', items: quickActions });
+    entries.push({ type: 'sep' });
+  } else if (quickActions.length === 1) {
+    entries.push({ label: quickActions[0].title || quickActions[0].label, action: quickActions[0].action });
+    entries.push({ type: 'sep' });
+  }
+
+  entries.push({
+    label: '复制完整路径',
+    hint: copyHint,
+    action: () => actions.copyText(item.path, '已复制完整路径'),
+  });
+  if (showRelative) {
+    entries.push({ label: '复制相对路径', action: () => actions.copyText(relPath, '已复制相对路径') });
+  }
+  if (exists && !broken) {
+    entries.push({
+      label: item.isDirectory ? '复制文件夹' : '复制文件',
+      hint: '可 Ctrl+V 发送',
+      action: () => actions.copyFile(item, rowEl),
+    });
+  }
+
+  if (item.isDirectory && exists && typeof onTogglePin === 'function') {
+    entries.push({ type: 'sep' });
+    entries.push({
+      label: isPinned ? '取消收藏此目录' : '收藏到快捷栏',
+      action: () => onTogglePin(item.path),
+    });
+  }
+
+  const showNewChat = Boolean(
+    canStartNewChat && exists && !broken && actions && typeof actions.startNewConversation === 'function'
+  );
+  if (canAttach || showNewChat) {
+    entries.push({ type: 'sep' });
+    const sourceLabel = mode === 'browser' ? '文件浏览器' : '文件卡片';
+    if (canAttach) {
+      entries.push({
+        label: '引用到当前对话',
+        action: () => actions.attachToContext(item, rowEl, sourceLabel),
+      });
+    }
+    if (showNewChat) {
+      entries.push({
+        label: item.isDirectory ? '新开对话分析此目录' : '新开对话分析此文件',
+        hint: '后台会话',
+        action: () => actions.startNewConversation(item, rowEl, sourceLabel),
+      });
+    }
+  }
+
+  return compactMenuSeparators(entries);
+}
+
+function createItemRowActions({
+  item,
+  rowEl,
+  canPreview = true,
+  actions,
+  className = 'actions',
+}) {
+  const exists = item.exists !== false;
+  const broken = Boolean(item.isBrokenLink);
+  const canOpenParent = !exists && item.parentDir && item.parentExists !== false;
+
+  const wrap = document.createElement('div');
+  wrap.className = className;
+
+  if (exists) {
+    const btnReveal = document.createElement('button');
+    btnReveal.type = 'button';
+    btnReveal.className = 'mini-btn explorer';
+    btnReveal.textContent = '定位';
+    btnReveal.title = '在资源管理器中定位并高亮显示';
+    btnReveal.addEventListener('click', (e) => {
+      e.stopPropagation();
+      actions.reveal(item.path, rowEl);
+    });
+    wrap.appendChild(btnReveal);
+  } else {
+    const btnParent = document.createElement('button');
+    btnParent.type = 'button';
+    btnParent.className = 'mini-btn explorer';
+    btnParent.textContent = '上级目录';
+    btnParent.disabled = !canOpenParent;
+    btnParent.title = canOpenParent ? `打开所在目录：${item.parentDir}` : '所在目录亦不存在';
+    btnParent.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (canOpenParent) actions.openFolder(item.parentDir, rowEl);
+    });
+    wrap.appendChild(btnParent);
+  }
+
+  if (!item.isDirectory && exists && !broken && canPreview && item.fileUri) {
+    const btnPreview = document.createElement('button');
+    btnPreview.type = 'button';
+    btnPreview.className = 'mini-btn preview';
+    btnPreview.textContent = '预览';
+    btnPreview.title = '在 Antigravity 侧栏直接预览此文件';
+    btnPreview.addEventListener('click', (e) => {
+      e.stopPropagation();
+      actions.previewInAuxPane(item, rowEl);
+    });
+    wrap.appendChild(btnPreview);
+  }
+
+  if (!item.isDirectory && exists && !broken) {
+    const btnOpen = document.createElement('button');
+    btnOpen.type = 'button';
+    btnOpen.className = 'mini-btn secondary-action';
+    btnOpen.textContent = '打开';
+    btnOpen.title = '用系统默认程序打开';
+    btnOpen.addEventListener('click', (e) => {
+      e.stopPropagation();
+      actions.openDefault(item.path);
+    });
+    wrap.appendChild(btnOpen);
+  }
+
+  const btnCopy = document.createElement('button');
+  btnCopy.type = 'button';
+  btnCopy.className = 'mini-btn secondary-action';
+  btnCopy.textContent = '路径';
+  btnCopy.title = '复制绝对路径';
+  btnCopy.addEventListener('click', (e) => {
+    e.stopPropagation();
+    actions.copyText(item.path, '已复制完整路径');
+  });
+  wrap.appendChild(btnCopy);
+
+  return wrap;
+}
+
+window.WinExplorerItemUi = {
+  compactMenuSeparators,
+  buildItemContextMenu,
+  createItemRowActions,
+};

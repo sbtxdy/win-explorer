@@ -1,0 +1,44 @@
+{
+  "name": "win-explorer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-dependency Antigravity MCP App file explorer and interactive card plugin for Windows.",
+  "license": "MIT",
+  "author": "sbtxdy",
+  "homepage": "https://github.com/sbtxdy/win-explorer#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sbtxdy/win-explorer.git"
+  },
+  "bugs": {
+    "url": "https://github.com/sbtxdy/win-explorer/issues"
+  },
+  "keywords": [
+    "antigravity",
+    "antigravity-plugin",
+    "mcp",
+    "mcp-app",
+    "windows",
+    "file-explorer",
+    "interactive-card"
+  ],
+  "os": [
+    "win32"
+  ],
+  "scripts": {
+    "build": "node scripts/build-ui.mjs",
+    "check:ui": "node scripts/build-ui.mjs --check",
+    "check:sync": "node scripts/check-sync.mjs",
+    "doctor": "node scripts/doctor.mjs",
+    "test": "node scripts/run-tests.mjs",
+    "test:fast": "node scripts/run-tests.mjs --fast",
+    "check": "node scripts/build-ui.mjs --check && node scripts/run-tests.mjs",
+    "check:all": "node scripts/build-ui.mjs --check && node scripts/run-tests.mjs && node scripts/doctor.mjs --skip-ps",
+    "deploy": "node scripts/deploy.mjs",
+    "deploy:test": "node scripts/deploy.mjs --test"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

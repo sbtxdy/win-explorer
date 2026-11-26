@@ -1,0 +1,1235 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { TARGETS } from '../scripts/build-ui.mjs';
+import { createPageSandbox } from './helpers/dom-sandbox.mjs';
+
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+const getTarget = (name) => TARGETS.find((t) => t.name === name);
+
+async function acknowledgeCommit(env, answers, formattedText) {
+  const req = env.posted.findLast((msg) => msg.params?.name === 'submit_question_answer' && msg.params.arguments.phase === 'commit');
+  assert.ok(req, 'delivery should be committed after host acknowledgment');
+  assert.equal(req.params.arguments.deliveredVia, 'message');
+  env.emitWindowMessage({
+    jsonrpc: '2.0', id: req.id,
+    result: { structuredContent: { submission: { answers, extraFiles: [], formattedText, deliveredVia: 'message' } } },
+  });
+  await flush();
+}
+
+test('question card hides custom files when switching back to preset option, blocks dup ui/message, and supports edit-resubmit', async () => {
+  const env = createPageSandbox(getTarget('question'));
+
+  const initId = env.posted[0].id;
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: initId,
+    result: {
+      hostCapabilities: { message: {}, updateModelContext: {} },
+      hostContext: { theme: 'light' },
+    },
+  });
+  await Promise.resolve();
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        card: {
+          cardId: 'qcard_ui_01',
+          title: '选择方案',
+          subtitle: '参考设计稿决定',
+          files: [{ name: 'spec.md', path: 'D:\\repo\\spec.md', exists: true, isDirectory: false, fileUri: 'file:///D:/repo/spec.md', ext: '.md' }],
+          questions: [
+            {
+              id: 'q1',
+              prompt: '怎么改？',
+              type: 'single',
+              allowCustom: true,
+              recommended: 'a',
+              options: [
+                { value: 'a', label: '方案 A' },
+                { value: 'b', label: '方案 B' },
+              ],
+            },
+          ],
+        },
+        submission: null,
+      },
+    },
+  });
+
+  const stateReq = env.posted.find((m) => m.method === 'tools/call' && m.params.name === 'get_question_state');
+  env.emitWindowMessage({ jsonrpc: '2.0', id: stateReq.id, result: { structuredContent: { submission: null } } });
+
+  const bodyEl = env.elements.get('q-body');
+  // Open "其他：写下我的想法" and paste a file.
+  bodyEl.querySelectorAll('.q-opt')[2].dispatch('click');
+  const ta = bodyEl.querySelector('.q-textarea');
+  ta.value = '自定义想法';
+  ta.dispatch('input');
+  ta.dispatch('paste', {
+    clipboardData: { getData: () => '', files: [{ name: 'design.png' }], types: ['Files'] },
+  });
+
+  const clipReq = env.posted.find((m) => m.method === 'tools/call' && m.params.name === 'read_clipboard_files');
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: clipReq.id,
+    result: {
+      structuredContent: {
+        kind: 'files',
+        items: [{ name: 'design.png', path: 'D:\\docs\\design.png', exists: true, isDirectory: false, ext: '.png', fileUri: 'file:///D:/docs/design.png' }],
+      },
+    },
+  });
+  await flush();
+
+  // Regression Bug 1B: switch back to preset Option B -> hidden custom files MUST NOT be submitted!
+  bodyEl.querySelectorAll('.q-opt')[1].dispatch('click');
+  env.elements.get('btn-submit').dispatch('click');
+  const submitReq1 = env.posted.find((m) => m.method === 'tools/call' && m.params.name === 'submit_question_answer');
+  assert.deepEqual(JSON.parse(JSON.stringify(submitReq1.params.arguments.answers.q1.selected)), ['b']);
+  assert.equal(submitReq1.params.arguments.answers.q1.custom, '');
+  assert.deepEqual(JSON.parse(JSON.stringify(submitReq1.params.arguments.answers.q1.files)), []);
+
+  // Regression Bug 1A: if server replies alreadySubmitted=true, frontend MUST NOT fire ui/message!
+  const formattedA = '【回答 · 选择方案】\n1. 怎么改？\n   → 方案 A';
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: submitReq1.id,
+    result: {
+      structuredContent: {
+        ok: true,
+        alreadySubmitted: true,
+        formattedText: formattedA,
+        submission: { deliveredVia: 'message', answers: { q1: { selected: ['a'], custom: '', files: [] } }, extraFiles: [], formattedText: formattedA },
+      },
+    },
+  });
+  await flush();
+  assert.equal(env.posted.filter((m) => m.method === 'ui/message').length, 0);
+  assert.equal(env.elements.get('qcard').classList.contains('settled'), true);
+
+  // Edit-resubmit button reopens card, restores selection, and submits with allowOverwrite=true -> sends ui/message!
+  env.elements.get('btn-edit-answer').dispatch('click');
+  assert.equal(env.elements.get('qcard').classList.contains('settled'), false);
+  bodyEl.querySelectorAll('.q-opt')[1].dispatch('click');
+  env.elements.get('btn-submit').dispatch('click');
+
+  const submitReqs = env.posted.filter((m) => m.method === 'tools/call' && m.params.name === 'submit_question_answer');
+  assert.equal(submitReqs.length, 2);
+  assert.equal(submitReqs[1].params.arguments.allowOverwrite, true);
+
+  const formattedB = '【回答 · 选择方案】\n1. 怎么改？\n   → 方案 B';
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: submitReqs[1].id,
+    result: {
+      structuredContent: {
+        ok: true,
+        alreadySubmitted: false,
+        formattedText: formattedB,
+        submission: { deliveryId: 'attempt-b', deliveredVia: 'pending', answers: { q1: { selected: ['b'], custom: '', files: [] } }, extraFiles: [], formattedText: formattedB },
+      },
+    },
+  });
+  await flush();
+
+  const msgReqs = env.posted.filter((m) => m.method === 'ui/message');
+  assert.equal(msgReqs.length, 1);
+  assert.equal(msgReqs[0].params.content[0].text, formattedB);
+  env.emitWindowMessage({ jsonrpc: '2.0', id: msgReqs[0].id, result: {} });
+  await flush();
+  await acknowledgeCommit(env, { q1: { selected: ['b'], custom: '', files: [] } }, formattedB);
+  assert.equal(env.elements.get('qcard').classList.contains('settled'), true);
+});
+
+test('question card supports optional single unselect, cancel-edit without losing receipt, missing ref chip, cap guard, and live textarea paste', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  const initId = env.posted[0].id;
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: initId,
+    result: { hostCapabilities: { message: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        card: {
+          cardId: 'qcard_opt_01',
+          title: '细节验证',
+          limits: { maxAttachmentsPerQ: 2, maxCardAttachments: 2 },
+          files: [
+            {
+              name: 'missing.md',
+              path: 'D:\\repo\\missing.md',
+              parentDir: 'D:\\repo',
+              parentExists: true,
+              exists: false,
+              isDirectory: false,
+              ext: '.md',
+            },
+          ],
+          questions: [
+            {
+              id: 'optSingle',
+              prompt: '可选单选？',
+              type: 'single',
+              optional: true,
+              recommended: 'x',
+              options: [
+                { value: 'x', label: '选 X' },
+                { value: 'y', label: '选 Y' },
+              ],
+            },
+            {
+              id: 'freeText',
+              prompt: '备注',
+              type: 'text',
+              optional: true,
+            },
+          ],
+        },
+        submission: null,
+      },
+    },
+  });
+
+  // Missing ref file chip shows "不存在" badge and "上级目录" button.
+  const refList = env.elements.get('ref-files-list');
+  assert.ok(refList.querySelector('.file-chip-missing'));
+  assert.ok(refList.querySelectorAll('.file-chip-btn').some((b) => b.textContent === '上级目录'));
+
+  // Optional single-choice with pre-selected recommended can be unselected by clicking again.
+  const bodyEl = env.elements.get('q-body');
+  assert.equal(bodyEl.querySelectorAll('.q-opt')[0].classList.contains('selected'), true);
+  bodyEl.querySelectorAll('.q-opt')[0].dispatch('click');
+  assert.equal(bodyEl.querySelectorAll('.q-opt')[0].classList.contains('selected'), false);
+
+  // Paste text into freeText while triggering re-render mid-flight -> must update the LIVE textarea!
+  const oldTa = bodyEl.querySelector('.q-textarea');
+  oldTa.dispatch('paste', { clipboardData: { getData: () => '', files: [], types: [] } });
+  const clipReq1 = env.posted.filter((m) => m.method === 'tools/call' && m.params.name === 'read_clipboard_files').pop();
+  // Trigger a full re-render while clipboard call is in flight (detaches oldTa).
+  bodyEl.querySelectorAll('.q-opt')[1].dispatch('click');
+  bodyEl.querySelectorAll('.q-opt')[1].dispatch('click');
+  assert.equal(oldTa.isConnected, false);
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: clipReq1.id,
+    result: { structuredContent: { kind: 'text', items: [], text: '粘贴成功', truncated: false } },
+  });
+  await flush();
+  const liveTa = bodyEl.querySelector('.q-textarea');
+  assert.equal(liveTa.isConnected, true);
+  assert.equal(liveTa.value, '粘贴成功');
+
+  // Attachment cap guard: card limit=2 drops 3rd file cleanly.
+  env.elements.get('btn-paste-global').dispatch('click');
+  const clipReq2 = env.posted.filter((m) => m.method === 'tools/call' && m.params.name === 'read_clipboard_files').pop();
+  assert.equal(clipReq2.params.arguments.parseTextPaths, true);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: clipReq2.id,
+    result: {
+      structuredContent: {
+        kind: 'text_paths',
+        items: [
+          { name: '1.txt', path: 'D:\\repo\\1.txt', exists: true, isDirectory: false, ext: '.txt' },
+          { name: '2.txt', path: 'D:\\repo\\2.txt', exists: true, isDirectory: false, ext: '.txt' },
+          { name: '3.txt', path: 'D:\\repo\\3.txt', exists: true, isDirectory: false, ext: '.txt' },
+        ],
+      },
+    },
+  });
+  await flush();
+  assert.equal(env.elements.get('extra-files-list').children.length, 2);
+  assert.ok(env.elements.get('status-bar').textContent.includes('已忽略 1 个'));
+
+  // Submit with optSingle skipped, then click "修改重填" -> optSingle MUST stay unselected (NOT re-selected to recommended)!
+  env.elements.get('btn-submit').dispatch('click');
+  const submitReq = env.posted.find((m) => m.method === 'tools/call' && m.params.name === 'submit_question_answer');
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: submitReq.id,
+    result: {
+      structuredContent: {
+        ok: true,
+        alreadySubmitted: false,
+        formattedText: '【回答 · 细节验证】',
+        submission: {
+          deliveryId: 'attempt-free', deliveredVia: 'pending',
+          answers: { freeText: { text: '粘贴成功', files: [] } },
+          extraFiles: [],
+          formattedText: '【回答 · 细节验证】',
+        },
+      },
+    },
+  });
+  await flush();
+  const msgReq = env.posted.find((m) => m.method === 'ui/message');
+  env.emitWindowMessage({ jsonrpc: '2.0', id: msgReq.id, result: {} });
+  await flush();
+  await acknowledgeCommit(env, { freeText: { text: '粘贴成功', files: [] } }, '【回答 · 细节验证】');
+  assert.equal(env.elements.get('qcard').classList.contains('settled'), true);
+
+  // Enter edit mode -> skipped optional question remains unselected, and Cancel button is visible!
+  env.elements.get('btn-edit-answer').dispatch('click');
+  assert.equal(env.elements.get('btn-cancel-edit').style.display, 'inline-block');
+  assert.equal(bodyEl.querySelectorAll('.q-opt')[0].classList.contains('selected'), false);
+
+  // Click Cancel -> restores settled receipt without sending any new message!
+  env.elements.get('btn-cancel-edit').dispatch('click');
+  assert.equal(env.elements.get('qcard').classList.contains('settled'), true);
+  assert.equal(env.elements.get('btn-cancel-edit').style.display, 'none');
+  assert.equal(env.posted.filter((m) => m.method === 'ui/message').length, 1);
+});
+
+test('question card preserves edit drafts on alreadySubmitted conflict, escapes stale unsavedReceipt, measures flex height, and omits duplicate paste hint', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { message: {} }, hostContext: { theme: 'light', containerDimensions: { maxHeight: 680 } } },
+  });
+  await flush();
+
+  const card = {
+    cardId: 'qcard_conflict_01',
+    title: '冲突保护测试',
+    questions: [{ id: 'q1', prompt: '补充说明', type: 'text' }],
+  };
+  const initialSubmission = {
+    deliveryId: 'del-v1',
+    deliveredVia: 'message',
+    answers: { q1: { text: '旧回答', files: [] } },
+    extraFiles: [],
+    formattedText: '旧回答',
+  };
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: { card, submission: initialSubmission } },
+  });
+  await flush();
+
+  // P0-1: measureQuestionHeight expands beyond clamped card viewport using q-body natural scrollHeight.
+  env.elements.get('qcard').scrollHeight = 240;
+  env.elements.get('q-body').clientHeight = 120;
+  env.elements.get('q-body').scrollHeight = 520;
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/host-context-changed',
+    params: { containerDimensions: { maxHeight: 700 } },
+  });
+  const lastSize = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').at(-1);
+  assert.equal(lastSize.params.height, 640);
+
+  // Enter edit mode, verify duplicate .q-paste-hint is removed, and type new content.
+  env.elements.get('btn-edit-answer').click();
+  const body = env.elements.get('q-body');
+  assert.equal(body.querySelector('.q-paste-hint'), null);
+  const ta = body.querySelector('.q-textarea');
+  ta.value = '刚写的长文不能丢';
+  ta.dispatch('input');
+
+  // Submit hits alreadySubmitted (another view updated to del-v2) -> MUST stay in edit mode and keep draft!
+  env.elements.get('btn-submit').click();
+  const prep1 = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
+  assert.equal(prep1.params.arguments.previousDeliveryId, 'del-v1');
+  const v2Sub = {
+    deliveryId: 'del-v2',
+    deliveredVia: 'message',
+    answers: { q1: { text: '另一视图回答', files: [] } },
+    extraFiles: [],
+    formattedText: '另一视图回答',
+  };
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: prep1.id,
+    result: { structuredContent: { ok: true, alreadySubmitted: true, submission: v2Sub, formattedText: v2Sub.formattedText } },
+  });
+  await flush();
+  assert.equal(env.elements.get('qcard').classList.contains('settled'), false);
+  assert.equal(env.elements.get('btn-cancel-edit').style.display, 'inline-block');
+  assert.equal(body.querySelector('.q-textarea').value, '刚写的长文不能丢');
+
+  // Clicking submit again now sends updated previousDeliveryId = del-v2 and proceeds to delivery.
+  env.elements.get('btn-submit').click();
+  const prep2 = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
+  assert.equal(prep2.params.arguments.previousDeliveryId, 'del-v2');
+  const v3Pending = {
+    deliveryId: 'del-v3',
+    deliveredVia: 'pending',
+    answers: { q1: { text: '刚写的长文不能丢', files: [] } },
+    extraFiles: [],
+    formattedText: '刚写的长文不能丢',
+  };
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: prep2.id,
+    result: { structuredContent: { ok: true, alreadySubmitted: false, submission: v3Pending, formattedText: v3Pending.formattedText } },
+  });
+  await flush();
+  const msgReq = env.posted.find((m) => m.method === 'ui/message');
+  env.emitWindowMessage({ jsonrpc: '2.0', id: msgReq.id, result: {} });
+  await flush();
+
+  // First commit fails transiently -> enters unsavedReceipt mode with edit button locked and cardSnapshot preserved.
+  const commit1 = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
+  assert.equal(commit1.params.arguments.cardSnapshot.cardId, 'qcard_conflict_01');
+  env.emitWindowMessage({ jsonrpc: '2.0', id: commit1.id, result: { isError: true, content: [{ type: 'text', text: '磁盘忙' }] } });
+  await flush();
+  assert.equal(env.elements.get('btn-retry-delivery').textContent, '重试保存回执');
+  assert.equal(env.elements.get('btn-edit-answer').disabled, true);
+
+  // Retry commit hits stale deliveryId error -> automatically syncs latest state and unlocks edit button!
+  env.elements.get('btn-retry-delivery').click();
+  const commit2 = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: commit2.id,
+    result: { isError: true, content: [{ type: 'text', text: '这次投递已被更新，请重新读取卡片' }] },
+  });
+  await flush();
+  const syncReq = env.posted.filter((m) => m.params?.name === 'get_question_state').at(-1);
+  assert.ok(syncReq, 'stale commit conflict must fetch latest question state to escape deadlock');
+  const v4Sub = {
+    deliveryId: 'del-v4',
+    deliveredVia: 'message',
+    answers: { q1: { text: '最新同步回执', files: [] } },
+    extraFiles: [],
+    formattedText: '最新同步回执',
+  };
+  env.emitWindowMessage({ jsonrpc: '2.0', id: syncReq.id, result: { structuredContent: { submission: v4Sub } } });
+  await flush();
+  assert.equal(env.elements.get('btn-edit-answer').disabled, false);
+  assert.equal(env.elements.get('btn-retry-delivery').style.display, 'none');
+  assert.equal(env.elements.get('qcard').classList.contains('settled'), true);
+});
+
+test('question card escapes evicted unsavedReceipt, guards concurrent/stale paste, and falls back to plain text on clipboard error', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { message: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const card = {
+    cardId: 'qcard_paste_guard_01',
+    title: '粘贴并发与降级测试',
+    questions: [
+      {
+        id: 'q1',
+        prompt: '选择一个方向',
+        type: 'single',
+        allowCustom: true,
+        options: [
+          { value: 'a', label: '方向 A' },
+          { value: 'b', label: '方向 B' },
+        ],
+      },
+      { id: 'q2', prompt: '路径备注', type: 'text', optional: true },
+    ],
+  };
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: { card, submission: null } },
+  });
+  const initStateReq = env.posted.find((m) => m.params?.name === 'get_question_state');
+  env.emitWindowMessage({ jsonrpc: '2.0', id: initStateReq.id, result: { structuredContent: { submission: null } } });
+  await flush();
+
+  const body = env.elements.get('q-body');
+  // Open "其他" on single-choice q1 and fire two rapid Ctrl+V pastes -> only ONE RPC should be issued.
+  body.querySelector('[data-qid="q1"]').querySelectorAll('.q-opt')[2].click();
+  const q1Ta = body.querySelector('[data-qid="q1"] .q-textarea');
+  const clipCalls = () => env.posted.filter((m) => m.params?.name === 'read_clipboard_files');
+  q1Ta.dispatch('paste', { clipboardData: { getData: () => '', files: [{ name: 'shot.png' }], types: ['Files'] } });
+  q1Ta.dispatch('paste', { clipboardData: { getData: () => '', files: [{ name: 'shot.png' }], types: ['Files'] } });
+  assert.equal(clipCalls().length, 1, 'concurrent paste must be deduplicated while first clipboard RPC is in flight');
+
+  // User switches back to preset Option B while clipboard RPC is still pending -> late screenshot must NOT clobber Option B!
+  body.querySelector('[data-qid="q1"]').querySelectorAll('.q-opt')[1].click();
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: clipCalls()[0].id,
+    result: {
+      structuredContent: {
+        kind: 'image',
+        items: [{ name: 'clipboard-1.png', path: 'D:\\tmp\\clipboard-1.png', exists: true, isDirectory: false, ext: '.png' }],
+      },
+    },
+  });
+  await flush();
+  assert.equal(body.querySelector('[data-qid="q1"]').querySelectorAll('.q-opt')[1].classList.contains('selected'), true);
+  assert.equal(body.querySelector('[data-qid="q1"]').querySelector('.q-textarea'), null);
+
+  // Pasting a local path into q2 textarea falls back to raw text if read_clipboard_files fails.
+  const q2Ta = body.querySelector('[data-qid="q2"] .q-textarea');
+  q2Ta.dispatch('paste', {
+    clipboardData: { getData: () => 'D:\\repo\\to-be-created.ts', files: [], types: ['text/plain'] },
+  });
+  assert.equal(clipCalls().length, 2);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: clipCalls()[1].id,
+    result: { isError: true, content: [{ type: 'text', text: '剪贴板被占用' }] },
+  });
+  await flush();
+  assert.equal(body.querySelector('[data-qid="q2"] .q-textarea').value, 'D:\\repo\\to-be-created.ts');
+
+  // Evicted card record on unsavedReceipt retry ("未找到对应的提问卡片定义") must sync and unlock edit button!
+  env.elements.get('btn-submit').click();
+  const prep = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: prep.id,
+    result: {
+      structuredContent: {
+        ok: true,
+        alreadySubmitted: false,
+        formattedText: '回答',
+        submission: { deliveryId: 'del-evict', deliveredVia: 'pending', answers: { q1: { selected: ['b'] } }, extraFiles: [], formattedText: '回答' },
+      },
+    },
+  });
+  await flush();
+  const msgReq = env.posted.find((m) => m.method === 'ui/message');
+  env.emitWindowMessage({ jsonrpc: '2.0', id: msgReq.id, result: {} });
+  await flush();
+
+  // While commit is still in flight, unsaved warning bar & retry button must NOT flash prematurely.
+  assert.equal(body.querySelector('.q-notice'), null, 'unsaved notice must not flash while commit is in flight');
+  assert.equal(env.elements.get('btn-retry-delivery').style.display, 'none');
+
+  // First commit fails transiently -> enters unsavedReceipt mode; retry hits evicted-card error -> unlocks edit button!
+  const commitTransient = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
+  assert.equal(commitTransient.params.arguments.cardSnapshot.cardId, 'qcard_paste_guard_01');
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: commitTransient.id,
+    result: { isError: true, content: [{ type: 'text', text: '临时写入失败' }] },
+  });
+  await flush();
+  assert.ok(body.querySelector('.q-notice')?.textContent.includes('投递结果尚未保存'));
+  assert.equal(env.elements.get('btn-retry-delivery').style.display, 'inline-block');
+  assert.equal(env.elements.get('btn-retry-delivery').textContent, '重试保存回执');
+  assert.equal(env.elements.get('btn-retry-delivery').disabled, false);
+  assert.equal(env.elements.get('btn-edit-answer').disabled, true);
+
+  env.elements.get('btn-retry-delivery').click();
+  const commitEvict = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: commitEvict.id,
+    result: { isError: true, content: [{ type: 'text', text: '未找到对应的提问卡片定义，请重试或直接回复' }] },
+  });
+  await flush();
+  const syncAfterEvict = env.posted.filter((m) => m.params?.name === 'get_question_state').at(-1);
+  assert.ok(syncAfterEvict);
+  env.emitWindowMessage({ jsonrpc: '2.0', id: syncAfterEvict.id, result: { structuredContent: { submission: null } } });
+  await flush();
+  assert.equal(env.elements.get('btn-edit-answer').disabled, false);
+  assert.equal(env.elements.get('btn-retry-delivery').style.display, 'none');
+});
+
+test('question card avoids unsaved notice flash on normal submit and exposes accessible attachment & indicator markup', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { message: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const card = {
+    cardId: 'qcard_no_flash_a11y',
+    title: '提交无闪与无障碍回归',
+    files: [{ name: 'spec.md', path: 'D:\\repo\\spec.md', relativePath: 'spec.md', exists: true, isDirectory: false, ext: '.md' }],
+    questions: [
+      {
+        id: 'q1',
+        prompt: '选择一个方案',
+        type: 'single',
+        allowCustom: true,
+        recommended: 'a',
+        options: [
+          { value: 'a', label: '方案 A' },
+          { value: 'b', label: '方案 B' },
+        ],
+      },
+    ],
+  };
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: { card, submission: null } },
+  });
+  const initStateReq = env.posted.find((m) => m.params?.name === 'get_question_state');
+  env.emitWindowMessage({ jsonrpc: '2.0', id: initStateReq.id, result: { structuredContent: { submission: null } } });
+  await flush();
+
+  const body = env.elements.get('q-body');
+  const indicators = body.querySelectorAll('.q-opt-indicator');
+  assert.equal(indicators.length, 3);
+  assert.equal(indicators.every((el) => el.getAttribute('aria-hidden') === 'true'), true);
+
+  const refIcon = env.elements.get('ref-files-list').querySelector('.file-chip')?.children[0];
+  assert.equal(refIcon?.getAttribute('aria-hidden'), 'true');
+
+  // Paste an extra attachment and verify remove button aria-label includes the file name.
+  env.elements.get('btn-paste-global').click();
+  const clipReq = env.posted.find((m) => m.params?.name === 'read_clipboard_files');
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: clipReq.id,
+    result: {
+      structuredContent: {
+        kind: 'files',
+        items: [{ name: 'notes.pdf', path: 'D:\\repo\\notes.pdf', relativePath: 'notes.pdf', exists: true, isDirectory: false, ext: '.pdf' }],
+      },
+    },
+  });
+  await flush();
+  const rmBtn = env.elements.get('extra-files-list').querySelector('.file-chip-btn.remove');
+  assert.ok(rmBtn);
+  assert.equal(rmBtn.getAttribute('aria-label'), '移除附件 notes.pdf');
+
+  // Normal submit: neither in-flight commit nor settled state shows the unsaved warning bar or retry button.
+  env.elements.get('btn-submit').click();
+  const prep = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: prep.id,
+    result: {
+      structuredContent: {
+        ok: true,
+        alreadySubmitted: false,
+        formattedText: '回答 A',
+        submission: { deliveryId: 'del-clean', deliveredVia: 'pending', answers: { q1: { selected: ['a'] } }, extraFiles: [], formattedText: '回答 A' },
+      },
+    },
+  });
+  await flush();
+  const msgReq = env.posted.find((m) => m.method === 'ui/message');
+  env.emitWindowMessage({ jsonrpc: '2.0', id: msgReq.id, result: {} });
+  await flush();
+
+  assert.equal(body.querySelector('.q-notice'), null);
+  assert.equal(env.elements.get('btn-retry-delivery').style.display, 'none');
+
+  const commitReq = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: commitReq.id,
+    result: {
+      structuredContent: {
+        ok: true,
+        submission: { deliveryId: 'del-clean', deliveredVia: 'message', answers: { q1: { selected: ['a'] } }, extraFiles: [], formattedText: '回答 A' },
+      },
+    },
+  });
+  await flush();
+  assert.equal(body.querySelector('.q-notice'), null);
+  assert.equal(env.elements.get('btn-retry-delivery').style.display, 'none');
+  assert.equal(env.elements.get('btn-edit-answer').disabled, false);
+});
+
+test('question card ignores file-chip button dblclick and resizes iframe when textarea is resized', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  const observed = [];
+  let textareaCallback = null;
+  let disconnectCount = 0;
+  env.sandbox.ResizeObserver = class {
+    constructor(cb) {
+      textareaCallback = cb;
+    }
+    observe(target) {
+      observed.push(target);
+    }
+    disconnect() {
+      disconnectCount += 1;
+    }
+  };
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: {
+      hostCapabilities: { message: {} },
+      hostContext: { theme: 'light', containerDimensions: { maxHeight: 600 } },
+    },
+  });
+  await flush();
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        card: {
+          cardId: 'qcard_ux_01',
+          title: '芯片与文本框交互',
+          files: [{ name: 'spec.md', path: 'D:\\repo\\spec.md', exists: true, isDirectory: false, fileUri: 'file:///D:/repo/spec.md', ext: '.md' }],
+          questions: [{ id: 'q1', prompt: '补充说明', type: 'text' }],
+        },
+        submission: null,
+      },
+    },
+  });
+
+  // Double-clicking button inside .file-chip must not trigger chip dblclick reveal; direct chip dblclick still reveals.
+  const chip = env.elements.get('ref-files-list').querySelector('.file-chip');
+  const chipBtn = chip.querySelector('.file-chip-btn');
+  const revealCountBefore = env.posted.filter((m) => m.params?.name === 'reveal_in_explorer').length;
+  chip.dispatch('dblclick', { target: chipBtn });
+  assert.equal(env.posted.filter((m) => m.params?.name === 'reveal_in_explorer').length, revealCountBefore);
+  chip.dispatch('dblclick');
+  assert.equal(env.posted.filter((m) => m.params?.name === 'reveal_in_explorer').length, revealCountBefore + 1);
+
+  // Textarea resize observer watches rendered .q-textarea and expands iframe height when body scrollHeight grows.
+  const ta = env.elements.get('q-body').querySelector('.q-textarea');
+  assert.equal(observed.length, 1);
+  assert.strictEqual(observed[0], ta);
+  env.elements.get('qcard').scrollHeight = 240;
+  env.elements.get('q-body').clientHeight = 120;
+  env.elements.get('q-body').scrollHeight = 210;
+  textareaCallback();
+  const lastSize = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').at(-1);
+  assert.equal(lastSize.params.height, 330);
+
+  // Teardown disconnects textarea ResizeObserver cleanly.
+  const disconnectsBeforeTeardown = disconnectCount;
+  env.emitWindowMessage({ id: 909, method: 'ui/resource-teardown' });
+  assert.equal(disconnectCount, disconnectsBeforeTeardown + 1);
+});
+
+test('question card renders tool-result isError, blocks premature submit while pasting, and ignores UNC paste text', async () => {
+  // 1) tool-result isError cancels loading placeholder and renders error message.
+  const errEnv = createPageSandbox(getTarget('question'));
+  errEnv.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: errEnv.posted[0].id,
+    result: { hostCapabilities: { message: {} }, hostContext: { theme: 'dark' } },
+  });
+  await flush();
+
+  const sizeBefore = errEnv.posted.filter((m) => m.method === 'ui/notifications/size-changed').length;
+  errEnv.elements.get('qcard').scrollHeight = 148;
+  errEnv.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      isError: true,
+      content: [{ type: 'text', text: '提问卡片参数校验失败：\n- 缺少 questions' }],
+    },
+  });
+  assert.equal(errEnv.elements.get('q-title').textContent, '提问卡片加载失败');
+  const errEmpty = errEnv.elements.get('q-body').querySelector('.q-empty');
+  assert.ok(errEmpty);
+  assert.ok(errEmpty.textContent.includes('提问卡片参数校验失败'));
+  assert.ok(errEnv.posted.filter((m) => m.method === 'ui/notifications/size-changed').length > sizeBefore);
+
+  // 2) While read_clipboard_files is in-flight, submit buttons are disabled and Ctrl+Enter is blocked so attachments are never lost.
+  const env = createPageSandbox(getTarget('question'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { message: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        card: {
+          cardId: 'qcard_paste_race_01',
+          title: '粘贴与提交竞态',
+          files: [],
+          questions: [{ id: 'q1', prompt: '补充说明', type: 'text' }],
+        },
+        submission: null,
+      },
+    },
+  });
+
+  // UNC text paste in textarea or document must NOT be intercepted or call read_clipboard_files.
+  const ta = env.elements.get('q-body').querySelector('.q-textarea');
+  let uncPrevented = false;
+  ta.dispatch('paste', {
+    clipboardData: {
+      files: [],
+      types: ['text/plain'],
+      getData: () => '\\\\offline-host\\share\\spec.md',
+    },
+    preventDefault() { uncPrevented = true; },
+  });
+  assert.equal(uncPrevented, false);
+  assert.equal(env.posted.filter((m) => m.params?.name === 'read_clipboard_files').length, 0);
+
+  let docUncPrevented = false;
+  env.emitDocumentEvent('paste', {
+    target: env.sandbox.document.body,
+    clipboardData: {
+      files: [],
+      types: ['text/plain'],
+      getData: () => '\\\\offline-host\\share\\spec.md:10',
+    },
+    preventDefault() { docUncPrevented = true; },
+  });
+  assert.equal(docUncPrevented, false);
+  assert.equal(env.posted.filter((m) => m.params?.name === 'read_clipboard_files').length, 0);
+
+  // Start screenshot paste (RPC stays pending).
+  ta.dispatch('paste', {
+    clipboardData: { files: [{}], types: ['Files'], getData: () => '' },
+  });
+  const clipReq = env.posted.find((m) => m.params?.name === 'read_clipboard_files');
+  assert.ok(clipReq);
+  assert.equal(env.elements.get('btn-submit').disabled, true);
+  assert.equal(env.elements.get('btn-attach').disabled, true);
+
+  // Pressing Ctrl+Enter while pasting must NOT fire submit_question_answer and must notify user.
+  env.emitWindowEvent('keydown', { ctrlKey: true, key: 'Enter' });
+  assert.equal(env.posted.filter((m) => m.params?.name === 'submit_question_answer').length, 0);
+  assert.ok(env.elements.get('status-bar').textContent.includes('正在读取剪贴板附件'));
+
+  // Clipboard RPC completes with pasted screenshot -> chip attaches and buttons re-enable.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: clipReq.id,
+    result: {
+      structuredContent: {
+        kind: 'image',
+        items: [{ name: 'shot.png', path: 'C:\\data\\pasted-images\\shot.png', exists: true, isDirectory: false, ext: '.png' }],
+      },
+    },
+  });
+  await flush();
+  assert.equal(env.elements.get('btn-submit').disabled, false);
+  assert.equal(env.elements.get('btn-attach').disabled, false);
+
+  // Submitting now includes the pasted screenshot instead of dropping it.
+  env.elements.get('btn-submit').click();
+  const submitReq = env.posted.find((m) => m.params?.name === 'submit_question_answer');
+  assert.ok(submitReq);
+  assert.deepEqual(JSON.parse(JSON.stringify(submitReq.params.arguments.answers.q1.files)), ['C:\\data\\pasted-images\\shot.png']);
+});
+
+test('question card keeps textarea DOM intact on validation error, locks extra-files-bar while submitting, and sets aria-pressed', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { message: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        card: {
+          cardId: 'qcard_focus_preserve_01',
+          title: '焦点保持测试',
+          files: [],
+          questions: [
+            { id: 'q1', prompt: '必选题', type: 'single', options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }] },
+            { id: 'q2', prompt: '补充', type: 'text', optional: true },
+          ],
+        },
+        submission: null,
+      },
+    },
+  });
+
+  const body = env.elements.get('q-body');
+  const opts = body.querySelectorAll('.q-opt');
+  assert.equal(opts[0].getAttribute('aria-pressed'), 'false');
+  opts[0].click();
+  assert.equal(body.querySelectorAll('.q-opt')[0].getAttribute('aria-pressed'), 'true');
+  assert.equal(body.querySelectorAll('.q-opt')[1].getAttribute('aria-pressed'), 'false');
+
+  // Keep reference to live textarea and caret selection before triggering a failed Ctrl+Enter submit.
+  const taBefore = body.querySelector('.q-textarea');
+  taBefore.value = '正在输入的草稿';
+  taBefore.dispatch('input');
+  taBefore.setSelectionRange(2, 5, 'forward');
+  taBefore.focus();
+
+  env.emitWindowEvent('keydown', { ctrlKey: true, key: 'Enter' });
+  assert.equal(env.elements.get('q-body').inert, true);
+  assert.equal(env.elements.get('extra-files-bar').inert, true);
+  assert.equal(env.elements.get('btn-paste-global').disabled, true);
+  assert.strictEqual(
+    env.sandbox.document.activeElement,
+    env.sandbox.document.body,
+    'setting q-body.inert=true must simulate browser Focus Fixup blur'
+  );
+
+  const submitReq = env.posted.find((m) => m.params?.name === 'submit_question_answer');
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: submitReq.id,
+    result: { isError: true, content: [{ type: 'text', text: '请先回答必填问题：必选题' }] },
+  });
+  await flush();
+
+  assert.equal(env.elements.get('q-body').inert, false);
+  assert.equal(env.elements.get('extra-files-bar').inert, false);
+  assert.equal(env.elements.get('btn-submit').disabled, false);
+  assert.equal(env.elements.get('btn-paste-global').disabled, false);
+  assert.strictEqual(body.querySelector('.q-textarea'), taBefore, 'Validation error must not recreate textarea DOM');
+  assert.equal(taBefore.isConnected, true);
+  assert.strictEqual(env.sandbox.document.activeElement, taBefore);
+  assert.equal(taBefore.selectionStart, 2);
+  assert.equal(taBefore.selectionEnd, 5);
+  assert.equal(taBefore.selectionDirection, 'forward');
+});
+
+test('question card preserves keyboard focus across multi-select and optional Other toggles', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { message: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        card: {
+          cardId: 'qcard_multi_focus_01',
+          title: '键盘焦点连贯性',
+          files: [],
+          questions: [
+            {
+              id: 'm1',
+              prompt: '选择多个能力',
+              type: 'multi',
+              optional: true,
+              options: [
+                { value: 'a"1', label: '能力 A' },
+                { value: 'b', label: '能力 B' },
+              ],
+            },
+          ],
+        },
+        submission: null,
+      },
+    },
+  });
+
+  const body = env.elements.get('q-body');
+  const firstOptBefore = body.querySelectorAll('.q-opt')[0];
+  firstOptBefore.focus();
+  firstOptBefore.click();
+  const firstOptAfter = body.querySelectorAll('.q-opt')[0];
+  assert.notStrictEqual(firstOptAfter, firstOptBefore);
+  assert.equal(firstOptAfter.getAttribute('aria-pressed'), 'true');
+  assert.strictEqual(env.sandbox.document.activeElement, firstOptAfter);
+
+  const otherBefore = body.querySelectorAll('.q-opt')[2];
+  otherBefore.focus();
+  otherBefore.click();
+  const openedTa = body.querySelector('.q-textarea');
+  assert.ok(openedTa);
+  assert.strictEqual(env.sandbox.document.activeElement, openedTa);
+
+  // Closing Other should keep focus on the Other toggle button instead of dropping to body.
+  const otherOpen = body.querySelectorAll('.q-opt')[2];
+  otherOpen.focus();
+  otherOpen.click();
+  assert.equal(body.querySelector('.q-textarea'), null);
+  const otherClosed = body.querySelectorAll('.q-opt')[2];
+  assert.strictEqual(env.sandbox.document.activeElement, otherClosed);
+});
+
+test('question card scrolls and routes focus to first missing required question on submit button click while preserving textarea Ctrl+Enter caret', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { message: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        card: {
+          cardId: 'qcard_invalid_focus_01',
+          title: '漏填引导测试',
+          files: [],
+          questions: [
+            {
+              id: 'q1',
+              prompt: '必选题一',
+              type: 'single',
+              allowCustom: true,
+              options: [
+                { value: 'a', label: 'A' },
+                { value: 'b', label: 'B' },
+              ],
+            },
+            { id: 'q2', prompt: '必填文本', type: 'text' },
+          ],
+        },
+        submission: null,
+      },
+    },
+  });
+
+  const body = env.elements.get('q-body');
+  const q1Block = body.querySelectorAll('.q-item')[0];
+  let q1Scrolled = null;
+  q1Block.scrollIntoView = (opts) => {
+    q1Scrolled = opts;
+  };
+
+  // 1) Clicking submit button with q1 unanswered scrolls q1 into view and moves focus to q1's first option.
+  const btnSubmit = env.elements.get('btn-submit');
+  btnSubmit.focus();
+  btnSubmit.click();
+  const req1 = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: req1.id,
+    result: { isError: true, content: [{ type: 'text', text: '请先回答必填问题：必选题一' }] },
+  });
+  await flush();
+  assert.equal(q1Scrolled?.block, 'nearest');
+  assert.strictEqual(env.sandbox.document.activeElement, q1Block.querySelector('.q-opt'));
+
+  // 2) Pressing Ctrl+Enter from q2 textarea while q1 is STILL unanswered scrolls q1 into view but keeps caret in q2 textarea!
+  const q2Ta = body.querySelectorAll('.q-item')[1].querySelector('.q-textarea');
+  q2Ta.value = '草稿内容';
+  q2Ta.dispatch('input');
+  q2Ta.setSelectionRange(1, 3, 'forward');
+  q2Ta.focus();
+  q1Scrolled = null;
+  env.emitWindowEvent('keydown', { ctrlKey: true, key: 'Enter' });
+  const req2 = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: req2.id,
+    result: { isError: true, content: [{ type: 'text', text: '请先回答必填问题：必选题一' }] },
+  });
+  await flush();
+  assert.equal(q1Scrolled?.block, 'nearest');
+  assert.strictEqual(env.sandbox.document.activeElement, q2Ta);
+  assert.equal(q2Ta.selectionStart, 1);
+  assert.equal(q2Ta.selectionEnd, 3);
+  assert.equal(q2Ta.selectionDirection, 'forward');
+
+  // 3) Opening q1 "其他" (left blank) and clicking submit routes focus straight to q1's open textarea.
+  q1Block.querySelectorAll('.q-opt')[2].click();
+  const liveQ1Block = body.querySelectorAll('.q-item')[0];
+  let customScrolled = null;
+  liveQ1Block.scrollIntoView = (opts) => {
+    customScrolled = opts;
+  };
+  btnSubmit.focus();
+  btnSubmit.click();
+  const req3 = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: req3.id,
+    result: { isError: true, content: [{ type: 'text', text: '请先回答必填问题：必选题一' }] },
+  });
+  await flush();
+  assert.equal(customScrolled?.block, 'nearest');
+  assert.strictEqual(env.sandbox.document.activeElement, liveQ1Block.querySelector('.q-textarea'));
+
+  // 4) Answering q1 and leaving required text q2 empty -> clicking attach routes focus to q2's textarea.
+  liveQ1Block.querySelectorAll('.q-opt')[0].click();
+  const liveQ2Block = body.querySelectorAll('.q-item')[1];
+  const liveQ2Ta = liveQ2Block.querySelector('.q-textarea');
+  liveQ2Ta.value = '   ';
+  liveQ2Ta.dispatch('input');
+  let q2Scrolled = null;
+  liveQ2Block.scrollIntoView = (opts) => {
+    q2Scrolled = opts;
+  };
+  const btnAttach = env.elements.get('btn-attach');
+  btnAttach.focus();
+  btnAttach.click();
+  const req4 = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: req4.id,
+    result: { isError: true, content: [{ type: 'text', text: '请先回答必填问题：必填文本' }] },
+  });
+  await flush();
+  assert.equal(q2Scrolled?.block, 'nearest');
+  assert.strictEqual(env.sandbox.document.activeElement, liveQ2Ta);
+});
+
+test('question card restores focus when hiding edit/cancel buttons or removing per-question and global attachment chips', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { message: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const fileItem = (name) => ({
+    name,
+    path: `D:\\repo\\${name}`,
+    exists: true,
+    isDirectory: false,
+    ext: '.txt',
+  });
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        card: {
+          cardId: 'qcard_focus_fallback_01',
+          title: '隐藏与删附件焦点回落',
+          files: [],
+          questions: [
+            {
+              id: 'q1',
+              prompt: '方案选择',
+              type: 'single',
+              allowCustom: true,
+              options: [
+                { value: 'a', label: '方案 A' },
+                { value: 'b', label: '方案 B' },
+              ],
+            },
+          ],
+        },
+        submission: {
+          deliveryId: 'd-1',
+          deliveredVia: 'message',
+          answers: {
+            q1: {
+              selected: [],
+              custom: '自定义说明',
+              files: [fileItem('a.txt'), fileItem('b.txt'), fileItem('c.txt')],
+            },
+          },
+          extraFiles: [fileItem('e1.txt'), fileItem('e2.txt')],
+          formattedText: '【回答】',
+        },
+      },
+    },
+  });
+
+  const btnEdit = env.elements.get('btn-edit-answer');
+  const btnCancel = env.elements.get('btn-cancel-edit');
+  const btnPasteGlobal = env.elements.get('btn-paste-global');
+  const body = env.elements.get('q-body');
+  const extraList = env.elements.get('extra-files-list');
+  const extraBar = env.elements.get('extra-files-bar');
+
+  // 1) Clicking "修改重填" hides btn-edit-answer and routes focus to q1's open custom textarea (never body).
+  btnEdit.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, btnEdit);
+  btnEdit.click();
+  assert.equal(btnEdit.style.display, 'none');
+  assert.strictEqual(env.sandbox.document.activeElement, body.querySelector('.q-textarea'));
+
+  // 2) Removing per-question chips keeps focus on neighbor remove button, then falls back to textarea.
+  let rmBtns = body.querySelectorAll('.file-chip-btn.remove');
+  assert.equal(rmBtns.length, 3);
+  rmBtns[1].focus();
+  rmBtns[1].click(); // remove b.txt -> focus moves to c.txt remove button
+  rmBtns = body.querySelectorAll('.file-chip-btn.remove');
+  assert.equal(rmBtns.length, 2);
+  assert.strictEqual(env.sandbox.document.activeElement, rmBtns[1]);
+  assert.ok(rmBtns[1].getAttribute('aria-label').includes('c.txt'));
+
+  rmBtns[1].click(); // remove c.txt (last) -> focus moves to previous a.txt remove button
+  rmBtns = body.querySelectorAll('.file-chip-btn.remove');
+  assert.equal(rmBtns.length, 1);
+  assert.strictEqual(env.sandbox.document.activeElement, rmBtns[0]);
+  assert.ok(rmBtns[0].getAttribute('aria-label').includes('a.txt'));
+
+  rmBtns[0].click(); // remove a.txt (only remaining) -> focus falls back to q1 textarea
+  assert.equal(body.querySelectorAll('.file-chip-btn.remove').length, 0);
+  assert.strictEqual(env.sandbox.document.activeElement, body.querySelector('.q-textarea'));
+
+  // 3) Removing global extraFiles chips moves to neighbor remove button, then clears DOM and falls back to btn-paste-global.
+  let extraRm = extraList.querySelectorAll('.file-chip-btn.remove');
+  assert.equal(extraRm.length, 2);
+  extraRm[0].focus();
+  extraRm[0].click(); // remove e1.txt -> focus moves to e2.txt remove button
+  extraRm = extraList.querySelectorAll('.file-chip-btn.remove');
+  assert.equal(extraRm.length, 1);
+  assert.strictEqual(env.sandbox.document.activeElement, extraRm[0]);
+  assert.ok(extraRm[0].getAttribute('aria-label').includes('e2.txt'));
+
+  extraRm[0].click(); // remove last extra file -> extra-files-list cleared & hidden, focus moves to btn-paste-global
+  assert.equal(extraList.children.length, 0);
+  assert.equal(extraBar.style.display, 'none');
+  assert.strictEqual(env.sandbox.document.activeElement, btnPasteGlobal);
+
+  // 4) Clicking "取消修改" hides btn-cancel-edit and returns focus to btn-edit-answer.
+  btnCancel.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, btnCancel);
+  btnCancel.click();
+  assert.equal(btnCancel.style.display, 'none');
+  assert.equal(btnEdit.style.display, 'inline-block');
+  assert.strictEqual(env.sandbox.document.activeElement, btnEdit);
+
+  // 5) When first question has no customOpen (preset selection), "修改重填" routes focus to the first option button.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        card: {
+          cardId: 'qcard_focus_fallback_02',
+          title: '预设选项焦点回落',
+          files: [],
+          questions: [
+            {
+              id: 'q1',
+              prompt: '单选',
+              type: 'single',
+              options: [
+                { value: 'a', label: 'A' },
+                { value: 'b', label: 'B' },
+              ],
+            },
+          ],
+        },
+        submission: {
+          deliveryId: 'd-2',
+          deliveredVia: 'message',
+          answers: { q1: { selected: ['b'], custom: '', files: [] } },
+          extraFiles: [],
+          formattedText: '【回答】',
+        },
+      },
+    },
+  });
+  btnEdit.focus();
+  btnEdit.click();
+  assert.strictEqual(env.sandbox.document.activeElement, body.querySelector('.q-opt'));
+});

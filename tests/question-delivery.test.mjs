@@ -1,0 +1,157 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { TARGETS } from '../scripts/build-ui.mjs';
+import { createPageSandbox } from './helpers/dom-sandbox.mjs';
+import { createQuestionStore, normalizeQuestionCardInput } from '../server/questions.mjs';
+import { handleGetQuestionState, handleSubmitQuestionAnswer } from '../server/tools/question-tools.mjs';
+
+const cardInput = { title: '交付', questions: [{ prompt: '名称', recommended: '分支' }] };
+
+test('question delivery reserves once, records the actual channel, and rejects stale writes', async () => {
+  const questionStore = createQuestionStore();
+  const { card } = await normalizeQuestionCardInput(cardInput);
+  questionStore.saveCard(card);
+  const call = (args) => handleSubmitQuestionAnswer({ cardId: card.cardId, ...args }, { questionStore });
+  const draft = { answers: { q1: '代码' }, mode: 'send', phase: 'prepare' };
+  const prepared = (await call(draft)).structuredContent.submission;
+  assert.equal(prepared.deliveredVia, 'pending');
+  assert.ok(prepared.deliveryId);
+  assert.equal((await call(draft)).structuredContent.alreadySubmitted, true);
+  const commit = { phase: 'commit', deliveryId: prepared.deliveryId, deliveredVia: 'context' };
+  assert.equal((await call(commit)).structuredContent.submission.deliveredVia, 'context');
+  assert.equal((await call(commit)).structuredContent.submission.deliveryId, prepared.deliveryId);
+  const retry = (await call({ ...draft, allowOverwrite: true, previousDeliveryId: prepared.deliveryId })).structuredContent.submission;
+  assert.notEqual(retry.deliveryId, prepared.deliveryId);
+  assert.equal((await call(commit)).isError, true);
+  assert.equal((await call({ ...commit, deliveryId: retry.deliveryId, deliveredVia: 'message' })).structuredContent.submission.deliveredVia, 'message');
+  assert.equal((await call(draft)).structuredContent.submission.deliveredVia, 'message');
+});
+
+test('recovery reuses a unique stored question and avoids choosing between repeated prompts', async () => {
+  const questionStore = createQuestionStore();
+  const { card } = await normalizeQuestionCardInput(cardInput);
+  questionStore.saveCard(card);
+  const lookup = () => handleGetQuestionState({ cardInput }, { questionStore });
+  assert.equal((await lookup()).structuredContent.card.cardId, card.cardId);
+  await handleSubmitQuestionAnswer({ cardId: card.cardId, answers: { q1: '旧回答' } }, { questionStore });
+  assert.equal((await lookup()).isError, true, 'Input recovery must never load a previous conversation answer');
+  questionStore.saveCard((await normalizeQuestionCardInput(cardInput)).card);
+  assert.equal((await lookup()).isError, true);
+});
+
+test('question UI retries a rejected send and can save its acknowledgement without resending', async () => {
+  const questionStore = createQuestionStore();
+  const { card } = await normalizeQuestionCardInput(cardInput);
+  questionStore.saveCard(card);
+  const env = createPageSandbox(TARGETS.find((t) => t.name === 'question'));
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const respond = (request, result) => env.emitWindowMessage({ jsonrpc: '2.0', id: request.id, result });
+  const lastTool = (name) => env.posted.filter((m) => m.params?.name === name).at(-1);
+  const lastHost = (method) => env.posted.filter((m) => m.method === method).at(-1);
+  async function processAnswerCall() {
+    const req = lastTool('submit_question_answer');
+    respond(req, await handleSubmitQuestionAnswer(req.params.arguments, { questionStore }));
+    await flush();
+  }
+
+  // Some hosts deliver the tool result before they return capabilities.
+  env.emitWindowMessage({ method: 'ui/notifications/tool-result', params: { structuredContent: { card } } });
+  respond(env.posted[0], { hostCapabilities: { message: {}, updateModelContext: {} } });
+  respond(lastTool('get_question_state'), { structuredContent: { submission: null } });
+  await flush();
+  assert.equal(env.elements.get('btn-attach').style.display, 'inline-block');
+  const body = env.elements.get('q-body');
+  assert.equal(body.querySelector('.q-textarea').value, '分支');
+  body.querySelector('.q-paste-btn').click();
+  assert.equal(lastTool('read_clipboard_files').params.arguments.parseTextPaths, true);
+  respond(lastTool('read_clipboard_files'), { structuredContent: { kind: 'empty' } });
+  await flush();
+
+  env.elements.get('btn-submit').click();
+  await processAnswerCall();
+  respond(lastHost('ui/message'), { isError: true });
+  await flush();
+  respond(lastHost('ui/update-model-context'), {});
+  await flush();
+  await processAnswerCall();
+  const retry = env.elements.get('btn-retry-delivery');
+  assert.equal(questionStore.getRecord(card.cardId).submission.deliveredVia, 'context');
+  assert.equal(env.elements.get('qcard').classList.contains('settled'), false);
+  assert.equal(retry.textContent, '重试发送');
+
+  retry.click();
+  await processAnswerCall();
+  respond(lastHost('ui/message'), {});
+  await flush();
+  respond(lastTool('submit_question_answer'), { isError: true, content: [{ type: 'text', text: '保存失败' }] });
+  await flush();
+  assert.equal(retry.textContent, '重试保存回执');
+  retry.click();
+  await processAnswerCall();
+  assert.equal(env.posted.filter((m) => m.method === 'ui/message').length, 2);
+  assert.equal(questionStore.getRecord(card.cardId).submission.deliveredVia, 'message');
+  assert.equal(env.elements.get('qcard').classList.contains('settled'), true);
+  assert.equal(retry.style.display, 'none');
+});
+
+test('rejected context falls back to clipboard and exposes failed copying for a retry', async () => {
+  for (const copied of [true, false]) {
+    const { card } = await normalizeQuestionCardInput(cardInput);
+    const env = createPageSandbox(TARGETS.find((t) => t.name === 'question'));
+    const flush = () => new Promise((resolve) => setImmediate(resolve));
+    const respond = (request, result) => env.emitWindowMessage({ id: request.id, result });
+    const lastTool = (name) => env.posted.filter((m) => m.params?.name === name).at(-1);
+    const submission = { deliveryId: 'paste', deliveredVia: 'pending', formattedText: '回答',
+      answers: { q1: { text: '分支' } }, extraFiles: [] };
+    respond(env.posted[0], { hostCapabilities: { message: {}, updateModelContext: {} } });
+    env.emitWindowMessage({ method: 'ui/notifications/tool-result', params: { structuredContent: { card } } });
+    respond(lastTool('get_question_state'), { structuredContent: { submission: null } });
+    await flush();
+    env.elements.get('btn-submit').click();
+    respond(lastTool('submit_question_answer'), { structuredContent: { submission, formattedText: '回答' } });
+    await flush();
+    const message = env.posted.find((m) => m.method === 'ui/message');
+    env.emitWindowMessage({ id: message.id, error: { message: '请求超时: ui/message' } });
+    await flush();
+    respond(env.posted.find((m) => m.method === 'ui/update-model-context'), { isError: true });
+    await flush();
+    respond(lastTool('copy_text_to_clipboard'), { isError: !copied });
+    await flush();
+    const commit = lastTool('submit_question_answer');
+    const channel = copied ? 'clipboard' : 'failed';
+    assert.equal(commit.params.arguments.deliveredVia, channel);
+    assert.equal(commit.params.arguments.messageUnconfirmed, true);
+    respond(commit, { structuredContent: { submission: { ...submission, deliveredVia: channel, messageUnconfirmed: true } } });
+    await flush();
+    assert.equal(env.elements.get('qcard').classList.contains('settled'), false);
+    assert.equal(env.elements.get('btn-retry-delivery').style.display, 'inline-block');
+    assert.match(env.elements.get('q-body').querySelector('.q-empty').textContent, /查看对话记录/);
+  }
+});
+
+test('legacy receipts remain editable and optional Other can be deselected', async () => {
+  const env = createPageSandbox(TARGETS.find((t) => t.name === 'question'));
+  const { card } = await normalizeQuestionCardInput({
+    title: '旧记录',
+    questions: [
+      { prompt: '颜色', optional: true, options: ['红', '绿'] },
+      { prompt: '分支', optional: true, recommended: '默认分支' },
+    ],
+  });
+  env.emitWindowMessage({ id: env.posted[0].id, result: { hostCapabilities: { message: {} } } });
+  env.emitWindowMessage({ method: 'ui/notifications/tool-result', params: { structuredContent: {
+    card, submission: { deliveredVia: 'send', answers: {}, extraFiles: [], formattedText: '（跳过）' },
+  } } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(env.elements.get('q-kind-badge').textContent, /发送未核实/);
+  env.elements.get('btn-edit-answer').click();
+  const body = env.elements.get('q-body');
+  assert.equal(body.querySelector('.q-textarea').value, '', 'Editing a skipped text answer must keep it empty');
+  body.querySelectorAll('.q-opt')[2].click();
+  assert.equal(body.querySelectorAll('.q-opt')[2].classList.contains('selected'), true);
+  body.querySelectorAll('.q-opt')[2].click();
+  assert.equal(body.querySelectorAll('.q-opt')[2].classList.contains('selected'), false);
+  env.elements.get('btn-cancel-edit').click();
+  assert.match(env.elements.get('q-kind-badge').textContent, /发送未核实/);
+  assert.equal(env.posted.filter((m) => m.method === 'ui/message').length, 0);
+});

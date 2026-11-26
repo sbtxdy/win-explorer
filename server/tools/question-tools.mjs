@@ -1,0 +1,382 @@
+import { randomUUID } from 'node:crypto';
+import { isRemoteOrNetworkPath } from '../fs-browse.mjs';
+import { QUESTION_URI, parsePathReferenceLexical, pathExistsAsync } from '../paths.mjs';
+import {
+  MAX_CARD_ATTACHMENTS,
+  formatAnswerMessage,
+  normalizeQuestionCardInput,
+  prunePastedImages,
+  resolveFileList,
+  validateAndNormalizeAnswers,
+} from '../questions.mjs';
+import {
+  REMOTE_PROBE_TIMEOUT_MS,
+  errorResult,
+  resolveDrivesForPaths,
+  resolveKnownDrives,
+} from './common.mjs';
+
+const EXPLICIT_LOCAL_PATH_RE = /^(?:["']?)(?:[a-zA-Z]:[\\/]|file:\/\/|\/[a-zA-Z](?:\/|$)|~[\\/])/i;
+
+function parseExplicitTextPaths(rawText, maxLen = MAX_CARD_ATTACHMENTS) {
+  if (typeof rawText !== 'string' || !rawText.trim()) return [];
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0 || lines.length > maxLen) return [];
+  const candidates = [];
+  for (const line of lines) {
+    if (!EXPLICIT_LOCAL_PATH_RE.test(line)) return [];
+    const parsed = parsePathReferenceLexical(line);
+    if (
+      !parsed.literal ||
+      isRemoteOrNetworkPath(parsed.literal) ||
+      (parsed.stripped && isRemoteOrNetworkPath(parsed.stripped))
+    ) {
+      return [];
+    }
+    candidates.push(parsed);
+  }
+  return candidates;
+}
+
+async function extractExistingTextPaths(candidates, knownDrives = []) {
+  if (!candidates.length) return [];
+  const targets = [];
+  for (const parsed of candidates) {
+    if (
+      isRemoteOrNetworkPath(parsed.literal, knownDrives) ||
+      (parsed.stripped && isRemoteOrNetworkPath(parsed.stripped, knownDrives))
+    ) {
+      return [];
+    }
+    if (!parsed.stripped) {
+      if (!(await pathExistsAsync(parsed.literal))) return [];
+      targets.push(parsed.literal);
+    } else if (!parsed.uriFragment && (await pathExistsAsync(parsed.literal))) {
+      targets.push(parsed.literal);
+    } else if (await pathExistsAsync(parsed.stripped)) {
+      targets.push(parsed.stripped);
+    } else {
+      return [];
+    }
+  }
+  return targets;
+}
+
+async function handleAskCard(args, { shell, questionStore }) {
+  shell.warmUp();
+  const refCandidates = [args.baseDir, ...(Array.isArray(args.files) ? args.files : [])];
+  const knownDrives = await resolveDrivesForPaths(refCandidates, shell);
+  const parsed = await normalizeQuestionCardInput(args, {
+    knownDrives,
+    remoteTimeoutMs: REMOTE_PROBE_TIMEOUT_MS,
+  });
+  if (!parsed.ok) {
+    return errorResult(`提问卡片参数校验失败：\n- ${parsed.issues.join('\n- ')}`);
+  }
+  questionStore?.saveCard(parsed.card);
+  const missingFiles = parsed.card.files.filter((f) => !f.exists);
+  const missingNotice = missingFiles.length > 0
+    ? `（注意：${missingFiles.length} 个参考路径不存在：${missingFiles.slice(0, 5).map((f) => f.name).join('、')}${missingFiles.length > 5 ? ' 等' : ''}）`
+    : '';
+  const refHint = parsed.card.files.length > 0 ? `，附 ${parsed.card.files.length} 个参考文件` : '';
+  return {
+    content: [
+      {
+        type: 'text',
+        text: `已在消息中展示提问卡片（${parsed.card.title}，共 ${parsed.card.questions.length} 题${refHint}）。${missingNotice}请等待用户在卡片上作答提交，勿在卡片下方重复列出选项或长篇追问。`,
+      },
+    ],
+    structuredContent: {
+      card: parsed.card,
+      submission: null,
+    },
+  };
+}
+
+export async function handleGetQuestionState(args, { questionStore, shell } = {}) {
+  let record = questionStore?.getRecord(args.cardId) || null;
+  if (args.cardInput && !args.cardId) {
+    const refCandidates = [
+      args.cardInput.baseDir,
+      ...(Array.isArray(args.cardInput.files) ? args.cardInput.files : []),
+    ];
+    const knownDrives = await resolveDrivesForPaths(refCandidates, shell);
+    const parsed = await normalizeQuestionCardInput(args.cardInput, {
+      knownDrives,
+      remoteTimeoutMs: REMOTE_PROBE_TIMEOUT_MS,
+    });
+    if (!parsed.ok) return errorResult(parsed.issues.join('\n'));
+    record = questionStore?.findMatchingRecord(parsed.card);
+  }
+  if (args.cardInput && !record) return errorResult('未能确定对应的提问卡片，正在等待原始回执');
+  return {
+    content: [{ type: 'text', text: record?.submission ? '已有作答记录' : '待作答' }],
+    structuredContent: {
+      ...(args.cardInput && record ? { card: record.card } : {}),
+      submission: record?.submission || null,
+    },
+  };
+}
+
+const DELIVERY_CHANNELS = new Set(['message', 'context', 'clipboard', 'failed']);
+const DELIVERY_LEASE_MS = 90_000;
+
+function submissionResult(submission, alreadySubmitted = false) {
+  return {
+    content: [{ type: 'text', text: alreadySubmitted ? '该卡片已有回答记录' : '回答已处理' }],
+    structuredContent: { ok: true, alreadySubmitted, submission, formattedText: submission.formattedText },
+  };
+}
+
+export async function handleSubmitQuestionAnswer(args, { questionStore, shell } = {}) {
+  const record = questionStore?.getRecord(args.cardId);
+  const card = record?.card || args.cardSnapshot;
+  if (!card || card.cardId !== args.cardId) {
+    return errorResult('未找到对应的提问卡片定义，请重试或直接回复');
+  }
+
+  const previous = record?.submission;
+  if (args.phase === 'commit') {
+    if (!previous?.deliveryId || previous.deliveryId !== args.deliveryId) {
+      return errorResult('这次投递已被更新，请重新读取卡片');
+    }
+    if (!DELIVERY_CHANNELS.has(args.deliveredVia)) return errorResult('无效的投递渠道');
+    if (previous.deliveredVia !== 'pending') {
+      return previous.deliveredVia === args.deliveredVia
+        ? submissionResult(previous) : errorResult('这次投递已有其他渠道的回执');
+    }
+    const submission = {
+      ...previous,
+      deliveredVia: args.deliveredVia,
+      messageUnconfirmed: Boolean(args.messageUnconfirmed),
+      submittedAt: Date.now(),
+    };
+    const saved = questionStore.saveSubmission(args.cardId, card, submission,
+      (current) => current?.deliveryId === previous.deliveryId && current.deliveredVia === 'pending');
+    return saved ? submissionResult(submission) : errorResult('卡片回执已更新，请重新读取');
+  }
+
+  const mode = args.mode === 'attach' ? 'attach' : 'send';
+  const preparing = args.phase === 'prepare';
+  if (previous && (preparing || mode === 'send')) {
+    const busy = previous.deliveredVia === 'pending' && Date.now() - previous.submittedAt < DELIVERY_LEASE_MS;
+    const staleEdit = preparing && args.previousDeliveryId !== previous.deliveryId;
+    if (!args.allowOverwrite || busy || staleEdit) return submissionResult(previous, true);
+  }
+  const rawAttachmentPaths = [];
+  if (args.answers && typeof args.answers === 'object') {
+    for (const val of Object.values(args.answers)) {
+      if (val && typeof val === 'object' && Array.isArray(val.files)) {
+        rawAttachmentPaths.push(...val.files);
+      }
+    }
+  }
+  if (Array.isArray(args.extraFiles)) {
+    rawAttachmentPaths.push(...args.extraFiles);
+  }
+  const knownDrives = await resolveDrivesForPaths(rawAttachmentPaths, shell);
+  const validated = await validateAndNormalizeAnswers(card, args.answers, args.extraFiles, {
+    knownDrives,
+    remoteTimeoutMs: REMOTE_PROBE_TIMEOUT_MS,
+  });
+  if (!validated.ok) {
+    return errorResult(validated.error);
+  }
+
+  const formattedText = formatAnswerMessage(card, validated.answers, validated.extraFiles);
+  const submission = {
+    answers: validated.answers,
+    extraFiles: validated.extraFiles,
+    formattedText,
+    ...(preparing ? { deliveryId: randomUUID() } : {}),
+    deliveredVia: preparing ? 'pending' : mode,
+    submittedAt: Date.now(),
+  };
+
+  // Older cards use mode alone. Their attach call still formats without saving.
+  if (preparing || mode === 'send') {
+    const saved = questionStore?.saveSubmission(args.cardId, card, submission, (current) =>
+      current?.deliveryId === previous?.deliveryId && current?.submittedAt === previous?.submittedAt);
+    if (!saved) return errorResult('回答记录已更新或存储不可用，请重新读取卡片');
+  }
+  return submissionResult(submission);
+}
+
+async function handleReadClipboardFiles(args, { shell, questionStore, pastedImagesDir }) {
+  const raw = typeof shell.readFilesFromSystemClipboard === 'function'
+    ? await shell.readFilesFromSystemClipboard(pastedImagesDir || '')
+    : { kind: 'empty', paths: [], text: '', truncated: false };
+  let kind = raw.kind || 'empty';
+  const rawPaths = Array.isArray(raw.paths) ? raw.paths : [];
+  let items = [];
+  if (rawPaths.length > 0) {
+    const knownDrives = kind !== 'image' ? await resolveDrivesForPaths(rawPaths, shell) : [];
+    items = await resolveFileList(rawPaths, {
+      maxLen: MAX_CARD_ATTACHMENTS,
+      knownDrives,
+      remoteTimeoutMs: kind === 'image' ? 0 : REMOTE_PROBE_TIMEOUT_MS,
+      literalOnly: true,
+    });
+  }
+
+  if (args && args.parseTextPaths && items.length === 0 && kind === 'text' && raw.text) {
+    const candidateTargets = parseExplicitTextPaths(raw.text, MAX_CARD_ATTACHMENTS);
+    if (candidateTargets.length > 0) {
+      const knownDrives = await resolveKnownDrives(shell);
+      const textPaths = await extractExistingTextPaths(candidateTargets, knownDrives);
+      if (textPaths.length > 0) {
+        items = await resolveFileList(textPaths, {
+          maxLen: MAX_CARD_ATTACHMENTS,
+          literalOnly: true,
+        });
+        if (items.length > 0) {
+          kind = 'text_paths';
+        }
+      }
+    }
+  }
+
+  if (kind === 'image' && pastedImagesDir) {
+    const keepPaths = [
+      ...(questionStore?.getReferencedFilePaths?.() || []),
+      ...items.map((it) => it.path),
+    ];
+    prunePastedImages(pastedImagesDir, { keepPaths });
+  }
+
+  return {
+    content: [{ type: 'text', text: items.length > 0 ? `读取到 ${items.length} 个剪贴板文件` : '剪贴板中无文件' }],
+    structuredContent: {
+      kind,
+      items,
+      text: raw.text || '',
+      truncated: Boolean(raw.truncated),
+    },
+  };
+}
+
+export const QUESTION_TOOLS = [
+  {
+    schema: {
+      name: 'ask_card',
+      title: '消息内嵌提问卡片',
+      description: '在当前调用位置渲染非阻塞交互提问卡片（1-5 题单/多选/文本、推荐项、参考文件预览、Ctrl+V 粘贴）。须在同一条回复先简述背景再调用，禁止空正文提前调用。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: '卡片标题' },
+          subtitle: { type: 'string', description: '可选背景说明' },
+          questions: {
+            type: 'array',
+            description: '1-5 个问题（single/multi/text）',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string', description: '可选题号 ID（默认 q1..q5）' },
+                prompt: { type: 'string', description: '问题内容' },
+                type: { type: 'string', enum: ['single', 'multi', 'text'], description: '默认：有 options 为 single，否则 text' },
+                options: {
+                  type: 'array',
+                  description: '2-8 项，{ label, value?, hint? }',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      value: { type: 'string' },
+                      label: { type: 'string' },
+                      hint: { type: 'string' },
+                    },
+                    required: ['label'],
+                  },
+                },
+                recommended: {
+                  type: 'string',
+                  description: '推荐选项值/文案，或 text 的预填文本',
+                },
+                optional: { type: 'boolean', description: '是否选填' },
+                allowCustom: { type: 'boolean', description: '选择题是否含「其他」输入（默认 true）' },
+                placeholder: { type: 'string', description: '输入框占位文案' },
+              },
+              required: ['prompt'],
+            },
+          },
+          files: {
+            type: 'array',
+            description: '可选顶部参考文件，{ path, note? }',
+            items: {
+              type: 'object',
+              properties: {
+                path: { type: 'string' },
+                note: { type: 'string' },
+              },
+              required: ['path'],
+            },
+          },
+          baseDir: { type: 'string', description: '解析 files 相对路径的基准目录' },
+        },
+        required: ['title', 'questions'],
+      },
+      _meta: { ui: { resourceUri: QUESTION_URI } },
+    },
+    handler: handleAskCard,
+  },
+  {
+    schema: {
+      name: 'get_question_state',
+      title: '读取提问卡片作答状态',
+      description: '供提问卡片前端查询已提交的只读回执状态。',
+      inputSchema: {
+        type: 'object',
+        properties: { cardId: { type: 'string' }, cardInput: { type: 'object' } },
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleGetQuestionState,
+  },
+  {
+    schema: {
+      name: 'submit_question_answer',
+      title: '校验并保存提问卡片回答',
+      description: '供提问卡片前端校验回答、格式化回执文本并持久化已答状态。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          cardId: { type: 'string' },
+          answers: { type: 'object' },
+          extraFiles: { type: 'array', items: { type: 'string' } },
+          mode: { type: 'string', enum: ['send', 'attach'] },
+          phase: { type: 'string', enum: ['prepare', 'commit'] },
+          deliveryId: { type: 'string' },
+          previousDeliveryId: { type: 'string' },
+          deliveredVia: { type: 'string', enum: ['message', 'context', 'clipboard', 'failed'] },
+          messageUnconfirmed: { type: 'boolean' },
+          allowOverwrite: { type: 'boolean' },
+          cardSnapshot: { type: 'object' },
+        },
+        required: ['cardId'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleSubmitQuestionAnswer,
+  },
+  {
+    schema: {
+      name: 'read_clipboard_files',
+      title: '读取系统剪贴板文件或截图',
+      description: '供提问卡片前端在用户 Ctrl+V 时读取 Windows 剪贴板文件路径（CF_HDROP）或保存截图。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          parseTextPaths: {
+            type: 'boolean',
+            description: '可选：剪贴板为纯文本时尝试解析现存本地文件路径',
+          },
+        },
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleReadClipboardFiles,
+  },
+];

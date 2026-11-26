@@ -1,0 +1,194 @@
+const {
+  samePath,
+  formatSize,
+  getIcon,
+  setEmptyMessage,
+  createStatusNotifier,
+} = window.WinExplorerUtils;
+const {
+  buildItemContextMenu,
+  createItemRowActions,
+} = window.WinExplorerItemUi;
+
+const state = {
+  title: '产出文件列表',
+  sourceDir: null,
+  items: [],
+  maxVisible: 5,
+  collapsed: true,
+  filterQuery: '',
+  statusFilter: null,
+  selectedPath: null,
+  receivedInitial: false,
+  hasPayload: false,
+  receivedToolInput: false,
+  lastToolInputArgs: null,
+};
+
+const elTitle = document.getElementById('title');
+const elCountPill = document.getElementById('count-pill');
+const elBtnAttachAll = document.getElementById('btn-attach-all');
+const elBtnCopyFiles = document.getElementById('btn-copy-files');
+const elBtnCopyAll = document.getElementById('btn-copy-all');
+const elBtnDir = document.getElementById('btn-open-dir');
+const elBtnRefresh = document.getElementById('btn-refresh');
+const elStatusFilters = document.getElementById('status-filters');
+const elFilterBar = document.getElementById('filter-bar');
+const elFilterInput = document.getElementById('filter-input');
+const elClearFilter = document.getElementById('btn-clear-filter');
+const elList = document.getElementById('list');
+const elCollapseBar = document.getElementById('collapse-bar');
+const elStatus = document.getElementById('status-bar');
+const elCard = document.getElementById('card');
+const elCtxMenu = document.getElementById('ctx-menu');
+
+let refreshGeneration = 0;
+
+const rpc = window.WinExplorerRpc.createBridge({
+  appName: 'Win Explorer Inline Card',
+  appVersion: '__APP_VERSION__',
+  onToolInput: (params) => {
+    state.receivedToolInput = true;
+    const args = params && params.arguments;
+    state.lastToolInputArgs = args && typeof args === 'object' ? args : null;
+    if (args && typeof args.title === 'string' && args.title.trim()) {
+      state.title = args.title.trim();
+      elTitle.textContent = state.title;
+    }
+    if (!state.receivedInitial) recovery.schedule(2500);
+  },
+  onToolResult: (params) => {
+    state.receivedInitial = true;
+    recovery.cancel();
+    const errMsg = window.WinExplorerRpc.getToolResultError(params);
+    if (errMsg) {
+      state.hasPayload = false;
+      setEmptyMessage(elList, `加载失败：${errMsg}`, 'empty');
+      reportSize();
+      return;
+    }
+    applyPayload(params && params.structuredContent);
+  },
+  onToolCancelled: () => {
+    state.receivedToolInput = true;
+    recovery.cancel();
+    if (!state.receivedInitial) {
+      setEmptyMessage(elList, '工具调用已取消', 'empty');
+      reportSize();
+    }
+  },
+  onHostContext: () => {
+    reportSize();
+  },
+});
+
+const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
+  try {
+    const res = await rpc.callServerTool('show_files_inline', state.lastToolInputArgs || {});
+    if (!isCurrent()) return;
+    state.receivedInitial = true;
+    applyPayload(res && res.structuredContent);
+  } catch (err) {
+    if (!isCurrent()) return;
+    setEmptyMessage(elList, `加载失败：${err.message}`, 'empty');
+    reportSize();
+  }
+});
+
+const sizeReporter = rpc.createSizeReporter({
+  observeEl: elCard,
+  scrollEl: elList,
+  maxScrollHeight: 360,
+  minHeight: 96,
+  fallbackMaxHeight: 800,
+});
+const reportSize = sizeReporter.report;
+
+const showStatus = createStatusNotifier(elStatus, { durationMs: 2800, onToggle: reportSize });
+
+const actions = window.WinExplorerActions.createActions({
+  rpc,
+  notify: showStatus,
+});
+
+const ctxMenu = window.WinExplorerMenu.createContextMenu({
+  menuEl: elCtxMenu,
+  scrollContainer: elList,
+  rowSelector: '.row',
+  getMaxHeight: sizeReporter.getMaxHeight,
+  onExpandHeight: sizeReporter.expandForMenu,
+  onClose: sizeReporter.resetMenuHeight,
+});
+
+function applyPayload(sc) {
+  if (!sc || typeof sc !== 'object') return;
+  state.hasPayload = true;
+  refreshGeneration += 1;
+  elBtnRefresh.disabled = false;
+  state.title = sc.title || '产出文件列表';
+  state.sourceDir = sc.sourceDir || null;
+  state.items = Array.isArray(sc.items) ? sc.items : [];
+  state.maxVisible = Number.isInteger(sc.maxVisible) && sc.maxVisible > 0 ? sc.maxVisible : 5;
+  state.selectedPath = null;
+  state.filterQuery = '';
+  state.statusFilter = null;
+  elFilterInput.value = '';
+  elClearFilter.style.display = 'none';
+  state.collapsed = state.items.length > state.maxVisible;
+  elList.scrollTop = 0;
+  render();
+}
+
+function getFilteredItems() {
+  const q = state.filterQuery.trim().toLowerCase();
+  if (!q && !state.statusFilter) return state.items;
+  return state.items.filter((item) => {
+    if (state.statusFilter && item.status?.label !== state.statusFilter) return false;
+    if (!q) return true;
+    const hay = [
+      item.name,
+      item.relativePath,
+      item.path,
+      item.note,
+      item.status && item.status.label,
+    ].filter(Boolean).join(' ').toLowerCase();
+    return hay.includes(q);
+  });
+}
+
+function computeViewState() {
+  const totalAll = state.items.length;
+  const limit = state.maxVisible || 5;
+  const hasOverflow = totalAll > limit;
+  if (!hasOverflow && state.collapsed) {
+    state.collapsed = false;
+  }
+  const filtered = getFilteredItems();
+  const showFilter = !state.collapsed && totalAll > 8;
+  const visibleItems = hasOverflow && state.collapsed ? filtered.slice(0, limit) : filtered;
+  return { totalAll, limit, hasOverflow, filtered, showFilter, visibleItems };
+}
+
+async function refreshFiles() {
+  if (elBtnRefresh.disabled || !state.items.length) return;
+  const generation = refreshGeneration;
+  elBtnRefresh.disabled = true;
+  try {
+    const res = await rpc.callServerTool('refresh_inline_files', {
+      paths: state.items.map((item) => item.path),
+    });
+    if (generation !== refreshGeneration) return;
+    const updates = res?.structuredContent?.items;
+    if (!Array.isArray(updates)) throw new Error('缺少文件信息');
+    state.items = state.items.map((item) => {
+      const update = updates.find((entry) => samePath(entry.path, item.path));
+      return update ? { ...item, ...update } : item;
+    });
+    render();
+    showStatus(`已刷新 ${updates.length} 项文件信息`);
+  } catch (err) {
+    if (generation === refreshGeneration) showStatus(`刷新失败：${err.message}`, true);
+  } finally {
+    if (generation === refreshGeneration) elBtnRefresh.disabled = false;
+  }
+}

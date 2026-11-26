@@ -1,0 +1,458 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createBrowserSandbox } from './helpers/dom-sandbox.mjs';
+
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+test('shared UI utilities, stateless context attach, and item-ui menu guards work cleanly', async () => {
+  const env = createBrowserSandbox();
+  env.loadScript('ui/shared/rpc.js');
+  env.loadScript('ui/shared/actions.js');
+  env.loadScript('ui/shared/item-ui.js');
+
+  const { samePath, getBaseName, flashRow } = env.sandbox.window.WinExplorerUtils;
+  assert.equal(getBaseName, undefined);
+  assert.equal(flashRow, undefined);
+  assert.equal(samePath('D:/Repo/Foo/', 'd:\\repo\\foo'), true);
+  assert.equal(samePath('D:\\', 'd:/'), true);
+  assert.equal(samePath('D:\\Repo\\A', 'D:\\Repo\\B'), false);
+
+  const { getToolResultError } = env.sandbox.window.WinExplorerRpc;
+  assert.equal(getToolResultError({ structuredContent: {} }), null);
+  assert.equal(getToolResultError({ isError: true, content: [{ type: 'text', text: '路径不存在' }] }), '路径不存在');
+  assert.equal(getToolResultError({ isError: true, content: [] }), '工具调用失败');
+
+  const { buildItemContextMenu, compactMenuSeparators } = env.sandbox.window.WinExplorerItemUi;
+  const compacted = JSON.parse(
+    JSON.stringify(
+      compactMenuSeparators([
+        { type: 'sep' },
+        { label: 'A' },
+        { type: 'sep' },
+        { type: 'sep' },
+        { label: 'B' },
+        { type: 'sep' },
+      ])
+    )
+  );
+  assert.deepEqual(compacted, [{ label: 'A' }, { type: 'sep' }, { label: 'B' }]);
+
+  const notices = [];
+  const bridge = env.sandbox.window.WinExplorerRpc.createBridge();
+  const actions = env.sandbox.window.WinExplorerActions.createActions({
+    rpc: bridge,
+    notify: (msg, isError = false) => notices.push({ msg, isError }),
+  });
+
+  // Broken symlink must not expose preview, openDefault, or copyFile.
+  const brokenMenu = buildItemContextMenu({
+    item: { name: 'Application Data', path: 'C:\\Users\\me\\Application Data', isDirectory: false, isBrokenLink: true, fileUri: null },
+    mode: 'browser',
+    canPreview: true,
+    canAttach: false,
+    actions,
+  });
+  const brokenLabels = brokenMenu.filter((e) => e.label).map((e) => e.label);
+  assert.equal(brokenLabels.includes('在反重力侧栏预览'), false);
+  assert.equal(brokenLabels.includes('用默认程序打开'), false);
+  assert.equal(brokenLabels.includes('复制文件'), false);
+
+  // Deleted file with existing parent must offer parent folder and never have dangling separators.
+  const deletedMenu = buildItemContextMenu({
+    item: {
+      name: 'old.mjs',
+      path: 'D:\\repo\\old.mjs',
+      parentDir: 'D:\\repo',
+      parentExists: true,
+      exists: false,
+      isDirectory: false,
+    },
+    mode: 'inline',
+    canPreview: true,
+    canAttach: true,
+    actions,
+  });
+  assert.ok(deletedMenu.some((e) => e.label === '打开上级目录'));
+  assert.notEqual(deletedMenu[0].type, 'sep');
+  assert.notEqual(deletedMenu[deletedMenu.length - 1].type, 'sep');
+
+  // Stateless attachToContext pushes only the clicked item (never resurrecting prior items) and attachManyToContext dedupes.
+  assert.equal(actions.getAttachedCount, undefined);
+  assert.equal(actions.isAttached, undefined);
+  assert.equal(actions.clearAttachedContext, undefined);
+  assert.equal(actions.resetAttachedLocal, undefined);
+
+  const itemA = { name: 'a.mjs', path: 'D:\\repo\\a.mjs', exists: true, isDirectory: false };
+  const itemB = { name: 'b.mjs', path: 'D:\\repo\\b.mjs', exists: true, isDirectory: false };
+
+  const p1 = actions.attachToContext(itemA, null, '文件卡片');
+  const req1 = env.posted.find((m) => m.method === 'ui/update-model-context');
+  assert.ok(req1.params.content[0].text.includes('D:\\repo\\a.mjs'));
+  env.emitWindowMessage({ jsonrpc: '2.0', id: req1.id, result: {} });
+  await p1;
+
+  const p2 = actions.attachToContext(itemB, null, '文件卡片');
+  const req2 = env.posted.filter((m) => m.method === 'ui/update-model-context')[1];
+  assert.equal(req2.params.content[0].text.includes('D:\\repo\\a.mjs'), false);
+  assert.ok(req2.params.content[0].text.includes('D:\\repo\\b.mjs'));
+  env.emitWindowMessage({ jsonrpc: '2.0', id: req2.id, result: {} });
+  await p2;
+
+  // Menu always shows single-click "引用到当前对话" (no stale toggle or clear-all entry).
+  const menuForA = buildItemContextMenu({ item: itemA, mode: 'inline', canAttach: true, actions });
+  assert.ok(menuForA.some((e) => e.label === '引用到当前对话'));
+  assert.equal(menuForA.some((e) => e.label === '取消引用此条目'), false);
+  assert.equal(menuForA.some((e) => e.label && e.label.startsWith('清空已引用')), false);
+
+  const p3 = actions.attachManyToContext([itemA, itemB, itemA], '文件卡片');
+  const req3 = env.posted.filter((m) => m.method === 'ui/update-model-context')[2];
+  assert.ok(req3.params.content[0].text.includes('2 个路径'));
+  assert.ok(req3.params.content[0].text.includes('D:\\repo\\a.mjs'));
+  assert.ok(req3.params.content[0].text.includes('D:\\repo\\b.mjs'));
+  env.emitWindowMessage({ jsonrpc: '2.0', id: req3.id, result: {} });
+  await p3;
+});
+
+test('rpc bridge verifies event.source, tracks hostContext maxHeight, and accurately computes canPreview', async () => {
+  const env = createBrowserSandbox();
+  env.loadScript('ui/shared/rpc.js');
+
+  let receivedResult = null;
+  const bridge = env.sandbox.window.WinExplorerRpc.createBridge({
+    onToolResult: (p) => {
+      receivedResult = p;
+    },
+  });
+
+  // Before connect, optimistic canPreview() is true.
+  assert.equal(bridge.canPreview(), true);
+
+  const connectPromise = bridge.connect();
+  assert.equal(env.posted[0].method, 'ui/initialize');
+  const initId = env.posted[0].id;
+
+  // Forged message from another source must be ignored.
+  env.emitWindowMessage({ jsonrpc: '2.0', id: initId, result: { hostCapabilities: {} } }, {});
+  assert.equal(bridge.isConnected(), false);
+
+  // Connect as global view (empty hostCapabilities) -> canPreview() MUST become false!
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: initId,
+    result: {
+      hostCapabilities: {},
+      hostContext: { theme: 'dark', containerDimensions: { maxHeight: 540 } },
+    },
+  });
+  await connectPromise;
+
+  assert.equal(bridge.isConnected(), true);
+  assert.equal(bridge.hasConversationSurface(), false);
+  assert.equal(bridge.canPreview(), false);
+  assert.equal(bridge.getMaxInlineHeight(800), 540);
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: { items: [] } },
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(receivedResult)), { structuredContent: { items: [] } });
+});
+
+test('rpc bridge queues tools/call at 4 in-flight without blocking host UI requests', async () => {
+  const env = createBrowserSandbox();
+  env.loadScript('ui/shared/rpc.js');
+
+  const bridge = env.sandbox.window.WinExplorerRpc.createBridge();
+  const calls = Array.from({ length: 6 }, (_, i) => bridge.callServerTool(`tool_${i}`, { idx: i }));
+
+  const toolPosts = () => env.posted.filter((m) => m.method === 'tools/call');
+  assert.equal(toolPosts().length, 4);
+  assert.deepEqual(
+    toolPosts().map((m) => m.params.name),
+    ['tool_0', 'tool_1', 'tool_2', 'tool_3']
+  );
+
+  const msgPromise = bridge.sendRequest('ui/message', { role: 'user', content: [{ type: 'text', text: 'hi' }] });
+  const uiMsg = env.posted.find((m) => m.method === 'ui/message');
+  assert.ok(uiMsg);
+  env.emitWindowMessage({ jsonrpc: '2.0', id: uiMsg.id, result: {} });
+  await msgPromise;
+
+  env.emitWindowMessage({ jsonrpc: '2.0', id: toolPosts()[0].id, result: { structuredContent: { ok: 0 } } });
+  await flush();
+  assert.equal(toolPosts().length, 5);
+  assert.equal(toolPosts()[4].params.name, 'tool_4');
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: toolPosts()[1].id,
+    result: { isError: true, content: [{ type: 'text', text: 'boom' }] },
+  });
+  await assert.rejects(calls[1], /boom/);
+  await flush();
+  assert.equal(toolPosts().length, 6);
+  assert.equal(toolPosts()[5].params.name, 'tool_5');
+
+  for (const idx of [2, 3, 4, 5]) {
+    env.emitWindowMessage({ jsonrpc: '2.0', id: toolPosts()[idx].id, result: { structuredContent: { ok: idx } } });
+  }
+  const results = await Promise.all([calls[0], calls[2], calls[3], calls[4], calls[5]]);
+  assert.deepEqual(
+    results.map((r) => r.structuredContent.ok),
+    [0, 2, 3, 4, 5]
+  );
+});
+
+test('startNewConversation uses Antigravity target=new meta and context menu gates on message capability', async () => {
+  const env = createBrowserSandbox();
+  env.loadScript('ui/shared/rpc.js');
+  env.loadScript('ui/shared/actions.js');
+  env.loadScript('ui/shared/item-ui.js');
+
+  const notices = [];
+  const bridge = env.sandbox.window.WinExplorerRpc.createBridge();
+  const actions = env.sandbox.window.WinExplorerActions.createActions({
+    rpc: bridge,
+    notify: (msg, isError = false) => notices.push({ msg, isError }),
+  });
+
+  const { buildItemContextMenu } = env.sandbox.window.WinExplorerItemUi;
+  const fileItem = { name: 'index.mjs', path: 'D:\\repo\\server\\index.mjs', exists: true, isDirectory: false };
+  const dirItem = { name: 'server', path: 'D:\\repo\\server', exists: true, isDirectory: true };
+  const missingItem = { name: 'gone.mjs', path: 'D:\\repo\\gone.mjs', exists: false, isDirectory: false };
+
+  const withoutCap = buildItemContextMenu({ item: fileItem, canStartNewChat: false, actions });
+  assert.equal(withoutCap.some((e) => e.label === '新开对话分析此文件'), false);
+  const forMissing = buildItemContextMenu({ item: missingItem, canStartNewChat: true, actions });
+  assert.equal(forMissing.some((e) => e.label === '新开对话分析此文件'), false);
+
+  const dirMenu = buildItemContextMenu({ item: dirItem, mode: 'browser', canStartNewChat: true, actions });
+  assert.ok(dirMenu.some((e) => e.label === '新开对话分析此目录' && e.hint === '后台会话'));
+  assert.equal(dirMenu.some((e) => e.label === '复制目录名'), false);
+
+  const fileMenu = buildItemContextMenu({ item: fileItem, mode: 'inline', canStartNewChat: true, actions });
+  assert.equal(fileMenu[0].type, 'bar');
+  assert.deepEqual(Array.from(fileMenu[0].items, (a) => a.label), ['定位', '打开', '终端']);
+  assert.equal(fileMenu.some((e) => e.label === '复制文件名'), false);
+  const newChatEntry = fileMenu.find((e) => e.label === '新开对话分析此文件');
+  assert.ok(newChatEntry);
+
+  const runPromise = newChatEntry.action();
+  const msgReq = env.posted.find((m) => m.method === 'ui/message');
+  assert.ok(msgReq);
+  assert.equal(msgReq.params.role, 'user');
+  assert.ok(msgReq.params.content[0].text.includes('D:\\repo\\server\\index.mjs'));
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(msgReq.params._meta)),
+    { 'com.google.antigravity/message': { target: 'new' } }
+  );
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: msgReq.id,
+    result: { _meta: { 'com.google.antigravity/message': { conversationId: 'conv1234-5678' } } },
+  });
+  await runPromise;
+  assert.equal(notices[0].isError, false);
+  assert.ok(notices[0].msg.includes('conv1234'));
+
+  const failPromise = actions.startNewConversation(dirItem, null, '文件浏览器');
+  const msgReq2 = env.posted.filter((m) => m.method === 'ui/message')[1];
+  env.emitWindowMessage({ jsonrpc: '2.0', id: msgReq2.id, result: { isError: true } });
+  await failPromise;
+  assert.equal(notices[1].isError, true);
+});
+
+test('context-menu quick-action bar, on-demand short-card expansion, focus scroll, and serialized concurrent attachToContext work cleanly', async () => {
+  const env = createBrowserSandbox(['menu', 'list']);
+  env.loadScript('ui/shared/rpc.js');
+  env.loadScript('ui/shared/actions.js');
+  env.loadScript('ui/shared/context-menu.js');
+
+  let expandedTo = 0;
+  let expandCalls = 0;
+  let closedCount = 0;
+  let clickedLabel = '';
+  const menu = env.sandbox.window.WinExplorerMenu.createContextMenu({
+    menuEl: env.elements.get('menu'),
+    scrollContainer: env.elements.get('list'),
+    rowSelector: '.row',
+    getMaxHeight: () => 500,
+    onExpandHeight: (h) => {
+      expandCalls += 1;
+      expandedTo = h;
+      return h;
+    },
+    onClose: () => {
+      closedCount += 1;
+    },
+  });
+  const sampleEntries = [
+    {
+      type: 'bar',
+      items: [
+        { label: '定位', tone: 'explorer', action: () => { clickedLabel = '定位'; } },
+        { label: '终端', action: () => { clickedLabel = '终端'; } },
+      ],
+    },
+    { type: 'sep' },
+    { label: '第一项', action: () => { clickedLabel = '第一项'; } },
+    { label: '第二项', action: () => { clickedLabel = '第二项'; } },
+  ];
+
+  // Tall viewport (>= naturalH + 12) opens without expanding iframe height.
+  env.sandbox.window.innerHeight = 240;
+  menu.open(10, 10, sampleEntries);
+  assert.equal(expandCalls, 0);
+  menu.close();
+
+  // Short viewport (< naturalH + 12) expands iframe height on demand so items are not clipped.
+  env.sandbox.window.innerHeight = 120;
+  menu.open(10, 10, sampleEntries);
+  assert.equal(menu.isOpen(), true);
+  assert.equal(expandCalls, 1);
+  assert.ok(expandedTo >= 196);
+  assert.equal(env.elements.get('menu').querySelectorAll('.ctx-bar-btn').length, 2);
+  assert.match(env.elements.get('menu').style.maxHeight, /^calc\(100vh - \d+px\)$/);
+
+  // Reopening while already expanded must NOT invoke onClose/resetMenuHeight before the new menu settles.
+  env.sandbox.window.innerHeight = expandedTo;
+  const closedBeforeReopen = closedCount;
+  menu.open(16, 16, sampleEntries);
+  assert.equal(menu.isOpen(), true);
+  assert.equal(closedCount, closedBeforeReopen);
+
+  let scrolledBlocks = [];
+  for (const btn of env.elements.get('menu').querySelectorAll('.ctx-menuitem')) {
+    btn.scrollIntoView = (opts) => scrolledBlocks.push(opts && opts.block);
+  }
+
+  menu.handleKeydown({ key: 'ArrowRight', preventDefault() {} });
+  menu.handleKeydown({ key: 'ArrowRight', preventDefault() {} });
+  menu.handleKeydown({ key: 'ArrowDown', preventDefault() {} });
+  menu.handleKeydown({ key: 'ArrowDown', preventDefault() {} });
+  assert.equal(scrolledBlocks.length, 4);
+  assert.equal(scrolledBlocks.every((b) => b === 'nearest'), true);
+  menu.handleKeydown({ key: 'Enter', preventDefault() {} });
+  assert.equal(clickedLabel, '第二项');
+  assert.equal(menu.isOpen(), false);
+  assert.equal(env.elements.get('menu').style.maxHeight, '');
+  assert.ok(closedCount >= 2);
+
+  // Space activates focused item, Home/End update aria-activedescendant, and Escape restores focus to trigger element.
+  const triggerEl = env.elements.get('list');
+  triggerEl.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, triggerEl);
+  menu.open(10, 10, sampleEntries);
+  const menuContainer = env.elements.get('menu');
+  const menuItems = menuContainer.querySelectorAll('.ctx-menuitem');
+  assert.strictEqual(env.sandbox.document.activeElement, menuContainer);
+  assert.equal(menuContainer.getAttribute('aria-activedescendant'), null);
+  assert.equal(menuItems.every((b) => Boolean(b.id) && b.getAttribute('tabindex') === '-1'), true);
+
+  menu.handleKeydown({ key: 'End', preventDefault() {} });
+  assert.equal(menuContainer.getAttribute('aria-activedescendant'), menuItems.at(-1).id);
+  assert.equal(menuItems.at(-1).classList.contains('active'), true);
+
+  menu.handleKeydown({ key: 'Home', preventDefault() {} });
+  assert.equal(menuContainer.getAttribute('aria-activedescendant'), menuItems[0].id);
+  assert.equal(menuItems[0].classList.contains('active'), true);
+
+  clickedLabel = '';
+  menu.handleKeydown({ key: ' ', preventDefault() {} });
+  assert.equal(clickedLabel, '定位');
+  assert.equal(menu.isOpen(), false);
+  assert.equal(menuContainer.getAttribute('aria-activedescendant'), null);
+  assert.strictEqual(env.sandbox.document.activeElement, triggerEl);
+
+  menu.open(10, 10, sampleEntries, { focusFirst: true });
+  const kbFirstItem = menuContainer.querySelectorAll('.ctx-menuitem')[0];
+  assert.equal(kbFirstItem.classList.contains('active'), true);
+  assert.equal(menuContainer.getAttribute('aria-activedescendant'), kbFirstItem.id);
+  menu.handleKeydown({ key: 'Escape', preventDefault() {} });
+  assert.equal(menu.isOpen(), false);
+  assert.equal(menuContainer.getAttribute('aria-activedescendant'), null);
+  assert.strictEqual(env.sandbox.document.activeElement, triggerEl);
+
+  // Calling open() with empty entries while open still closes cleanly and fires onClose.
+  env.sandbox.window.innerHeight = 120;
+  menu.open(10, 10, sampleEntries);
+  const closedBeforeEmpty = closedCount;
+  menu.open(10, 10, []);
+  assert.equal(menu.isOpen(), false);
+  assert.equal(closedCount, closedBeforeEmpty + 1);
+  assert.equal(env.elements.get('menu').style.left, '');
+  assert.equal(env.elements.get('menu').style.top, '');
+
+  // Measuring a reopened menu resets left/top to 0px before getBoundingClientRect so right-edge coordinates never cause shrink-to-fit wrap.
+  const menuEl = env.elements.get('menu');
+  const measuredCoords = [];
+  menuEl.getBoundingClientRect = () => {
+    measuredCoords.push({ left: menuEl.style.left, top: menuEl.style.top });
+    const squeezed = menuEl.style.left && menuEl.style.left !== '0px';
+    return { width: squeezed ? 120 : 240, height: squeezed ? 260 : 180, left: 0, top: 0, bottom: 180 };
+  };
+  env.sandbox.window.innerWidth = 420;
+  env.sandbox.window.innerHeight = 300;
+  menu.open(380, 40, sampleEntries);
+  menu.open(380, 40, sampleEntries);
+  assert.deepEqual(measuredCoords, [
+    { left: '0px', top: '0px' },
+    { left: '0px', top: '0px' },
+  ]);
+  assert.equal(menuEl.style.left, '152px');
+  menu.close();
+  assert.equal(menuEl.style.left, '');
+  assert.equal(menuEl.style.top, '');
+
+  // Concurrent attachToContext serialization: if first RPC rejects, second still applies cleanly.
+  const bridge = env.sandbox.window.WinExplorerRpc.createBridge();
+  const notices = [];
+  const actions = env.sandbox.window.WinExplorerActions.createActions({
+    rpc: bridge,
+    notify: (msg, isError = false) => notices.push({ msg, isError }),
+  });
+  const p1 = actions.attachToContext({ name: 'a.mjs', path: 'D:\\repo\\a.mjs' });
+  const p2 = actions.attachToContext({ name: 'b.mjs', path: 'D:\\repo\\b.mjs' });
+  const firstReq = env.posted.filter((m) => m.method === 'ui/update-model-context');
+  assert.equal(firstReq.length, 1, 'Second attach must queue until first completes');
+
+  env.emitWindowMessage({ jsonrpc: '2.0', id: firstReq[0].id, error: { message: 'boom' } });
+  await p1;
+  await flush();
+  const secondReqs = env.posted.filter((m) => m.method === 'ui/update-model-context');
+  assert.equal(secondReqs.length, 2);
+  assert.ok(secondReqs[1].params.content[0].text.includes('b.mjs'));
+  assert.equal(secondReqs[1].params.content[0].text.includes('a.mjs'), false);
+  env.emitWindowMessage({ jsonrpc: '2.0', id: secondReqs[1].id, result: {} });
+  await p2;
+  assert.equal(notices.length, 2);
+  assert.equal(notices[0].isError, true);
+  assert.equal(notices[1].isError, false);
+  assert.ok(notices[1].msg.includes('b.mjs'));
+});
+
+test('teardown disconnects the observer and settles active and queued requests', async () => {
+  const env = createBrowserSandbox();
+  let disconnects = 0;
+  env.sandbox.ResizeObserver = class {
+    observe() {}
+    disconnect() { disconnects += 1; }
+  };
+  env.loadScript('ui/shared/rpc.js');
+  const rpc = env.sandbox.window.WinExplorerRpc.createBridge({ maxConcurrentToolCalls: 1 });
+  const connected = rpc.connect();
+  env.emitWindowMessage({ id: env.posted[0].id, result: {} });
+  await connected;
+  const reporter = rpc.createSizeReporter({ observeEl: env.sandbox.document.body });
+  const pending = Promise.allSettled([rpc.callServerTool('first'), rpc.callServerTool('queued')]);
+  env.emitWindowMessage({ id: 101, method: 'ui/resource-teardown' });
+  assert.equal(rpc.isConnected(), false);
+  assert.equal(disconnects, 1);
+  assert.equal((await pending).every((result) => result.status === 'rejected'), true);
+  await assert.rejects(rpc.callServerTool('late'), /卸载/);
+  reporter.report();
+  assert.equal(env.posted.filter((m) => m.method === 'tools/call').length, 1);
+  assert.equal(env.posted.some((m) => m.method === 'ui/notifications/size-changed'), false);
+});

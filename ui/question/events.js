@@ -1,0 +1,380 @@
+function collectDraftPayload() {
+  const answers = {};
+  for (const q of state.card.questions || []) {
+    const d = state.drafts[q.id];
+    if (!d) continue;
+    if (q.type === 'text') {
+      answers[q.id] = { text: d.text, files: (d.files || []).map((f) => f.path) };
+    } else {
+      // Only include custom text & custom attachments when the custom box is active.
+      answers[q.id] = {
+        selected: d.selected,
+        custom: d.customOpen ? d.custom : '',
+        files: d.customOpen ? (d.files || []).map((f) => f.path) : [],
+      };
+    }
+  }
+  return {
+    answers,
+    extraFiles: state.extraFiles.map((f) => f.path),
+  };
+}
+
+async function deliverAnswer(mode, formattedText) {
+  const caps = rpc.getHostCapabilities();
+  const content = [{ type: 'text', text: formattedText }];
+  let messageUnconfirmed = false;
+  if (mode === 'send' && caps.message) {
+    try {
+      const response = await rpc.sendRequest('ui/message', { role: 'user', content });
+      if (!response?.isError) return { deliveredVia: 'message' };
+    } catch (err) {
+      // A lost acknowledgement is different from an explicit host rejection.
+      messageUnconfirmed = err.message.includes('超时') || err.message.includes('卸载');
+    }
+  }
+
+  if (state.disposed) throw new Error('界面资源已卸载');
+  if (caps.updateModelContext) {
+    try {
+      const response = await rpc.sendRequest('ui/update-model-context', { content });
+      if (!response?.isError) {
+        return { deliveredVia: 'context', messageUnconfirmed };
+      }
+    } catch {
+      // The clipboard can still hold the formatted answer for manual delivery.
+    }
+  }
+
+  if (state.disposed) throw new Error('界面资源已卸载');
+  const copied = await actions.copyText(formattedText, '回答已复制，可粘贴发送');
+  return { deliveredVia: copied ? 'clipboard' : 'failed', messageUnconfirmed };
+}
+
+function showReceipt(submission) {
+  state.isEditingResubmit = false;
+  state.savedSubmission = null;
+  state.submission = submission;
+  render();
+}
+
+function isStaleReceiptError(err) {
+  const msg = (err && err.message) || '';
+  return (
+    msg.includes('已被更新') ||
+    msg.includes('已更新') ||
+    msg.includes('其他渠道') ||
+    msg.includes('未找到对应')
+  );
+}
+
+async function saveReceipt() {
+  const request = state.unsavedReceipt;
+  try {
+    const res = await rpc.callServerTool('submit_question_answer', request);
+    if (state.unsavedReceipt !== request) return 'stale';
+    state.unsavedReceipt = null;
+    showReceipt(res.structuredContent.submission);
+    return 'saved';
+  } catch (err) {
+    if (state.unsavedReceipt !== request || !isStaleReceiptError(err)) throw err;
+    const latestRes = await rpc.callServerTool('get_question_state', { cardId: request.cardId });
+    if (state.disposed || state.unsavedReceipt !== request) return 'stale';
+    state.unsavedReceipt = null;
+    const latest = latestRes?.structuredContent?.submission;
+    if (latest) {
+      showReceipt(latest);
+      return 'synced';
+    }
+    render();
+    return 'unlocked';
+  }
+}
+
+function findFirstMissingRequiredQuestion(card) {
+  for (const q of (card && card.questions) || []) {
+    if (q.optional) continue;
+    const d = state.drafts[q.id];
+    if (!d) return q;
+    if (q.type === 'text') {
+      const hasText = typeof d.text === 'string' && Boolean(d.text.trim());
+      const hasFiles = Array.isArray(d.files) && d.files.length > 0;
+      if (!hasText && !hasFiles) return q;
+    } else {
+      const hasSelected = Array.isArray(d.selected) && d.selected.length > 0;
+      const hasCustom = Boolean(d.customOpen && typeof d.custom === 'string' && d.custom.trim());
+      const hasFiles = Boolean(d.customOpen && Array.isArray(d.files) && d.files.length > 0);
+      if (!hasSelected && !hasCustom && !hasFiles) return q;
+    }
+  }
+  return null;
+}
+
+function findQuestionPrimaryControl(block, question) {
+  if (!block) return null;
+  return (
+    (question && question.type === 'text' && block.querySelector('.q-textarea')) ||
+    (question && state.drafts[question.id]?.customOpen && block.querySelector('.q-textarea')) ||
+    block.querySelector('.q-opt') ||
+    block.querySelector('.q-textarea')
+  );
+}
+
+function focusFirstQuestionControl() {
+  const firstQuestion = (state.card && state.card.questions && state.card.questions[0]) || null;
+  const firstBlock = elBody.querySelector('.q-item');
+  const target =
+    findQuestionPrimaryControl(firstBlock, firstQuestion) ||
+    elBody.querySelector('.q-opt') ||
+    elBody.querySelector('.q-textarea') ||
+    elBtnSubmit;
+  if (target && typeof target.focus === 'function') {
+    target.focus({ preventScroll: true });
+  }
+}
+
+function focusMissingQuestion(question, { moveFocus = false } = {}) {
+  if (!question) return false;
+  const block = Array.from(elBody.querySelectorAll('.q-item')).find(
+    (node) => node.dataset?.qid === question.id
+  );
+  if (!block) return false;
+  if (typeof block.scrollIntoView === 'function') {
+    block.scrollIntoView({ block: 'nearest' });
+  }
+  if (!moveFocus) return false;
+  const target = findQuestionPrimaryControl(block, question);
+  if (target && typeof target.focus === 'function') {
+    target.focus({ preventScroll: true });
+    return true;
+  }
+  return false;
+}
+
+async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } = {}) {
+  const card = state.card;
+  if (!card || state.submitting || (state.submission && !retry)) return;
+  if (state.pasting && !retry) {
+    showStatus('正在读取剪贴板附件，请稍候再提交');
+    return;
+  }
+  const prevFocused = document.activeElement;
+  const restoreFocusTarget =
+    prevFocused &&
+    prevFocused !== document.body &&
+    prevFocused !== document.documentElement &&
+    prevFocused.isConnected !== false &&
+    typeof prevFocused.focus === 'function'
+      ? prevFocused
+      : null;
+  const restoreSelection =
+    restoreFocusTarget &&
+    (restoreFocusTarget.tagName === 'TEXTAREA' || restoreFocusTarget.tagName === 'INPUT') &&
+    typeof restoreFocusTarget.selectionStart === 'number' &&
+    typeof restoreFocusTarget.selectionEnd === 'number'
+      ? {
+          start: restoreFocusTarget.selectionStart,
+          end: restoreFocusTarget.selectionEnd,
+          direction: restoreFocusTarget.selectionDirection || 'none',
+        }
+      : null;
+
+  let validationMissingQ = null;
+  state.submitting = true;
+  syncActionControls();
+  elBody.inert = true;
+  elExtraBar.inert = true;
+
+  try {
+    if (state.unsavedReceipt) {
+      const outcome = await saveReceipt();
+      if (state.disposed || state.card !== card) return;
+      if (outcome === 'saved') showStatus('投递回执已保存');
+      else if (outcome === 'synced') showStatus('卡片回执已由其他视图更新，已同步最新状态');
+      else if (outcome === 'unlocked') showStatus('服务端无此投递记录，已解锁重试与修改');
+      return;
+    }
+    const previous = retry ? state.submission : state.savedSubmission;
+    if (retry) restoreDraftsFromSubmission(card, previous);
+    const { answers, extraFiles } = collectDraftPayload();
+    const res = await rpc.callServerTool('submit_question_answer', {
+      phase: 'prepare', cardId: card.cardId, answers, extraFiles, mode,
+      allowOverwrite: retry || state.isEditingResubmit,
+      previousDeliveryId: previous?.deliveryId,
+      cardSnapshot: card,
+    });
+    if (state.disposed || state.card !== card) return;
+    const { submission, formattedText, alreadySubmitted } = res.structuredContent;
+    if (alreadySubmitted) {
+      if (state.isEditingResubmit) {
+        state.savedSubmission = submission;
+        showStatus(
+          submission.deliveredVia === 'pending'
+            ? '另一视图可能仍在发送，已保留你的修改内容，请稍后再提交或取消修改'
+            : '检测到另一视图已更新回答，已保留你的修改内容；再次提交将覆盖最新回答',
+          true
+        );
+        return;
+      }
+      showReceipt(submission);
+      showStatus(submission.deliveredVia === 'pending'
+        ? '另一视图可能仍在发送，请先查看对话记录，稍后再重试'
+        : '已同步此前的回答回执');
+      return;
+    }
+    if (!submission?.deliveryId || !formattedText) {
+      throw new Error('服务未返回投递编号，请刷新插件后再试');
+    }
+
+    const result = await deliverAnswer(mode, formattedText);
+    if (state.disposed || state.card !== card) return;
+    state.unsavedReceipt = {
+      phase: 'commit',
+      cardId: card.cardId,
+      deliveryId: submission.deliveryId,
+      cardSnapshot: card,
+      ...result,
+    };
+    showReceipt({ ...submission, ...result });
+    const saveOutcome = await saveReceipt();
+    if (state.disposed || state.card !== card) return;
+    if (saveOutcome === 'synced') {
+      showStatus('卡片回执已由其他视图更新，已同步最新状态');
+      return;
+    }
+    if (saveOutcome === 'unlocked') {
+      showStatus('服务端无此投递记录，已解锁重试与修改');
+      return;
+    }
+    const labels = {
+      message: '回答已发送给 AI',
+      context: '回答已附到下一条消息上下文，可补充说明后发送',
+      clipboard: '回答已复制，请粘贴到输入框发送',
+      failed: '回答已保存，投递失败，可重试发送',
+    };
+    showStatus(labels[result.deliveredVia], result.deliveredVia === 'failed');
+  } catch (err) {
+    if (!retry && err && typeof err.message === 'string' && err.message.includes('必填问题')) {
+      validationMissingQ = findFirstMissingRequiredQuestion(card);
+    }
+    showStatus(err.message || '提交失败', true);
+  } finally {
+    state.submitting = false;
+    elBody.inert = false;
+    elExtraBar.inert = false;
+    if (!state.disposed && state.card === card && state.unsavedReceipt) {
+      render();
+    } else {
+      syncActionControls();
+    }
+    let routedFocus = false;
+    if (!state.disposed && state.card === card && !state.submission && validationMissingQ) {
+      const canMoveFocus =
+        !document.activeElement ||
+        document.activeElement === document.body ||
+        document.activeElement === document.documentElement ||
+        document.activeElement === elBtnSubmit ||
+        document.activeElement === elBtnAttach;
+      const moveFocus =
+        canMoveFocus &&
+        (Boolean(routeInvalidFocus) ||
+          !restoreFocusTarget ||
+          prevFocused === elBtnSubmit ||
+          prevFocused === elBtnAttach);
+      routedFocus = focusMissingQuestion(validationMissingQ, { moveFocus });
+    }
+    if (
+      !routedFocus &&
+      !state.disposed &&
+      state.card === card &&
+      !state.submission &&
+      restoreFocusTarget &&
+      restoreFocusTarget.isConnected !== false &&
+      !restoreFocusTarget.disabled &&
+      restoreFocusTarget.style?.display !== 'none' &&
+      (!document.activeElement ||
+        document.activeElement === document.body ||
+        document.activeElement === document.documentElement)
+    ) {
+      restoreFocusTarget.focus({ preventScroll: true });
+      if (restoreSelection && typeof restoreFocusTarget.setSelectionRange === 'function') {
+        try {
+          restoreFocusTarget.setSelectionRange(
+            restoreSelection.start,
+            restoreSelection.end,
+            restoreSelection.direction
+          );
+        } catch {
+          // Ignore non-selectable input types.
+        }
+      }
+    }
+  }
+}
+
+elBtnRetry.addEventListener('click', () => handleSubmit('send', true));
+elBtnSubmit.addEventListener('click', () => handleSubmit('send', false, { routeInvalidFocus: true }));
+elBtnAttach.addEventListener('click', () => handleSubmit('attach', false, { routeInvalidFocus: true }));
+elBtnPasteGlobal.addEventListener('click', () => pasteClipboardFiles({ questionId: null, parseTextPaths: true }));
+
+elBtnEditAnswer.addEventListener('click', () => {
+  if (!state.card || !state.submission || state.submitting || state.unsavedReceipt) return;
+  state.savedSubmission = state.submission;
+  restoreDraftsFromSubmission(state.card, state.submission);
+  state.submission = null;
+  state.isEditingResubmit = true;
+  render();
+  focusFirstQuestionControl();
+  showStatus('已恢复上次填答内容，修改后可重新提交');
+});
+
+elBtnCancelEdit.addEventListener('click', () => {
+  if (!state.card || state.submitting || !state.isEditingResubmit || !state.savedSubmission) return;
+  state.submission = state.savedSubmission;
+  state.savedSubmission = null;
+  state.isEditingResubmit = false;
+  render();
+  const returnTarget = !elBtnEditAnswer.disabled ? elBtnEditAnswer : elBtnCopyAnswer;
+  if (returnTarget && returnTarget.style.display !== 'none' && typeof returnTarget.focus === 'function') {
+    returnTarget.focus({ preventScroll: true });
+  }
+  showStatus('已取消修改，保留原回答');
+});
+
+elBtnCopyAnswer.addEventListener('click', () => {
+  if (state.submission && state.submission.formattedText) {
+    actions.copyText(state.submission.formattedText, '已复制完整回答文本');
+  }
+});
+
+document.addEventListener('paste', (e) => {
+  if (state.submission || state.submitting || !state.card) return;
+  const tag = (e.target && e.target.tagName) || '';
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+  const cd = e && e.clipboardData;
+  const plainText = cd && typeof cd.getData === 'function' ? cd.getData('text/plain') : '';
+  if (!shouldInterceptPasteEvent(e) && !looksLikeLocalPathText(plainText)) return;
+  e.preventDefault();
+  pasteClipboardFiles({ questionId: null, parseTextPaths: true });
+});
+
+window.addEventListener('keydown', (e) => {
+  if (ctxMenu.handleKeydown(e)) return;
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !state.submission && state.card) {
+    e.preventDefault();
+    handleSubmit('send');
+  }
+});
+
+async function init() {
+  try {
+    await rpc.connect();
+    if (state.card) render();
+    else if (!state.receivedInitial) recovery.schedule(2500);
+    reportSize();
+  } catch (err) {
+    setEmptyMessage(elBody, `连接失败：${err.message}`, 'q-empty');
+  }
+}
+
+init();

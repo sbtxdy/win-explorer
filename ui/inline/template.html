@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <title>产出文件列表</title>
+  <style>
+/*__SHARED_CSS__*/
+/*__PAGE_CSS__*/
+  </style>
+</head>
+<body>
+  <div class="card" id="card">
+    <div class="header">
+      <div class="title-wrap">
+        <span class="title" id="title">产出文件列表</span>
+        <span class="count-pill" id="count-pill" style="display:none;"></span>
+      </div>
+      <div class="header-actions">
+        <button class="hdr-btn" id="btn-attach-all" type="button" style="display:none;" title="将当前展示的全部路径引用到下一条消息上下文">引用全部</button>
+        <button class="hdr-btn" id="btn-copy-files" type="button" style="display:none;" title="复制卡片内全部现存文件本体（可直接 Ctrl+V 发送/粘贴）">复制全部文件</button>
+        <button class="hdr-btn" id="btn-copy-all" type="button" style="display:none;" title="复制卡片内全部文件完整路径">复制全部路径</button>
+        <button class="hdr-btn" id="btn-open-dir" type="button" style="display:none;">打开目录</button>
+        <button class="hdr-btn" id="btn-refresh" type="button" title="重新检查文件是否存在、大小和修改时间" style="display:none;">刷新</button>
+      </div>
+    </div>
+    <div class="filter-bar" id="filter-bar" style="display:none;">
+      <input class="filter-input" id="filter-input" type="text" aria-label="筛选文件" placeholder="按文件名、路径或备注筛选..." />
+      <button class="filter-clear" id="btn-clear-filter" type="button" style="display:none;" aria-label="清除筛选">✕</button>
+    </div>
+    <div class="status-filters" id="status-filters" style="display:none;" role="group" aria-label="按文件状态筛选"></div>
+    <div class="list" id="list">
+      <div class="empty">正在加载文件列表...</div>
+    </div>
+    <button class="collapse-bar" id="collapse-bar" type="button" aria-expanded="false"></button>
+    <div class="status-bar" id="status-bar" role="status" aria-live="polite" aria-atomic="true"></div>
+  </div>
+
+  <div class="ctx-menu" id="ctx-menu" role="menu" tabindex="-1"></div>
+
+  <script>
+/*__SHARED_JS__*/
+/*__PAGE_JS__*/
+  </script>
+</body>
+</html>

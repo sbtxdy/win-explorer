@@ -1,0 +1,316 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import {
+  WinShellWorker,
+  collectFallbackDriveLetters,
+  getCachedWindowsDrives,
+  getWindowsDrivesFast,
+  openFolderInSystemExplorer,
+  openTerminalInDir,
+  probeDriveAsync,
+  resetDriveCache,
+  spawnDetachedSafe,
+  winShell,
+} from '../server/shell.mjs';
+
+function encodeMsg(obj) {
+  return `${Buffer.from(JSON.stringify(obj), 'utf8').toString('base64')}\n`;
+}
+
+function createFakeChild({ autoRespond = true, delayByAction = null } = {}) {
+  const child = new EventEmitter();
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.killed = false;
+  child.kill = () => {
+    child.killed = true;
+  };
+
+  if (autoRespond) {
+    let buf = '';
+    child.stdin.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      const lines = buf.split('\n');
+      buf = lines.pop() || '';
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const req = JSON.parse(Buffer.from(line.trim(), 'base64').toString('utf8'));
+        const delayMs = delayByAction ? (delayByAction[req.action] || 0) : 0;
+        const reply = () => {
+          if (!child.killed) {
+            child.stdout.write(encodeMsg({ id: req.id, ok: true, action: req.action, echoed: true }));
+          }
+        };
+        if (delayMs > 0) setTimeout(reply, delayMs);
+        else reply();
+      }
+    });
+  }
+
+  return child;
+}
+
+test('WinShellWorker stale disposed child exit does not reject replacement worker pending requests', async () => {
+  const children = [];
+  let readyCount = 0;
+
+  const worker = new WinShellWorker('mock.ps1', {
+    onReady: () => {
+      readyCount += 1;
+    },
+    spawnImpl: () => {
+      const idx = children.length;
+      const child = createFakeChild({ autoRespond: idx > 0 });
+      children.push(child);
+      queueMicrotask(() => {
+        child.stdout.write(encodeMsg({ ready: true, pid: 1000 + idx }));
+      });
+      return child;
+    },
+  });
+
+  try {
+    await assert.rejects(() => worker.send('ping', {}, 40), /timed out/);
+    assert.equal(children.length, 1);
+
+    await worker.ensureStarted();
+    assert.equal(children.length, 2);
+    assert.equal(readyCount, 2);
+
+    const child1 = children[1];
+    child1.stdin.removeAllListeners('data');
+    const reqReceived = new Promise((resolve) => {
+      child1.stdin.once('data', (chunk) => {
+        const req = JSON.parse(Buffer.from(chunk.toString('utf8').trim(), 'base64').toString('utf8'));
+        resolve(req);
+      });
+    });
+    const req2Promise = worker.send('ping', {}, 2000);
+    const req2 = await reqReceived;
+
+    children[0].emit('exit', 1, null);
+
+    child1.stdout.write(encodeMsg({ id: req2.id, ok: true, action: 'ping', survived: true }));
+    const res2 = await req2Promise;
+    assert.equal(res2.ok, true);
+    assert.equal(res2.survived, true);
+  } finally {
+    worker.dispose();
+  }
+});
+
+test('WinShellWorker serializes concurrent sends so a short-timeout queued call does not kill a slow in-flight call', async () => {
+  let spawnCount = 0;
+  const worker = new WinShellWorker('mock.ps1', {
+    spawnImpl: () => {
+      spawnCount += 1;
+      const child = createFakeChild({
+        autoRespond: true,
+        delayByAction: { slow_op: 110, fast_op: 15 },
+      });
+      queueMicrotask(() => {
+        child.stdout.write(encodeMsg({ ready: true, pid: 2000 + spawnCount }));
+      });
+      return child;
+    },
+  });
+
+  try {
+    // Queue fast_op (timeout 70ms) right behind slow_op (takes 110ms).
+    // Without JS-side serialization, fast_op would time out at 70ms and kill slow_op!
+    const pSlow = worker.send('slow_op', {}, 400);
+    const pFast = worker.send('fast_op', {}, 70);
+    const [rSlow, rFast] = await Promise.all([pSlow, pFast]);
+
+    assert.equal(rSlow.action, 'slow_op');
+    assert.equal(rFast.action, 'fast_op');
+    assert.equal(spawnCount, 1, 'Worker must not be unnecessarily recycled');
+  } finally {
+    worker.dispose();
+  }
+});
+
+test('WinShellWorker dispose rejects queued sends without spawning a replacement child', async () => {
+  let spawnCount = 0;
+  const worker = new WinShellWorker('mock.ps1', {
+    spawnImpl: () => {
+      spawnCount += 1;
+      const child = createFakeChild({ autoRespond: false });
+      queueMicrotask(() => {
+        child.stdout.write(encodeMsg({ ready: true, pid: 3000 + spawnCount }));
+      });
+      return child;
+    },
+  });
+
+  const p1 = worker.send('slow_op', {}, 2000);
+  const p2 = worker.send('queued_op', {}, 2000);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  worker.dispose();
+
+  await assert.rejects(p1, /disposed/);
+  await assert.rejects(p2, /disposed/);
+  await assert.rejects(() => worker.send('after_dispose'), /disposed/);
+  assert.equal(spawnCount, 1, 'dispose() must not allow queued sends to respawn PowerShell');
+});
+
+test('spawnDetachedSafe handles missing binaries cleanly without crashing process', async () => {
+  const child = spawnDetachedSafe('__nonexistent_binary_win_explorer_xyz__', []);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.ok(child);
+});
+
+test('concurrent drive requests share one helper call, including forced refresh', async (t) => {
+  if (process.platform !== 'win32') return t.skip('Windows drives');
+  resetDriveCache();
+  winShell.isReady = true;
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  const send = t.mock.method(winShell, 'send', () => pending);
+  try {
+    const first = getWindowsDrivesFast();
+    const second = getWindowsDrivesFast(true);
+    assert.equal(send.mock.callCount(), 1);
+    const drives = [{ letter: 'C', path: 'C:\\', driveType: 'fixed' }];
+    release({ drives });
+    assert.strictEqual(await first, await second);
+    assert.strictEqual(await getWindowsDrivesFast(), drives);
+  } finally {
+    resetDriveCache();
+    winShell.isReady = false;
+  }
+});
+
+test('probeDriveAsync marks timed-out drives as network while ignoring non-existent ENOENT drives', async () => {
+  const fixed = await probeDriveAsync('C', 50, async () => ({ isDirectory: () => true }));
+  assert.deepEqual(fixed, { letter: 'C', path: 'C:\\', driveType: 'fixed' });
+
+  const missing = await probeDriveAsync('E', 50, async () => {
+    throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+  });
+  assert.equal(missing, null);
+
+  let rejectHung;
+  const hungPromise = new Promise((_, reject) => { rejectHung = reject; });
+  const timedOut = await probeDriveAsync('Z', 25, () => hungPromise);
+  assert.deepEqual(timedOut, { letter: 'Z', path: 'Z:\\', driveType: 'network' });
+  rejectHung(new Error('late SMB failure'));
+  await new Promise((resolve) => setImmediate(resolve));
+});
+
+test('collectFallbackDriveLetters narrows fallback to known local drives and skips UNC paths', () => {
+  assert.deepEqual(
+    collectFallbackDriveLetters(['c:', 'D:\\repo', 'd:\\other', '\\\\server\\share', '', null]),
+    ['C', 'D']
+  );
+  assert.deepEqual(collectFallbackDriveLetters(['\\\\server\\share']), ['C']);
+});
+
+test('getWindowsDrivesFast waits for warming winShell instead of prematurely falling back', async (t) => {
+  if (process.platform !== 'win32') return t.skip('Windows drives');
+  resetDriveCache();
+  const prevReady = winShell.isReady;
+  const prevPromise = winShell.readyPromise;
+  const drives = [
+    { letter: 'C', path: 'C:\\', driveType: 'fixed' },
+    { letter: 'Z', path: 'Z:\\', driveType: 'network' },
+  ];
+  winShell.isReady = false;
+  winShell.readyPromise = new Promise((resolve) => {
+    setTimeout(() => {
+      winShell.isReady = true;
+      resolve();
+    }, 50);
+  });
+  const send = t.mock.method(winShell, 'send', async () => ({ drives }));
+  try {
+    const result = await getWindowsDrivesFast(true);
+    assert.equal(send.mock.callCount(), 1);
+    assert.deepEqual(result, drives);
+  } finally {
+    resetDriveCache();
+    winShell.isReady = prevReady;
+    winShell.readyPromise = prevPromise;
+  }
+});
+
+test('fallback drive probe marks list partial and onReady expires TTL without wiping cachedDrives', async (t) => {
+  if (process.platform !== 'win32') return t.skip('Windows drives');
+  resetDriveCache();
+  const prevReady = winShell.isReady;
+  const prevPromise = winShell.readyPromise;
+  winShell.isReady = true;
+  winShell.readyPromise = null;
+
+  let callCount = 0;
+  const fullDrives = [
+    { letter: 'C', path: 'C:\\', driveType: 'fixed' },
+    { letter: 'Z', path: 'Z:\\', driveType: 'network' },
+  ];
+  t.mock.method(winShell, 'send', async () => {
+    callCount += 1;
+    if (callCount === 1) throw new Error('helper busy');
+    return { drives: fullDrives };
+  });
+
+  try {
+    const fallback = await getWindowsDrivesFast(true);
+    assert.equal(fallback.partial, true);
+    assert.strictEqual(getCachedWindowsDrives(), fallback);
+
+    // Firing onReady must keep cached fallback intact while immediately expiring the fallback TTL.
+    winShell.onReady();
+    assert.strictEqual(getCachedWindowsDrives(), fallback);
+    assert.equal(getCachedWindowsDrives().partial, true);
+
+    const recovered = await getWindowsDrivesFast(false);
+    assert.equal(callCount, 2);
+    assert.equal(recovered.partial, undefined);
+    assert.deepEqual(recovered, fullDrives);
+  } finally {
+    resetDriveCache();
+    winShell.isReady = prevReady;
+    winShell.readyPromise = prevPromise;
+  }
+});
+
+test('openFolderInSystemExplorer and openTerminalInDir reuse caller isDirectory without extra fs probes', async (t) => {
+  if (process.platform !== 'win32') return t.skip('Windows shell actions');
+  const sent = [];
+  let probeHits = 0;
+  t.mock.method(winShell, 'send', async (action, payload) => {
+    sent.push([action, payload]);
+    return { ok: true, engine: 'wt' };
+  });
+  t.mock.method(fs.promises, 'stat', async () => {
+    probeHits += 1;
+    throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+  });
+  t.mock.method(fs.promises, 'lstat', async () => {
+    probeHits += 1;
+    throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+  });
+
+  await openFolderInSystemExplorer('\\\\nas\\share\\docs\\report.pdf', { isDirectory: false });
+  await openFolderInSystemExplorer('\\\\nas\\share\\docs', { isDirectory: true });
+  const termFile = await openTerminalInDir('\\\\nas\\share\\docs\\report.pdf', { isDirectory: false });
+  const termDir = await openTerminalInDir('\\\\nas\\share\\docs', { isDirectory: true });
+
+  assert.equal(probeHits, 0);
+  assert.equal(termFile.dir, '\\\\nas\\share\\docs');
+  assert.equal(termDir.dir, '\\\\nas\\share\\docs');
+  assert.deepEqual(sent, [
+    ['open_folder', { path: '\\\\nas\\share\\docs' }],
+    ['open_folder', { path: '\\\\nas\\share\\docs' }],
+    ['open_terminal', { path: '\\\\nas\\share\\docs' }],
+    ['open_terminal', { path: '\\\\nas\\share\\docs' }],
+  ]);
+
+  // Omitting isDirectory preserves backward-compatible fs probe fallback.
+  await assert.rejects(() => openTerminalInDir('\\\\nas\\share\\docs\\missing.txt'), /目录不存在/);
+  assert.ok(probeHits >= 2);
+});
