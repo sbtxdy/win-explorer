@@ -111,9 +111,7 @@ function focusFirstQuestionControl() {
     elBody.querySelector('.q-opt') ||
     elBody.querySelector('.q-textarea') ||
     elBtnSubmit;
-  if (target && typeof target.focus === 'function') {
-    target.focus({ preventScroll: true });
-  }
+  focusIfAvailable(target);
 }
 
 function focusMissingQuestion(question, { moveFocus = false } = {}) {
@@ -127,11 +125,7 @@ function focusMissingQuestion(question, { moveFocus = false } = {}) {
   }
   if (!moveFocus) return false;
   const target = findQuestionPrimaryControl(block, question);
-  if (target && typeof target.focus === 'function') {
-    target.focus({ preventScroll: true });
-    return true;
-  }
-  return false;
+  return focusIfAvailable(target);
 }
 
 async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } = {}) {
@@ -274,14 +268,24 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
       !routedFocus &&
       !state.disposed &&
       state.card === card &&
-      !state.submission &&
-      restoreFocusTarget &&
-      restoreFocusTarget.isConnected !== false &&
-      !restoreFocusTarget.disabled &&
-      restoreFocusTarget.style?.display !== 'none' &&
+      state.submission &&
       isFocusLost()
     ) {
-      restoreFocusTarget.focus({ preventScroll: true });
+      const docFocused = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
+      if (docFocused) {
+        routedFocus = [elBtnRetry, elBtnEditAnswer, elBtnCopyAnswer].some((btn) =>
+          focusIfAvailable(btn)
+        );
+      }
+    }
+    if (
+      !routedFocus &&
+      !state.disposed &&
+      state.card === card &&
+      !state.submission &&
+      isFocusLost() &&
+      focusIfAvailable(restoreFocusTarget)
+    ) {
       if (restoreSelection && typeof restoreFocusTarget.setSelectionRange === 'function') {
         try {
           restoreFocusTarget.setSelectionRange(
@@ -313,6 +317,7 @@ elBtnLightboxOpen.addEventListener('click', () => {
 });
 elLightbox.addEventListener('close', () => {
   state.lightboxItem = null;
+  clearLightboxStatus();
   if (sizeReporter) sizeReporter.resetMenuHeight();
 });
 
@@ -329,7 +334,16 @@ elBtnEditAnswer.addEventListener('click', () => {
 });
 
 elBtnCancelEdit.addEventListener('click', () => {
-  if (!state.card || state.submitting || !state.isEditingResubmit || !state.savedSubmission) return;
+  if (
+    !state.card ||
+    state.submitting ||
+    state.pasting ||
+    state.picking ||
+    !state.isEditingResubmit ||
+    !state.savedSubmission
+  ) {
+    return;
+  }
   cancelDraftSave();
   state.submission = state.savedSubmission;
   state.savedSubmission = null;
@@ -337,9 +351,7 @@ elBtnCancelEdit.addEventListener('click', () => {
   state.invalidQuestionIds.clear();
   render();
   const returnTarget = !elBtnEditAnswer.disabled ? elBtnEditAnswer : elBtnCopyAnswer;
-  if (returnTarget && returnTarget.style.display !== 'none' && typeof returnTarget.focus === 'function') {
-    returnTarget.focus({ preventScroll: true });
-  }
+  focusIfAvailable(returnTarget);
   showStatus('已取消修改，保留原回答');
 });
 

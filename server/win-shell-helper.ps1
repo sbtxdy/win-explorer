@@ -831,6 +831,7 @@ while ($true) {
                 kind = 'empty'
                 paths = @()
                 text = ''
+                truncated = $false
             }
             $snapshot = Invoke-ClipboardWithRetry {
                 if ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) {
@@ -854,18 +855,27 @@ while ($true) {
                 return @{ kind = 'empty' }
             }
             if ($snapshot.kind -eq 'files') {
+                $maxDropFiles = 100
                 $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
                 $out = New-Object 'System.Collections.Generic.List[string]'
+                $truncated = $false
                 foreach ($item in $snapshot.paths) {
                     if ([string]::IsNullOrWhiteSpace([string]$item)) { continue }
                     try {
                         if (-not [System.IO.Path]::IsPathRooted([string]$item)) { continue }
                         $full = [System.IO.Path]::GetFullPath([string]$item)
                     } catch { continue }
-                    if ($seen.Add($full)) { $out.Add($full) }
+                    if ($seen.Add($full)) {
+                        if ($out.Count -ge $maxDropFiles) {
+                            $truncated = $true
+                            break
+                        }
+                        $out.Add($full)
+                    }
                 }
                 $result.kind = 'files'
                 $result.paths = $out.ToArray()
+                $result.truncated = $truncated
             } elseif ($snapshot.kind -eq 'png_bytes' -and $null -ne $snapshot.bytes) {
                 [void][System.IO.Directory]::CreateDirectory($imageDir)
                 $stamp = [DateTime]::Now.ToString('yyyyMMdd-HHmmss')

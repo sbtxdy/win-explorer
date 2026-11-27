@@ -221,13 +221,14 @@ function createContextMenu({
     if (menuOpen && !menuEl.contains(e.target)) {
       close();
     }
-  });
+  }, true);
 
   document.addEventListener('contextmenu', (e) => {
-    if (!e.target.closest(rowSelector)) {
+    const inRow = e.target && typeof e.target.closest === 'function' ? e.target.closest(rowSelector) : null;
+    if (menuOpen && !inRow) {
       close();
     }
-  });
+  }, true);
 
   window.addEventListener('blur', close);
   if (scrollContainer) {

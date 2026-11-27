@@ -10,6 +10,7 @@ import {
   formatAnswerMessage,
   normalizeQuestionCardInput,
   prunePastedImages,
+  resolveFileList,
   validateAndNormalizeAnswers,
 } from '../server/questions.mjs';
 import { samePath } from '../server/paths.mjs';
@@ -286,6 +287,64 @@ test('normalizeQuestionCardInput strips line suffixes on missing/offline files a
       'timed-out remote path with #L suffix must not trigger a second inspectFilePathAsync probe'
     );
     assert.ok(Date.now() - started < 1000);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('resolveFileList lexically deduplicates and stops probing once maxLen unique items are reached', async (t) => {
+  const dir = makeTempDir();
+  try {
+    const localPaths = [];
+    for (let i = 0; i < 4; i += 1) {
+      const p = path.join(dir, `f${i}.txt`);
+      fs.writeFileSync(p, `file-${i}`, 'utf8');
+      localPaths.push(p);
+    }
+
+    const probedPaths = [];
+    const origAsyncLstat = fs.promises.lstat;
+    t.mock.method(fs.promises, 'lstat', (target, ...rest) => {
+      const s = String(target);
+      probedPaths.push(s);
+      if (s.toUpperCase().startsWith('Z:')) {
+        return new Promise(() => {});
+      }
+      return origAsyncLstat(target, ...rest);
+    });
+
+    // Include duplicate casing before cap + unreachable Z: network paths after cap.
+    const rawList = [
+      localPaths[0],
+      localPaths[0].toUpperCase(),
+      localPaths[1],
+      localPaths[2],
+      'Z:\\unreachable\\overflow-1.txt',
+      'Z:\\unreachable\\overflow-2.txt',
+      localPaths[3],
+    ];
+    const drives = [
+      { letter: 'C', path: 'C:\\', driveType: 'fixed' },
+      { letter: 'Z', path: 'Z:\\', driveType: 'network' },
+    ];
+
+    const out = await resolveFileList(rawList, {
+      maxLen: 3,
+      knownDrives: drives,
+      remoteTimeoutMs: 1000,
+      literalOnly: true,
+    });
+    assert.equal(out.length, 3);
+    assert.deepEqual(
+      out.map((it) => it.name),
+      ['f0.txt', 'f1.txt', 'f2.txt']
+    );
+    assert.equal(
+      probedPaths.some((p) => p.toUpperCase().startsWith('Z:')),
+      false,
+      'paths beyond maxLen must never be probed'
+    );
+    assert.equal(probedPaths.length, 3, 'duplicate paths must not be probed twice');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

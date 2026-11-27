@@ -8,6 +8,7 @@ const {
   closeModalDialog,
   bindLightDismissDialog,
   isFocusLost,
+  focusIfAvailable,
   getIcon,
   setEmptyMessage,
 } = window.WinExplorerUtils;
@@ -656,6 +657,7 @@ async function cleanPastedCache() {
 
 function openQuickLook(item) {
   if (!item || !item.path) return;
+  ctxMenu.close();
   state.quickLookItem = item;
   el.qlTitle.textContent = item.name || item.path;
   el.qlBadge.style.display = item.ext ? 'inline-block' : 'none';
@@ -688,6 +690,7 @@ function openQuickLook(item) {
 
 function openNewFolderDialog() {
   if (state.mode !== 'directory' || !state.currentPath) return;
+  ctxMenu.close();
   state.pendingDialogAction = { type: 'new_folder', parentDir: state.currentPath };
   el.actionDialogTitle.textContent = '新建文件夹';
   el.actionDialogDesc.textContent = `在当前目录创建子文件夹：${state.currentPath}`;
@@ -706,6 +709,7 @@ function openNewFolderDialog() {
 function openTrashConfirmDialog(items) {
   const targets = (Array.isArray(items) ? items : [items]).filter((it) => it && it.path);
   if (!targets.length) return;
+  ctxMenu.close();
   state.pendingDialogAction = { type: 'trash', items: targets };
   el.actionDialogTitle.textContent = '移入回收站';
   el.actionDialogDesc.textContent = targets.length === 1
@@ -737,6 +741,7 @@ function openTrashConfirmDialog(items) {
 
 function startInlineRename(item) {
   if (!item || !item.path || state.mode !== 'directory') return;
+  ctxMenu.close();
   state.renamingPath = item.path;
   renderList();
   const input = el.listContainer.querySelector('.inline-rename-input');

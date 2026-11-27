@@ -400,9 +400,10 @@ export function createBrowserSandbox(elementIds = [], { strictIds = false } = {}
       },
       createElement: (tag) => makeFakeElement(tag, '', focusControl),
       createDocumentFragment: () => ({ _isFragment: true, children: [], appendChild(c) { this.children.push(c); } }),
-      addEventListener(type, fn) {
+      addEventListener(type, fn, options) {
         if (!docListeners.has(type)) docListeners.set(type, []);
-        docListeners.get(type).push(fn);
+        const capture = Boolean(typeof options === 'boolean' ? options : options?.capture);
+        docListeners.get(type).push({ fn, capture });
       },
     },
     window: {
@@ -452,7 +453,11 @@ export function createBrowserSandbox(elementIds = [], { strictIds = false } = {}
 
   function emitDocumentEvent(type, event = {}) {
     const evt = { preventDefault() {}, stopPropagation() {}, target: sandbox.document.body, ...event };
-    for (const fn of docListeners.get(type) || []) fn(evt);
+    for (const entry of docListeners.get(type) || []) entry.fn(evt);
+  }
+
+  function getDocumentListeners(type) {
+    return (docListeners.get(type) || []).slice();
   }
 
   return {
@@ -466,6 +471,7 @@ export function createBrowserSandbox(elementIds = [], { strictIds = false } = {}
     emitWindowMessage,
     emitWindowEvent,
     emitDocumentEvent,
+    getDocumentListeners,
   };
 }
 

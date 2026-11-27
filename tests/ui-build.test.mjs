@@ -47,6 +47,8 @@ test('dist HTML artifacts match ui/ sources, carry generated banner and synced v
   assert.equal(appHtml.includes('min-height: 460px;'), false);
   assert.ok(appHtml.includes('id="list-container" role="tabpanel" aria-labelledby="tab-dir"'));
   assert.equal(appHtml.includes('aria-label="文件列表"'), false);
+  assert.equal(questionHtml.includes('has-thumb'), false);
+  assert.ok(questionHtml.includes('id="img-lightbox-status"'));
   for (const html of [inlineHtml, appHtml, questionHtml]) {
     assert.ok(html.includes('<meta name="color-scheme" content="light dark"'));
     assert.ok(html.includes('color-scheme: light dark;'));
@@ -246,6 +248,12 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.match(questionCss, /container-type:\s*inline-size/);
   assert.match(questionCss, /@container\s+question-card\s*\(max-width:\s*460px\)/);
   assert.match(questionCss, /\.q-empty\.q-notice\s*\{/);
+  assert.match(questionCss, /\.q-footer-hint\s*\{[^}]*min-width:\s*0/);
+  assert.match(questionCss, /\.q-btn\s*\{[^}]*white-space:\s*nowrap/);
+  assert.match(questionCss, /\.q-btn\s*\{[^}]*flex-shrink:\s*0/);
+  assert.equal(/\.q-paste-btn\s*\{/.test(questionCss), false);
+  assert.match(questionCss, /\.img-lightbox-status\s*\{/);
+  assert.match(questionCss, /\.img-lightbox-status\.error\s*\{/);
   assert.match(questionCss, /\.q-btn\.primary\s*\{[^}]*background:\s*var\(--bg-primary-solid\)/);
   assert.match(questionCss, /\.q-opt\.selected\s+\.q-opt-indicator\s*\{[^}]*background:\s*var\(--bg-primary-solid\)/);
   assert.match(questionCss, /\.file-chip-btn\s*\{[^}]*flex-shrink:\s*0/);

@@ -93,6 +93,21 @@ function isFocusLost(activeEl = document.activeElement) {
   );
 }
 
+function focusIfAvailable(el, options = { preventScroll: true }) {
+  if (
+    !el ||
+    el.isConnected === false ||
+    el.disabled ||
+    el.inert ||
+    el.style?.display === 'none' ||
+    typeof el.focus !== 'function'
+  ) {
+    return false;
+  }
+  el.focus(options);
+  return true;
+}
+
 function bindLightDismissDialog(dialogEl) {
   if (!dialogEl) return;
   const supportsClosedBy = typeof HTMLDialogElement !== 'undefined' && ('closedBy' in HTMLDialogElement.prototype);
@@ -432,6 +447,7 @@ window.WinExplorerUtils = {
   closeModalDialog,
   bindLightDismissDialog,
   isFocusLost,
+  focusIfAvailable,
   getIcon,
   setEmptyMessage,
   createStatusNotifier,

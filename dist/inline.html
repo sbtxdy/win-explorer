@@ -1196,6 +1196,21 @@ function isFocusLost(activeEl = document.activeElement) {
   );
 }
 
+function focusIfAvailable(el, options = { preventScroll: true }) {
+  if (
+    !el ||
+    el.isConnected === false ||
+    el.disabled ||
+    el.inert ||
+    el.style?.display === 'none' ||
+    typeof el.focus !== 'function'
+  ) {
+    return false;
+  }
+  el.focus(options);
+  return true;
+}
+
 function bindLightDismissDialog(dialogEl) {
   if (!dialogEl) return;
   const supportsClosedBy = typeof HTMLDialogElement !== 'undefined' && ('closedBy' in HTMLDialogElement.prototype);
@@ -1535,6 +1550,7 @@ window.WinExplorerUtils = {
   closeModalDialog,
   bindLightDismissDialog,
   isFocusLost,
+  focusIfAvailable,
   getIcon,
   setEmptyMessage,
   createStatusNotifier,
@@ -1767,13 +1783,14 @@ function createContextMenu({
     if (menuOpen && !menuEl.contains(e.target)) {
       close();
     }
-  });
+  }, true);
 
   document.addEventListener('contextmenu', (e) => {
-    if (!e.target.closest(rowSelector)) {
+    const inRow = e.target && typeof e.target.closest === 'function' ? e.target.closest(rowSelector) : null;
+    if (menuOpen && !inRow) {
       close();
     }
-  });
+  }, true);
 
   window.addEventListener('blur', close);
   if (scrollContainer) {
@@ -2075,6 +2092,7 @@ const {
   formatItemRef,
   getIcon,
   isFocusLost,
+  focusIfAvailable,
   setEmptyMessage,
   createStatusNotifier,
 } = window.WinExplorerUtils;
@@ -2333,13 +2351,8 @@ async function refreshFiles() {
   } finally {
     if (generation === refreshGeneration) {
       elBtnRefresh.disabled = false;
-      if (
-        hadFocus &&
-        isFocusLost() &&
-        elBtnRefresh.style.display !== 'none' &&
-        typeof elBtnRefresh.focus === 'function'
-      ) {
-        elBtnRefresh.focus({ preventScroll: true });
+      if (hadFocus && isFocusLost()) {
+        focusIfAvailable(elBtnRefresh);
       }
     }
   }

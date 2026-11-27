@@ -1561,14 +1561,17 @@ test('question lightbox shows inline error on failure without empty src, and req
   assert.equal(env.elements.get('img-lightbox').open, false);
 
   // Trigger Ctrl+Enter submit from q2 textarea while both q1 and q2 are empty:
-  // both blocks must be flagged .invalid with aria-invalid="true" & aria-describedby, while keeping focus in q2 textarea.
+  // q2 textarea gets aria-invalid="true" & aria-describedby; q1 role="group" must NOT carry aria-invalid,
+  // and q1 option buttons receive aria-describedby so screen readers announce the error when focused.
   const bodyEl = env.elements.get('q-body');
   const blocks = bodyEl.querySelectorAll('.q-item');
   const q1Opts = blocks[0].querySelector('.q-options');
+  const q1OptBtns = blocks[0].querySelectorAll('.q-opt');
   const q2Textarea = blocks[1].querySelector('.q-textarea');
-  assert.equal(q1Opts.getAttribute('aria-invalid'), 'false');
+  assert.equal(q1Opts.getAttribute('aria-invalid'), null);
   assert.equal(q2Textarea.getAttribute('aria-invalid'), 'false');
   assert.equal(q1Opts.getAttribute('aria-describedby'), null);
+  assert.equal(q1OptBtns.every((b) => b.getAttribute('aria-describedby') === null), true);
 
   q2Textarea.focus();
   env.emitWindowEvent('keydown', { key: 'Enter', ctrlKey: true, target: q2Textarea });
@@ -1582,12 +1585,18 @@ test('question lightbox shows inline error on failure without empty src, and req
 
   assert.equal(blocks[0].classList.contains('invalid'), true);
   assert.equal(blocks[1].classList.contains('invalid'), true);
-  assert.ok(blocks[0].querySelector('.q-error-msg'));
-  assert.ok(blocks[1].querySelector('.q-error-msg'));
-  assert.equal(q1Opts.getAttribute('aria-invalid'), 'true');
-  assert.equal(q1Opts.getAttribute('aria-describedby'), blocks[0].querySelector('.q-error-msg').id);
+  const q1ErrId = blocks[0].querySelector('.q-error-msg')?.id;
+  const q2ErrId = blocks[1].querySelector('.q-error-msg')?.id;
+  assert.ok(q1ErrId);
+  assert.ok(q2ErrId);
+  assert.equal(q1Opts.getAttribute('aria-invalid'), null, 'role="group" must not set aria-invalid');
+  assert.equal(q1Opts.getAttribute('aria-describedby'), null);
+  assert.equal(
+    q1OptBtns.every((b) => b.getAttribute('aria-describedby') === q1ErrId && b.getAttribute('aria-invalid') === null),
+    true
+  );
   assert.equal(q2Textarea.getAttribute('aria-invalid'), 'true');
-  assert.equal(q2Textarea.getAttribute('aria-describedby'), blocks[1].querySelector('.q-error-msg').id);
+  assert.equal(q2Textarea.getAttribute('aria-describedby'), q2ErrId);
   assert.strictEqual(env.sandbox.document.activeElement, q2Textarea, 'Ctrl+Enter keeps caret in active textarea');
 
   // Typing in q2 clears only q2's invalid state in-place without dropping q1's flag.
@@ -1599,10 +1608,232 @@ test('question lightbox shows inline error on failure without empty src, and req
   assert.equal(q2Textarea.getAttribute('aria-describedby'), null);
   assert.equal(blocks[0].classList.contains('invalid'), true);
 
-  // Selecting an option on q1 clears q1's invalid state.
+  // Selecting an option on q1 clears q1's invalid state and aria-describedby on options.
   blocks[0].querySelector('.q-opt').click();
   const freshBlocks = bodyEl.querySelectorAll('.q-item');
   assert.equal(freshBlocks[0].classList.contains('invalid'), false);
-  assert.equal(freshBlocks[0].querySelector('.q-options').getAttribute('aria-invalid'), 'false');
-  assert.equal(freshBlocks[0].querySelector('.q-options').getAttribute('aria-describedby'), null);
+  assert.equal(freshBlocks[0].querySelector('.q-options').getAttribute('aria-invalid'), null);
+  assert.equal(
+    freshBlocks[0].querySelectorAll('.q-opt').every((b) => b.getAttribute('aria-describedby') === null),
+    true
+  );
+});
+
+test('question lightbox closes ctxMenu, shows in-dialog action feedback + ariaNotify, restores settled focus, and locks cancel-edit during async attach', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  const ariaNotes = [];
+  let docFocused = true;
+  env.sandbox.document.hasFocus = () => docFocused;
+  env.sandbox.document.ariaNotify = (msg, opts) => ariaNotes.push({ msg, priority: opts?.priority });
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { message: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const card = {
+    cardId: 'qcard_p0_p1_regressions',
+    title: '灯箱反馈与焦点回归',
+    files: [{ name: 'shot.png', path: 'D:\\imgs\\shot.png', exists: true, isDirectory: false, ext: '.png' }],
+    questions: [{ id: 'q1', prompt: '补充说明', type: 'text' }],
+  };
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: { card, submission: null } },
+  });
+
+  // Verify dead class has-thumb is removed and per-question buttons reuse shared .mini-btn.
+  const refChip = env.elements.get('ref-files-list').querySelector('.file-chip');
+  assert.equal(refChip.classList.contains('has-thumb'), false);
+  const perQPaste = env.elements.get('q-body').querySelector('.q-paste-btn');
+  const perQPick = env.elements.get('q-body').querySelector('.q-pick-btn');
+  assert.equal(perQPaste.classList.contains('mini-btn'), true);
+  assert.equal(perQPick.classList.contains('mini-btn'), true);
+
+  // 1) Right-click chip to open ctx-menu, then click thumb to open lightbox -> ctx-menu closes and height stays expanded (>=460).
+  refChip.dispatch('contextmenu', { clientX: 20, clientY: 20 });
+  const ctxMenuEl = env.elements.get('ctx-menu');
+  assert.equal(ctxMenuEl.classList.contains('open'), true);
+  refChip.querySelector('.file-chip-thumb-btn').click();
+  assert.equal(env.elements.get('img-lightbox').open, true);
+  assert.equal(ctxMenuEl.classList.contains('open'), false);
+  const lastSize = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').at(-1);
+  assert.ok(lastSize && lastSize.params.height >= 460);
+
+  // 2) Clicking Reveal / Open inside lightbox reports status inside #img-lightbox-status + ariaNotify, NOT inert outer #status-bar.
+  const lightboxStatus = env.elements.get('img-lightbox-status');
+  const outerStatus = env.elements.get('status-bar');
+  env.elements.get('btn-lightbox-reveal').click();
+  const revealReq = env.posted.filter((m) => m.params?.name === 'reveal_in_explorer').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: revealReq.id,
+    result: { isError: true, content: [{ type: 'text', text: '文件已移动' }] },
+  });
+  await flush();
+  assert.equal(outerStatus.classList.contains('show'), false);
+  assert.equal(lightboxStatus.classList.contains('show'), true);
+  assert.equal(lightboxStatus.classList.contains('error'), true);
+  assert.match(lightboxStatus.textContent, /定位失败：文件已移动/);
+  assert.equal(ariaNotes.at(-1)?.priority, 'high');
+
+  env.elements.get('btn-lightbox-open').click();
+  const openReq = env.posted.filter((m) => m.params?.name === 'open_in_system').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: openReq.id,
+    result: { structuredContent: { ok: true, mode: 'default' } },
+  });
+  await flush();
+  assert.equal(outerStatus.classList.contains('show'), false);
+  assert.equal(lightboxStatus.classList.contains('error'), false);
+  assert.match(lightboxStatus.textContent, /已用默认程序打开：shot\.png/);
+  assert.equal(ariaNotes.at(-1)?.priority, 'normal');
+
+  env.elements.get('btn-lightbox-close').click();
+  assert.equal(lightboxStatus.textContent, '');
+  assert.equal(lightboxStatus.classList.contains('show'), false);
+
+  // 3) Submitting via Ctrl+Enter when delivery fails routes focus to #btn-retry-delivery (while document has focus).
+  const ta = env.elements.get('q-body').querySelector('.q-textarea');
+  ta.value = '测试回答';
+  ta.dispatch('input');
+  ta.focus();
+  env.emitWindowEvent('keydown', { key: 'Enter', ctrlKey: true, target: ta });
+  const prepReq = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: prepReq.id,
+    result: {
+      structuredContent: {
+        ok: true,
+        alreadySubmitted: false,
+        formattedText: '【回答】\n1. 补充说明\n   → 测试回答',
+        submission: {
+          deliveryId: 'del-fail-1',
+          deliveredVia: 'pending',
+          answers: { q1: { text: '测试回答', files: [] } },
+          extraFiles: [],
+          formattedText: '【回答】\n1. 补充说明\n   → 测试回答',
+        },
+      },
+    },
+  });
+  await flush();
+  // Fail ui/message, ui/update-model-context, and copy_text_to_clipboard -> deliveredVia === 'failed'.
+  const msgReq = env.posted.filter((m) => m.method === 'ui/message').at(-1);
+  env.emitWindowMessage({ jsonrpc: '2.0', id: msgReq.id, result: { isError: true } });
+  await flush();
+  const ctxReq = env.posted.filter((m) => m.method === 'ui/update-model-context').at(-1);
+  env.emitWindowMessage({ jsonrpc: '2.0', id: ctxReq.id, result: { isError: true } });
+  await flush();
+  const copyReq = env.posted.filter((m) => m.params?.name === 'copy_text_to_clipboard').at(-1);
+  env.emitWindowMessage({ jsonrpc: '2.0', id: copyReq.id, result: { isError: true, content: [{ type: 'text', text: 'fail' }] } });
+  await flush();
+  const commitReq = env.posted.findLast(
+    (m) => m.params?.name === 'submit_question_answer' && m.params.arguments.phase === 'commit'
+  );
+  assert.ok(commitReq);
+  assert.equal(commitReq.params.arguments.deliveredVia, 'failed');
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: commitReq.id,
+    result: {
+      structuredContent: {
+        submission: {
+          deliveryId: 'del-fail-1',
+          deliveredVia: 'failed',
+          answers: { q1: { text: '测试回答', files: [] } },
+          extraFiles: [],
+          formattedText: '【回答】\n1. 补充说明\n   → 测试回答',
+        },
+      },
+    },
+  });
+  await flush();
+  assert.strictEqual(env.sandbox.document.activeElement, env.elements.get('btn-retry-delivery'));
+
+  // 4) Edit resubmit -> start pick_local_files -> #btn-cancel-edit must be disabled and ignore click while picking.
+  const btnEdit = env.elements.get('btn-edit-answer');
+  const btnCancel = env.elements.get('btn-cancel-edit');
+  btnEdit.click();
+  assert.equal(btnCancel.style.display, 'inline-block');
+  assert.equal(btnCancel.disabled, false);
+
+  env.elements.get('btn-pick-global').click();
+  assert.equal(btnCancel.disabled, true);
+  btnCancel.click();
+  assert.equal(btnCancel.style.display, 'inline-block', 'cancel-edit click must be ignored while picking');
+  const pickReq = env.posted.filter((m) => m.params?.name === 'pick_local_files').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: pickReq.id,
+    result: { structuredContent: { cancelled: true, items: [] } },
+  });
+  await flush();
+  assert.equal(btnCancel.disabled, false);
+
+  // 5) Normal submit with document focused moves focus to #btn-edit-answer.
+  docFocused = true;
+  env.elements.get('btn-submit').focus();
+  env.elements.get('btn-submit').click();
+  const prepReq2 = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: prepReq2.id,
+    result: {
+      structuredContent: {
+        ok: true,
+        alreadySubmitted: false,
+        formattedText: '【回答】\n1. 补充说明\n   → 测试回答',
+        submission: {
+          deliveryId: 'del-ok-2',
+          deliveredVia: 'pending',
+          answers: { q1: { text: '测试回答', files: [] } },
+          extraFiles: [],
+          formattedText: '【回答】\n1. 补充说明\n   → 测试回答',
+        },
+      },
+    },
+  });
+  await flush();
+  const msgReq2 = env.posted.filter((m) => m.method === 'ui/message').at(-1);
+  env.emitWindowMessage({ jsonrpc: '2.0', id: msgReq2.id, result: {} });
+  await flush();
+  await acknowledgeCommit(env, { q1: { text: '测试回答', files: [] } }, '【回答】\n1. 补充说明\n   → 测试回答');
+  assert.strictEqual(env.sandbox.document.activeElement, btnEdit);
+
+  // 6) When document does NOT have focus on settled transition (host moved focus to chat input), do not steal focus.
+  btnEdit.click();
+  docFocused = false;
+  env.elements.get('btn-submit').focus();
+  env.elements.get('btn-submit').click();
+  const prepReq3 = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: prepReq3.id,
+    result: {
+      structuredContent: {
+        ok: true,
+        alreadySubmitted: false,
+        formattedText: '【回答】\n1. 补充说明\n   → 测试回答',
+        submission: {
+          deliveryId: 'del-ok-3',
+          deliveredVia: 'pending',
+          answers: { q1: { text: '测试回答', files: [] } },
+          extraFiles: [],
+          formattedText: '【回答】\n1. 补充说明\n   → 测试回答',
+        },
+      },
+    },
+  });
+  await flush();
+  const msgReq3 = env.posted.filter((m) => m.method === 'ui/message').at(-1);
+  env.emitWindowMessage({ jsonrpc: '2.0', id: msgReq3.id, result: {} });
+  await flush();
+  await acknowledgeCommit(env, { q1: { text: '测试回答', files: [] } }, '【回答】\n1. 补充说明\n   → 测试回答');
+  assert.strictEqual(env.sandbox.document.activeElement, env.sandbox.document.body);
 });

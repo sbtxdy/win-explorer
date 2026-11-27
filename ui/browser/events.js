@@ -121,16 +121,13 @@ async function submitActionDialog() {
       await loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
       const activeEl = document.activeElement;
       if (
-        typeof el.listContainer.focus === 'function' &&
-        (!activeEl ||
-          activeEl === document.body ||
-          activeEl === document.documentElement ||
-          activeEl === el.btnActionConfirm ||
-          activeEl === el.btnActionCancel ||
-          activeEl === el.actionDialogInput ||
-          el.actionDialog.contains(activeEl))
+        isFocusLost(activeEl) ||
+        activeEl === el.btnActionConfirm ||
+        activeEl === el.btnActionCancel ||
+        activeEl === el.actionDialogInput ||
+        el.actionDialog.contains(activeEl)
       ) {
-        el.listContainer.focus({ preventScroll: true });
+        focusIfAvailable(el.listContainer);
       }
     } finally {
       el.btnActionConfirm.disabled = false;

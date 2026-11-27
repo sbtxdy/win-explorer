@@ -1,5 +1,9 @@
 import { getRemoteProbeTimeoutMs, readDirectoryEntries, resolveExplicitPath } from '../fs-browse.mjs';
-import { buildInlineItems, collectInlineArtifactItems } from '../inline-card.mjs';
+import {
+  buildInlineItems,
+  collectInlineArtifactItems,
+  mapDirectoryEntriesToInlineItems,
+} from '../inline-card.mjs';
 import { INLINE_URI, dedupePaths, inspectFilePathAsync, mapWithConcurrency } from '../paths.mjs';
 import { REMOTE_ACTION_TIMEOUT_MS, REMOTE_PROBE_TIMEOUT_MS, resolveDrivesForPaths } from './common.mjs';
 
@@ -60,15 +64,7 @@ async function refreshInlineFiles({ paths, directory, mode }, { shell, stateStor
       knownDrives,
       remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
     });
-    const items = listing.entries.map((e) => ({
-      ...e,
-      parentDir: listing.currentPath,
-      parentExists: true,
-      relativePath: e.name,
-      exists: true,
-      status: null,
-      note: null,
-    }));
+    const items = mapDirectoryEntriesToInlineItems(listing);
     return {
       content: [{ type: 'text', text: `已重新扫描目录（共 ${items.length} 项）` }],
       structuredContent: { mode: 'directory', sourceDir: listing.currentPath, items },

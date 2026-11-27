@@ -8,6 +8,7 @@ const {
   closeModalDialog,
   bindLightDismissDialog,
   isFocusLost,
+  focusIfAvailable,
   setEmptyMessage,
   createStatusNotifier,
 } = window.WinExplorerUtils;
@@ -38,6 +39,7 @@ const state = {
 
 let draftSaveTimer = null;
 let lightboxReqSeq = 0;
+let lightboxStatusTimer = null;
 
 const elCard = document.getElementById('qcard');
 const elKindBadge = document.getElementById('q-kind-badge');
@@ -65,6 +67,7 @@ const elLightboxTitle = document.getElementById('img-lightbox-title');
 const elLightboxMeta = document.getElementById('img-lightbox-meta');
 const elLightboxImg = document.getElementById('img-lightbox-img');
 const elLightboxLoading = document.getElementById('img-lightbox-loading');
+const elLightboxStatus = document.getElementById('img-lightbox-status');
 const elBtnLightboxClose = document.getElementById('btn-lightbox-close');
 const elBtnLightboxReveal = document.getElementById('btn-lightbox-reveal');
 const elBtnLightboxOpen = document.getElementById('btn-lightbox-open');
@@ -75,6 +78,37 @@ function reportSize() {
 }
 
 const showStatus = createStatusNotifier(elStatus, { durationMs: 3200, onToggle: reportSize });
+
+function clearLightboxStatus() {
+  clearTimeout(lightboxStatusTimer);
+  lightboxStatusTimer = null;
+  elLightboxStatus.textContent = '';
+  elLightboxStatus.title = '';
+  elLightboxStatus.className = 'img-lightbox-status';
+}
+
+function showLightboxStatus(text, isError = false) {
+  elLightboxStatus.textContent = text;
+  elLightboxStatus.title = text;
+  elLightboxStatus.className = isError ? 'img-lightbox-status show error' : 'img-lightbox-status show';
+  if (typeof document.ariaNotify === 'function') {
+    try {
+      document.ariaNotify(text, { priority: isError ? 'high' : 'normal' });
+    } catch {
+      // Ignore unsupported ariaNotify options.
+    }
+  }
+  clearTimeout(lightboxStatusTimer);
+  lightboxStatusTimer = setTimeout(clearLightboxStatus, 3200);
+}
+
+function notifyActionStatus(text, isError = false) {
+  if (elLightbox.open) {
+    showLightboxStatus(text, isError);
+  } else {
+    showStatus(text, isError);
+  }
+}
 
 const rpc = window.WinExplorerRpc.createBridge({
   appName: 'Win Explorer Question Card',
@@ -125,6 +159,7 @@ const rpc = window.WinExplorerRpc.createBridge({
 rpc.onTeardown(() => {
   state.disposed = true;
   cancelDraftSave();
+  clearLightboxStatus();
 });
 
 const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
@@ -158,7 +193,7 @@ sizeReporter = rpc.createSizeReporter({
 
 const actions = window.WinExplorerActions.createActions({
   rpc,
-  notify: showStatus,
+  notify: notifyActionStatus,
 });
 
 const ctxMenu = window.WinExplorerMenu.createContextMenu({
@@ -167,7 +202,9 @@ const ctxMenu = window.WinExplorerMenu.createContextMenu({
   rowSelector: '.file-chip',
   getMaxHeight: sizeReporter.getMaxHeight,
   onExpandHeight: sizeReporter.expandForMenu,
-  onClose: sizeReporter.resetMenuHeight,
+  onClose: () => {
+    if (!elLightbox.open) sizeReporter.resetMenuHeight();
+  },
 });
 
 function initDraftsForCard(card, { useRecommended = true } = {}) {
@@ -294,6 +331,8 @@ function ensureImageThumb(fileItem, imgEl) {
 
 function openImageLightbox(fileItem) {
   if (!fileItem || !fileItem.path) return;
+  ctxMenu.close();
+  clearLightboxStatus();
   state.lightboxItem = fileItem;
   const key = normalizeUiPath(fileItem.path);
   const cachedThumb = state.thumbCache.get(key);
@@ -512,6 +551,7 @@ function syncSubmitDisabled() {
   elBtnAttach.disabled = locked;
   elBtnPasteGlobal.disabled = locked;
   elBtnPickGlobal.disabled = locked;
+  elBtnCancelEdit.disabled = locked;
   for (const btn of elBody.querySelectorAll('.q-paste-btn')) {
     btn.disabled = locked;
   }
@@ -521,7 +561,6 @@ function syncActionControls() {
   syncSubmitDisabled();
   elBtnRetry.disabled = state.submitting;
   elBtnEditAnswer.disabled = state.submitting || Boolean(state.unsavedReceipt);
-  elBtnCancelEdit.disabled = state.submitting;
 }
 
 function shouldInterceptPasteEvent(e) {
@@ -570,15 +609,7 @@ function restoreQuestionFocus(snapshot) {
   } else if (snapshot.kind === 'el') {
     target = snapshot.el;
   }
-  if (
-    target &&
-    target.isConnected !== false &&
-    !target.disabled &&
-    target.style?.display !== 'none' &&
-    typeof target.focus === 'function'
-  ) {
-    target.focus({ preventScroll: true });
-  }
+  focusIfAvailable(target);
 }
 
 function applyAttachedItems(items, { questionId = null, sourceKind = 'files' } = {}) {

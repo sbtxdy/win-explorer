@@ -2,7 +2,7 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
   const exists = fileItem.exists !== false;
   const isImg = exists && !fileItem.isBrokenLink && isImageFile(fileItem);
   const chip = document.createElement('div');
-  chip.className = 'file-chip' + (isImg ? ' has-thumb' : '');
+  chip.className = 'file-chip';
   chip.title = isImg
     ? `${fileItem.path}\n点击缩略图放大预览 · 双击在资源管理器定位 · 右键更多操作`
     : `${fileItem.path}\n双击在资源管理器定位 · 右键更多操作`;
@@ -146,17 +146,13 @@ function focusAfterChipRemove({ questionId = null, removedIdx = 0 } = {}) {
       rmBtns[Math.min(removedIdx, rmBtns.length - 1)] ||
       block?.querySelector('.q-textarea') ||
       block?.querySelector('.q-paste-btn');
-    if (target && typeof target.focus === 'function') {
-      target.focus({ preventScroll: true });
-    }
+    focusIfAvailable(target);
     return;
   }
   const rmBtns = elExtraList.querySelectorAll('.file-chip-btn.remove');
   const fallback = !elBtnPasteGlobal.disabled ? elBtnPasteGlobal : elBtnSubmit;
   const target = rmBtns[Math.min(removedIdx, rmBtns.length - 1)] || fallback;
-  if (target && !target.disabled && target.style?.display !== 'none' && typeof target.focus === 'function') {
-    target.focus({ preventScroll: true });
-  }
+  focusIfAvailable(target);
 }
 
 function renderInputBox({ questionId, label, value, placeholder, files, onInput }) {
@@ -211,7 +207,7 @@ function renderInputBox({ questionId, label, value, placeholder, files, onInput 
 
   const btnPaste = document.createElement('button');
   btnPaste.type = 'button';
-  btnPaste.className = 'q-paste-btn';
+  btnPaste.className = 'mini-btn q-paste-btn';
   btnPaste.dataset.qid = questionId;
   btnPaste.dataset.btnKind = 'paste';
   btnPaste.textContent = '📎 粘贴剪贴板文件/截图';
@@ -221,7 +217,7 @@ function renderInputBox({ questionId, label, value, placeholder, files, onInput 
 
   const btnPick = document.createElement('button');
   btnPick.type = 'button';
-  btnPick.className = 'q-paste-btn q-pick-btn';
+  btnPick.className = 'mini-btn q-paste-btn q-pick-btn';
   btnPick.dataset.qid = questionId;
   btnPick.dataset.btnKind = 'pick';
   btnPick.textContent = '📂 选择本地文件';
@@ -254,20 +250,21 @@ function applyQuestionInvalidState(block, isInvalid) {
       errEl.style.display = 'none';
     }
   }
-  const controls = [
-    ...block.querySelectorAll('.q-textarea'),
-    ...block.querySelectorAll('.q-options'),
-  ];
-  for (const ctrl of controls) {
-    ctrl.setAttribute('aria-invalid', isInvalid ? 'true' : 'false');
-    if (errId) {
-      const ids = (ctrl.getAttribute('aria-describedby') || '')
-        .split(/\s+/)
-        .filter((id) => id && id !== errId);
-      if (isInvalid) ids.push(errId);
-      if (ids.length) ctrl.setAttribute('aria-describedby', ids.join(' '));
-      else ctrl.removeAttribute('aria-describedby');
-    }
+  const linkErrorDesc = (ctrl) => {
+    if (!errId) return;
+    const ids = (ctrl.getAttribute('aria-describedby') || '')
+      .split(/\s+/)
+      .filter((id) => id && id !== errId);
+    if (isInvalid) ids.push(errId);
+    if (ids.length) ctrl.setAttribute('aria-describedby', ids.join(' '));
+    else ctrl.removeAttribute('aria-describedby');
+  };
+  for (const ta of block.querySelectorAll('.q-textarea')) {
+    ta.setAttribute('aria-invalid', isInvalid ? 'true' : 'false');
+    linkErrorDesc(ta);
+  }
+  for (const optBtn of block.querySelectorAll('.q-opt')) {
+    linkErrorDesc(optBtn);
   }
 }
 

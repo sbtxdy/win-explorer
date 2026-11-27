@@ -50,38 +50,11 @@ function nextUniqueKey(prefix, startIdx, usedSet) {
   return `${prefix}${num}`;
 }
 
-async function resolveFileMeta(
-  rawPath,
-  { baseDir = null, note = null, knownDrives = [], remoteTimeoutMs = 0, literalOnly = false } = {}
-) {
-  const lexical = parsePathReferenceLexical(rawPath, baseDir);
-  if (!lexical.literal) return null;
-  let resolved = lexical.literal;
-  let timedOut = false;
-  if (!literalOnly && lexical.stripped) {
-    const info = await resolvePathWithRemoteTimeout(rawPath, {
-      baseDir,
-      allowMissing: true,
-      knownDrives,
-      remoteTimeoutMs,
-    });
-    resolved = info.path;
-    timedOut = Boolean(info.timedOut);
-  }
-  if (!resolved) return null;
-  const timeoutMs = getRemoteProbeTimeoutMs(resolved, knownDrives, remoteTimeoutMs);
-  const meta = await inspectFilePathAsync(resolved, { timeoutMs, timedOut });
-  return {
-    ...meta,
-    note: clipText(note, 120) || null,
-  };
-}
-
 export async function resolveFileList(
   rawList,
   { baseDir = null, maxLen = MAX_REF_FILES, knownDrives = [], remoteTimeoutMs = 0, literalOnly = false } = {}
 ) {
-  if (!Array.isArray(rawList) || rawList.length === 0) return [];
+  if (!Array.isArray(rawList) || rawList.length === 0 || maxLen <= 0) return [];
   const baseInfo = await resolveBaseDirAsync(baseDir, { knownDrives, remoteTimeoutMs });
   const explicitBase = baseInfo?.path || null;
 
@@ -94,26 +67,68 @@ export async function resolveFileList(
   }
   if (candidates.length === 0) return [];
 
-  const inspected = await mapWithConcurrency(candidates, 16, ({ rawPath, note }) =>
-    resolveFileMeta(rawPath, {
-      baseDir: explicitBase,
-      note,
-      knownDrives,
-      remoteTimeoutMs,
-      literalOnly,
-    })
-  );
-
-  const out = [];
+  const resolvedEntries = [];
   const seen = new Set();
-  for (const meta of inspected) {
-    if (out.length >= maxLen) break;
-    if (!meta) continue;
-    const key = pathKey(meta.path);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(meta);
+  const rawLimit = Math.min(candidates.length, Math.max(maxLen * 50, 2000));
+  let cursor = 0;
+
+  while (cursor < rawLimit && resolvedEntries.length < maxLen) {
+    const remaining = maxLen - resolvedEntries.length;
+    const batchCap = Math.min(16, remaining);
+    const batch = [];
+    const batchLexicalKeys = new Set();
+    while (cursor < rawLimit && batch.length < batchCap) {
+      const candidate = candidates[cursor++];
+      const lexical = parsePathReferenceLexical(candidate.rawPath, explicitBase);
+      if (!lexical.literal) continue;
+      const needsProbe = !literalOnly && Boolean(lexical.stripped);
+      if (!needsProbe) {
+        const key = pathKey(lexical.literal);
+        if (seen.has(key) || batchLexicalKeys.has(key)) continue;
+        batchLexicalKeys.add(key);
+        batch.push({ candidate, literal: lexical.literal, needsProbe: false });
+      } else {
+        batch.push({ candidate, literal: lexical.literal, needsProbe: true });
+      }
+    }
+    if (batch.length === 0) break;
+
+    const probed = await Promise.all(
+      batch.map((item) => {
+        if (!item.needsProbe) {
+          return Promise.resolve({ path: item.literal, timedOut: false });
+        }
+        return resolvePathWithRemoteTimeout(item.candidate.rawPath, {
+          baseDir: explicitBase,
+          allowMissing: true,
+          knownDrives,
+          remoteTimeoutMs,
+        });
+      })
+    );
+
+    for (let i = 0; i < batch.length && resolvedEntries.length < maxLen; i += 1) {
+      const info = probed[i];
+      if (!info?.path) continue;
+      const key = pathKey(info.path);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      resolvedEntries.push({
+        resolved: info.path,
+        note: batch[i].candidate.note,
+        timedOut: Boolean(info.timedOut),
+      });
+    }
   }
+
+  const out = await mapWithConcurrency(resolvedEntries, 16, async ({ resolved, note, timedOut }) => {
+    const timeoutMs = getRemoteProbeTimeoutMs(resolved, knownDrives, remoteTimeoutMs);
+    const meta = await inspectFilePathAsync(resolved, { timeoutMs, timedOut });
+    return {
+      ...meta,
+      note: clipText(note, 120) || null,
+    };
+  });
 
   const refBase =
     explicitBase && baseInfo?.isDirectory

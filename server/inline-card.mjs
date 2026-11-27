@@ -44,6 +44,18 @@ export function normalizeStatusBadge(rawStatus) {
   return { key: 'custom', label: trimmed.slice(0, 16) };
 }
 
+export function mapDirectoryEntriesToInlineItems(listing) {
+  return (listing?.entries || []).map((e) => ({
+    ...e,
+    parentDir: listing.currentPath,
+    parentExists: true,
+    relativePath: e.name,
+    exists: true,
+    status: null,
+    note: null,
+  }));
+}
+
 export async function buildInlineItems(
   args = {},
   stateStore = null,
@@ -198,15 +210,7 @@ export async function buildInlineItems(
       sourceMode: 'directory',
       sourceDirectory: listing.currentPath,
       maxVisible,
-      items: listing.entries.map((e) => ({
-        ...e,
-        parentDir: listing.currentPath,
-        parentExists: true,
-        relativePath: e.name,
-        exists: true,
-        status: null,
-        note: null,
-      })),
+      items: mapDirectoryEntriesToInlineItems(listing),
     };
   }
 

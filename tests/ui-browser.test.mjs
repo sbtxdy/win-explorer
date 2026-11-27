@@ -1309,4 +1309,23 @@ test('browser action dialog shows inline validation errors, Quick Look promotes 
   await flush();
   assert.equal(toastEl.classList.contains('error'), false);
   assert.match(toastEl.textContent, /已移入回收站（跳过 1 个失效路径）/);
+
+  // 4) Opening Quick Look or action dialogs while #ctx-menu is open closes #ctx-menu so Escape is never hijacked.
+  const ctxMenuEl = env.elements.get('ctx-menu');
+  freshRows[0].dispatch('contextmenu', { clientX: 20, clientY: 20 });
+  assert.equal(ctxMenuEl.classList.contains('open'), true);
+  // Click the inline "预览" button (without aux-pane capability -> opens Quick Look via stopPropagation handler).
+  const qlBtn = freshRows[0].querySelector('.mini-btn.preview');
+  assert.ok(qlBtn);
+  qlBtn.click();
+  assert.equal(env.elements.get('quick-look-dialog').open, true);
+  assert.equal(ctxMenuEl.classList.contains('open'), false);
+  env.elements.get('btn-ql-close').click();
+
+  freshRows[0].dispatch('contextmenu', { clientX: 20, clientY: 20 });
+  assert.equal(ctxMenuEl.classList.contains('open'), true);
+  env.elements.get('btn-new-folder').click();
+  assert.equal(env.elements.get('action-dialog').open, true);
+  assert.equal(ctxMenuEl.classList.contains('open'), false);
+  env.elements.get('btn-action-cancel').click();
 });

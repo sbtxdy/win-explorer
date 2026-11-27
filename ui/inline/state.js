@@ -7,6 +7,7 @@ const {
   formatItemRef,
   getIcon,
   isFocusLost,
+  focusIfAvailable,
   setEmptyMessage,
   createStatusNotifier,
 } = window.WinExplorerUtils;
@@ -265,13 +266,8 @@ async function refreshFiles() {
   } finally {
     if (generation === refreshGeneration) {
       elBtnRefresh.disabled = false;
-      if (
-        hadFocus &&
-        isFocusLost() &&
-        elBtnRefresh.style.display !== 'none' &&
-        typeof elBtnRefresh.focus === 'function'
-      ) {
-        elBtnRefresh.focus({ preventScroll: true });
+      if (hadFocus && isFocusLost()) {
+        focusIfAvailable(elBtnRefresh);
       }
     }
   }

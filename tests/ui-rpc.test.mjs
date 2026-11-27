@@ -406,6 +406,16 @@ test('context-menu quick-action bar, on-demand short-card expansion, focus scrol
   assert.equal(menuEl.style.left, '');
   assert.equal(menuEl.style.top, '');
 
+  // Outside click and contextmenu listeners must register in the capture phase so stopPropagation() buttons still dismiss the menu.
+  const clickListeners = env.getDocumentListeners('click');
+  const ctxListeners = env.getDocumentListeners('contextmenu');
+  assert.ok(clickListeners.length > 0 && clickListeners.every((l) => l.capture === true));
+  assert.ok(ctxListeners.length > 0 && ctxListeners.every((l) => l.capture === true));
+  menu.open(20, 20, sampleEntries);
+  assert.equal(menu.isOpen(), true);
+  env.emitDocumentEvent('click', { target: env.elements.get('list') });
+  assert.equal(menu.isOpen(), false);
+
   // Concurrent attachToContext serialization: if first RPC rejects, second still applies cleanly.
   const bridge = env.sandbox.window.WinExplorerRpc.createBridge();
   const notices = [];

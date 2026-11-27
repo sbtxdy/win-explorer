@@ -793,22 +793,6 @@ dialog.win-modal::backdrop {
   gap: 6px;
 }
 
-.q-paste-btn {
-  border: 1px solid var(--border-primary);
-  background: var(--bg-primary);
-  color: var(--text-secondary);
-  border-radius: 5px;
-  padding: 2px 7px;
-  font-family: inherit;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.q-paste-btn:hover {
-  color: var(--text-primary);
-  border-color: var(--ring-primary);
-}
-
 .q-footer {
   display: flex;
   flex-shrink: 0;
@@ -830,6 +814,7 @@ dialog.win-modal::backdrop {
 }
 
 .q-footer-hint {
+  min-width: 0;
   font-size: 11px;
   color: var(--text-tertiary);
   overflow: hidden;
@@ -864,6 +849,8 @@ dialog.win-modal::backdrop {
   font-family: inherit;
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: background 0.1s ease, border-color 0.1s ease, opacity 0.1s ease;
 }
@@ -1021,11 +1008,33 @@ dialog.win-modal::backdrop {
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 8px;
   padding: 7px 12px;
   background: var(--bg-secondary);
   border-top: 1px solid var(--border-secondary);
+}
+
+.img-lightbox-status {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--text-info);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.img-lightbox-status.error {
+  color: var(--text-danger);
+}
+
+.img-lightbox-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  margin-left: auto;
 }
 
 @media (forced-colors: active) {
@@ -1111,8 +1120,11 @@ dialog.win-modal::backdrop {
       <div class="img-lightbox-loading" id="img-lightbox-loading" style="display:none;">正在加载高清预览...</div>
     </div>
     <div class="img-lightbox-foot">
-      <button class="hdr-btn" id="btn-lightbox-reveal" type="button">定位文件</button>
-      <button class="hdr-btn" id="btn-lightbox-open" type="button">默认程序打开</button>
+      <div class="img-lightbox-status" id="img-lightbox-status" role="status" aria-live="polite" aria-atomic="true"></div>
+      <div class="img-lightbox-actions">
+        <button class="hdr-btn" id="btn-lightbox-reveal" type="button">定位文件</button>
+        <button class="hdr-btn" id="btn-lightbox-open" type="button">默认程序打开</button>
+      </div>
     </div>
   </dialog>
 
@@ -1584,6 +1596,21 @@ function isFocusLost(activeEl = document.activeElement) {
   );
 }
 
+function focusIfAvailable(el, options = { preventScroll: true }) {
+  if (
+    !el ||
+    el.isConnected === false ||
+    el.disabled ||
+    el.inert ||
+    el.style?.display === 'none' ||
+    typeof el.focus !== 'function'
+  ) {
+    return false;
+  }
+  el.focus(options);
+  return true;
+}
+
 function bindLightDismissDialog(dialogEl) {
   if (!dialogEl) return;
   const supportsClosedBy = typeof HTMLDialogElement !== 'undefined' && ('closedBy' in HTMLDialogElement.prototype);
@@ -1923,6 +1950,7 @@ window.WinExplorerUtils = {
   closeModalDialog,
   bindLightDismissDialog,
   isFocusLost,
+  focusIfAvailable,
   getIcon,
   setEmptyMessage,
   createStatusNotifier,
@@ -2155,13 +2183,14 @@ function createContextMenu({
     if (menuOpen && !menuEl.contains(e.target)) {
       close();
     }
-  });
+  }, true);
 
   document.addEventListener('contextmenu', (e) => {
-    if (!e.target.closest(rowSelector)) {
+    const inRow = e.target && typeof e.target.closest === 'function' ? e.target.closest(rowSelector) : null;
+    if (menuOpen && !inRow) {
       close();
     }
-  });
+  }, true);
 
   window.addEventListener('blur', close);
   if (scrollContainer) {
@@ -2464,6 +2493,7 @@ const {
   closeModalDialog,
   bindLightDismissDialog,
   isFocusLost,
+  focusIfAvailable,
   setEmptyMessage,
   createStatusNotifier,
 } = window.WinExplorerUtils;
@@ -2494,6 +2524,7 @@ const state = {
 
 let draftSaveTimer = null;
 let lightboxReqSeq = 0;
+let lightboxStatusTimer = null;
 
 const elCard = document.getElementById('qcard');
 const elKindBadge = document.getElementById('q-kind-badge');
@@ -2521,6 +2552,7 @@ const elLightboxTitle = document.getElementById('img-lightbox-title');
 const elLightboxMeta = document.getElementById('img-lightbox-meta');
 const elLightboxImg = document.getElementById('img-lightbox-img');
 const elLightboxLoading = document.getElementById('img-lightbox-loading');
+const elLightboxStatus = document.getElementById('img-lightbox-status');
 const elBtnLightboxClose = document.getElementById('btn-lightbox-close');
 const elBtnLightboxReveal = document.getElementById('btn-lightbox-reveal');
 const elBtnLightboxOpen = document.getElementById('btn-lightbox-open');
@@ -2531,6 +2563,37 @@ function reportSize() {
 }
 
 const showStatus = createStatusNotifier(elStatus, { durationMs: 3200, onToggle: reportSize });
+
+function clearLightboxStatus() {
+  clearTimeout(lightboxStatusTimer);
+  lightboxStatusTimer = null;
+  elLightboxStatus.textContent = '';
+  elLightboxStatus.title = '';
+  elLightboxStatus.className = 'img-lightbox-status';
+}
+
+function showLightboxStatus(text, isError = false) {
+  elLightboxStatus.textContent = text;
+  elLightboxStatus.title = text;
+  elLightboxStatus.className = isError ? 'img-lightbox-status show error' : 'img-lightbox-status show';
+  if (typeof document.ariaNotify === 'function') {
+    try {
+      document.ariaNotify(text, { priority: isError ? 'high' : 'normal' });
+    } catch {
+      // Ignore unsupported ariaNotify options.
+    }
+  }
+  clearTimeout(lightboxStatusTimer);
+  lightboxStatusTimer = setTimeout(clearLightboxStatus, 3200);
+}
+
+function notifyActionStatus(text, isError = false) {
+  if (elLightbox.open) {
+    showLightboxStatus(text, isError);
+  } else {
+    showStatus(text, isError);
+  }
+}
 
 const rpc = window.WinExplorerRpc.createBridge({
   appName: 'Win Explorer Question Card',
@@ -2581,6 +2644,7 @@ const rpc = window.WinExplorerRpc.createBridge({
 rpc.onTeardown(() => {
   state.disposed = true;
   cancelDraftSave();
+  clearLightboxStatus();
 });
 
 const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
@@ -2614,7 +2678,7 @@ sizeReporter = rpc.createSizeReporter({
 
 const actions = window.WinExplorerActions.createActions({
   rpc,
-  notify: showStatus,
+  notify: notifyActionStatus,
 });
 
 const ctxMenu = window.WinExplorerMenu.createContextMenu({
@@ -2623,7 +2687,9 @@ const ctxMenu = window.WinExplorerMenu.createContextMenu({
   rowSelector: '.file-chip',
   getMaxHeight: sizeReporter.getMaxHeight,
   onExpandHeight: sizeReporter.expandForMenu,
-  onClose: sizeReporter.resetMenuHeight,
+  onClose: () => {
+    if (!elLightbox.open) sizeReporter.resetMenuHeight();
+  },
 });
 
 function initDraftsForCard(card, { useRecommended = true } = {}) {
@@ -2750,6 +2816,8 @@ function ensureImageThumb(fileItem, imgEl) {
 
 function openImageLightbox(fileItem) {
   if (!fileItem || !fileItem.path) return;
+  ctxMenu.close();
+  clearLightboxStatus();
   state.lightboxItem = fileItem;
   const key = normalizeUiPath(fileItem.path);
   const cachedThumb = state.thumbCache.get(key);
@@ -2968,6 +3036,7 @@ function syncSubmitDisabled() {
   elBtnAttach.disabled = locked;
   elBtnPasteGlobal.disabled = locked;
   elBtnPickGlobal.disabled = locked;
+  elBtnCancelEdit.disabled = locked;
   for (const btn of elBody.querySelectorAll('.q-paste-btn')) {
     btn.disabled = locked;
   }
@@ -2977,7 +3046,6 @@ function syncActionControls() {
   syncSubmitDisabled();
   elBtnRetry.disabled = state.submitting;
   elBtnEditAnswer.disabled = state.submitting || Boolean(state.unsavedReceipt);
-  elBtnCancelEdit.disabled = state.submitting;
 }
 
 function shouldInterceptPasteEvent(e) {
@@ -3026,15 +3094,7 @@ function restoreQuestionFocus(snapshot) {
   } else if (snapshot.kind === 'el') {
     target = snapshot.el;
   }
-  if (
-    target &&
-    target.isConnected !== false &&
-    !target.disabled &&
-    target.style?.display !== 'none' &&
-    typeof target.focus === 'function'
-  ) {
-    target.focus({ preventScroll: true });
-  }
+  focusIfAvailable(target);
 }
 
 function applyAttachedItems(items, { questionId = null, sourceKind = 'files' } = {}) {
@@ -3209,7 +3269,7 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
   const exists = fileItem.exists !== false;
   const isImg = exists && !fileItem.isBrokenLink && isImageFile(fileItem);
   const chip = document.createElement('div');
-  chip.className = 'file-chip' + (isImg ? ' has-thumb' : '');
+  chip.className = 'file-chip';
   chip.title = isImg
     ? `${fileItem.path}\n点击缩略图放大预览 · 双击在资源管理器定位 · 右键更多操作`
     : `${fileItem.path}\n双击在资源管理器定位 · 右键更多操作`;
@@ -3353,17 +3413,13 @@ function focusAfterChipRemove({ questionId = null, removedIdx = 0 } = {}) {
       rmBtns[Math.min(removedIdx, rmBtns.length - 1)] ||
       block?.querySelector('.q-textarea') ||
       block?.querySelector('.q-paste-btn');
-    if (target && typeof target.focus === 'function') {
-      target.focus({ preventScroll: true });
-    }
+    focusIfAvailable(target);
     return;
   }
   const rmBtns = elExtraList.querySelectorAll('.file-chip-btn.remove');
   const fallback = !elBtnPasteGlobal.disabled ? elBtnPasteGlobal : elBtnSubmit;
   const target = rmBtns[Math.min(removedIdx, rmBtns.length - 1)] || fallback;
-  if (target && !target.disabled && target.style?.display !== 'none' && typeof target.focus === 'function') {
-    target.focus({ preventScroll: true });
-  }
+  focusIfAvailable(target);
 }
 
 function renderInputBox({ questionId, label, value, placeholder, files, onInput }) {
@@ -3418,7 +3474,7 @@ function renderInputBox({ questionId, label, value, placeholder, files, onInput 
 
   const btnPaste = document.createElement('button');
   btnPaste.type = 'button';
-  btnPaste.className = 'q-paste-btn';
+  btnPaste.className = 'mini-btn q-paste-btn';
   btnPaste.dataset.qid = questionId;
   btnPaste.dataset.btnKind = 'paste';
   btnPaste.textContent = '📎 粘贴剪贴板文件/截图';
@@ -3428,7 +3484,7 @@ function renderInputBox({ questionId, label, value, placeholder, files, onInput 
 
   const btnPick = document.createElement('button');
   btnPick.type = 'button';
-  btnPick.className = 'q-paste-btn q-pick-btn';
+  btnPick.className = 'mini-btn q-paste-btn q-pick-btn';
   btnPick.dataset.qid = questionId;
   btnPick.dataset.btnKind = 'pick';
   btnPick.textContent = '📂 选择本地文件';
@@ -3461,20 +3517,21 @@ function applyQuestionInvalidState(block, isInvalid) {
       errEl.style.display = 'none';
     }
   }
-  const controls = [
-    ...block.querySelectorAll('.q-textarea'),
-    ...block.querySelectorAll('.q-options'),
-  ];
-  for (const ctrl of controls) {
-    ctrl.setAttribute('aria-invalid', isInvalid ? 'true' : 'false');
-    if (errId) {
-      const ids = (ctrl.getAttribute('aria-describedby') || '')
-        .split(/\s+/)
-        .filter((id) => id && id !== errId);
-      if (isInvalid) ids.push(errId);
-      if (ids.length) ctrl.setAttribute('aria-describedby', ids.join(' '));
-      else ctrl.removeAttribute('aria-describedby');
-    }
+  const linkErrorDesc = (ctrl) => {
+    if (!errId) return;
+    const ids = (ctrl.getAttribute('aria-describedby') || '')
+      .split(/\s+/)
+      .filter((id) => id && id !== errId);
+    if (isInvalid) ids.push(errId);
+    if (ids.length) ctrl.setAttribute('aria-describedby', ids.join(' '));
+    else ctrl.removeAttribute('aria-describedby');
+  };
+  for (const ta of block.querySelectorAll('.q-textarea')) {
+    ta.setAttribute('aria-invalid', isInvalid ? 'true' : 'false');
+    linkErrorDesc(ta);
+  }
+  for (const optBtn of block.querySelectorAll('.q-opt')) {
+    linkErrorDesc(optBtn);
   }
 }
 
@@ -4068,9 +4125,7 @@ function focusFirstQuestionControl() {
     elBody.querySelector('.q-opt') ||
     elBody.querySelector('.q-textarea') ||
     elBtnSubmit;
-  if (target && typeof target.focus === 'function') {
-    target.focus({ preventScroll: true });
-  }
+  focusIfAvailable(target);
 }
 
 function focusMissingQuestion(question, { moveFocus = false } = {}) {
@@ -4084,11 +4139,7 @@ function focusMissingQuestion(question, { moveFocus = false } = {}) {
   }
   if (!moveFocus) return false;
   const target = findQuestionPrimaryControl(block, question);
-  if (target && typeof target.focus === 'function') {
-    target.focus({ preventScroll: true });
-    return true;
-  }
-  return false;
+  return focusIfAvailable(target);
 }
 
 async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } = {}) {
@@ -4231,14 +4282,24 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
       !routedFocus &&
       !state.disposed &&
       state.card === card &&
-      !state.submission &&
-      restoreFocusTarget &&
-      restoreFocusTarget.isConnected !== false &&
-      !restoreFocusTarget.disabled &&
-      restoreFocusTarget.style?.display !== 'none' &&
+      state.submission &&
       isFocusLost()
     ) {
-      restoreFocusTarget.focus({ preventScroll: true });
+      const docFocused = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
+      if (docFocused) {
+        routedFocus = [elBtnRetry, elBtnEditAnswer, elBtnCopyAnswer].some((btn) =>
+          focusIfAvailable(btn)
+        );
+      }
+    }
+    if (
+      !routedFocus &&
+      !state.disposed &&
+      state.card === card &&
+      !state.submission &&
+      isFocusLost() &&
+      focusIfAvailable(restoreFocusTarget)
+    ) {
       if (restoreSelection && typeof restoreFocusTarget.setSelectionRange === 'function') {
         try {
           restoreFocusTarget.setSelectionRange(
@@ -4270,6 +4331,7 @@ elBtnLightboxOpen.addEventListener('click', () => {
 });
 elLightbox.addEventListener('close', () => {
   state.lightboxItem = null;
+  clearLightboxStatus();
   if (sizeReporter) sizeReporter.resetMenuHeight();
 });
 
@@ -4286,7 +4348,16 @@ elBtnEditAnswer.addEventListener('click', () => {
 });
 
 elBtnCancelEdit.addEventListener('click', () => {
-  if (!state.card || state.submitting || !state.isEditingResubmit || !state.savedSubmission) return;
+  if (
+    !state.card ||
+    state.submitting ||
+    state.pasting ||
+    state.picking ||
+    !state.isEditingResubmit ||
+    !state.savedSubmission
+  ) {
+    return;
+  }
   cancelDraftSave();
   state.submission = state.savedSubmission;
   state.savedSubmission = null;
@@ -4294,9 +4365,7 @@ elBtnCancelEdit.addEventListener('click', () => {
   state.invalidQuestionIds.clear();
   render();
   const returnTarget = !elBtnEditAnswer.disabled ? elBtnEditAnswer : elBtnCopyAnswer;
-  if (returnTarget && returnTarget.style.display !== 'none' && typeof returnTarget.focus === 'function') {
-    returnTarget.focus({ preventScroll: true });
-  }
+  focusIfAvailable(returnTarget);
   showStatus('已取消修改，保留原回答');
 });
 
