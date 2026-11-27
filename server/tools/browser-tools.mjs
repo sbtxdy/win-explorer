@@ -274,10 +274,7 @@ async function handleCreateDirectory(args, { shell, remoteTimeoutMs = REMOTE_ACT
   const nameCheck = validateWindowsEntryName(args.name);
   if (!nameCheck.ok) return errorResult(nameCheck.error);
   const targetPath = normalizePathValue(path.join(check.targetPath, nameCheck.name));
-  const knownDrives = initialDrives.length || isRemoteOrNetworkPath(targetPath, initialDrives)
-    ? initialDrives
-    : await resolveDrivesForPaths([targetPath], shell);
-  const ioTimeoutMs = getRemoteProbeTimeoutMs(targetPath, knownDrives, remoteTimeoutMs);
+  const ioTimeoutMs = getRemoteProbeTimeoutMs(targetPath, initialDrives, remoteTimeoutMs);
   const existsRes = ioTimeoutMs > 0
     ? await withTimeout(pathExistsAsync(targetPath), ioTimeoutMs, TIMEOUT_SENTINEL)
     : await pathExistsAsync(targetPath);
@@ -325,10 +322,7 @@ async function handleRenameEntry(args, { shell, remoteTimeoutMs = REMOTE_ACTION_
       structuredContent: { ok: true, oldPath: check.targetPath, newPath: nextPath, name: nameCheck.name },
     };
   }
-  const knownDrives = initialDrives.length || isRemoteOrNetworkPath(check.targetPath, initialDrives)
-    ? initialDrives
-    : await resolveDrivesForPaths([check.targetPath], shell);
-  const ioTimeoutMs = getRemoteProbeTimeoutMs(check.targetPath, knownDrives, remoteTimeoutMs);
+  const ioTimeoutMs = getRemoteProbeTimeoutMs(check.targetPath, initialDrives, remoteTimeoutMs);
   const caseOnlyChange = samePath(check.targetPath, nextPath);
   if (!caseOnlyChange) {
     const existsRes = ioTimeoutMs > 0

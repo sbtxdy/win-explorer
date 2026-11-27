@@ -586,9 +586,9 @@ html, body {
 }
 
 .ctx-sep {
-  height: 1px;
+  height: 0;
   margin: 5px 4px;
-  background: var(--border-secondary);
+  border-top: 1px solid var(--border-secondary);
 }
 
 dialog.win-modal {
@@ -692,9 +692,9 @@ dialog.win-modal::backdrop {
 
 @media (prefers-contrast: more) {
   :root {
-    --border-primary: light-dark(rgba(15, 23, 42, 0.36), rgba(255, 255, 255, 0.34));
-    --border-secondary: light-dark(rgba(15, 23, 42, 0.24), rgba(255, 255, 255, 0.24));
-    --border-menu: light-dark(rgba(15, 23, 42, 0.42), rgba(255, 255, 255, 0.40));
+    --border-primary: light-dark(rgba(15, 23, 42, 0.50), rgba(255, 255, 255, 0.38));
+    --border-secondary: light-dark(rgba(15, 23, 42, 0.34), rgba(255, 255, 255, 0.26));
+    --border-menu: light-dark(rgba(15, 23, 42, 0.56), rgba(255, 255, 255, 0.44));
     --text-tertiary: light-dark(#3f4654, #b6bfd2);
   }
 }
@@ -720,6 +720,10 @@ dialog.win-modal::backdrop {
   .ctx-menu,
   dialog.win-modal {
     border-color: CanvasText;
+  }
+
+  .ctx-sep {
+    border-top-color: CanvasText;
   }
 
   .ctx-item:hover,
@@ -883,6 +887,7 @@ dialog.win-modal::backdrop {
   max-height: 120px;
   overflow-x: hidden;
   overflow-y: auto;
+  scroll-padding-block: 4px;
   gap: 6px 10px;
   padding: 9px 16px;
   background: var(--bg-secondary);
@@ -898,7 +903,7 @@ dialog.win-modal::backdrop {
 .extra-files-label {
   font-size: 11.5px;
   font-weight: 600;
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   flex-shrink: 0;
 }
 
@@ -1321,7 +1326,7 @@ dialog.win-modal::backdrop {
 .q-footer-hint {
   min-width: 0;
   font-size: 11px;
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1361,6 +1366,7 @@ dialog.win-modal::backdrop {
     flex-direction: column;
     flex-wrap: nowrap;
     align-items: stretch;
+    max-height: min(180px, 42vh);
     gap: 6px;
     padding: 8px 10px;
   }
@@ -1621,6 +1627,11 @@ dialog.win-modal::backdrop {
 
   .q-item.invalid {
     border-left-color: Highlight;
+  }
+
+  .q-empty.q-notice,
+  .q-empty.q-notice.danger {
+    --icon-style-color: CanvasText;
   }
 }
   </style>
@@ -3037,6 +3048,7 @@ function createItemRowActions({
     const btnReveal = document.createElement('button');
     btnReveal.type = 'button';
     btnReveal.className = 'mini-btn explorer';
+    btnReveal.dataset.rowAction = 'reveal';
     btnReveal.textContent = '定位';
     btnReveal.title = '在资源管理器中定位并高亮显示';
     if (targetName) btnReveal.setAttribute('aria-label', `定位 ${targetName}`);
@@ -3049,6 +3061,7 @@ function createItemRowActions({
     const btnParent = document.createElement('button');
     btnParent.type = 'button';
     btnParent.className = 'mini-btn explorer';
+    btnParent.dataset.rowAction = 'parent';
     btnParent.textContent = '上级目录';
     btnParent.disabled = !canOpenParent;
     btnParent.title = canOpenParent ? `打开所在目录：${item.parentDir}` : '所在目录亦不存在';
@@ -3065,6 +3078,7 @@ function createItemRowActions({
       const btnPreview = document.createElement('button');
       btnPreview.type = 'button';
       btnPreview.className = 'mini-btn preview';
+      btnPreview.dataset.rowAction = 'preview';
       btnPreview.textContent = '预览';
       btnPreview.title = '在 Antigravity 侧栏直接预览此文件';
       if (targetName) btnPreview.setAttribute('aria-label', `预览 ${targetName}`);
@@ -3077,6 +3091,7 @@ function createItemRowActions({
       const btnQuickLook = document.createElement('button');
       btnQuickLook.type = 'button';
       btnQuickLook.className = 'mini-btn preview';
+      btnQuickLook.dataset.rowAction = 'preview';
       btnQuickLook.textContent = '预览';
       btnQuickLook.title = '快速预览此文件 (Space)';
       if (targetName) btnQuickLook.setAttribute('aria-label', `预览 ${targetName}`);
@@ -3092,6 +3107,7 @@ function createItemRowActions({
     const btnOpen = document.createElement('button');
     btnOpen.type = 'button';
     btnOpen.className = 'mini-btn secondary-action';
+    btnOpen.dataset.rowAction = 'open';
     btnOpen.textContent = '打开';
     btnOpen.title = '用系统默认程序打开';
     if (targetName) btnOpen.setAttribute('aria-label', `打开 ${targetName}`);
@@ -3105,6 +3121,7 @@ function createItemRowActions({
   const btnCopy = document.createElement('button');
   btnCopy.type = 'button';
   btnCopy.className = 'mini-btn secondary-action';
+  btnCopy.dataset.rowAction = 'copy';
   btnCopy.textContent = '路径';
   btnCopy.title = item.location ? `复制路径（含行号 ${item.location}）` : '复制绝对路径';
   if (targetName) btnCopy.setAttribute('aria-label', `复制路径 ${targetName}`);
@@ -3762,6 +3779,15 @@ function captureQuestionFocus() {
   return { kind: 'el', el: activeEl };
 }
 
+const fileChipItems = new WeakMap();
+
+function findQuestionBlock(qid) {
+  if (!qid) return null;
+  return Array.from(elBody.querySelectorAll('.q-item')).find(
+    (node) => node.dataset?.qid === qid
+  ) || null;
+}
+
 function restoreQuestionFocus(snapshot) {
   if (!snapshot) return;
   if (!isFocusLost()) return;
@@ -3774,9 +3800,10 @@ function restoreQuestionFocus(snapshot) {
           b.dataset?.qid === snapshot.qid &&
           (b.dataset?.btnKind || 'paste') === snapshot.btnKind
       ) ||
-      elBody.querySelector(`[data-qid="${snapshot.qid}"] .q-textarea`);
+      findQuestionBlock(snapshot.qid)?.querySelector('.q-textarea') ||
+      null;
   } else if (snapshot.kind === 'textarea') {
-    target = elBody.querySelector(`[data-qid="${snapshot.qid}"] .q-textarea`);
+    target = findQuestionBlock(snapshot.qid)?.querySelector('.q-textarea') || null;
   } else if (snapshot.kind === 'el') {
     target = snapshot.el;
   }
@@ -3818,7 +3845,7 @@ function applyAttachedItems(
       typeof activeEl.closest === 'function' &&
       activeEl.closest('.q-item')?.dataset?.qid === questionId;
     if (isFocusLost(activeEl) || inSameQuestion) {
-      const nextTa = elBody.querySelector(`[data-qid="${questionId}"] .q-textarea`);
+      const nextTa = findQuestionBlock(questionId)?.querySelector('.q-textarea') || null;
       if (nextTa && activeEl !== nextTa) nextTa.focus({ preventScroll: true });
     }
   }
@@ -3923,7 +3950,7 @@ async function pasteClipboardFiles({
   function insertTextFallback(textVal, truncated = false) {
     if (!textVal || (!questionId && !textareaEl)) return false;
     const liveTa =
-      (questionId && elBody.querySelector(`[data-qid="${questionId}"] .q-textarea`)) ||
+      (questionId && findQuestionBlock(questionId)?.querySelector('.q-textarea')) ||
       (textareaEl && textareaEl.isConnected !== false ? textareaEl : null);
     if (!liveTa) return false;
     insertTextAtCursor(liveTa, textVal);
@@ -3987,11 +4014,26 @@ async function pasteClipboardFiles({
 }
 
 // --- ui/question/render.js ---
+function openFileChipContextMenu(fileItem, chip, clientX, clientY, options = {}) {
+  const caps = rpc.getHostCapabilities();
+  const entries = buildItemContextMenu({
+    item: fileItem,
+    rowEl: chip,
+    mode: 'inline',
+    canPreview: rpc.canPreview(),
+    canAttach: Boolean(caps && caps.updateModelContext),
+    canStartNewChat: Boolean(caps && caps.message),
+    actions,
+  });
+  ctxMenu.open(clientX, clientY, entries, options);
+}
+
 function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
   const exists = fileItem.exists !== false;
   const isImg = exists && !fileItem.isBrokenLink && isImageFile(fileItem);
   const chip = document.createElement('div');
   chip.className = 'file-chip';
+  fileChipItems.set(chip, fileItem);
   chip.title = isImg
     ? `${fileItem.path}\n点击缩略图放大预览 · 双击在资源管理器定位 · 右键更多操作`
     : `${fileItem.path}\n双击在资源管理器定位 · 右键更多操作`;
@@ -4110,20 +4152,14 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
     }
   });
 
+  if (!chip.querySelector('button')) {
+    chip.tabIndex = 0;
+  }
+
   chip.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    const caps = rpc.getHostCapabilities();
-    const entries = buildItemContextMenu({
-      item: fileItem,
-      rowEl: chip,
-      mode: 'inline',
-      canPreview: rpc.canPreview(),
-      canAttach: Boolean(caps && caps.updateModelContext),
-      canStartNewChat: Boolean(caps && caps.message),
-      actions,
-    });
-    ctxMenu.open(e.clientX, e.clientY, entries);
+    openFileChipContextMenu(fileItem, chip, e.clientX, e.clientY);
   });
 
   return chip;
@@ -4131,9 +4167,7 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
 
 function focusAfterChipRemove({ questionId = null, removedIdx = 0 } = {}) {
   if (questionId) {
-    const block = Array.from(elBody.querySelectorAll('.q-item')).find(
-      (node) => node.dataset?.qid === questionId
-    );
+    const block = findQuestionBlock(questionId);
     const rmBtns = block ? block.querySelectorAll('.file-chip-btn.remove') : [];
     const target =
       rmBtns[Math.min(removedIdx, rmBtns.length - 1)] ||
@@ -4295,9 +4329,7 @@ function clearQuestionInvalid(questionId, { syncDom = false } = {}) {
   if (!questionId || !state.invalidQuestionIds.has(questionId)) return;
   state.invalidQuestionIds.delete(questionId);
   if (syncDom) {
-    const block = Array.from(elBody.querySelectorAll('.q-item')).find(
-      (node) => node.dataset?.qid === questionId
-    );
+    const block = findQuestionBlock(questionId);
     applyQuestionInvalidState(block, false);
     reportSize();
   }
@@ -4466,7 +4498,7 @@ function renderQuestionBlock(q, index) {
       scheduleDraftSave();
       render();
       if (curDraft.customOpen) {
-        const targetTa = elBody.querySelector(`[data-qid="${q.id}"] .q-textarea`);
+        const targetTa = findQuestionBlock(q.id)?.querySelector('.q-textarea');
         if (targetTa) targetTa.focus();
       }
     });
@@ -4815,9 +4847,7 @@ function render() {
               (focusRestore.optKind === 'custom' || b.dataset?.opt === focusRestore.opt)
           );
         } else if (focusRestore.kind === 'textarea') {
-          nextFocus = Array.from(elBody.querySelectorAll('.q-textarea')).find(
-            (t) => t.dataset?.qid === focusRestore.qid
-          );
+          nextFocus = findQuestionBlock(focusRestore.qid)?.querySelector('.q-textarea') || null;
         } else if (focusRestore.kind === 'paste') {
           nextFocus = Array.from(elBody.querySelectorAll('.q-paste-btn')).find(
             (b) =>
@@ -4998,9 +5028,7 @@ function focusFirstQuestionControl() {
 
 function focusMissingQuestion(question, { moveFocus = false } = {}) {
   if (!question) return false;
-  const block = Array.from(elBody.querySelectorAll('.q-item')).find(
-    (node) => node.dataset?.qid === question.id
-  );
+  const block = findQuestionBlock(question.id);
   if (!block) return false;
   if (typeof block.scrollIntoView === 'function') {
     block.scrollIntoView({ block: 'nearest' });
@@ -5260,6 +5288,20 @@ document.addEventListener('paste', (e) => {
 window.addEventListener('keydown', (e) => {
   if (ctxMenu.handleKeydown(e)) return;
   if (isLightboxOpen()) return;
+  if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
+    const targetEl = e.target && typeof e.target.closest === 'function' ? e.target : document.activeElement;
+    const chip = targetEl && typeof targetEl.closest === 'function' ? targetEl.closest('.file-chip') : null;
+    const fileItem = chip ? fileChipItems.get(chip) : null;
+    if (chip && fileItem) {
+      e.preventDefault();
+      if (typeof chip.scrollIntoView === 'function') {
+        chip.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+      const r = chip.getBoundingClientRect();
+      openFileChipContextMenu(fileItem, chip, r.left + 8, r.bottom + 2, { focusFirst: true });
+      return;
+    }
+  }
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !state.submission && state.card) {
     e.preventDefault();
     handleSubmit('send');

@@ -213,12 +213,16 @@ function createInlineRow(item) {
     row.appendChild(mtime);
   }
 
-  if (!item.isDirectory && exists && !broken) {
+  if (exists && !broken) {
     const size = document.createElement('div');
     size.className = 'size';
-    size.textContent = formatSize(item.size);
-    if (item.mtimeMs) {
-      size.title = `${formatSize(item.size)} · 修改于 ${formatFullTime(item.mtimeMs)}`;
+    if (item.isDirectory) {
+      size.setAttribute('aria-hidden', 'true');
+    } else {
+      size.textContent = formatSize(item.size);
+      if (item.mtimeMs) {
+        size.title = `${formatSize(item.size)} · 修改于 ${formatFullTime(item.mtimeMs)}`;
+      }
     }
     row.appendChild(size);
   }
@@ -295,10 +299,17 @@ function render() {
   ctxMenu.close();
   const prevScrollTop = typeof elList.scrollTop === 'number' ? elList.scrollTop : 0;
   const activeEl = document.activeElement;
-  const focusCheckPath =
-    activeEl && elList.contains(activeEl) && activeEl.classList.contains('row-check')
-      ? activeEl.closest('.row')?.dataset?.path || null
-      : null;
+  let listFocusSnapshot = null;
+  if (activeEl && elList.contains(activeEl)) {
+    const activeRow = typeof activeEl.closest === 'function' ? activeEl.closest('.row') : null;
+    if (activeRow?.dataset?.path) {
+      if (activeEl.classList.contains('row-check')) {
+        listFocusSnapshot = { kind: 'check', path: activeRow.dataset.path };
+      } else if (activeEl.dataset?.rowAction) {
+        listFocusSnapshot = { kind: 'action', path: activeRow.dataset.path, action: activeEl.dataset.rowAction };
+      }
+    }
+  }
 
   const { totalAll, limit, hasOverflow, filtered, showFilter, showStatusFilter, visibleItems } = computeViewState();
   const checkedItems = getCheckedItems();
@@ -364,6 +375,7 @@ function render() {
   if (totalAll === 0) {
     renderCollapseBar(false, 0, limit);
     setEmptyMessage(elList, '暂无文件', 'empty');
+    if (listFocusSnapshot && isFocusLost()) focusIfAvailable(elList);
     reportSize();
     return;
   }
@@ -371,6 +383,7 @@ function render() {
   if (filtered.length === 0) {
     renderCollapseBar(hasOverflow, totalAll, limit);
     setEmptyMessage(elList, '没有匹配当前筛选条件的文件', 'empty');
+    if (listFocusSnapshot && isFocusLost()) focusIfAvailable(elList);
     reportSize();
     return;
   }
@@ -385,13 +398,24 @@ function render() {
   syncInlineRowActionTabIndex();
   elList.scrollTop = prevScrollTop;
 
-  if (focusCheckPath) {
+  if (listFocusSnapshot) {
     const targetRow = Array.from(elList.querySelectorAll('.row')).find((r) =>
-      samePath(r.dataset.path, focusCheckPath)
+      samePath(r.dataset.path, listFocusSnapshot.path)
     );
-    const nextCheck = targetRow?.querySelector('.row-check');
-    if (nextCheck && typeof nextCheck.focus === 'function') {
-      nextCheck.focus({ preventScroll: true });
+    let nextFocus = null;
+    if (targetRow) {
+      if (listFocusSnapshot.kind === 'check') {
+        nextFocus = targetRow.querySelector('.row-check');
+      } else if (listFocusSnapshot.kind === 'action') {
+        const rowBtns = Array.from(targetRow.querySelectorAll('.actions button'));
+        nextFocus =
+          rowBtns.find((b) => b.dataset?.rowAction === listFocusSnapshot.action && !b.disabled) ||
+          rowBtns.find((b) => !b.disabled) ||
+          targetRow.querySelector('.row-check');
+      }
+    }
+    if (!focusIfAvailable(nextFocus) && isFocusLost()) {
+      focusIfAvailable(elList);
     }
   }
   reportSize();

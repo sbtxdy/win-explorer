@@ -322,7 +322,7 @@
 
 .row.is-deleted .name {
   text-decoration: line-through;
-  opacity: 0.6;
+  color: var(--text-secondary);
 }
 
 .status-badge {
@@ -412,6 +412,17 @@
 .size {
   min-width: 52px;
   text-align: right;
+}
+
+.row.selected .sub,
+.row.selected .sub-path,
+.row.selected .mtime,
+.row.selected .size,
+.row.checked .sub,
+.row.checked .sub-path,
+.row.checked .mtime,
+.row.checked .size {
+  color: var(--text-secondary);
 }
 
 .actions {

@@ -24,19 +24,16 @@ export async function resolveKnownDrives(shell) {
     shell && typeof shell.getCachedDrives === 'function'
       ? shell.getCachedDrives()
       : getCachedWindowsDrives();
-  let knownDrives = fallbackDrives();
-  if (
-    (!Array.isArray(knownDrives) || knownDrives.length === 0 || knownDrives.partial) &&
-    shell &&
-    typeof shell.getDrives === 'function'
-  ) {
+  if (shell && typeof shell.getDrives === 'function') {
     try {
-      knownDrives = await shell.getDrives(false);
+      const drives = await shell.getDrives(false);
+      if (Array.isArray(drives)) return drives;
     } catch {
-      knownDrives = fallbackDrives();
+      // Fall back to cached drives when live drive probing fails.
     }
   }
-  return Array.isArray(knownDrives) ? knownDrives : [];
+  const cached = fallbackDrives();
+  return Array.isArray(cached) ? cached : [];
 }
 
 export async function resolveDrivesForPaths(entries, shell) {

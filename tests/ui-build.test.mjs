@@ -434,4 +434,26 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.match(questionCss, /@container\s+question-card\s*\(max-width:\s*420px\)[\s\S]*\.ref-files-bar[\s\S]*flex-direction:\s*column;\s*flex-wrap:\s*nowrap/);
   assert.match(browserCss, /\.crumb-btn:focus-visible\s*\{[^}]*outline-offset:\s*-2px/);
   assert.match(browserCss, /\.select-sort\s*\{[^}]*transition:[^;]*color 0\.12s ease/);
+
+  // Narrow-drawer height/scroll padding, wide column alignment, contrast & forced-colors contracts.
+  assert.match(browserCss, /\.prefs-bar\.open\s*\{[^}]*max-height:\s*min\(220px,\s*40vh\)[^}]*scroll-padding-block:\s*4px/);
+  assert.match(browserCss, /@container\s+browser-app\s*\(min-width:\s*660px\)[\s\S]*\.row-actions\s*\{[^}]*min-width:\s*176px[^}]*justify-content:\s*flex-end/);
+  assert.match(browserCss, /\.file-row\.selected\s+\.file-sub,\s*\.file-row\.selected\s+\.file-meta\s*\{[^}]*color:\s*var\(--text-secondary\)/);
+  assert.match(inlineCss, /\.row\.is-deleted\s+\.name\s*\{[^}]*color:\s*var\(--text-secondary\)/);
+  assert.equal(/\.row\.is-deleted\s+\.name\s*\{[^}]*opacity:/.test(inlineCss), false);
+  assert.match(inlineCss, /\.row\.selected\s+\.sub,[\s\S]*\.row\.checked\s+\.size\s*\{[^}]*color:\s*var\(--text-secondary\)/);
+  assert.match(questionCss, /\.ref-files-bar,\s*\.extra-files-bar\s*\{[^}]*scroll-padding-block:\s*4px/);
+  assert.match(questionCss, /\.ref-files-label,\s*\.extra-files-label\s*\{[^}]*color:\s*var\(--text-secondary\)/);
+  assert.match(questionCss, /\.q-footer-hint\s*\{[^}]*color:\s*var\(--text-secondary\)/);
+  assert.match(questionCss, /@container\s+question-card\s*\(max-width:\s*420px\)[\s\S]*max-height:\s*min\(180px,\s*42vh\)/);
+  assert.match(questionCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*\.q-empty\.q-notice,\s*\.q-empty\.q-notice\.danger\s*\{[^}]*--icon-style-color:\s*CanvasText/);
+  assert.match(themeCss, /\.ctx-sep\s*\{[^}]*height:\s*0;[^}]*border-top:\s*1px\s+solid\s+var\(--border-secondary\)/);
+  assert.equal(/\.ctx-sep\s*\{[^}]*background:/.test(themeCss), false);
+  assert.match(themeCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*\.ctx-sep\s*\{[^}]*border-top-color:\s*CanvasText/);
+  assert.match(themeCss, /@media\s*\(prefers-contrast:\s*more\)[\s\S]*--border-primary:\s*light-dark\(rgba\(15,\s*23,\s*42,\s*0\.50\)/);
+
+  const qScripts = ['ui/question/state.js', 'ui/question/render.js', 'ui/question/events.js']
+    .map((rel) => fs.readFileSync(path.join(PLUGIN_ROOT, rel), 'utf8'))
+    .join('\n');
+  assert.equal(qScripts.includes('[data-qid="'), false, 'question UI must use findQuestionBlock() instead of unescaped [data-qid="..."] selectors');
 });

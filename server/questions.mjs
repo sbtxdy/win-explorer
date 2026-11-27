@@ -11,7 +11,6 @@ import {
   computeCommonDir,
   computeRelativePath,
   inspectFilePathAsync,
-  isDirectoryPath,
   mapWithConcurrency,
   pathKey,
 } from './paths.mjs';
@@ -507,7 +506,7 @@ export function formatAnswerMessage(card, answers = {}, extraFiles = []) {
 }
 
 function scanPastedImages(imageDir, keepPaths = []) {
-  if (!imageDir || !isDirectoryPath(imageDir)) return [];
+  if (!imageDir) return [];
   const keepKeys = new Set();
   for (const p of keepPaths || []) {
     if (typeof p === 'string' && p.trim()) keepKeys.add(pathKey(p));

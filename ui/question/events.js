@@ -116,9 +116,7 @@ function focusFirstQuestionControl() {
 
 function focusMissingQuestion(question, { moveFocus = false } = {}) {
   if (!question) return false;
-  const block = Array.from(elBody.querySelectorAll('.q-item')).find(
-    (node) => node.dataset?.qid === question.id
-  );
+  const block = findQuestionBlock(question.id);
   if (!block) return false;
   if (typeof block.scrollIntoView === 'function') {
     block.scrollIntoView({ block: 'nearest' });
@@ -378,6 +376,20 @@ document.addEventListener('paste', (e) => {
 window.addEventListener('keydown', (e) => {
   if (ctxMenu.handleKeydown(e)) return;
   if (isLightboxOpen()) return;
+  if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
+    const targetEl = e.target && typeof e.target.closest === 'function' ? e.target : document.activeElement;
+    const chip = targetEl && typeof targetEl.closest === 'function' ? targetEl.closest('.file-chip') : null;
+    const fileItem = chip ? fileChipItems.get(chip) : null;
+    if (chip && fileItem) {
+      e.preventDefault();
+      if (typeof chip.scrollIntoView === 'function') {
+        chip.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+      const r = chip.getBoundingClientRect();
+      openFileChipContextMenu(fileItem, chip, r.left + 8, r.bottom + 2, { focusFirst: true });
+      return;
+    }
+  }
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !state.submission && state.card) {
     e.preventDefault();
     handleSubmit('send');

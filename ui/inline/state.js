@@ -6,6 +6,7 @@ const {
   formatFullTime,
   formatItemRef,
   getIconName,
+  announceAria,
   isFocusLost,
   focusIfAvailable,
   setEmptyMessage,

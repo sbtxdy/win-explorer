@@ -139,6 +139,7 @@ window.addEventListener('keydown', (e) => {
     const next = curIdx < 0 ? 0 : Math.min(visibleItems.length - 1, curIdx + 1);
     selectInlineRowByPath(visibleItems[next].path, true);
     if (document.activeElement !== elList) focusIfAvailable(elList);
+    announceInlineRowSelection(visibleItems[next], next, visibleItems.length);
     return;
   }
 
@@ -147,6 +148,7 @@ window.addEventListener('keydown', (e) => {
     const next = curIdx <= 0 ? 0 : curIdx - 1;
     selectInlineRowByPath(visibleItems[next].path, true);
     if (document.activeElement !== elList) focusIfAvailable(elList);
+    announceInlineRowSelection(visibleItems[next], next, visibleItems.length);
     return;
   }
 
@@ -203,6 +205,14 @@ window.addEventListener('keydown', (e) => {
     }
   }
 });
+
+function announceInlineRowSelection(item, index, total) {
+  if (!item) return;
+  const name = item.name || item.relativePath || item.path || '';
+  const statusText = item.status?.label ? `，${item.status.label}` : '';
+  const checkedText = state.checkedPaths.has(normalizeUiPath(item.path)) ? '，已勾选' : '';
+  announceAria(`${name}${statusText}${checkedText}，第 ${index + 1} / ${total} 项`);
+}
 
 async function init() {
   try {

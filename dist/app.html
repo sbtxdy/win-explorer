@@ -586,9 +586,9 @@ html, body {
 }
 
 .ctx-sep {
-  height: 1px;
+  height: 0;
   margin: 5px 4px;
-  background: var(--border-secondary);
+  border-top: 1px solid var(--border-secondary);
 }
 
 dialog.win-modal {
@@ -692,9 +692,9 @@ dialog.win-modal::backdrop {
 
 @media (prefers-contrast: more) {
   :root {
-    --border-primary: light-dark(rgba(15, 23, 42, 0.36), rgba(255, 255, 255, 0.34));
-    --border-secondary: light-dark(rgba(15, 23, 42, 0.24), rgba(255, 255, 255, 0.24));
-    --border-menu: light-dark(rgba(15, 23, 42, 0.42), rgba(255, 255, 255, 0.40));
+    --border-primary: light-dark(rgba(15, 23, 42, 0.50), rgba(255, 255, 255, 0.38));
+    --border-secondary: light-dark(rgba(15, 23, 42, 0.34), rgba(255, 255, 255, 0.26));
+    --border-menu: light-dark(rgba(15, 23, 42, 0.56), rgba(255, 255, 255, 0.44));
     --text-tertiary: light-dark(#3f4654, #b6bfd2);
   }
 }
@@ -720,6 +720,10 @@ dialog.win-modal::backdrop {
   .ctx-menu,
   dialog.win-modal {
     border-color: CanvasText;
+  }
+
+  .ctx-sep {
+    border-top-color: CanvasText;
   }
 
   .ctx-item:hover,
@@ -1017,8 +1021,9 @@ html, body {
 
 .prefs-bar.open {
   display: flex;
-  max-height: min(136px, 30vh);
+  max-height: min(220px, 40vh);
   overflow-y: auto;
+  scroll-padding-block: 4px;
 }
 
 .prefs-label {
@@ -1310,6 +1315,11 @@ html, body {
   transition: opacity 0.1s ease;
 }
 
+.file-row.selected .file-sub,
+.file-row.selected .file-meta {
+  color: var(--text-secondary);
+}
+
 .row-actions {
   position: absolute;
   right: 8px;
@@ -1415,6 +1425,8 @@ html, body {
   .row-actions {
     position: static;
     transform: none;
+    min-width: 176px;
+    justify-content: flex-end;
     padding: 0;
     border-radius: 0;
     background: none;
@@ -3265,6 +3277,7 @@ function createItemRowActions({
     const btnReveal = document.createElement('button');
     btnReveal.type = 'button';
     btnReveal.className = 'mini-btn explorer';
+    btnReveal.dataset.rowAction = 'reveal';
     btnReveal.textContent = '定位';
     btnReveal.title = '在资源管理器中定位并高亮显示';
     if (targetName) btnReveal.setAttribute('aria-label', `定位 ${targetName}`);
@@ -3277,6 +3290,7 @@ function createItemRowActions({
     const btnParent = document.createElement('button');
     btnParent.type = 'button';
     btnParent.className = 'mini-btn explorer';
+    btnParent.dataset.rowAction = 'parent';
     btnParent.textContent = '上级目录';
     btnParent.disabled = !canOpenParent;
     btnParent.title = canOpenParent ? `打开所在目录：${item.parentDir}` : '所在目录亦不存在';
@@ -3293,6 +3307,7 @@ function createItemRowActions({
       const btnPreview = document.createElement('button');
       btnPreview.type = 'button';
       btnPreview.className = 'mini-btn preview';
+      btnPreview.dataset.rowAction = 'preview';
       btnPreview.textContent = '预览';
       btnPreview.title = '在 Antigravity 侧栏直接预览此文件';
       if (targetName) btnPreview.setAttribute('aria-label', `预览 ${targetName}`);
@@ -3305,6 +3320,7 @@ function createItemRowActions({
       const btnQuickLook = document.createElement('button');
       btnQuickLook.type = 'button';
       btnQuickLook.className = 'mini-btn preview';
+      btnQuickLook.dataset.rowAction = 'preview';
       btnQuickLook.textContent = '预览';
       btnQuickLook.title = '快速预览此文件 (Space)';
       if (targetName) btnQuickLook.setAttribute('aria-label', `预览 ${targetName}`);
@@ -3320,6 +3336,7 @@ function createItemRowActions({
     const btnOpen = document.createElement('button');
     btnOpen.type = 'button';
     btnOpen.className = 'mini-btn secondary-action';
+    btnOpen.dataset.rowAction = 'open';
     btnOpen.textContent = '打开';
     btnOpen.title = '用系统默认程序打开';
     if (targetName) btnOpen.setAttribute('aria-label', `打开 ${targetName}`);
@@ -3333,6 +3350,7 @@ function createItemRowActions({
   const btnCopy = document.createElement('button');
   btnCopy.type = 'button';
   btnCopy.className = 'mini-btn secondary-action';
+  btnCopy.dataset.rowAction = 'copy';
   btnCopy.textContent = '路径';
   btnCopy.title = item.location ? `复制路径（含行号 ${item.location}）` : '复制绝对路径';
   if (targetName) btnCopy.setAttribute('aria-label', `复制路径 ${targetName}`);
@@ -4106,6 +4124,7 @@ async function refreshCacheStatsUi() {
 
 async function cleanPastedCache() {
   if (cleanCachePending || el.btnCleanCache.disabled) return;
+  const wasFocused = document.activeElement === el.btnCleanCache;
   cleanCachePending = true;
   el.btnCleanCache.disabled = true;
   try {
@@ -4122,6 +4141,12 @@ async function cleanPastedCache() {
   } finally {
     cleanCachePending = false;
     el.btnCleanCache.disabled = false;
+    if (wasFocused && isFocusLost()) {
+      const prefsOpen = el.prefsBar.classList.contains('open');
+      if (!(prefsOpen && focusIfAvailable(el.btnCleanCache))) {
+        focusIfAvailable(el.btnPrefs);
+      }
+    }
   }
 }
 
@@ -4388,7 +4413,7 @@ function openBrowserItemMenu(item, rowEl, clientX, clientY, options) {
   ctxMenu.open(clientX, clientY, entries, options);
 }
 
-function openRootContextMenu(root, chipEl, clientX, clientY) {
+function openRootContextMenu(root, chipEl, clientX, clientY, options = {}) {
   const isInvalid = root.category === 'pinned-invalid';
   const isPinned =
     root.category === 'pinned' ||
@@ -4410,7 +4435,7 @@ function openRootContextMenu(root, chipEl, clientX, clientY) {
       icon: 'copy',
       action: () => actions.copyText(root.path, '已复制完整路径'),
     });
-    ctxMenu.open(clientX, clientY, compactMenuSeparators(entries));
+    ctxMenu.open(clientX, clientY, compactMenuSeparators(entries), options);
     return;
   }
 
@@ -4436,7 +4461,7 @@ function openRootContextMenu(root, chipEl, clientX, clientY) {
       action: () => (isPinned ? unpinExplicitPath(root.path) : togglePinPath(root.path)),
     });
   }
-  ctxMenu.open(clientX, clientY, compactMenuSeparators(entries));
+  ctxMenu.open(clientX, clientY, compactMenuSeparators(entries), options);
 }
 
 function renderTabsAndToolbar() {
@@ -4858,6 +4883,14 @@ function renderList() {
   ctxMenu.close();
   const container = el.listContainer;
   const prevScrollTop = typeof container.scrollTop === 'number' ? container.scrollTop : 0;
+  const activeEl = document.activeElement;
+  let listFocusSnapshot = null;
+  if (activeEl && container.contains(activeEl)) {
+    const activeRow = typeof activeEl.closest === 'function' ? activeEl.closest('.file-row') : null;
+    if (activeRow?.dataset?.path && activeEl.dataset?.rowAction) {
+      listFocusSnapshot = { path: activeRow.dataset.path, action: activeEl.dataset.rowAction };
+    }
+  }
 
   const isDirMode = state.mode === 'directory';
   const items = getCurrentItems();
@@ -4881,6 +4914,9 @@ function renderList() {
         ? '当前目录为空（或文件被隐藏，可在右上角偏好设置开启显示隐藏文件）'
         : '暂未发现 Antigravity 产物文件';
     setEmptyMessage(container, msg, 'empty-state');
+    if (listFocusSnapshot && !isAnyModalOpen() && isFocusLost()) {
+      focusIfAvailable(container);
+    }
     return;
   }
 
@@ -4891,6 +4927,20 @@ function renderList() {
   container.replaceChildren(frag);
   syncRowActionsTabindex();
   container.scrollTop = prevScrollTop;
+
+  if (listFocusSnapshot && !state.renamingPath && !isAnyModalOpen()) {
+    const targetRow = Array.from(container.querySelectorAll('.file-row')).find((r) =>
+      samePath(r.dataset.path, listFocusSnapshot.path)
+    );
+    const rowBtns = targetRow ? Array.from(targetRow.querySelectorAll('.row-actions button')) : [];
+    const nextFocus =
+      rowBtns.find((b) => b.dataset?.rowAction === listFocusSnapshot.action && !b.disabled) ||
+      rowBtns.find((b) => !b.disabled) ||
+      null;
+    if (!focusIfAvailable(nextFocus) && isFocusLost()) {
+      focusIfAvailable(container);
+    }
+  }
 }
 
 function renderAll() {
@@ -5018,7 +5068,7 @@ async function submitActionDialog() {
     const sourceDir = state.currentPath;
     el.btnActionConfirm.disabled = true;
     try {
-      const res = await rpc.callServerTool('trash_entries', { paths });
+      const res = await rpc.callServerTool('trash_entries', { paths }, { timeoutMs: 25000 });
       const isCurrent = seq === actionDialogReqSeq;
       if (isCurrent) {
         el.btnActionConfirm.disabled = false;
@@ -5472,6 +5522,23 @@ function handleGlobalKeydown(e) {
     return;
   }
 
+  if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
+    const targetEl = e.target && typeof e.target.closest === 'function' ? e.target : document.activeElement;
+    const focusedChip = targetEl && typeof targetEl.closest === 'function' ? targetEl.closest('.root-chip') : null;
+    if (focusedChip && el.rootsBar.contains(focusedChip)) {
+      const root = state.roots.find((r) => samePath(r.path, focusedChip.dataset?.path));
+      if (root) {
+        e.preventDefault();
+        if (typeof focusedChip.scrollIntoView === 'function') {
+          focusedChip.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
+        const r = focusedChip.getBoundingClientRect();
+        openRootContextMenu(root, focusedChip, r.left + 8, r.bottom + 2, { focusFirst: true });
+        return;
+      }
+    }
+  }
+
   const items = getCurrentItems();
   if (!items.length) return;
 
@@ -5496,6 +5563,7 @@ function handleGlobalKeydown(e) {
     if (e.shiftKey) selectRangeToPath(items[next].path, true);
     else selectItemByPath(items[next].path, true);
     if (document.activeElement !== el.listContainer) focusIfAvailable(el.listContainer);
+    announceBrowserRowSelection(items[next], next, items.length);
     return;
   }
 
@@ -5505,6 +5573,7 @@ function handleGlobalKeydown(e) {
     if (e.shiftKey) selectRangeToPath(items[next].path, true);
     else selectItemByPath(items[next].path, true);
     if (document.activeElement !== el.listContainer) focusIfAvailable(el.listContainer);
+    announceBrowserRowSelection(items[next], next, items.length);
     return;
   }
 
@@ -5578,6 +5647,15 @@ function handleGlobalKeydown(e) {
       openBrowserItemMenu(selectedItem, selectedRow, r.left + 48, r.bottom - 4, { focusFirst: true });
     }
   }
+}
+
+function announceBrowserRowSelection(item, index, total) {
+  if (!item) return;
+  const name = item.name || item.path || '';
+  const kind = item.isDirectory ? '文件夹' : '文件';
+  const multiCount = state.selectedPaths.size;
+  const multiText = multiCount > 1 ? `，已选 ${multiCount} 项` : '';
+  announceAria(`${name}，${kind}${multiText}，第 ${index + 1} / ${total} 项`);
 }
 
 async function init() {

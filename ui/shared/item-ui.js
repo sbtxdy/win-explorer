@@ -198,6 +198,7 @@ function createItemRowActions({
     const btnReveal = document.createElement('button');
     btnReveal.type = 'button';
     btnReveal.className = 'mini-btn explorer';
+    btnReveal.dataset.rowAction = 'reveal';
     btnReveal.textContent = '定位';
     btnReveal.title = '在资源管理器中定位并高亮显示';
     if (targetName) btnReveal.setAttribute('aria-label', `定位 ${targetName}`);
@@ -210,6 +211,7 @@ function createItemRowActions({
     const btnParent = document.createElement('button');
     btnParent.type = 'button';
     btnParent.className = 'mini-btn explorer';
+    btnParent.dataset.rowAction = 'parent';
     btnParent.textContent = '上级目录';
     btnParent.disabled = !canOpenParent;
     btnParent.title = canOpenParent ? `打开所在目录：${item.parentDir}` : '所在目录亦不存在';
@@ -226,6 +228,7 @@ function createItemRowActions({
       const btnPreview = document.createElement('button');
       btnPreview.type = 'button';
       btnPreview.className = 'mini-btn preview';
+      btnPreview.dataset.rowAction = 'preview';
       btnPreview.textContent = '预览';
       btnPreview.title = '在 Antigravity 侧栏直接预览此文件';
       if (targetName) btnPreview.setAttribute('aria-label', `预览 ${targetName}`);
@@ -238,6 +241,7 @@ function createItemRowActions({
       const btnQuickLook = document.createElement('button');
       btnQuickLook.type = 'button';
       btnQuickLook.className = 'mini-btn preview';
+      btnQuickLook.dataset.rowAction = 'preview';
       btnQuickLook.textContent = '预览';
       btnQuickLook.title = '快速预览此文件 (Space)';
       if (targetName) btnQuickLook.setAttribute('aria-label', `预览 ${targetName}`);
@@ -253,6 +257,7 @@ function createItemRowActions({
     const btnOpen = document.createElement('button');
     btnOpen.type = 'button';
     btnOpen.className = 'mini-btn secondary-action';
+    btnOpen.dataset.rowAction = 'open';
     btnOpen.textContent = '打开';
     btnOpen.title = '用系统默认程序打开';
     if (targetName) btnOpen.setAttribute('aria-label', `打开 ${targetName}`);
@@ -266,6 +271,7 @@ function createItemRowActions({
   const btnCopy = document.createElement('button');
   btnCopy.type = 'button';
   btnCopy.className = 'mini-btn secondary-action';
+  btnCopy.dataset.rowAction = 'copy';
   btnCopy.textContent = '路径';
   btnCopy.title = item.location ? `复制路径（含行号 ${item.location}）` : '复制绝对路径';
   if (targetName) btnCopy.setAttribute('aria-label', `复制路径 ${targetName}`);

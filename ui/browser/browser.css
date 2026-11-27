@@ -285,8 +285,9 @@ html, body {
 
 .prefs-bar.open {
   display: flex;
-  max-height: min(136px, 30vh);
+  max-height: min(220px, 40vh);
   overflow-y: auto;
+  scroll-padding-block: 4px;
 }
 
 .prefs-label {
@@ -578,6 +579,11 @@ html, body {
   transition: opacity 0.1s ease;
 }
 
+.file-row.selected .file-sub,
+.file-row.selected .file-meta {
+  color: var(--text-secondary);
+}
+
 .row-actions {
   position: absolute;
   right: 8px;
@@ -683,6 +689,8 @@ html, body {
   .row-actions {
     position: static;
     transform: none;
+    min-width: 176px;
+    justify-content: flex-end;
     padding: 0;
     border-radius: 0;
     background: none;

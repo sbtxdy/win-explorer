@@ -344,14 +344,6 @@ export async function mapWithConcurrency(items, concurrency, fn) {
   return out;
 }
 
-export function isDirectoryPath(targetPath) {
-  try {
-    return fs.statSync(targetPath).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
 function pathMetadata(stat, targetStat, fallback = null) {
   const type = stat || fallback;
   const isSymlink = type?.isSymbolicLink() ?? false;

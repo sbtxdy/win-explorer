@@ -64,7 +64,7 @@ function openBrowserItemMenu(item, rowEl, clientX, clientY, options) {
   ctxMenu.open(clientX, clientY, entries, options);
 }
 
-function openRootContextMenu(root, chipEl, clientX, clientY) {
+function openRootContextMenu(root, chipEl, clientX, clientY, options = {}) {
   const isInvalid = root.category === 'pinned-invalid';
   const isPinned =
     root.category === 'pinned' ||
@@ -86,7 +86,7 @@ function openRootContextMenu(root, chipEl, clientX, clientY) {
       icon: 'copy',
       action: () => actions.copyText(root.path, '已复制完整路径'),
     });
-    ctxMenu.open(clientX, clientY, compactMenuSeparators(entries));
+    ctxMenu.open(clientX, clientY, compactMenuSeparators(entries), options);
     return;
   }
 
@@ -112,7 +112,7 @@ function openRootContextMenu(root, chipEl, clientX, clientY) {
       action: () => (isPinned ? unpinExplicitPath(root.path) : togglePinPath(root.path)),
     });
   }
-  ctxMenu.open(clientX, clientY, compactMenuSeparators(entries));
+  ctxMenu.open(clientX, clientY, compactMenuSeparators(entries), options);
 }
 
 function renderTabsAndToolbar() {
@@ -534,6 +534,14 @@ function renderList() {
   ctxMenu.close();
   const container = el.listContainer;
   const prevScrollTop = typeof container.scrollTop === 'number' ? container.scrollTop : 0;
+  const activeEl = document.activeElement;
+  let listFocusSnapshot = null;
+  if (activeEl && container.contains(activeEl)) {
+    const activeRow = typeof activeEl.closest === 'function' ? activeEl.closest('.file-row') : null;
+    if (activeRow?.dataset?.path && activeEl.dataset?.rowAction) {
+      listFocusSnapshot = { path: activeRow.dataset.path, action: activeEl.dataset.rowAction };
+    }
+  }
 
   const isDirMode = state.mode === 'directory';
   const items = getCurrentItems();
@@ -557,6 +565,9 @@ function renderList() {
         ? '当前目录为空（或文件被隐藏，可在右上角偏好设置开启显示隐藏文件）'
         : '暂未发现 Antigravity 产物文件';
     setEmptyMessage(container, msg, 'empty-state');
+    if (listFocusSnapshot && !isAnyModalOpen() && isFocusLost()) {
+      focusIfAvailable(container);
+    }
     return;
   }
 
@@ -567,6 +578,20 @@ function renderList() {
   container.replaceChildren(frag);
   syncRowActionsTabindex();
   container.scrollTop = prevScrollTop;
+
+  if (listFocusSnapshot && !state.renamingPath && !isAnyModalOpen()) {
+    const targetRow = Array.from(container.querySelectorAll('.file-row')).find((r) =>
+      samePath(r.dataset.path, listFocusSnapshot.path)
+    );
+    const rowBtns = targetRow ? Array.from(targetRow.querySelectorAll('.row-actions button')) : [];
+    const nextFocus =
+      rowBtns.find((b) => b.dataset?.rowAction === listFocusSnapshot.action && !b.disabled) ||
+      rowBtns.find((b) => !b.disabled) ||
+      null;
+    if (!focusIfAvailable(nextFocus) && isFocusLost()) {
+      focusIfAvailable(container);
+    }
+  }
 }
 
 function renderAll() {

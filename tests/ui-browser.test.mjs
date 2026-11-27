@@ -2577,3 +2577,139 @@ test('browser auto-resize converges without 5px oscillation, clamps off-viewport
     'trash completion after leaving directory view must not reload old directory'
   );
 });
+
+test('browser card uses 25s trash timeout, restores cache/row-action focus, announces arrow nav, and supports Shift+F10 on root chips', async () => {
+  const target = getTarget('browser');
+  const env = createPageSandbox(target, { loadScripts: false });
+  const timerDurations = [];
+  const ariaNotes = [];
+  env.sandbox.document.ariaNotify = (text, opts) => ariaNotes.push({ text, opts });
+  const origSetTimeout = env.sandbox.setTimeout;
+  env.sandbox.setTimeout = (fn, ms) => {
+    timerDurations.push(ms);
+    return origSetTimeout(fn, ms);
+  };
+  for (const relPath of target.sharedScripts) env.loadScript(relPath);
+  env.loadScriptsTogether(target.pageScripts);
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { openFile: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const basePayload = {
+    mode: 'directory',
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: ['D:\\missing-pin'], sortBy: 'name', sortDir: 'asc' },
+    roots: [
+      { label: 'Work', path: 'D:\\work', category: 'pinned' },
+      { label: 'Broken', path: 'D:\\missing-pin', category: 'pinned-invalid' },
+    ],
+    listing: {
+      currentPath: 'D:\\work',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:', path: 'D:\\' }, { name: 'work', path: 'D:\\work' }],
+      entries: [
+        { name: 'docs', path: 'D:\\work\\docs', isDirectory: true, size: 0, mtimeMs: 1700000000000 },
+        { name: 'notes.md', path: 'D:\\work\\notes.md', isDirectory: false, size: 512, mtimeMs: 1700000000000, ext: '.md', fileUri: 'file:///D:/work/notes.md' },
+      ],
+      totalCount: 2,
+      truncated: false,
+    },
+  };
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: basePayload },
+  });
+
+  // 1) ArrowDown / Shift+ArrowDown announce current row & multi-selection via ariaNotify.
+  env.emitWindowEvent('keydown', { key: 'ArrowDown', preventDefault() {} });
+  env.emitWindowEvent('keydown', { key: 'ArrowDown', shiftKey: true, preventDefault() {} });
+  assert.equal(ariaNotes.length, 2);
+  assert.match(ariaNotes[0].text, /docs，文件夹，第 1 \/ 2 项/);
+  assert.match(ariaNotes[1].text, /notes\.md，文件，已选 2 项，第 2 \/ 2 项/);
+
+  // 2) Focus a row action button and refresh directory -> focus stays on the matching row action button.
+  const rows = env.elements.get('list-container').querySelectorAll('.file-row');
+  rows[1].dispatch('click');
+  const openBtn = Array.from(rows[1].querySelectorAll('.row-actions button')).find(
+    (b) => b.dataset.rowAction === 'open'
+  );
+  assert.ok(openBtn);
+  openBtn.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, openBtn);
+
+  env.emitWindowEvent('keydown', { key: 'F5', preventDefault() {} });
+  const refreshReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  assert.ok(refreshReq);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: refreshReq.id,
+    result: { structuredContent: basePayload },
+  });
+  await flush();
+  const refreshedRows = env.elements.get('list-container').querySelectorAll('.file-row');
+  const nextOpenBtn = Array.from(refreshedRows[1].querySelectorAll('.row-actions button')).find(
+    (b) => b.dataset.rowAction === 'open'
+  );
+  assert.strictEqual(env.sandbox.document.activeElement, nextOpenBtn);
+
+  // 3) trash_entries uses 25000ms timeout (> server 20000ms recycle_items timeout).
+  timerDurations.length = 0;
+  refreshedRows[1].dispatch('click');
+  env.elements.get('btn-batch-trash').click();
+  env.elements.get('btn-action-confirm').click();
+  assert.equal(timerDurations.includes(25000), true, 'trash_entries must pass timeoutMs: 25000');
+  const trashReq = env.posted.filter((m) => m.params?.name === 'trash_entries').at(-1);
+  env.emitWindowMessage({ jsonrpc: '2.0', id: trashReq.id, result: { structuredContent: { count: 1, skipped: 0 } } });
+  await flush();
+  const reloadAfterTrash = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: reloadAfterTrash.id,
+    result: {
+      structuredContent: {
+        ...basePayload,
+        listing: { ...basePayload.listing, entries: [], totalCount: 0 },
+      },
+    },
+  });
+  await flush();
+
+  // 4) Shift+F10 on a focused .root-chip works even when current directory is empty, and Escape restores focus.
+  const chips = env.elements.get('roots-bar').querySelectorAll('.root-chip');
+  assert.equal(chips.length, 2);
+  chips[1].focus();
+  env.emitWindowEvent('keydown', { key: 'F10', shiftKey: true, target: chips[1], preventDefault() {} });
+  const ctxMenu = env.elements.get('ctx-menu');
+  assert.equal(ctxMenu.classList.contains('open'), true);
+  assert.match(ctxMenu.textContent, /移除此失效收藏/);
+  const firstMenuItem = ctxMenu.querySelector('.ctx-menuitem');
+  assert.equal(firstMenuItem.classList.contains('active'), true);
+  env.emitWindowEvent('keydown', { key: 'Escape', preventDefault() {} });
+  assert.equal(ctxMenu.classList.contains('open'), false);
+  assert.strictEqual(env.sandbox.document.activeElement, chips[1]);
+
+  // 5) cleanPastedCache restores focus to btn-clean-cache (or btn-prefs when drawer closes mid-flight).
+  env.elements.get('btn-prefs').click();
+  const statsReq = env.posted.filter((m) => m.params?.name === 'manage_pasted_cache').at(-1);
+  if (statsReq) {
+    env.emitWindowMessage({ jsonrpc: '2.0', id: statsReq.id, result: { structuredContent: { unreferencedCount: 1 } } });
+    await flush();
+  }
+  const btnCleanCache = env.elements.get('btn-clean-cache');
+  btnCleanCache.focus();
+  btnCleanCache.click();
+  const pruneReq = env.posted.filter((m) => m.params?.name === 'manage_pasted_cache' && m.params?.arguments?.action === 'prune').at(-1);
+  assert.ok(pruneReq);
+  env.emitWindowMessage({ jsonrpc: '2.0', id: pruneReq.id, result: { structuredContent: { removed: 1, freedBytes: 1024 } } });
+  await flush();
+  const postStatsReq = env.posted.filter((m) => m.params?.name === 'manage_pasted_cache' && m.params?.arguments?.action === 'stats').at(-1);
+  if (postStatsReq) {
+    env.emitWindowMessage({ jsonrpc: '2.0', id: postStatsReq.id, result: { structuredContent: { unreferencedCount: 0 } } });
+    await flush();
+  }
+  assert.strictEqual(env.sandbox.document.activeElement, btnCleanCache);
+});

@@ -577,9 +577,9 @@ html, body {
 }
 
 .ctx-sep {
-  height: 1px;
+  height: 0;
   margin: 5px 4px;
-  background: var(--border-secondary);
+  border-top: 1px solid var(--border-secondary);
 }
 
 dialog.win-modal {
@@ -683,9 +683,9 @@ dialog.win-modal::backdrop {
 
 @media (prefers-contrast: more) {
   :root {
-    --border-primary: light-dark(rgba(15, 23, 42, 0.36), rgba(255, 255, 255, 0.34));
-    --border-secondary: light-dark(rgba(15, 23, 42, 0.24), rgba(255, 255, 255, 0.24));
-    --border-menu: light-dark(rgba(15, 23, 42, 0.42), rgba(255, 255, 255, 0.40));
+    --border-primary: light-dark(rgba(15, 23, 42, 0.50), rgba(255, 255, 255, 0.38));
+    --border-secondary: light-dark(rgba(15, 23, 42, 0.34), rgba(255, 255, 255, 0.26));
+    --border-menu: light-dark(rgba(15, 23, 42, 0.56), rgba(255, 255, 255, 0.44));
     --text-tertiary: light-dark(#3f4654, #b6bfd2);
   }
 }
@@ -711,6 +711,10 @@ dialog.win-modal::backdrop {
   .ctx-menu,
   dialog.win-modal {
     border-color: CanvasText;
+  }
+
+  .ctx-sep {
+    border-top-color: CanvasText;
   }
 
   .ctx-item:hover,

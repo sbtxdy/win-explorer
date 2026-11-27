@@ -676,3 +676,54 @@ test('read_clipboard_files and pick_local_files report truncation metadata when 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('resolveKnownDrives delegates to getDrives(false) TTL instead of stale getCachedDrives, and create_directory/rename_entry avoid redundant re-probes', async () => {
+  const tmpDir = makeTempDir();
+  try {
+    const h = createHarness(tmpDir);
+    const { resolveKnownDrives } = await import('../server/tools/common.mjs');
+    const pathsMod = await import('../server/paths.mjs');
+    assert.equal('isDirectoryPath' in pathsMod, false, 'unused sync isDirectoryPath helper should stay removed');
+
+    const staleCached = [{ letter: 'C', path: 'C:\\', driveType: 'fixed' }];
+    const freshLive = [
+      { letter: 'C', path: 'C:\\', driveType: 'fixed' },
+      { letter: 'Z', path: 'Z:\\', driveType: 'network' },
+    ];
+    h.setDrivesMock(freshLive, staleCached);
+
+    const before = h.getShellDriveQueries();
+    const resolved = await resolveKnownDrives(h.shell);
+    assert.equal(h.getShellDriveQueries(), before + 1);
+    assert.equal(resolved.some((d) => d.letter === 'Z' && d.driveType === 'network'), true);
+
+    // Newly mapped network drive must be recognized even when getCachedDrives still has only C:.
+    const netTrash = await h.handle('trash_entries', { paths: ['Z:\\mapped\\late.txt'] });
+    assert.equal(netTrash.isError, true);
+    assert.match(netTrash.content[0].text, /网络路径不支持安全移入回收站/);
+
+    // Exception in getDrives(false) gracefully falls back to getCachedDrives().
+    const fallbackResolved = await resolveKnownDrives({
+      getDrives: async () => {
+        throw new Error('probe failed');
+      },
+      getCachedDrives: () => staleCached,
+    });
+    assert.deepEqual(fallbackResolved, staleCached);
+
+    // create_directory & rename_entry must not re-probe drives when initialDrives came back empty.
+    h.setDrivesMock([], []);
+    const beforeCreate = h.getShellDriveQueries();
+    const mkRes = await h.handle('create_directory', { parentDir: tmpDir, name: 'single-probe-dir' });
+    assert.equal(mkRes.isError, undefined);
+    assert.equal(h.getShellDriveQueries(), beforeCreate + 1);
+
+    const createdPath = mkRes.structuredContent.path;
+    const beforeRename = h.getShellDriveQueries();
+    const rnRes = await h.handle('rename_entry', { path: createdPath, newName: 'single-probe-dir-2' });
+    assert.equal(rnRes.isError, undefined);
+    assert.equal(h.getShellDriveQueries(), beforeRename + 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

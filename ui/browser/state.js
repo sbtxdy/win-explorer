@@ -748,6 +748,7 @@ async function refreshCacheStatsUi() {
 
 async function cleanPastedCache() {
   if (cleanCachePending || el.btnCleanCache.disabled) return;
+  const wasFocused = document.activeElement === el.btnCleanCache;
   cleanCachePending = true;
   el.btnCleanCache.disabled = true;
   try {
@@ -764,6 +765,12 @@ async function cleanPastedCache() {
   } finally {
     cleanCachePending = false;
     el.btnCleanCache.disabled = false;
+    if (wasFocused && isFocusLost()) {
+      const prefsOpen = el.prefsBar.classList.contains('open');
+      if (!(prefsOpen && focusIfAvailable(el.btnCleanCache))) {
+        focusIfAvailable(el.btnPrefs);
+      }
+    }
   }
 }
 

@@ -586,9 +586,9 @@ html, body {
 }
 
 .ctx-sep {
-  height: 1px;
+  height: 0;
   margin: 5px 4px;
-  background: var(--border-secondary);
+  border-top: 1px solid var(--border-secondary);
 }
 
 dialog.win-modal {
@@ -692,9 +692,9 @@ dialog.win-modal::backdrop {
 
 @media (prefers-contrast: more) {
   :root {
-    --border-primary: light-dark(rgba(15, 23, 42, 0.36), rgba(255, 255, 255, 0.34));
-    --border-secondary: light-dark(rgba(15, 23, 42, 0.24), rgba(255, 255, 255, 0.24));
-    --border-menu: light-dark(rgba(15, 23, 42, 0.42), rgba(255, 255, 255, 0.40));
+    --border-primary: light-dark(rgba(15, 23, 42, 0.50), rgba(255, 255, 255, 0.38));
+    --border-secondary: light-dark(rgba(15, 23, 42, 0.34), rgba(255, 255, 255, 0.26));
+    --border-menu: light-dark(rgba(15, 23, 42, 0.56), rgba(255, 255, 255, 0.44));
     --text-tertiary: light-dark(#3f4654, #b6bfd2);
   }
 }
@@ -720,6 +720,10 @@ dialog.win-modal::backdrop {
   .ctx-menu,
   dialog.win-modal {
     border-color: CanvasText;
+  }
+
+  .ctx-sep {
+    border-top-color: CanvasText;
   }
 
   .ctx-item:hover,
@@ -1054,7 +1058,7 @@ dialog.win-modal::backdrop {
 
 .row.is-deleted .name {
   text-decoration: line-through;
-  opacity: 0.6;
+  color: var(--text-secondary);
 }
 
 .status-badge {
@@ -1144,6 +1148,17 @@ dialog.win-modal::backdrop {
 .size {
   min-width: 52px;
   text-align: right;
+}
+
+.row.selected .sub,
+.row.selected .sub-path,
+.row.selected .mtime,
+.row.selected .size,
+.row.checked .sub,
+.row.checked .sub-path,
+.row.checked .mtime,
+.row.checked .size {
+  color: var(--text-secondary);
 }
 
 .actions {
@@ -2595,6 +2610,7 @@ function createItemRowActions({
     const btnReveal = document.createElement('button');
     btnReveal.type = 'button';
     btnReveal.className = 'mini-btn explorer';
+    btnReveal.dataset.rowAction = 'reveal';
     btnReveal.textContent = '定位';
     btnReveal.title = '在资源管理器中定位并高亮显示';
     if (targetName) btnReveal.setAttribute('aria-label', `定位 ${targetName}`);
@@ -2607,6 +2623,7 @@ function createItemRowActions({
     const btnParent = document.createElement('button');
     btnParent.type = 'button';
     btnParent.className = 'mini-btn explorer';
+    btnParent.dataset.rowAction = 'parent';
     btnParent.textContent = '上级目录';
     btnParent.disabled = !canOpenParent;
     btnParent.title = canOpenParent ? `打开所在目录：${item.parentDir}` : '所在目录亦不存在';
@@ -2623,6 +2640,7 @@ function createItemRowActions({
       const btnPreview = document.createElement('button');
       btnPreview.type = 'button';
       btnPreview.className = 'mini-btn preview';
+      btnPreview.dataset.rowAction = 'preview';
       btnPreview.textContent = '预览';
       btnPreview.title = '在 Antigravity 侧栏直接预览此文件';
       if (targetName) btnPreview.setAttribute('aria-label', `预览 ${targetName}`);
@@ -2635,6 +2653,7 @@ function createItemRowActions({
       const btnQuickLook = document.createElement('button');
       btnQuickLook.type = 'button';
       btnQuickLook.className = 'mini-btn preview';
+      btnQuickLook.dataset.rowAction = 'preview';
       btnQuickLook.textContent = '预览';
       btnQuickLook.title = '快速预览此文件 (Space)';
       if (targetName) btnQuickLook.setAttribute('aria-label', `预览 ${targetName}`);
@@ -2650,6 +2669,7 @@ function createItemRowActions({
     const btnOpen = document.createElement('button');
     btnOpen.type = 'button';
     btnOpen.className = 'mini-btn secondary-action';
+    btnOpen.dataset.rowAction = 'open';
     btnOpen.textContent = '打开';
     btnOpen.title = '用系统默认程序打开';
     if (targetName) btnOpen.setAttribute('aria-label', `打开 ${targetName}`);
@@ -2663,6 +2683,7 @@ function createItemRowActions({
   const btnCopy = document.createElement('button');
   btnCopy.type = 'button';
   btnCopy.className = 'mini-btn secondary-action';
+  btnCopy.dataset.rowAction = 'copy';
   btnCopy.textContent = '路径';
   btnCopy.title = item.location ? `复制路径（含行号 ${item.location}）` : '复制绝对路径';
   if (targetName) btnCopy.setAttribute('aria-label', `复制路径 ${targetName}`);
@@ -2694,6 +2715,7 @@ const {
   formatFullTime,
   formatItemRef,
   getIconName,
+  announceAria,
   isFocusLost,
   focusIfAvailable,
   setEmptyMessage,
@@ -3188,12 +3210,16 @@ function createInlineRow(item) {
     row.appendChild(mtime);
   }
 
-  if (!item.isDirectory && exists && !broken) {
+  if (exists && !broken) {
     const size = document.createElement('div');
     size.className = 'size';
-    size.textContent = formatSize(item.size);
-    if (item.mtimeMs) {
-      size.title = `${formatSize(item.size)} · 修改于 ${formatFullTime(item.mtimeMs)}`;
+    if (item.isDirectory) {
+      size.setAttribute('aria-hidden', 'true');
+    } else {
+      size.textContent = formatSize(item.size);
+      if (item.mtimeMs) {
+        size.title = `${formatSize(item.size)} · 修改于 ${formatFullTime(item.mtimeMs)}`;
+      }
     }
     row.appendChild(size);
   }
@@ -3270,10 +3296,17 @@ function render() {
   ctxMenu.close();
   const prevScrollTop = typeof elList.scrollTop === 'number' ? elList.scrollTop : 0;
   const activeEl = document.activeElement;
-  const focusCheckPath =
-    activeEl && elList.contains(activeEl) && activeEl.classList.contains('row-check')
-      ? activeEl.closest('.row')?.dataset?.path || null
-      : null;
+  let listFocusSnapshot = null;
+  if (activeEl && elList.contains(activeEl)) {
+    const activeRow = typeof activeEl.closest === 'function' ? activeEl.closest('.row') : null;
+    if (activeRow?.dataset?.path) {
+      if (activeEl.classList.contains('row-check')) {
+        listFocusSnapshot = { kind: 'check', path: activeRow.dataset.path };
+      } else if (activeEl.dataset?.rowAction) {
+        listFocusSnapshot = { kind: 'action', path: activeRow.dataset.path, action: activeEl.dataset.rowAction };
+      }
+    }
+  }
 
   const { totalAll, limit, hasOverflow, filtered, showFilter, showStatusFilter, visibleItems } = computeViewState();
   const checkedItems = getCheckedItems();
@@ -3339,6 +3372,7 @@ function render() {
   if (totalAll === 0) {
     renderCollapseBar(false, 0, limit);
     setEmptyMessage(elList, '暂无文件', 'empty');
+    if (listFocusSnapshot && isFocusLost()) focusIfAvailable(elList);
     reportSize();
     return;
   }
@@ -3346,6 +3380,7 @@ function render() {
   if (filtered.length === 0) {
     renderCollapseBar(hasOverflow, totalAll, limit);
     setEmptyMessage(elList, '没有匹配当前筛选条件的文件', 'empty');
+    if (listFocusSnapshot && isFocusLost()) focusIfAvailable(elList);
     reportSize();
     return;
   }
@@ -3360,13 +3395,24 @@ function render() {
   syncInlineRowActionTabIndex();
   elList.scrollTop = prevScrollTop;
 
-  if (focusCheckPath) {
+  if (listFocusSnapshot) {
     const targetRow = Array.from(elList.querySelectorAll('.row')).find((r) =>
-      samePath(r.dataset.path, focusCheckPath)
+      samePath(r.dataset.path, listFocusSnapshot.path)
     );
-    const nextCheck = targetRow?.querySelector('.row-check');
-    if (nextCheck && typeof nextCheck.focus === 'function') {
-      nextCheck.focus({ preventScroll: true });
+    let nextFocus = null;
+    if (targetRow) {
+      if (listFocusSnapshot.kind === 'check') {
+        nextFocus = targetRow.querySelector('.row-check');
+      } else if (listFocusSnapshot.kind === 'action') {
+        const rowBtns = Array.from(targetRow.querySelectorAll('.actions button'));
+        nextFocus =
+          rowBtns.find((b) => b.dataset?.rowAction === listFocusSnapshot.action && !b.disabled) ||
+          rowBtns.find((b) => !b.disabled) ||
+          targetRow.querySelector('.row-check');
+      }
+    }
+    if (!focusIfAvailable(nextFocus) && isFocusLost()) {
+      focusIfAvailable(elList);
     }
   }
   reportSize();
@@ -3514,6 +3560,7 @@ window.addEventListener('keydown', (e) => {
     const next = curIdx < 0 ? 0 : Math.min(visibleItems.length - 1, curIdx + 1);
     selectInlineRowByPath(visibleItems[next].path, true);
     if (document.activeElement !== elList) focusIfAvailable(elList);
+    announceInlineRowSelection(visibleItems[next], next, visibleItems.length);
     return;
   }
 
@@ -3522,6 +3569,7 @@ window.addEventListener('keydown', (e) => {
     const next = curIdx <= 0 ? 0 : curIdx - 1;
     selectInlineRowByPath(visibleItems[next].path, true);
     if (document.activeElement !== elList) focusIfAvailable(elList);
+    announceInlineRowSelection(visibleItems[next], next, visibleItems.length);
     return;
   }
 
@@ -3578,6 +3626,14 @@ window.addEventListener('keydown', (e) => {
     }
   }
 });
+
+function announceInlineRowSelection(item, index, total) {
+  if (!item) return;
+  const name = item.name || item.relativePath || item.path || '';
+  const statusText = item.status?.label ? `，${item.status.label}` : '';
+  const checkedText = state.checkedPaths.has(normalizeUiPath(item.path)) ? '，已勾选' : '';
+  announceAria(`${name}${statusText}${checkedText}，第 ${index + 1} / ${total} 项`);
+}
 
 async function init() {
   try {

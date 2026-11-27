@@ -113,7 +113,7 @@ async function submitActionDialog() {
     const sourceDir = state.currentPath;
     el.btnActionConfirm.disabled = true;
     try {
-      const res = await rpc.callServerTool('trash_entries', { paths });
+      const res = await rpc.callServerTool('trash_entries', { paths }, { timeoutMs: 25000 });
       const isCurrent = seq === actionDialogReqSeq;
       if (isCurrent) {
         el.btnActionConfirm.disabled = false;
@@ -567,6 +567,23 @@ function handleGlobalKeydown(e) {
     return;
   }
 
+  if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
+    const targetEl = e.target && typeof e.target.closest === 'function' ? e.target : document.activeElement;
+    const focusedChip = targetEl && typeof targetEl.closest === 'function' ? targetEl.closest('.root-chip') : null;
+    if (focusedChip && el.rootsBar.contains(focusedChip)) {
+      const root = state.roots.find((r) => samePath(r.path, focusedChip.dataset?.path));
+      if (root) {
+        e.preventDefault();
+        if (typeof focusedChip.scrollIntoView === 'function') {
+          focusedChip.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
+        const r = focusedChip.getBoundingClientRect();
+        openRootContextMenu(root, focusedChip, r.left + 8, r.bottom + 2, { focusFirst: true });
+        return;
+      }
+    }
+  }
+
   const items = getCurrentItems();
   if (!items.length) return;
 
@@ -591,6 +608,7 @@ function handleGlobalKeydown(e) {
     if (e.shiftKey) selectRangeToPath(items[next].path, true);
     else selectItemByPath(items[next].path, true);
     if (document.activeElement !== el.listContainer) focusIfAvailable(el.listContainer);
+    announceBrowserRowSelection(items[next], next, items.length);
     return;
   }
 
@@ -600,6 +618,7 @@ function handleGlobalKeydown(e) {
     if (e.shiftKey) selectRangeToPath(items[next].path, true);
     else selectItemByPath(items[next].path, true);
     if (document.activeElement !== el.listContainer) focusIfAvailable(el.listContainer);
+    announceBrowserRowSelection(items[next], next, items.length);
     return;
   }
 
@@ -673,6 +692,15 @@ function handleGlobalKeydown(e) {
       openBrowserItemMenu(selectedItem, selectedRow, r.left + 48, r.bottom - 4, { focusFirst: true });
     }
   }
+}
+
+function announceBrowserRowSelection(item, index, total) {
+  if (!item) return;
+  const name = item.name || item.path || '';
+  const kind = item.isDirectory ? '文件夹' : '文件';
+  const multiCount = state.selectedPaths.size;
+  const multiText = multiCount > 1 ? `，已选 ${multiCount} 项` : '';
+  announceAria(`${name}，${kind}${multiText}，第 ${index + 1} / ${total} 项`);
 }
 
 async function init() {

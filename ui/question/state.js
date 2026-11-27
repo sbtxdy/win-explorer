@@ -632,6 +632,15 @@ function captureQuestionFocus() {
   return { kind: 'el', el: activeEl };
 }
 
+const fileChipItems = new WeakMap();
+
+function findQuestionBlock(qid) {
+  if (!qid) return null;
+  return Array.from(elBody.querySelectorAll('.q-item')).find(
+    (node) => node.dataset?.qid === qid
+  ) || null;
+}
+
 function restoreQuestionFocus(snapshot) {
   if (!snapshot) return;
   if (!isFocusLost()) return;
@@ -644,9 +653,10 @@ function restoreQuestionFocus(snapshot) {
           b.dataset?.qid === snapshot.qid &&
           (b.dataset?.btnKind || 'paste') === snapshot.btnKind
       ) ||
-      elBody.querySelector(`[data-qid="${snapshot.qid}"] .q-textarea`);
+      findQuestionBlock(snapshot.qid)?.querySelector('.q-textarea') ||
+      null;
   } else if (snapshot.kind === 'textarea') {
-    target = elBody.querySelector(`[data-qid="${snapshot.qid}"] .q-textarea`);
+    target = findQuestionBlock(snapshot.qid)?.querySelector('.q-textarea') || null;
   } else if (snapshot.kind === 'el') {
     target = snapshot.el;
   }
@@ -688,7 +698,7 @@ function applyAttachedItems(
       typeof activeEl.closest === 'function' &&
       activeEl.closest('.q-item')?.dataset?.qid === questionId;
     if (isFocusLost(activeEl) || inSameQuestion) {
-      const nextTa = elBody.querySelector(`[data-qid="${questionId}"] .q-textarea`);
+      const nextTa = findQuestionBlock(questionId)?.querySelector('.q-textarea') || null;
       if (nextTa && activeEl !== nextTa) nextTa.focus({ preventScroll: true });
     }
   }
@@ -793,7 +803,7 @@ async function pasteClipboardFiles({
   function insertTextFallback(textVal, truncated = false) {
     if (!textVal || (!questionId && !textareaEl)) return false;
     const liveTa =
-      (questionId && elBody.querySelector(`[data-qid="${questionId}"] .q-textarea`)) ||
+      (questionId && findQuestionBlock(questionId)?.querySelector('.q-textarea')) ||
       (textareaEl && textareaEl.isConnected !== false ? textareaEl : null);
     if (!liveTa) return false;
     insertTextAtCursor(liveTa, textVal);

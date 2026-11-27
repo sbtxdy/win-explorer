@@ -758,3 +758,73 @@ test('inline card roves row action tabIndex only onto single selected row and cl
   assert.equal(statusEl.classList.contains('show'), false);
   assert.equal(statusEl.textContent, '');
 });
+
+test('inline card renders directory size placeholder, restores row-action focus across rerenders, and announces arrow navigation', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  const ariaNotes = [];
+  env.sandbox.document.ariaNotify = (text, opts) => ariaNotes.push({ text, opts });
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { openFile: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const items = [
+    { name: 'src', path: 'D:\\repo\\src', exists: true, isDirectory: true, mtimeMs: 1700000000000, status: { kind: 'modified', label: '修改' } },
+    { name: 'app.js', path: 'D:\\repo\\app.js', exists: true, isDirectory: false, size: 1024, mtimeMs: 1700000000000, ext: '.js', fileUri: 'file:///D:/repo/app.js' },
+    { name: 'broken-dir', path: 'D:\\repo\\broken-dir', exists: true, isDirectory: true, isBrokenLink: true, mtimeMs: 1700000000000 },
+  ];
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: { title: '列对齐与焦点回归', maxVisible: 5, items } },
+  });
+
+  const rows = env.elements.get('list').querySelectorAll('.row');
+  const dirSize = rows[0].querySelector('.size');
+  assert.ok(dirSize, 'existing non-broken directory row should include a .size placeholder for wide-column alignment');
+  assert.equal(dirSize.textContent, '');
+  assert.equal(dirSize.getAttribute('aria-hidden'), 'true');
+  assert.equal(rows[1].querySelector('.size')?.textContent, '1.0 KB');
+  assert.equal(rows[2].querySelector('.size'), null, 'broken symlink directory should not emit a .size placeholder');
+
+  // ArrowDown / ArrowUp announce selected row via document.ariaNotify.
+  env.emitWindowEvent('keydown', { key: 'ArrowDown', preventDefault() {} });
+  env.emitWindowEvent('keydown', { key: 'ArrowDown', preventDefault() {} });
+  env.emitWindowEvent('keydown', { key: 'ArrowUp', preventDefault() {} });
+  assert.equal(ariaNotes.length, 3);
+  assert.match(ariaNotes[0].text, /src，修改，第 1 \/ 3 项/);
+  assert.match(ariaNotes[1].text, /app\.js，第 2 \/ 3 项/);
+  assert.match(ariaNotes[2].text, /src，修改，第 1 \/ 3 项/);
+
+  // Focus a row action button on app.js, trigger refresh rerender, and confirm focus stays on the same action button.
+  rows[1].dispatch('click');
+  const previewBtn = Array.from(rows[1].querySelectorAll('.actions button')).find(
+    (b) => b.dataset.rowAction === 'preview'
+  );
+  assert.ok(previewBtn);
+  previewBtn.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, previewBtn);
+
+  env.elements.get('btn-refresh').click();
+  const refreshReq = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
+  assert.ok(refreshReq);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: refreshReq.id,
+    result: {
+      structuredContent: {
+        items: items.map((it) => (it.name === 'app.js' ? { ...it, size: 2048 } : it)),
+      },
+    },
+  });
+  await flush();
+
+  const nextRows = env.elements.get('list').querySelectorAll('.row');
+  const nextPreviewBtn = Array.from(nextRows[1].querySelectorAll('.actions button')).find(
+    (b) => b.dataset.rowAction === 'preview'
+  );
+  assert.strictEqual(env.sandbox.document.activeElement, nextPreviewBtn);
+});

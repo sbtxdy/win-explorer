@@ -1,8 +1,23 @@
+function openFileChipContextMenu(fileItem, chip, clientX, clientY, options = {}) {
+  const caps = rpc.getHostCapabilities();
+  const entries = buildItemContextMenu({
+    item: fileItem,
+    rowEl: chip,
+    mode: 'inline',
+    canPreview: rpc.canPreview(),
+    canAttach: Boolean(caps && caps.updateModelContext),
+    canStartNewChat: Boolean(caps && caps.message),
+    actions,
+  });
+  ctxMenu.open(clientX, clientY, entries, options);
+}
+
 function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
   const exists = fileItem.exists !== false;
   const isImg = exists && !fileItem.isBrokenLink && isImageFile(fileItem);
   const chip = document.createElement('div');
   chip.className = 'file-chip';
+  fileChipItems.set(chip, fileItem);
   chip.title = isImg
     ? `${fileItem.path}\n点击缩略图放大预览 · 双击在资源管理器定位 · 右键更多操作`
     : `${fileItem.path}\n双击在资源管理器定位 · 右键更多操作`;
@@ -121,20 +136,14 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
     }
   });
 
+  if (!chip.querySelector('button')) {
+    chip.tabIndex = 0;
+  }
+
   chip.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    const caps = rpc.getHostCapabilities();
-    const entries = buildItemContextMenu({
-      item: fileItem,
-      rowEl: chip,
-      mode: 'inline',
-      canPreview: rpc.canPreview(),
-      canAttach: Boolean(caps && caps.updateModelContext),
-      canStartNewChat: Boolean(caps && caps.message),
-      actions,
-    });
-    ctxMenu.open(e.clientX, e.clientY, entries);
+    openFileChipContextMenu(fileItem, chip, e.clientX, e.clientY);
   });
 
   return chip;
@@ -142,9 +151,7 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
 
 function focusAfterChipRemove({ questionId = null, removedIdx = 0 } = {}) {
   if (questionId) {
-    const block = Array.from(elBody.querySelectorAll('.q-item')).find(
-      (node) => node.dataset?.qid === questionId
-    );
+    const block = findQuestionBlock(questionId);
     const rmBtns = block ? block.querySelectorAll('.file-chip-btn.remove') : [];
     const target =
       rmBtns[Math.min(removedIdx, rmBtns.length - 1)] ||
@@ -306,9 +313,7 @@ function clearQuestionInvalid(questionId, { syncDom = false } = {}) {
   if (!questionId || !state.invalidQuestionIds.has(questionId)) return;
   state.invalidQuestionIds.delete(questionId);
   if (syncDom) {
-    const block = Array.from(elBody.querySelectorAll('.q-item')).find(
-      (node) => node.dataset?.qid === questionId
-    );
+    const block = findQuestionBlock(questionId);
     applyQuestionInvalidState(block, false);
     reportSize();
   }
@@ -477,7 +482,7 @@ function renderQuestionBlock(q, index) {
       scheduleDraftSave();
       render();
       if (curDraft.customOpen) {
-        const targetTa = elBody.querySelector(`[data-qid="${q.id}"] .q-textarea`);
+        const targetTa = findQuestionBlock(q.id)?.querySelector('.q-textarea');
         if (targetTa) targetTa.focus();
       }
     });
@@ -826,9 +831,7 @@ function render() {
               (focusRestore.optKind === 'custom' || b.dataset?.opt === focusRestore.opt)
           );
         } else if (focusRestore.kind === 'textarea') {
-          nextFocus = Array.from(elBody.querySelectorAll('.q-textarea')).find(
-            (t) => t.dataset?.qid === focusRestore.qid
-          );
+          nextFocus = findQuestionBlock(focusRestore.qid)?.querySelector('.q-textarea') || null;
         } else if (focusRestore.kind === 'paste') {
           nextFocus = Array.from(elBody.querySelectorAll('.q-paste-btn')).find(
             (b) =>

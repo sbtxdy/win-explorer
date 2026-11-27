@@ -2323,3 +2323,70 @@ test('question card patches DOM in-place preserving textarea identity, avoids as
   assert.equal(env.elements.get('q-subtitle').classList.contains('is-hidden'), false);
   assert.equal(env.elements.get('q-header-actions').classList.contains('is-hidden'), true);
 });
+
+test('question card opens file-chip context menu via Shift+F10/ContextMenu and safely handles special legacy qids', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { openFile: {}, message: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const card = {
+    cardId: 'qcard_chip_kb_and_legacy_qid',
+    title: '键盘菜单与特殊 qid',
+    files: [
+      { name: 'spec.md', path: 'D:\\repo\\spec.md', exists: true, isDirectory: false, ext: '.md', fileUri: 'file:///D:/repo/spec.md' },
+      { name: 'gone.md', path: 'Z:\\gone\\gone.md', exists: false, parentDir: 'Z:\\gone', parentExists: false, isDirectory: false, ext: '.md' },
+    ],
+    questions: [
+      {
+        id: 'legacy"q[1]',
+        prompt: '带特殊字符的旧 qid',
+        type: 'single',
+        allowCustom: true,
+        options: [{ value: 'a', label: '选项 A' }],
+      },
+    ],
+  };
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: { card, submission: null } },
+  });
+
+  // 1) Shift+F10 on a button inside .file-chip opens the file context menu and focuses first item; Escape restores focus.
+  const chips = env.elements.get('ref-files-list').querySelectorAll('.file-chip');
+  assert.equal(chips.length, 2);
+  const previewBtn = chips[0].querySelector('.file-chip-btn');
+  assert.ok(previewBtn);
+  previewBtn.focus();
+  env.emitWindowEvent('keydown', { key: 'F10', shiftKey: true, target: previewBtn, preventDefault() {} });
+  const ctxMenu = env.elements.get('ctx-menu');
+  assert.equal(ctxMenu.classList.contains('open'), true);
+  assert.match(ctxMenu.textContent, /复制 Markdown 链接/);
+  assert.equal(ctxMenu.querySelector('.ctx-menuitem').classList.contains('active'), true);
+  env.emitWindowEvent('keydown', { key: 'Escape', preventDefault() {} });
+  assert.equal(ctxMenu.classList.contains('open'), false);
+  assert.strictEqual(env.sandbox.document.activeElement, previewBtn);
+
+  // 2) Buttonless missing file chip receives tabIndex=0 and responds to ContextMenu key.
+  assert.equal(chips[1].tabIndex, 0);
+  chips[1].focus();
+  env.emitWindowEvent('keydown', { key: 'ContextMenu', target: chips[1], preventDefault() {} });
+  assert.equal(ctxMenu.classList.contains('open'), true);
+  assert.match(ctxMenu.textContent, /复制完整路径/);
+  env.emitWindowEvent('keydown', { key: 'Escape', preventDefault() {} });
+  assert.strictEqual(env.sandbox.document.activeElement, chips[1]);
+
+  // 3) Clicking custom option for a legacy qid containing quotes/brackets must not throw selector SyntaxError.
+  const customBtn = Array.from(env.elements.get('q-body').querySelectorAll('.q-opt')).find(
+    (b) => b.dataset.optKind === 'custom'
+  );
+  assert.ok(customBtn);
+  customBtn.click();
+  const ta = env.elements.get('q-body').querySelector('.q-textarea');
+  assert.ok(ta);
+  assert.strictEqual(env.sandbox.document.activeElement, ta);
+});
