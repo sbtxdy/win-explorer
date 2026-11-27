@@ -17,6 +17,7 @@ import {
   probeEntryMetadata,
   readEntryMetadata,
   resolvePathAsync,
+  runRemoteIo,
   samePath,
   toSafeFileUri,
   withTimeout,
@@ -26,6 +27,8 @@ export const REMOTE_PROBE_TIMEOUT_MS = 400;
 export const REMOTE_FALLBACK_TIMEOUT_MS = 1200;
 export const REMOTE_ACTION_TIMEOUT_MS = 3000;
 
+const DIR_COLLATOR = new Intl.Collator('zh-Hans-CN', { numeric: true, sensitivity: 'base' });
+
 async function isLocalDirectorySafeAsync(
   targetPath,
   { symlinkTimeoutMs = SYMLINK_TARGET_TIMEOUT_MS } = {}
@@ -34,6 +37,7 @@ async function isLocalDirectorySafeAsync(
   const meta = await readEntryMetadata(targetPath, null, {
     symlinkTimeoutMs,
     ioTimeoutMs: symlinkTimeoutMs,
+    isRemote: false,
   });
   return meta.exists && meta.isDirectory;
 }
@@ -102,6 +106,7 @@ export async function resolvePathWithRemoteTimeout(
     remoteTimeoutMs = 0,
     includeMeta = false,
     literalOnly = false,
+    bypassRemoteCache = false,
   } = {}
 ) {
   const lexical = parsePathReferenceLexical(inputPath, baseDir);
@@ -109,7 +114,13 @@ export async function resolvePathWithRemoteTimeout(
     return { path: '', location: null, exists: false, isDirectory: false, timedOut: false };
   }
   const timeoutMs = getRemoteProbeTimeoutMs(lexical.literal, knownDrives, remoteTimeoutMs);
-  return resolvePathAsync(inputPath, baseDir, { allowMissing, timeoutMs, includeMeta, literalOnly });
+  return resolvePathAsync(inputPath, baseDir, {
+    allowMissing,
+    timeoutMs,
+    includeMeta,
+    literalOnly,
+    bypassRemoteCache,
+  });
 }
 
 export async function resolveBaseDirAsync(baseDir, { knownDrives = [], remoteTimeoutMs = 0 } = {}) {
@@ -222,6 +233,7 @@ async function probePinStatusAsync(
   const probe = await probeEntryMetadata(targetPath, null, {
     symlinkTimeoutMs,
     ioTimeoutMs: symlinkTimeoutMs,
+    isRemote: false,
   });
   if (probe.timedOut) return 'valid';
   if (probe.metadata.exists && !probe.errorCode) {
@@ -232,6 +244,7 @@ async function probePinStatusAsync(
   const rootProbe = await probeEntryMetadata(path.parse(targetPath).root, null, {
     symlinkTimeoutMs,
     ioTimeoutMs: symlinkTimeoutMs,
+    isRemote: false,
   });
   if (rootProbe.timedOut) return 'unavailable';
   return rootProbe.metadata.exists && !rootProbe.errorCode && rootProbe.metadata.isDirectory
@@ -241,9 +254,13 @@ async function probePinStatusAsync(
 
 export async function resolveExplicitPath(
   requestedPath,
-  { knownDrives = [], remoteTimeoutMs = REMOTE_ACTION_TIMEOUT_MS } = {}
+  { knownDrives = [], remoteTimeoutMs = REMOTE_ACTION_TIMEOUT_MS, bypassRemoteCache = false } = {}
 ) {
-  const info = await resolvePathWithRemoteTimeout(requestedPath, { knownDrives, remoteTimeoutMs });
+  const info = await resolvePathWithRemoteTimeout(requestedPath, {
+    knownDrives,
+    remoteTimeoutMs,
+    bypassRemoteCache,
+  });
   if (!info.path) {
     throw new Error('路径不能为空');
   }
@@ -339,12 +356,22 @@ const RECURSIVE_IGNORED_DIRS = new Set([
 
 async function collectRecursiveMatches(
   rootDir,
-  { showHidden = false, normalizedQuery = '', maxDepth = 4, timeBudgetMs = 2000, maxMatches = 1600, ioTimeoutMs = 0 }
+  {
+    showHidden = false,
+    normalizedQuery = '',
+    maxDepth = 4,
+    timeBudgetMs = 2000,
+    maxMatches = 1600,
+    ioTimeoutMs = 0,
+    bypassRemoteCache = false,
+  }
 ) {
   let rootDirents;
   try {
     const res = ioTimeoutMs > 0
-      ? await withTimeout(fs.promises.readdir(rootDir, { withFileTypes: true }), ioTimeoutMs, TIMEOUT_SENTINEL)
+      ? await runRemoteIo(rootDir, ioTimeoutMs, () => fs.promises.readdir(rootDir, { withFileTypes: true }), {
+          bypassRemoteCache,
+        })
       : await fs.promises.readdir(rootDir, { withFileTypes: true });
     if (res === TIMEOUT_SENTINEL) {
       throw new Error(`读取目录超时 ${rootDir}`);
@@ -370,7 +397,9 @@ async function collectRecursiveMatches(
       try {
         const remainingMs = Math.max(1, deadline - Date.now());
         const readTimeout = ioTimeoutMs > 0 ? Math.min(ioTimeoutMs, remainingMs) : remainingMs;
-        const res = await withTimeout(fs.promises.readdir(dir, { withFileTypes: true }), readTimeout, TIMEOUT_SENTINEL);
+        const res = ioTimeoutMs > 0
+          ? await runRemoteIo(dir, readTimeout, () => fs.promises.readdir(dir, { withFileTypes: true }))
+          : await withTimeout(fs.promises.readdir(dir, { withFileTypes: true }), readTimeout, TIMEOUT_SENTINEL);
         if (res === TIMEOUT_SENTINEL) {
           timedOut = true;
           return;
@@ -426,12 +455,14 @@ export async function readDirectoryEntries(dirPath, options = {}) {
     knownDrives = [],
     remoteTimeoutMs = REMOTE_ACTION_TIMEOUT_MS,
     symlinkTimeoutMs = SYMLINK_TARGET_TIMEOUT_MS,
+    bypassRemoteCache = false,
   } = options;
 
   const resolvedDir = normalizePathValue(dirPath);
   const normalizedQuery = query.trim().toLowerCase();
   const useRecursive = Boolean(recursive && normalizedQuery);
   const ioTimeoutMs = getRemoteProbeTimeoutMs(resolvedDir, knownDrives, remoteTimeoutMs);
+  const metaConcurrency = ioTimeoutMs > 0 ? 2 : 32;
 
   const createMetaReader = () => {
     const metaDeadline = ioTimeoutMs > 0 ? Date.now() + ioTimeoutMs : 0;
@@ -463,10 +494,11 @@ export async function readDirectoryEntries(dirPath, options = {}) {
       timeBudgetMs,
       maxMatches: Math.max(limit * 2, 1600),
       ioTimeoutMs,
+      bypassRemoteCache,
     });
     searchTimedOut = scanned.timedOut;
     const readMeta = createMetaReader();
-    entries = await mapWithConcurrency(scanned.matches, 32, async ({ dirent, fullPath, relativePath }) => {
+    entries = await mapWithConcurrency(scanned.matches, metaConcurrency, async ({ dirent, fullPath, relativePath }) => {
       const { isDirectory, isSymlink, isBrokenLink, size, mtimeMs } = await readMeta(fullPath, dirent);
       return {
         name: dirent.name,
@@ -481,7 +513,9 @@ export async function readDirectoryEntries(dirPath, options = {}) {
     let dirents;
     try {
       const readRes = ioTimeoutMs > 0
-        ? await withTimeout(fs.promises.readdir(resolvedDir, { withFileTypes: true }), ioTimeoutMs, TIMEOUT_SENTINEL)
+        ? await runRemoteIo(resolvedDir, ioTimeoutMs, () => fs.promises.readdir(resolvedDir, { withFileTypes: true }), {
+            bypassRemoteCache,
+          })
         : await fs.promises.readdir(resolvedDir, { withFileTypes: true });
       if (readRes === TIMEOUT_SENTINEL) {
         throw new Error(`读取目录超时 ${resolvedDir}`);
@@ -496,7 +530,7 @@ export async function readDirectoryEntries(dirPath, options = {}) {
       (showHidden || !isHiddenName(name)) && name.toLowerCase().includes(normalizedQuery)
     );
     const readMeta = createMetaReader();
-    entries = await mapWithConcurrency(visible, 32, async (dirent) => {
+    entries = await mapWithConcurrency(visible, metaConcurrency, async (dirent) => {
       const fullPath = normalizePathValue(path.join(resolvedDir, dirent.name));
       const { isDirectory, isSymlink, isBrokenLink, size, mtimeMs } = await readMeta(fullPath, dirent);
       return {
@@ -509,7 +543,6 @@ export async function readDirectoryEntries(dirPath, options = {}) {
     });
   }
 
-  const collator = new Intl.Collator('zh-Hans-CN', { numeric: true, sensitivity: 'base' });
   const direction = sortDir === 'desc' ? -1 : 1;
   entries.sort((a, b) => {
     if (a.isDirectory !== b.isDirectory) {
@@ -523,7 +556,7 @@ export async function readDirectoryEntries(dirPath, options = {}) {
       const extCmp = a.ext.localeCompare(b.ext);
       if (extCmp !== 0) return extCmp * direction;
     }
-    return collator.compare(a.name, b.name) * direction;
+    return DIR_COLLATOR.compare(a.name, b.name) * direction;
   });
 
   const totalCount = entries.length;

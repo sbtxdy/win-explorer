@@ -239,6 +239,267 @@ export function parsePathReferenceLexical(inputPath, baseDir = null) {
 
 export const TIMEOUT_SENTINEL = Symbol('timeout');
 export const SYMLINK_TARGET_TIMEOUT_MS = 1000;
+export const REMOTE_NEGATIVE_CACHE_TTL_MS = 6000;
+
+const REMOTE_GLOBAL_MAX_CONCURRENCY = 2;
+const REMOTE_PER_ROOT_MAX_CONCURRENCY = 1;
+const SYMLINK_STAT_MAX_CONCURRENCY = 2;
+
+const remoteNegativeCache = new Map();
+const remoteActiveByRoot = new Map();
+const remoteStalledByRoot = new Map();
+const remoteWaitQueue = [];
+let remoteGlobalInFlight = 0;
+
+let symlinkStatInFlight = 0;
+const symlinkStatWaitQueue = [];
+
+export function getRemoteRootKey(targetPath) {
+  if (!targetPath || typeof targetPath !== 'string') return null;
+  const trimmed = targetPath.trim();
+  if (!trimmed) return null;
+  const extUnc = /^(?:\\\\|\/\/)\?[\\/]UNC[\\/]([^\\/]+)[\\/]([^\\/]+)/i.exec(trimmed);
+  if (extUnc) {
+    return `unc:\\\\${extUnc[1].toLowerCase()}\\${extUnc[2].toLowerCase()}`;
+  }
+  const unc = /^(?:\\\\|\/\/)([^\\/?]+)[\\/]([^\\/]+)/.exec(trimmed);
+  if (unc) {
+    return `unc:\\\\${unc[1].toLowerCase()}\\${unc[2].toLowerCase()}`;
+  }
+  const drive = /^(?:(?:\\\\|\/\/)\?[\\/])?([a-zA-Z]):/.exec(trimmed);
+  if (drive) {
+    return `drive:${drive[1].toLowerCase()}:`;
+  }
+  return null;
+}
+
+export function resetRemoteProbeState() {
+  remoteNegativeCache.clear();
+  remoteActiveByRoot.clear();
+  remoteStalledByRoot.clear();
+  remoteGlobalInFlight = 0;
+  while (remoteWaitQueue.length > 0) {
+    const waiter = remoteWaitQueue.shift();
+    if (waiter.timer) clearTimeout(waiter.timer);
+    waiter.resolve(false);
+  }
+  symlinkStatInFlight = 0;
+  while (symlinkStatWaitQueue.length > 0) {
+    const waiter = symlinkStatWaitQueue.shift();
+    if (waiter.timer) clearTimeout(waiter.timer);
+    waiter.resolve(false);
+  }
+}
+
+function drainRemoteWaitQueue() {
+  if (remoteGlobalInFlight >= REMOTE_GLOBAL_MAX_CONCURRENCY || remoteWaitQueue.length === 0) return;
+  for (let i = 0; i < remoteWaitQueue.length; ) {
+    if (remoteGlobalInFlight >= REMOTE_GLOBAL_MAX_CONCURRENCY) break;
+    const waiter = remoteWaitQueue[i];
+    const rootActive = waiter.rootKey ? (remoteActiveByRoot.get(waiter.rootKey) || 0) : 0;
+    if (rootActive >= REMOTE_PER_ROOT_MAX_CONCURRENCY) {
+      i += 1;
+      continue;
+    }
+    remoteWaitQueue.splice(i, 1);
+    if (waiter.timer) clearTimeout(waiter.timer);
+    remoteGlobalInFlight += 1;
+    if (waiter.rootKey) {
+      remoteActiveByRoot.set(waiter.rootKey, rootActive + 1);
+    }
+    waiter.resolve(true);
+  }
+}
+
+function acquireRemoteSlot(rootKey, waitMs) {
+  const rootActive = rootKey ? (remoteActiveByRoot.get(rootKey) || 0) : 0;
+  if (
+    remoteGlobalInFlight < REMOTE_GLOBAL_MAX_CONCURRENCY &&
+    rootActive < REMOTE_PER_ROOT_MAX_CONCURRENCY
+  ) {
+    remoteGlobalInFlight += 1;
+    if (rootKey) remoteActiveByRoot.set(rootKey, rootActive + 1);
+    return Promise.resolve(true);
+  }
+  if (waitMs <= 0) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const waiter = { rootKey, resolve, timer: null };
+    waiter.timer = setTimeout(() => {
+      const idx = remoteWaitQueue.indexOf(waiter);
+      if (idx >= 0) remoteWaitQueue.splice(idx, 1);
+      resolve(false);
+    }, waitMs);
+    remoteWaitQueue.push(waiter);
+  });
+}
+
+function drainSymlinkStatQueue() {
+  while (symlinkStatInFlight < SYMLINK_STAT_MAX_CONCURRENCY && symlinkStatWaitQueue.length > 0) {
+    const waiter = symlinkStatWaitQueue.shift();
+    if (waiter.timer) clearTimeout(waiter.timer);
+    symlinkStatInFlight += 1;
+    waiter.resolve(true);
+  }
+}
+
+function acquireSymlinkStatSlot(waitMs) {
+  if (symlinkStatInFlight < SYMLINK_STAT_MAX_CONCURRENCY) {
+    symlinkStatInFlight += 1;
+    return Promise.resolve(true);
+  }
+  if (waitMs <= 0) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const waiter = { resolve, timer: null };
+    waiter.timer = setTimeout(() => {
+      const idx = symlinkStatWaitQueue.indexOf(waiter);
+      if (idx >= 0) symlinkStatWaitQueue.splice(idx, 1);
+      resolve(false);
+    }, waitMs);
+    symlinkStatWaitQueue.push(waiter);
+  });
+}
+
+async function runBoundedSymlinkStat(fullPath, timeoutMs) {
+  if (!timeoutMs || timeoutMs <= 0) {
+    return fs.promises.stat(fullPath);
+  }
+  const deadline = Date.now() + timeoutMs;
+  const acquired = await acquireSymlinkStatSlot(timeoutMs);
+  if (!acquired) return TIMEOUT_SENTINEL;
+
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    symlinkStatInFlight = Math.max(0, symlinkStatInFlight - 1);
+    drainSymlinkStatQueue();
+    return TIMEOUT_SENTINEL;
+  }
+
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    symlinkStatInFlight = Math.max(0, symlinkStatInFlight - 1);
+    drainSymlinkStatQueue();
+  };
+
+  let rawPromise;
+  try {
+    rawPromise = Promise.resolve(fs.promises.stat(fullPath));
+  } catch (err) {
+    release();
+    throw err;
+  }
+  rawPromise.then(release, release);
+  return withTimeout(rawPromise, remaining, TIMEOUT_SENTINEL);
+}
+
+export async function runRemoteIo(
+  targetPath,
+  timeoutMs,
+  fn,
+  { bypassRemoteCache = false } = {}
+) {
+  if (!timeoutMs || timeoutMs <= 0) {
+    return fn();
+  }
+  const rootKey = getRemoteRootKey(targetPath);
+  const now = Date.now();
+  if (rootKey) {
+    if (bypassRemoteCache) {
+      remoteNegativeCache.delete(rootKey);
+    } else {
+      const blockedUntil = remoteNegativeCache.get(rootKey) || 0;
+      if (blockedUntil > now) {
+        return TIMEOUT_SENTINEL;
+      }
+      if (blockedUntil > 0) {
+        remoteNegativeCache.delete(rootKey);
+      }
+      if ((remoteStalledByRoot.get(rootKey) || 0) > 0) {
+        return TIMEOUT_SENTINEL;
+      }
+    }
+  }
+
+  const deadline = now + timeoutMs;
+  const acquired = await acquireRemoteSlot(rootKey, timeoutMs);
+  if (!acquired) {
+    return TIMEOUT_SENTINEL;
+  }
+
+  const releaseActive = () => {
+    if (rootKey) {
+      const next = (remoteActiveByRoot.get(rootKey) || 1) - 1;
+      if (next <= 0) remoteActiveByRoot.delete(rootKey);
+      else remoteActiveByRoot.set(rootKey, next);
+    }
+  };
+
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    releaseActive();
+    remoteGlobalInFlight = Math.max(0, remoteGlobalInFlight - 1);
+    drainRemoteWaitQueue();
+    return TIMEOUT_SENTINEL;
+  }
+
+  let settled = false;
+  let timedOut = false;
+  let activeReleased = false;
+  const releaseActiveOnce = () => {
+    if (activeReleased) return;
+    activeReleased = true;
+    releaseActive();
+  };
+
+  let rawPromise;
+  try {
+    rawPromise = Promise.resolve(fn());
+  } catch (err) {
+    releaseActiveOnce();
+    remoteGlobalInFlight = Math.max(0, remoteGlobalInFlight - 1);
+    drainRemoteWaitQueue();
+    throw err;
+  }
+
+  rawPromise.then(
+    () => {
+      settled = true;
+      releaseActiveOnce();
+      if (timedOut && rootKey) {
+        const nextStalled = (remoteStalledByRoot.get(rootKey) || 1) - 1;
+        if (nextStalled <= 0) remoteStalledByRoot.delete(rootKey);
+        else remoteStalledByRoot.set(rootKey, nextStalled);
+      } else if (rootKey) {
+        remoteNegativeCache.delete(rootKey);
+      }
+      remoteGlobalInFlight = Math.max(0, remoteGlobalInFlight - 1);
+      drainRemoteWaitQueue();
+    },
+    () => {
+      settled = true;
+      releaseActiveOnce();
+      if (timedOut && rootKey) {
+        const nextStalled = (remoteStalledByRoot.get(rootKey) || 1) - 1;
+        if (nextStalled <= 0) remoteStalledByRoot.delete(rootKey);
+        else remoteStalledByRoot.set(rootKey, nextStalled);
+      }
+      remoteGlobalInFlight = Math.max(0, remoteGlobalInFlight - 1);
+      drainRemoteWaitQueue();
+    }
+  );
+
+  const result = await withTimeout(rawPromise, remaining, TIMEOUT_SENTINEL);
+  if (result === TIMEOUT_SENTINEL && !settled) {
+    timedOut = true;
+    releaseActiveOnce();
+    if (rootKey) {
+      remoteNegativeCache.set(rootKey, Date.now() + REMOTE_NEGATIVE_CACHE_TTL_MS);
+      remoteStalledByRoot.set(rootKey, (remoteStalledByRoot.get(rootKey) || 0) + 1);
+    }
+  }
+  return result;
+}
 
 export function withTimeout(promise, timeoutMs, fallbackValue) {
   if (!timeoutMs || timeoutMs <= 0) return promise;
@@ -255,20 +516,25 @@ export function withTimeout(promise, timeoutMs, fallbackValue) {
   });
 }
 
-async function probePathAsync(targetPath, timeoutMs = 0) {
+async function probePathAsync(targetPath, timeoutMs = 0, { bypassRemoteCache = false } = {}) {
   if (!targetPath) return { exists: false, isDirectory: false, timedOut: false, metadata: null };
   const symlinkTimeoutMs = timeoutMs > 0
     ? Math.min(timeoutMs, SYMLINK_TARGET_TIMEOUT_MS)
     : SYMLINK_TARGET_TIMEOUT_MS;
-  const probed = await withTimeout(
-    readEntryMetadata(targetPath, null, { symlinkTimeoutMs }),
-    timeoutMs,
-    TIMEOUT_SENTINEL
-  );
-  if (probed === TIMEOUT_SENTINEL) {
+  const probed = await probeEntryMetadata(targetPath, null, {
+    symlinkTimeoutMs,
+    ioTimeoutMs: timeoutMs,
+    bypassRemoteCache,
+  });
+  if (probed.timedOut && !probed.metadata.exists) {
     return { exists: false, isDirectory: false, timedOut: true, metadata: null };
   }
-  return { exists: probed.exists, isDirectory: probed.isDirectory, timedOut: false, metadata: probed };
+  return {
+    exists: probed.metadata.exists,
+    isDirectory: probed.metadata.isDirectory,
+    timedOut: false,
+    metadata: probed.metadata,
+  };
 }
 
 function buildResolvedMeta(targetPath, metadata) {
@@ -280,14 +546,20 @@ function buildResolvedMeta(targetPath, metadata) {
 export async function resolvePathAsync(
   inputPath,
   baseDir = null,
-  { allowMissing = false, timeoutMs = 0, includeMeta = false, literalOnly = false } = {}
+  {
+    allowMissing = false,
+    timeoutMs = 0,
+    includeMeta = false,
+    literalOnly = false,
+    bypassRemoteCache = false,
+  } = {}
 ) {
   const parsed = parsePathReferenceLexical(inputPath, baseDir);
   if (!parsed.literal) {
     return { path: '', location: null, exists: false, isDirectory: false, timedOut: false };
   }
   if (literalOnly || !parsed.stripped) {
-    const probe = await probePathAsync(parsed.literal, timeoutMs);
+    const probe = await probePathAsync(parsed.literal, timeoutMs, { bypassRemoteCache });
     return {
       path: parsed.literal,
       location: null,
@@ -298,7 +570,7 @@ export async function resolvePathAsync(
     };
   }
   if (!parsed.uriFragment) {
-    const literalProbe = await probePathAsync(parsed.literal, timeoutMs);
+    const literalProbe = await probePathAsync(parsed.literal, timeoutMs, { bypassRemoteCache });
     if (literalProbe.exists) {
       return {
         path: parsed.literal,
@@ -315,7 +587,7 @@ export async function resolvePathAsync(
         : { path: parsed.literal, location: null, exists: false, isDirectory: false, timedOut: true };
     }
   }
-  const strippedProbe = await probePathAsync(parsed.stripped, timeoutMs);
+  const strippedProbe = await probePathAsync(parsed.stripped, timeoutMs, { bypassRemoteCache });
   if (strippedProbe.exists) {
     return {
       path: parsed.stripped,
@@ -403,19 +675,27 @@ function pathMetadata(stat, targetStat, fallback = null) {
 export async function probeEntryMetadata(
   fullPath,
   dirent = null,
-  { symlinkTimeoutMs = SYMLINK_TARGET_TIMEOUT_MS, ioTimeoutMs = 0 } = {}
+  {
+    symlinkTimeoutMs = SYMLINK_TARGET_TIMEOUT_MS,
+    ioTimeoutMs = 0,
+    isRemote = ioTimeoutMs > 0,
+    bypassRemoteCache = false,
+  } = {}
 ) {
   if (!fullPath) {
     return { metadata: pathMetadata(null, null, dirent), timedOut: false, errorCode: null };
   }
+  const useRemoteGuard = ioTimeoutMs > 0 && Boolean(isRemote);
   let stat;
   let target;
   let timedOut = false;
   let errorCode = null;
   try {
-    const lstatRes = ioTimeoutMs > 0
-      ? await withTimeout(fs.promises.lstat(fullPath), ioTimeoutMs, TIMEOUT_SENTINEL)
-      : await fs.promises.lstat(fullPath);
+    const lstatRes = useRemoteGuard
+      ? await runRemoteIo(fullPath, ioTimeoutMs, () => fs.promises.lstat(fullPath), { bypassRemoteCache })
+      : ioTimeoutMs > 0
+        ? await withTimeout(fs.promises.lstat(fullPath), ioTimeoutMs, TIMEOUT_SENTINEL)
+        : await fs.promises.lstat(fullPath);
     if (lstatRes === TIMEOUT_SENTINEL) {
       timedOut = true;
     } else {
@@ -424,11 +704,9 @@ export async function probeEntryMetadata(
         const targetTimeout = ioTimeoutMs > 0 && symlinkTimeoutMs > 0
           ? Math.min(ioTimeoutMs, symlinkTimeoutMs)
           : (ioTimeoutMs || symlinkTimeoutMs);
-        const targetRes = await withTimeout(
-          fs.promises.stat(fullPath),
-          targetTimeout,
-          TIMEOUT_SENTINEL
-        );
+        const targetRes = useRemoteGuard
+          ? await runRemoteIo(fullPath, targetTimeout, () => fs.promises.stat(fullPath), { bypassRemoteCache })
+          : await runBoundedSymlinkStat(fullPath, targetTimeout);
         if (targetRes === TIMEOUT_SENTINEL) {
           timedOut = true;
         } else {
@@ -466,7 +744,10 @@ function formatFileMeta(resolved, metadata, parentDir, parentExists) {
   };
 }
 
-export async function inspectFilePathAsync(resolvedPath, { timeoutMs = 0, timedOut: presetTimedOut = false } = {}) {
+export async function inspectFilePathAsync(
+  resolvedPath,
+  { timeoutMs = 0, timedOut: presetTimedOut = false, bypassRemoteCache = false } = {}
+) {
   const resolved = normalizePathValue(resolvedPath);
   const parentDir = normalizePathValue(path.win32.dirname(resolved));
   if (presetTimedOut) {
@@ -475,18 +756,24 @@ export async function inspectFilePathAsync(resolvedPath, { timeoutMs = 0, timedO
   const symlinkTimeoutMs = timeoutMs > 0
     ? Math.min(timeoutMs, SYMLINK_TARGET_TIMEOUT_MS)
     : SYMLINK_TARGET_TIMEOUT_MS;
-  const probed = await withTimeout(
-    readEntryMetadata(resolved, null, { symlinkTimeoutMs }),
-    timeoutMs,
-    TIMEOUT_SENTINEL
-  );
-  const timedOut = probed === TIMEOUT_SENTINEL;
-  const metadata = timedOut ? pathMetadata(null, null) : probed;
-  const parentExists = metadata.exists
-    ? true
-    : timedOut
-      ? false
-      : await withTimeout(isDirectoryPathAsync(parentDir), timeoutMs, false);
+  const probed = await probeEntryMetadata(resolved, null, {
+    symlinkTimeoutMs,
+    ioTimeoutMs: timeoutMs,
+    bypassRemoteCache,
+  });
+  const timedOut = probed.timedOut && !probed.metadata.exists;
+  const metadata = timedOut ? pathMetadata(null, null) : probed.metadata;
+  let parentExists = false;
+  if (metadata.exists) {
+    parentExists = true;
+  } else if (!timedOut && parentDir) {
+    const parentProbe = await probeEntryMetadata(parentDir, null, {
+      symlinkTimeoutMs,
+      ioTimeoutMs: timeoutMs,
+      bypassRemoteCache,
+    });
+    parentExists = !parentProbe.timedOut && Boolean(parentProbe.metadata.exists && parentProbe.metadata.isDirectory);
+  }
   return formatFileMeta(resolved, metadata, parentDir, parentExists);
 }
 

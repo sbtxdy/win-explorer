@@ -561,3 +561,76 @@ test('measureFlexCardHeight includes vertical borders so border-top receipt card
   reporter.report();
   assert.equal(env.posted.filter((m) => m.method === 'ui/notifications/size-changed').at(-1).params.height, 180);
 });
+
+test('rpc bridge prevents dark-host white flash with data-host-ready and infers data-theme from host background variables', async () => {
+  // 1) Dark host sending only --color-background-primary without hostContext.theme infers dark & marks ready.
+  const envDark = createBrowserSandbox();
+  const timers = [];
+  envDark.sandbox.setTimeout = (fn, ms) => {
+    const entry = { fn, ms, cleared: false };
+    timers.push(entry);
+    return timers.length;
+  };
+  envDark.sandbox.clearTimeout = (id) => {
+    if (timers[id - 1]) timers[id - 1].cleared = true;
+  };
+  envDark.loadScript('ui/shared/rpc.js');
+  const rpcDark = envDark.sandbox.window.WinExplorerRpc.createBridge();
+  const rootDark = envDark.sandbox.document.documentElement;
+  assert.equal(rootDark.getAttribute('data-host-ready'), null);
+  assert.ok(timers.some((t) => t.ms === 180 && !t.cleared), 'should schedule 180ms FOUC fallback timer');
+
+  const connDark = rpcDark.connect();
+  envDark.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: envDark.posted[0].id,
+    result: {
+      hostCapabilities: {},
+      hostContext: {
+        styles: { variables: { '--color-background-primary': '#1e1f22' } },
+      },
+    },
+  });
+  await connDark;
+  assert.equal(rootDark.getAttribute('data-host-ready'), '');
+  assert.equal(rootDark.getAttribute('data-theme'), 'dark');
+  assert.equal(timers[0].cleared, true);
+
+  // Subsequent host-context-changed with light RGB background updates inferred data-theme when theme is still implicit.
+  envDark.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/host-context-changed',
+    params: { styles: { variables: { '--color-background-primary': 'rgb(252, 252, 253)' } } },
+  });
+  assert.equal(rootDark.getAttribute('data-theme'), 'light');
+
+  // Explicit hostContext.theme takes precedence and is not overwritten by later variables-only updates.
+  envDark.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/host-context-changed',
+    params: { theme: 'dark', styles: { variables: { '--color-background-primary': '#fcfcfd' } } },
+  });
+  assert.equal(rootDark.getAttribute('data-theme'), 'dark');
+  envDark.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/host-context-changed',
+    params: { styles: { variables: { '--color-background-primary': '#ffffff' } } },
+  });
+  assert.equal(rootDark.getAttribute('data-theme'), 'dark');
+
+  // 2) Fallback timer reveals standalone preview after 180ms even when no host responds.
+  const envFallback = createBrowserSandbox();
+  const fbTimers = [];
+  envFallback.sandbox.setTimeout = (fn, ms) => {
+    fbTimers.push({ fn, ms });
+    return fbTimers.length;
+  };
+  envFallback.loadScript('ui/shared/rpc.js');
+  envFallback.sandbox.window.WinExplorerRpc.createBridge();
+  const rootFb = envFallback.sandbox.document.documentElement;
+  assert.equal(rootFb.getAttribute('data-host-ready'), null);
+  const readyTimer = fbTimers.find((t) => t.ms === 180);
+  assert.ok(readyTimer);
+  readyTimer.fn();
+  assert.equal(rootFb.getAttribute('data-host-ready'), '');
+});

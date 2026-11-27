@@ -85,6 +85,11 @@ async function handleAskCard(args, { shell, questionStore }) {
     process.stderr.write(`[win-explorer:question] Failed to persist card: ${err.message}\n`);
   }
   const missingFiles = parsed.card.files.filter((f) => !f.exists);
+  const filesTruncatedNotice = parsed.filesOmittedCount > 0
+    ? `（参考文件已达 20 项上限，另省略 ${parsed.filesOmittedCount} 项）`
+    : parsed.filesTruncated
+      ? '（参考文件过多已截断，仅保留前 20 项去重结果）'
+      : '';
   const missingNotice = missingFiles.length > 0
     ? `（注意：${missingFiles.length} 个参考路径不存在：${missingFiles.slice(0, 5).map((f) => f.name).join('、')}${missingFiles.length > 5 ? ' 等' : ''}）`
     : '';
@@ -93,12 +98,14 @@ async function handleAskCard(args, { shell, questionStore }) {
     content: [
       {
         type: 'text',
-        text: `已在消息中展示提问卡片（${parsed.card.title}，共 ${parsed.card.questions.length} 题${refHint}）。${missingNotice}请等待用户在卡片上作答提交，勿在卡片下方重复列出选项或长篇追问。`,
+        text: `已在消息中展示提问卡片（${parsed.card.title}，共 ${parsed.card.questions.length} 题${refHint}）。${filesTruncatedNotice}${missingNotice}请等待用户在卡片上作答提交，勿在卡片下方重复列出选项或长篇追问。`,
       },
     ],
     structuredContent: {
       card: parsed.card,
       submission: null,
+      ...(parsed.filesTruncated ? { filesTruncated: true } : {}),
+      ...(parsed.filesOmittedCount > 0 ? { filesOmittedCount: parsed.filesOmittedCount } : {}),
     },
   };
 }
@@ -438,7 +445,7 @@ export const QUESTION_TOOLS = [
                 type: { type: 'string', enum: ['single', 'multi', 'text'], description: '默认：有 options 为 single，否则 text' },
                 options: {
                   type: 'array',
-                  description: '2-8 项，{ label, value?, hint? }',
+                  description: '2-8 个选项',
                   items: {
                     type: 'object',
                     properties: {
@@ -462,7 +469,7 @@ export const QUESTION_TOOLS = [
           },
           files: {
             type: 'array',
-            description: '可选顶部参考文件，{ path, note? }',
+            description: '可选顶部参考文件',
             items: {
               type: 'object',
               properties: {

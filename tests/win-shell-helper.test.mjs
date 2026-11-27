@@ -314,6 +314,48 @@ test('win-shell-helper.ps1 parses cleanly and responds to ping, get_drives, make
     // Worker must still be responsive immediately after a failed recycle.
     const pingAfter = await worker.send('ping');
     assert.equal(pingAfter.ok, true);
+
+    // Extended long paths (>=260 chars with \\?\ prefix) work across thumb, copy_file, clipboard read, and recycle guards.
+    const seg = 'longseg_'.repeat(10);
+    const deepDir = path.join(tmpDir, seg, seg, seg);
+    const extDeepDir = `\\\\?\\${deepDir}`;
+    fs.mkdirSync(extDeepDir, { recursive: true });
+    const longPng = path.join(deepDir, 'long-image.png');
+    const extLongPng = `\\\\?\\${longPng}`;
+    fs.writeFileSync(extLongPng, ONE_PX_PNG);
+    assert.ok(longPng.length >= 260, `expected >=260 char path, got ${longPng.length}`);
+
+    const longThumb = await worker.send('make_image_thumb', { path: extLongPng, maxDim: 128 });
+    assert.equal(longThumb.ok, true);
+    assert.ok(longThumb.dataUrl.startsWith('data:image/'));
+
+    const longCopy = await worker.send('copy_file', { paths: [extLongPng] });
+    assert.equal(longCopy.ok, true);
+    assert.equal(longCopy.count, 1);
+    assert.equal(longCopy.skipped, 0);
+    assert.equal(longCopy.paths[0].toLowerCase(), longPng.toLowerCase());
+
+    const longClip = await worker.send('get_clipboard_files', { imageDir: '' });
+    assert.equal(longClip.ok, true);
+    assert.equal(longClip.kind, 'files');
+    assert.equal(longClip.paths[0].toLowerCase(), longPng.toLowerCase());
+
+    // Extended UNC and Volume device paths must remain fail-closed in recycle_items.
+    await assert.rejects(
+      () => worker.send('recycle_items', { paths: ['\\\\?\\UNC\\localhost\\share\\demo.txt'] }),
+      /Refusing to recycle network/
+    );
+    await assert.rejects(
+      () => worker.send('recycle_items', { paths: ['\\\\?\\Volume{12345678-1234-1234-1234-1234567890ab}\\demo.txt'] }),
+      /Refusing to recycle non-fixed drive path/
+    );
+
+    // Local fixed-drive \\?\ long path must NOT be misclassified as a network path.
+    const missingExtLong = `\\\\?\\${path.join(deepDir, 'does-not-exist-long.txt')}`;
+    const missingRecycleRes = await worker.send('recycle_items', { paths: [missingExtLong] });
+    assert.equal(missingRecycleRes.ok, true);
+    assert.equal(missingRecycleRes.count, 0);
+    assert.equal(missingRecycleRes.skipped, 1);
   } finally {
     if (locker && !locker.killed) {
       try {
@@ -326,7 +368,7 @@ test('win-shell-helper.ps1 parses cleanly and responds to ping, get_drives, make
     // Retry cleanup briefly in case locker handle is closing.
     for (let i = 0; i < 10; i += 1) {
       try {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
+        fs.rmSync(`\\\\?\\${tmpDir}`, { recursive: true, force: true });
         break;
       } catch {
         await new Promise((r) => setTimeout(r, 80));

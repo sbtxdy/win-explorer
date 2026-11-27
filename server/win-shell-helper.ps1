@@ -10,9 +10,11 @@ Add-Type -AssemblyName System.Drawing
 $code = @'
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 [ComImport]
 [Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe")]
@@ -180,14 +182,257 @@ public static class WinExplorerNative {
     [DllImport("user32.dll")]
     public static extern bool BringWindowToTop(IntPtr hWnd);
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern uint GetFileAttributesW(string lpFileName);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern SafeFileHandle CreateFileW(
+        string lpFileName,
+        uint dwDesiredAccess,
+        uint dwShareMode,
+        IntPtr lpSecurityAttributes,
+        uint dwCreationDisposition,
+        uint dwFlagsAndAttributes,
+        IntPtr hTemplateFile
+    );
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool OpenClipboard(IntPtr hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool CloseClipboard();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr GetClipboardData(uint uFormat);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    public static extern uint DragQueryFileW(IntPtr hDrop, uint iFile, StringBuilder lpszFile, uint cch);
+
     public const int ASFW_ANY = -1;
     public const int SW_SHOWNORMAL = 1;
     public const int SW_RESTORE = 9;
+    private const uint CF_HDROP = 15;
 
     public const uint DRIVE_REMOVABLE = 2;
     public const uint DRIVE_FIXED = 3;
     public const uint DRIVE_REMOTE = 4;
     public const uint DRIVE_RAMDISK = 6;
+
+    public const uint INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF;
+    public const uint FILE_ATTRIBUTE_DIRECTORY = 0x10;
+    private const uint GENERIC_READ = 0x80000000;
+    private const uint FILE_SHARE_READ_WRITE = 0x00000003;
+    private const uint OPEN_EXISTING = 3;
+    private const uint FILE_ATTRIBUTE_NORMAL = 0x80;
+
+    public static bool IsExtendedDeviceOnlyPath(string rawPath) {
+        if (string.IsNullOrWhiteSpace(rawPath)) return false;
+        string s = rawPath.Trim().Replace('/', '\\');
+        if (!s.StartsWith("\\\\?\\")) return false;
+        if (s.StartsWith("\\\\?\\UNC\\", StringComparison.OrdinalIgnoreCase)) return false;
+        if (s.Length >= 6 && char.IsLetter(s[4]) && s[5] == ':') return false;
+        return true;
+    }
+
+    public static bool IsNetworkLikePath(string rawPath) {
+        if (string.IsNullOrWhiteSpace(rawPath)) return false;
+        string s = rawPath.Trim().Replace('/', '\\');
+        if (s.StartsWith("\\\\?\\UNC\\", StringComparison.OrdinalIgnoreCase)) return true;
+        if (s.StartsWith("\\\\?\\")) return false;
+        return s.StartsWith("\\\\");
+    }
+
+    private static string NormalizeLexicalLongPath(string path) {
+        string root = "";
+        string rest = "";
+        if (path.Length >= 2 && char.IsLetter(path[0]) && path[1] == ':') {
+            root = char.ToUpperInvariant(path[0]) + ":\\";
+            rest = path.Length > 2 ? path.Substring(2).TrimStart('\\') : "";
+        } else if (path.StartsWith("\\\\") && !path.StartsWith("\\\\?\\")) {
+            string trimmed = path.Substring(2).TrimStart('\\');
+            string[] head = trimmed.Split(new char[] { '\\' }, StringSplitOptions.RemoveEmptyEntries);
+            if (head.Length < 2) return path;
+            root = "\\\\" + head[0] + "\\" + head[1];
+            if (head.Length > 2) {
+                rest = string.Join("\\", head, 2, head.Length - 2);
+            }
+        } else {
+            return path;
+        }
+        string[] rawSegs = rest.Split(new char[] { '\\' }, StringSplitOptions.RemoveEmptyEntries);
+        List<string> stack = new List<string>();
+        for (int i = 0; i < rawSegs.Length; i++) {
+            string seg = rawSegs[i];
+            if (seg == ".") continue;
+            if (seg == "..") {
+                if (stack.Count > 0) stack.RemoveAt(stack.Count - 1);
+                continue;
+            }
+            stack.Add(seg);
+        }
+        if (stack.Count == 0) return root;
+        string joined = string.Join("\\", stack.ToArray());
+        return root.EndsWith("\\") ? (root + joined) : (root + "\\" + joined);
+    }
+
+    public static string ToShellPath(string rawPath) {
+        if (string.IsNullOrWhiteSpace(rawPath)) return "";
+        string s = rawPath.Trim().Replace('/', '\\');
+        if (s.StartsWith("\\\\?\\UNC\\", StringComparison.OrdinalIgnoreCase)) {
+            s = "\\\\" + s.Substring(8).TrimStart('\\');
+        } else if (s.Length >= 6 && s.StartsWith("\\\\?\\", StringComparison.OrdinalIgnoreCase) && char.IsLetter(s[4]) && s[5] == ':') {
+            s = s.Substring(4);
+            if (s.Length == 2) s += "\\";
+        }
+        if (!IsExtendedDeviceOnlyPath(s)) {
+            try {
+                s = Path.GetFullPath(s);
+            } catch (PathTooLongException) {
+                s = NormalizeLexicalLongPath(s);
+            }
+        }
+        if (s.Length >= 2 && char.IsLetter(s[0]) && s[1] == ':') {
+            s = char.ToUpperInvariant(s[0]) + s.Substring(1);
+        }
+        if (s.Length > 3 && s.EndsWith("\\") && !IsExtendedDeviceOnlyPath(s)) {
+            s = s.TrimEnd('\\');
+        }
+        return s;
+    }
+
+    public static string ToExtendedPath(string rawPath) {
+        if (string.IsNullOrWhiteSpace(rawPath)) return "";
+        string s = rawPath.Trim().Replace('/', '\\');
+        if (s.StartsWith("\\\\?\\") || s.StartsWith("\\\\.\\")) return s;
+        if (s.StartsWith("\\\\")) return "\\\\?\\UNC\\" + s.Substring(2);
+        if (s.Length >= 2 && char.IsLetter(s[0]) && s[1] == ':') return "\\\\?\\" + s;
+        return s;
+    }
+
+    public static string GetPathRootSafe(string path) {
+        if (string.IsNullOrWhiteSpace(path)) return "";
+        string s = path.Trim().Replace('/', '\\');
+        if (s.Length >= 2 && char.IsLetter(s[0]) && s[1] == ':') {
+            return char.ToUpperInvariant(s[0]) + ":\\";
+        }
+        if (s.StartsWith("\\\\") && !s.StartsWith("\\\\?\\")) {
+            string[] parts = s.Substring(2).Split(new char[] { '\\' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length >= 2) return "\\\\" + parts[0] + "\\" + parts[1];
+            return "";
+        }
+        try {
+            return Path.GetPathRoot(s) ?? "";
+        } catch {
+            return "";
+        }
+    }
+
+    public static string GetDirectoryNameSafe(string path) {
+        if (string.IsNullOrWhiteSpace(path)) return "";
+        try {
+            return Path.GetDirectoryName(path) ?? "";
+        } catch (PathTooLongException) {
+            string s = path.Trim().Replace('/', '\\');
+            string root = GetPathRootSafe(s);
+            if (string.IsNullOrEmpty(root)) return "";
+            string trimmed = s.Length > root.Length ? s.TrimEnd('\\') : s;
+            if (trimmed.TrimEnd('\\').Equals(root.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) {
+                return "";
+            }
+            int idx = trimmed.LastIndexOf('\\');
+            if (idx < 0) return "";
+            if (idx <= root.Length - 1) return root;
+            string parent = trimmed.Substring(0, idx);
+            if (parent.Length == 2 && char.IsLetter(parent[0]) && parent[1] == ':') return parent + "\\";
+            return parent;
+        }
+    }
+
+    public static bool IsPathRootedSafe(string path) {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        string s = path.Trim().Replace('/', '\\');
+        if (s.StartsWith("\\\\")) return true;
+        if (s.Length >= 2 && char.IsLetter(s[0]) && s[1] == ':') return true;
+        try {
+            return Path.IsPathRooted(s);
+        } catch {
+            return false;
+        }
+    }
+
+    private static uint GetAttributesSafe(string path) {
+        if (string.IsNullOrWhiteSpace(path)) return INVALID_FILE_ATTRIBUTES;
+        string extPath = ToExtendedPath(path);
+        uint attr = GetFileAttributesW(extPath);
+        if (attr == INVALID_FILE_ATTRIBUTES && !string.Equals(extPath, path, StringComparison.Ordinal)) {
+            attr = GetFileAttributesW(path);
+        }
+        return attr;
+    }
+
+    public static bool PathExists(string path) {
+        return GetAttributesSafe(path) != INVALID_FILE_ATTRIBUTES;
+    }
+
+    public static bool FileExists(string path) {
+        uint attr = GetAttributesSafe(path);
+        return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0;
+    }
+
+    public static bool DirectoryExists(string path) {
+        uint attr = GetAttributesSafe(path);
+        return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    }
+
+    public static FileStream OpenFileRead(string path) {
+        try {
+            return File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        } catch (PathTooLongException) {
+            // Fall through to Win32 CreateFileW with \\?\ prefix.
+        } catch (DirectoryNotFoundException) {
+            // Fall through to Win32 CreateFileW with \\?\ prefix.
+        } catch (NotSupportedException) {
+            // Fall through to Win32 CreateFileW with \\?\ prefix.
+        }
+        SafeFileHandle handle = CreateFileW(
+            ToExtendedPath(path),
+            GENERIC_READ,
+            FILE_SHARE_READ_WRITE,
+            IntPtr.Zero,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            IntPtr.Zero
+        );
+        if (handle == null || handle.IsInvalid) {
+            int err = Marshal.GetLastWin32Error();
+            if (handle != null) handle.Dispose();
+            throw new Win32Exception(err);
+        }
+        return new FileStream(handle, FileAccess.Read);
+    }
+
+    public static string[] ReadClipboardDropFiles() {
+        if (!OpenClipboard(IntPtr.Zero)) {
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+        try {
+            IntPtr hDrop = GetClipboardData(CF_HDROP);
+            if (hDrop == IntPtr.Zero) return null;
+            uint count = DragQueryFileW(hDrop, 0xFFFFFFFF, null, 0);
+            List<string> list = new List<string>((int)Math.Min(count, 256u));
+            for (uint i = 0; i < count; i++) {
+                uint len = DragQueryFileW(hDrop, i, null, 0);
+                if (len == 0) continue;
+                StringBuilder sb = new StringBuilder((int)len + 1);
+                if (DragQueryFileW(hDrop, i, sb, len + 1) > 0) {
+                    list.Add(sb.ToString());
+                }
+            }
+            return list.ToArray();
+        } finally {
+            CloseClipboard();
+        }
+    }
 
     public static string GetVolumeLabelSafe(string root) {
         try {
@@ -235,8 +480,10 @@ public static class WinExplorerNative {
     }
 
     public static long OpenItem(string path, string workDir, out string mode) {
+        string shellPath = ToShellPath(path);
+        string shellWorkDir = string.IsNullOrWhiteSpace(workDir) ? null : ToShellPath(workDir);
         AllowSetForegroundWindow(ASFW_ANY);
-        long rc = ShellExecuteW(IntPtr.Zero, null, path, null, workDir, SW_SHOWNORMAL).ToInt64();
+        long rc = ShellExecuteW(IntPtr.Zero, null, shellPath, null, shellWorkDir, SW_SHOWNORMAL).ToInt64();
         if (rc > 32) {
             mode = "shell_open";
             return rc;
@@ -244,13 +491,13 @@ public static class WinExplorerNative {
         // SE_ERR_NOASSOC (31) or SE_ERR_ASSOCINCOMPLETE (27): open Windows "Open With" dialog.
         if (rc == 31 || rc == 27) {
             AllowSetForegroundWindow(ASFW_ANY);
-            long rcAs = ShellExecuteW(IntPtr.Zero, "openas", path, null, workDir, SW_SHOWNORMAL).ToInt64();
+            long rcAs = ShellExecuteW(IntPtr.Zero, "openas", shellPath, null, shellWorkDir, SW_SHOWNORMAL).ToInt64();
             if (rcAs > 32) {
                 mode = "openas";
                 return rcAs;
             }
             AllowSetForegroundWindow(ASFW_ANY);
-            long rcDll = ShellExecuteW(IntPtr.Zero, "open", "rundll32.exe", "shell32.dll,OpenAs_RunDLL " + path, workDir, SW_SHOWNORMAL).ToInt64();
+            long rcDll = ShellExecuteW(IntPtr.Zero, "open", "rundll32.exe", "shell32.dll,OpenAs_RunDLL " + shellPath, shellWorkDir, SW_SHOWNORMAL).ToInt64();
             if (rcDll > 32) {
                 mode = "openas";
                 return rcDll;
@@ -263,7 +510,8 @@ public static class WinExplorerNative {
     }
 
     public static int RevealItem(string path) {
-        IntPtr pidl = ILCreateFromPathW(path);
+        string shellPath = ToShellPath(path);
+        IntPtr pidl = ILCreateFromPathW(shellPath);
         if (pidl == IntPtr.Zero) {
             return unchecked((int)0x80070002);
         }
@@ -289,10 +537,14 @@ public static class WinExplorerNative {
         if (string.IsNullOrWhiteSpace(path)) {
             return unchecked((int)0x80070057);
         }
-        if (path.StartsWith("\\\\")) {
+        if (IsNetworkLikePath(path) || IsExtendedDeviceOnlyPath(path)) {
             return unchecked((int)0x80070032);
         }
-        string root = Path.GetPathRoot(path);
+        string shellPath = ToShellPath(path);
+        if (string.IsNullOrWhiteSpace(shellPath) || shellPath.StartsWith("\\\\")) {
+            return unchecked((int)0x80070032);
+        }
+        string root = GetPathRootSafe(shellPath);
         if (string.IsNullOrEmpty(root) || GetDriveTypeW(root) != DRIVE_FIXED) {
             return unchecked((int)0x80070032);
         }
@@ -311,7 +563,7 @@ public static class WinExplorerNative {
             if (hr < 0) return hr;
             advised = true;
             Guid iid = IID_IShellItem;
-            hr = SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out item);
+            hr = SHCreateItemFromParsingName(shellPath, IntPtr.Zero, ref iid, out item);
             if (hr < 0 || item == null) {
                 return hr < 0 ? hr : unchecked((int)0x80070002);
             }
@@ -393,10 +645,15 @@ function Invoke-ClipboardWithRetry([scriptblock]$operation) {
     throw $lastError.Exception
 }
 
+function Convert-ToShellPath([string]$p) {
+    if ([string]::IsNullOrWhiteSpace($p)) { return '' }
+    return [WinExplorerNative]::ToShellPath($p)
+}
+
 function Normalize-WinPath([string]$p) {
     if ([string]::IsNullOrWhiteSpace($p)) { return '' }
     try {
-        $full = [System.IO.Path]::GetFullPath($p)
+        $full = Convert-ToShellPath $p
         if ($full.Length -gt 3 -and $full.EndsWith('\')) {
             $full = $full.TrimEnd('\')
         }
@@ -583,7 +840,7 @@ function Start-GitBashInDir([string]$dirPath) {
 function New-ImageThumbnailDataUrl([string]$filePath, [int]$maxDim) {
     if ($maxDim -lt 48) { $maxDim = 48 }
     if ($maxDim -gt 1920) { $maxDim = 1920 }
-    $fs = [System.IO.File]::Open($filePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    $fs = [WinExplorerNative]::OpenFileRead($filePath)
     $src = $null
     $bmp = $null
     $g = $null
@@ -601,7 +858,10 @@ function New-ImageThumbnailDataUrl([string]$filePath, [int]$maxDim) {
         $tw = [Math]::Max(1, [int][Math]::Round($origW * $scale))
         $th = [Math]::Max(1, [int][Math]::Round($origH * $scale))
 
-        $ext = [System.IO.Path]::GetExtension($filePath).ToLowerInvariant()
+        $slashIdx = $filePath.LastIndexOfAny([char[]]@('\', '/'))
+        $leafName = if ($slashIdx -ge 0) { $filePath.Substring($slashIdx + 1) } else { $filePath }
+        $dotIdx = $leafName.LastIndexOf('.')
+        $ext = if ($dotIdx -ge 0) { $leafName.Substring($dotIdx).ToLowerInvariant() } else { '' }
         $usePng = ($ext -eq '.png' -or $ext -eq '.ico') -and ($tw * $th -le 131072)
         $pixFmt = if ($usePng) { [System.Drawing.Imaging.PixelFormat]::Format32bppArgb } else { [System.Drawing.Imaging.PixelFormat]::Format24bppRgb }
         $bmp = New-Object System.Drawing.Bitmap($tw, $th, $pixFmt)
@@ -718,9 +978,9 @@ while ($true) {
         }
 
         if ($action -eq 'reveal') {
-            $full = [System.IO.Path]::GetFullPath($target)
-            $root = [System.IO.Path]::GetPathRoot($full)
-            $isDriveRoot = ($full.TrimEnd('\').Equals($root.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase))
+            $full = Convert-ToShellPath $target
+            $root = [WinExplorerNative]::GetPathRootSafe($full)
+            $isDriveRoot = (-not [string]::IsNullOrEmpty($root)) -and ($full.TrimEnd('\').Equals($root.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase))
 
             if ($isDriveRoot) {
                 Open-ExplorerFolder $full
@@ -732,7 +992,7 @@ while ($true) {
             if ($hr -ne 0) {
                 throw ("SHOpenFolderAndSelectItems failed with HRESULT 0x{0:X8}" -f $hr)
             }
-            $parentDir = [System.IO.Path]::GetDirectoryName($full)
+            $parentDir = [WinExplorerNative]::GetDirectoryNameSafe($full)
             if ($parentDir) {
                 Focus-ExplorerFolderWithRetry $parentDir | Out-Null
             }
@@ -741,18 +1001,18 @@ while ($true) {
         }
 
         if ($action -eq 'open_folder') {
-            $full = [System.IO.Path]::GetFullPath($target)
+            $full = Convert-ToShellPath $target
             Open-ExplorerFolder $full
             Write-B64Response @{ id = $reqId; ok = $true; action = 'open_folder' }
             continue
         }
 
         if ($action -eq 'open') {
-            $full = [System.IO.Path]::GetFullPath($target)
-            if (-not ([System.IO.File]::Exists($full) -or [System.IO.Directory]::Exists($full))) {
+            $full = Convert-ToShellPath $target
+            if (-not [WinExplorerNative]::PathExists($full)) {
                 throw "Path does not exist: $full"
             }
-            $workDir = if ([System.IO.Directory]::Exists($full)) { $full } else { [System.IO.Path]::GetDirectoryName($full) }
+            $workDir = if ([WinExplorerNative]::DirectoryExists($full)) { $full } else { [WinExplorerNative]::GetDirectoryNameSafe($full) }
             $openMode = ''
             $rc = [WinExplorerNative]::OpenItem($full, $workDir, [ref]$openMode)
             if ($rc -le 32) {
@@ -763,11 +1023,11 @@ while ($true) {
         }
 
         if ($action -eq 'open_terminal') {
-            $full = [System.IO.Path]::GetFullPath($target)
-            if ([System.IO.File]::Exists($full)) {
-                $full = [System.IO.Path]::GetDirectoryName($full)
+            $full = Convert-ToShellPath $target
+            if ([WinExplorerNative]::FileExists($full)) {
+                $full = [WinExplorerNative]::GetDirectoryNameSafe($full)
             }
-            if (-not [System.IO.Directory]::Exists($full)) {
+            if (-not [WinExplorerNative]::DirectoryExists($full)) {
                 throw "Directory does not exist: $full"
             }
             $termApp = if ($null -ne $req.terminalApp -and -not [string]::IsNullOrWhiteSpace([string]$req.terminalApp)) { ([string]$req.terminalApp).ToLowerInvariant() } else { 'auto' }
@@ -805,8 +1065,8 @@ while ($true) {
         }
 
         if ($action -eq 'make_image_thumb') {
-            $full = [System.IO.Path]::GetFullPath($target)
-            if (-not [System.IO.File]::Exists($full)) {
+            $full = Convert-ToShellPath $target
+            if (-not [WinExplorerNative]::FileExists($full)) {
                 throw "Image file does not exist: $full"
             }
             $maxDim = if ($null -ne $req.maxDim) { [int]$req.maxDim } else { 256 }
@@ -829,11 +1089,20 @@ while ($true) {
             $validated = New-Object 'System.Collections.Generic.List[string]'
             foreach ($itemPath in $rawList) {
                 $trimmed = $itemPath.Trim()
-                if ($trimmed.StartsWith('\\') -or $trimmed.StartsWith('//')) {
+                if ([WinExplorerNative]::IsNetworkLikePath($trimmed)) {
                     throw "Refusing to recycle network path: $trimmed"
                 }
-                $full = [System.IO.Path]::GetFullPath($trimmed)
-                $root = [System.IO.Path]::GetPathRoot($full)
+                if ([WinExplorerNative]::IsExtendedDeviceOnlyPath($trimmed)) {
+                    throw "Refusing to recycle non-fixed drive path (unsupported device path): $trimmed"
+                }
+                $full = Convert-ToShellPath $trimmed
+                if ([WinExplorerNative]::IsNetworkLikePath($full)) {
+                    throw "Refusing to recycle network path: $trimmed"
+                }
+                $root = [WinExplorerNative]::GetPathRootSafe($full)
+                if ([string]::IsNullOrEmpty($root)) {
+                    throw "Refusing to recycle non-fixed drive path (missing root): $full"
+                }
                 if ($full.TrimEnd('\').Equals($root.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase)) {
                     throw "Refusing to recycle root directory: $full"
                 }
@@ -849,7 +1118,7 @@ while ($true) {
             $moved = New-Object 'System.Collections.Generic.List[string]'
             $skipped = 0
             foreach ($full in $validated) {
-                if (-not ([System.IO.File]::Exists($full) -or [System.IO.Directory]::Exists($full))) {
+                if (-not [WinExplorerNative]::PathExists($full)) {
                     $skipped++
                     continue
                 }
@@ -859,7 +1128,7 @@ while ($true) {
                     $reason = ("HRESULT 0x{0:X8}, aborted={1}" -f ($hr -band 0xFFFFFFFF), $aborted)
                     throw (Format-RecycleFailureMessage $reason $full $moved.Count)
                 }
-                if ([System.IO.File]::Exists($full) -or [System.IO.Directory]::Exists($full)) {
+                if ([WinExplorerNative]::PathExists($full)) {
                     throw (Format-RecycleFailureMessage 'item still exists' $full $moved.Count)
                 }
                 $moved.Add($full)
@@ -881,10 +1150,11 @@ while ($true) {
             $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
             $skipped = 0
             foreach ($itemPath in $rawList) {
-                try { $full = [System.IO.Path]::GetFullPath($itemPath) }
+                try { $full = Convert-ToShellPath $itemPath }
                 catch { $skipped++; continue }
+                if ([string]::IsNullOrWhiteSpace($full)) { $skipped++; continue }
                 if (-not $seen.Add($full)) { continue }
-                if (-not ([System.IO.File]::Exists($full) -or [System.IO.Directory]::Exists($full))) {
+                if (-not [WinExplorerNative]::PathExists($full)) {
                     $skipped++
                     continue
                 }
@@ -922,7 +1192,11 @@ while ($true) {
             }
             $snapshot = Invoke-ClipboardWithRetry {
                 if ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) {
-                    return @{ kind = 'files'; paths = [System.Windows.Forms.Clipboard]::GetFileDropList() }
+                    $dropPaths = [WinExplorerNative]::ReadClipboardDropFiles()
+                    if ($null -eq $dropPaths) {
+                        $dropPaths = [System.Windows.Forms.Clipboard]::GetFileDropList()
+                    }
+                    return @{ kind = 'files'; paths = $dropPaths }
                 }
                 if ($imageDir) {
                     $pngBytes = Read-ClipboardPngBytes
@@ -949,9 +1223,10 @@ while ($true) {
                 foreach ($item in $snapshot.paths) {
                     if ([string]::IsNullOrWhiteSpace([string]$item)) { continue }
                     try {
-                        if (-not [System.IO.Path]::IsPathRooted([string]$item)) { continue }
-                        $full = [System.IO.Path]::GetFullPath([string]$item)
+                        if (-not [WinExplorerNative]::IsPathRootedSafe([string]$item)) { continue }
+                        $full = Convert-ToShellPath ([string]$item)
                     } catch { continue }
+                    if ([string]::IsNullOrWhiteSpace($full)) { continue }
                     if ($seen.Add($full)) {
                         if ($out.Count -ge $maxDropFiles) {
                             $truncated = $true

@@ -772,7 +772,7 @@ test('inline card renders directory size placeholder, restores row-action focus 
   await flush();
 
   const items = [
-    { name: 'src', path: 'D:\\repo\\src', exists: true, isDirectory: true, mtimeMs: 1700000000000, status: { kind: 'modified', label: '修改' } },
+    { name: 'src', path: 'D:\\repo\\src', exists: true, isDirectory: true, mtimeMs: 1700000000000, status: { key: 'modified', label: '修改' } },
     { name: 'app.js', path: 'D:\\repo\\app.js', exists: true, isDirectory: false, size: 1024, mtimeMs: 1700000000000, ext: '.js', fileUri: 'file:///D:/repo/app.js' },
     { name: 'broken-dir', path: 'D:\\repo\\broken-dir', exists: true, isDirectory: true, isBrokenLink: true, mtimeMs: 1700000000000 },
   ];

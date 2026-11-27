@@ -144,3 +144,64 @@ test('json-store reclaims legacy dead-PID lock cleanly and never deletes another
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('json-store retries transient EBUSY/EPERM errors during lock release and stale reclaim cleanup', (t) => {
+  const dir = makeTempDir();
+  try {
+    const file = path.join(dir, 'state.json');
+    const lockPath = `${file}.lock`;
+    const reclaimPath = `${lockPath}.reclaim`;
+
+    // Seed a dead-PID lock so mutate() exercises both tryReclaimStaleLock cleanup and releaseFileLock.
+    fs.writeFileSync(lockPath, '99999999:1700000000000', 'utf8');
+
+    const origReadFileSync = fs.readFileSync;
+    const origUnlinkSync = fs.unlinkSync;
+    let lockReadFailures = 0;
+    let lockUnlinkFailures = 0;
+    let reclaimUnlinkFailures = 0;
+
+    t.mock.method(fs, 'readFileSync', (target, ...rest) => {
+      if (String(target) === lockPath && lockReadFailures < 1) {
+        const content = origReadFileSync(target, ...rest);
+        if (String(content).startsWith(`${process.pid}:`)) {
+          lockReadFailures += 1;
+          throw Object.assign(new Error('transient lock read EBUSY'), { code: 'EBUSY' });
+        }
+        return content;
+      }
+      return origReadFileSync(target, ...rest);
+    });
+    t.mock.method(fs, 'unlinkSync', (target, ...rest) => {
+      const s = String(target);
+      if (s === reclaimPath && reclaimUnlinkFailures < 2) {
+        reclaimUnlinkFailures += 1;
+        throw Object.assign(new Error('transient reclaim EPERM'), { code: 'EPERM' });
+      }
+      if (s === lockPath && lockUnlinkFailures < 2) {
+        lockUnlinkFailures += 1;
+        throw Object.assign(new Error('transient lock unlink EBUSY'), { code: 'EBUSY' });
+      }
+      return origUnlinkSync(target, ...rest);
+    });
+
+    const store = createStateStore(file);
+    store.mutate((draft) => {
+      draft.showHidden = true;
+    });
+    assert.equal(reclaimUnlinkFailures, 2);
+    assert.equal(lockReadFailures, 1);
+    assert.equal(lockUnlinkFailures, 2);
+    assert.equal(fs.existsSync(lockPath), false, 'live lock must be cleanly removed after transient EBUSY/EPERM');
+    assert.equal(fs.existsSync(reclaimPath), false, 'reclaim lock must be cleanly removed after transient EPERM');
+    assert.deepEqual(fs.readdirSync(dir), ['state.json']);
+
+    // Follow-up mutate must acquire lock immediately without stale-lock stall.
+    store.mutate((draft) => {
+      draft.showHidden = false;
+    });
+    assert.equal(store.getState().showHidden, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

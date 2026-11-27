@@ -262,7 +262,11 @@ export async function normalizeQuestionCardInput(args = {}, { knownDrives = [], 
     return { ok: false, issues };
   }
 
-  const files = await resolveFileList(args.files, {
+  const {
+    items: files,
+    truncated: filesTruncated,
+    omittedCount: filesOmittedCount,
+  } = await resolveFileListWithMeta(args.files, {
     baseDir: args.baseDir,
     maxLen: MAX_REF_FILES,
     knownDrives,
@@ -283,6 +287,8 @@ export async function normalizeQuestionCardInput(args = {}, { knownDrives = [], 
       },
       createdAt: Date.now(),
     },
+    ...(filesTruncated ? { filesTruncated: true } : {}),
+    ...(filesOmittedCount > 0 ? { filesOmittedCount } : {}),
   };
 }
 

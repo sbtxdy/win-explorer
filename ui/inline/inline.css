@@ -444,19 +444,21 @@
 
 .row:hover .actions,
 .list:not(:has(.row.checked)) .row.selected .actions,
-.row:focus-within .actions {
+.row .actions:focus-within {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
 }
 
-.row:hover .mtime,
-.row:hover .size,
-.list:not(:has(.row.checked)) .row.selected .mtime,
-.list:not(:has(.row.checked)) .row.selected .size,
-.row:focus-within .mtime,
-.row:focus-within .size {
-  opacity: 0;
+@container inline-card (width < 660px) {
+  .row:hover .mtime,
+  .row:hover .size,
+  .list:not(:has(.row.checked)) .row.selected .mtime,
+  .list:not(:has(.row.checked)) .row.selected .size,
+  .row:has(.actions:focus-within) .mtime,
+  .row:has(.actions:focus-within) .size {
+    opacity: 0;
+  }
 }
 
 @container inline-card (max-width: 540px) {
@@ -472,11 +474,25 @@
   }
 }
 
+@container inline-card (min-width: 660px) {
+  .actions {
+    position: static;
+    right: auto;
+    inset-block: auto;
+    min-width: 176px;
+    justify-content: flex-end;
+    padding: 0;
+    border-radius: 0;
+    background: none;
+  }
+}
+
 .empty {
   padding: 22px 14px;
   text-align: center;
   color: var(--text-tertiary);
   font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 @media (forced-colors: active) {

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createBrowserService } from '../server/fs-browse.mjs';
+import { resetRemoteProbeState } from '../server/paths.mjs';
 import { createQuestionStore } from '../server/questions.mjs';
 import { createStateStore } from '../server/state.mjs';
 import { TOOLS, createToolHandler } from '../server/tools/index.mjs';
@@ -162,6 +163,27 @@ test('show_files_inline surfaces truncation and omittedCount when exceeding 200 
     assert.equal(dedupRes.structuredContent.omittedCount, undefined);
     assert.equal(dedupRes.content[0].text.includes('省略'), false);
     assert.equal(dedupRes.content[0].text.includes('截断'), false);
+
+    // Directory mode exceeding 80 entries must report totalCount, 80 cap, and omittedCount in model text & structuredContent.
+    const bigDir = path.join(tmpDir, 'many-files');
+    fs.mkdirSync(bigDir);
+    for (let i = 0; i < 85; i += 1) {
+      fs.writeFileSync(path.join(bigDir, `item-${String(i).padStart(3, '0')}.txt`), 'x', 'utf8');
+    }
+    const dirTruncRes = await handle('show_files_inline', { directory: bigDir });
+    assert.equal(dirTruncRes.isError, undefined);
+    assert.equal(dirTruncRes.structuredContent.items.length, 80);
+    assert.equal(dirTruncRes.structuredContent.truncated, true);
+    assert.equal(dirTruncRes.structuredContent.totalCount, 85);
+    assert.equal(dirTruncRes.structuredContent.omittedCount, 5);
+    assert.match(dirTruncRes.content[0].text, /目录共 85 项，已达 80 项上限，另省略 5 项/);
+
+    const refreshDirRes = await handle('refresh_inline_files', { directory: bigDir });
+    assert.equal(refreshDirRes.structuredContent.items.length, 80);
+    assert.equal(refreshDirRes.structuredContent.truncated, true);
+    assert.equal(refreshDirRes.structuredContent.totalCount, 85);
+    assert.equal(refreshDirRes.structuredContent.omittedCount, 5);
+    assert.match(refreshDirRes.content[0].text, /共 85 项，已截断省略 5 项/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -458,8 +480,12 @@ test('all MCP tool schemas pass recursive Gemini-compatible JSON Schema validati
     assert.deepEqual(collectSchemaIssues(tool.inputSchema, tool.name), []);
   }
   const askCard = TOOLS.find((tool) => tool.name === 'ask_card');
-  assert.equal(askCard.inputSchema.properties.questions.items.properties.options.description.includes('兼容'), false);
-  assert.equal(askCard.inputSchema.properties.files.description.includes('兼容'), false);
+  const optsDesc = askCard.inputSchema.properties.questions.items.properties.options.description;
+  const filesDesc = askCard.inputSchema.properties.files.description;
+  assert.equal(optsDesc.includes('兼容'), false);
+  assert.equal(filesDesc.includes('兼容'), false);
+  assert.equal(optsDesc.includes('{ label'), false);
+  assert.equal(filesDesc.includes('{ path'), false);
   assert.match(askCard.description, /禁止空正文提前调用/);
   const inlineTool = TOOLS.find((tool) => tool.name === 'show_files_inline');
   assert.match(inlineTool.inputSchema.properties.paths.description, /baseDir/);
@@ -524,6 +550,16 @@ test('CF_HDROP clipboard files and all path-probing tools stay async and bound o
 
     // Keep hanging remote promises active across inline card, refresh, ask_card, and submit_question_answer.
     const cardsStarted = Date.now();
+    // Immediate repeat probe to already-timed-out Z: hits short-TTL negative cache without issuing another lstat.
+    remoteAsyncHits.length = 0;
+    const cachedInlineRes = await h.handle('show_files_inline', {
+      paths: ['Z:\\offline\\cached-skip.txt'],
+    });
+    assert.equal(cachedInlineRes.structuredContent.items[0].exists, false);
+    assert.equal(remoteAsyncHits.length, 0, 'timed-out remote root should short-circuit repeat probes via negative cache');
+
+    // Reset cache to verify single-probe #L behavior for inline card and ask_card independently.
+    resetRemoteProbeState();
     remoteAsyncHits.length = 0;
     const inlineRes = await h.handle('show_files_inline', {
       baseDir: '\\\\offline-nas\\share',
@@ -548,6 +584,7 @@ test('CF_HDROP clipboard files and all path-probing tools stay async and bound o
     assert.equal(refreshRes.structuredContent.items[0].exists, false);
     assert.equal(refreshRes.structuredContent.items[1].exists, false);
 
+    resetRemoteProbeState();
     remoteAsyncHits.length = 0;
     const askRes = await h.handle('ask_card', {
       title: '异步校验',
@@ -723,6 +760,31 @@ test('resolveKnownDrives delegates to getDrives(false) TTL instead of stale getC
     const rnRes = await h.handle('rename_entry', { path: createdPath, newName: 'single-probe-dir-2' });
     assert.equal(rnRes.isError, undefined);
     assert.equal(h.getShellDriveQueries(), beforeRename + 1);
+  } finally {
+    resetRemoteProbeState();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ask_card surfaces reference file truncation and omittedCount when exceeding 20 unique files', async () => {
+  const tmpDir = makeTempDir();
+  try {
+    const h = createHarness(tmpDir);
+    const files = Array.from({ length: 23 }, (_, i) => {
+      const p = path.join(tmpDir, `ref-${i}.md`);
+      fs.writeFileSync(p, `# ${i}`, 'utf8');
+      return { path: p };
+    });
+    const res = await h.handle('ask_card', {
+      title: '参考文件截断测试',
+      files,
+      questions: [{ prompt: '确认方案？', type: 'text' }],
+    });
+    assert.equal(res.isError, undefined);
+    assert.equal(res.structuredContent.card.files.length, 20);
+    assert.equal(res.structuredContent.filesTruncated, true);
+    assert.equal(res.structuredContent.filesOmittedCount, 3);
+    assert.match(res.content[0].text, /参考文件已达 20 项上限，另省略 3 项/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

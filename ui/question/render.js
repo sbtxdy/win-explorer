@@ -498,27 +498,31 @@ function renderQuestionBlock(q, index) {
     optsWrap.appendChild(btnOther);
 
     if (customSelected) {
-      const { box } = renderInputBox({
-        questionId: q.id,
-        label: `${q.prompt}（其他补充说明）`,
-        value: draft.custom,
-        placeholder: q.placeholder || '写下你的想法，或直接 Ctrl+V 粘贴本地文件 / 截图...',
-        files: draft.files,
-        onInput: (val) => {
-          const curDraft = state.drafts[q.id];
-          if (!curDraft) return;
-          curDraft.custom = val;
-          clearQuestionInvalid(q.id, { syncDom: true });
-          scheduleDraftSave();
-        },
-      });
-      optsWrap.appendChild(box);
+      optsWrap.appendChild(createCustomInputBox(q, draft));
     }
   }
 
   block.appendChild(optsWrap);
   applyQuestionInvalidState(block, state.invalidQuestionIds.has(q.id));
   return block;
+}
+
+function createCustomInputBox(q, draft) {
+  const { box } = renderInputBox({
+    questionId: q.id,
+    label: `${q.prompt}（其他补充说明）`,
+    value: draft.custom,
+    placeholder: q.placeholder || '写下你的想法，或直接 Ctrl+V 粘贴本地文件 / 截图...',
+    files: draft.files,
+    onInput: (val) => {
+      const curDraft = state.drafts[q.id];
+      if (!curDraft) return;
+      curDraft.custom = val;
+      clearQuestionInvalid(q.id, { syncDom: true });
+      scheduleDraftSave();
+    },
+  });
+  return box;
 }
 
 function patchQuestionBlock(block, q, canPreview) {
@@ -562,21 +566,7 @@ function patchQuestionBlock(block, q, canPreview) {
         }
         syncQuestionChips(existingBox, q.id, draft.files, canPreview);
       } else {
-        const { box } = renderInputBox({
-          questionId: q.id,
-          label: `${q.prompt}（其他补充说明）`,
-          value: draft.custom,
-          placeholder: q.placeholder || '写下你的想法，或直接 Ctrl+V 粘贴本地文件 / 截图...',
-          files: draft.files,
-          onInput: (val) => {
-            const curDraft = state.drafts[q.id];
-            if (!curDraft) return;
-            curDraft.custom = val;
-            clearQuestionInvalid(q.id, { syncDom: true });
-            scheduleDraftSave();
-          },
-        });
-        optsWrap.appendChild(box);
+        optsWrap.appendChild(createCustomInputBox(q, draft));
         textareaChanged = true;
       }
     } else if (existingBox) {

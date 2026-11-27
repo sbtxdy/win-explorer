@@ -2778,3 +2778,70 @@ test('browser card Shift+F10/ContextMenu targets focused file row even without s
   await flush();
   assert.equal(copied.at(-1), 'D:\\demo\\second.txt');
 });
+
+test('browser inline rename blur and unchanged Enter restore only the renamed row without detaching sibling rows', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { openFile: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const entries = [
+    { name: 'alpha.txt', path: 'D:\\demo\\alpha.txt', isDirectory: false, size: 10, mtimeMs: 1700000000000, ext: '.txt' },
+    { name: 'beta.txt', path: 'D:\\demo\\beta.txt', isDirectory: false, size: 20, mtimeMs: 1700000000000, ext: '.txt' },
+  ];
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        mode: 'directory',
+        prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [], sortBy: 'name', sortDir: 'asc' },
+        roots: [],
+        listing: {
+          currentPath: 'D:\\demo',
+          parentPath: 'D:\\',
+          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'demo', path: 'D:\\demo' }],
+          entries,
+          totalCount: 2,
+          filteredCount: 2,
+        },
+      },
+    },
+  });
+
+  const listEl = env.elements.get('list-container');
+  const initialRows = listEl.querySelectorAll('.file-row');
+  initialRows[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: 'F2', preventDefault() {} });
+
+  const renameRows = listEl.querySelectorAll('.file-row');
+  const renameInput = renameRows[0].querySelector('.inline-rename-input');
+  const siblingRowBeforeBlur = renameRows[1];
+  assert.ok(renameInput, 'first row should enter inline rename mode');
+
+  // Simulate mousedown(beta) -> blur(renameInput) -> click(beta): sibling row must remain the exact same connected DOM node.
+  renameInput.dispatch('blur');
+  const rowsAfterBlur = listEl.querySelectorAll('.file-row');
+  assert.strictEqual(rowsAfterBlur[1], siblingRowBeforeBlur, 'blur cancel must not destroy sibling rows');
+  assert.equal(siblingRowBeforeBlur.isConnected, true);
+  assert.equal(rowsAfterBlur[0].querySelector('.inline-rename-input'), null);
+  assert.equal(rowsAfterBlur[0].querySelector('.file-name')?.textContent, 'alpha.txt');
+  siblingRowBeforeBlur.dispatch('click');
+  assert.equal(siblingRowBeforeBlur.classList.contains('selected'), true);
+
+  // Enter with unchanged name must also restore only the renamed row in-place.
+  env.emitWindowEvent('keydown', { key: 'F2', preventDefault() {} });
+  const rowsDuringSecondRename = listEl.querySelectorAll('.file-row');
+  const firstRowBeforeEnter = rowsDuringSecondRename[0];
+  const secondInput = rowsDuringSecondRename[1].querySelector('.inline-rename-input');
+  assert.ok(secondInput);
+  secondInput.dispatch('keydown', { key: 'Enter', preventDefault() {}, stopPropagation() {} });
+  await flush();
+  const rowsAfterEnter = listEl.querySelectorAll('.file-row');
+  assert.strictEqual(rowsAfterEnter[0], firstRowBeforeEnter, 'unchanged Enter commit must preserve sibling rows');
+  assert.equal(rowsAfterEnter[1].querySelector('.inline-rename-input'), null);
+  assert.equal(rowsAfterEnter[1].querySelector('.file-name')?.textContent, 'beta.txt');
+});

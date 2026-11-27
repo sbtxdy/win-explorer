@@ -60,6 +60,22 @@ export function createJsonStore({
     }
   };
 
+  function unlinkWithRetry(targetPath, maxAttempts = 5) {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        fs.unlinkSync(targetPath);
+        return true;
+      } catch (err) {
+        if (err && err.code === 'ENOENT') return true;
+        if (attempt < maxAttempts && err && TRANSIENT_FS_CODES.has(err.code)) {
+          retrySleep(15 * (attempt + 1));
+          continue;
+        }
+        return false;
+      }
+    }
+  }
+
   function readFromDisk({ throwOnIoError = false } = {}) {
     if (!filePath) return { status: 'none' };
     for (let attempt = 0; ; attempt += 1) {
@@ -150,11 +166,7 @@ export function createJsonStore({
           const rOwner = inspectLockOwner(reclaimPath);
           const rDead = rOwner.valid && rOwner.pid !== process.pid && !isPidAlive(rOwner.pid);
           if (rDead || Date.now() - rst.mtimeMs > staleLockMs) {
-            try {
-              fs.unlinkSync(reclaimPath);
-            } catch {
-              // Another process already cleaned the stale reclaim lock.
-            }
+            unlinkWithRetry(reclaimPath, 3);
           }
         } catch {
           // Reclaim lock disappeared.
@@ -177,22 +189,14 @@ export function createJsonStore({
       const removedPath = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
       try {
         fs.renameSync(lockPath, removedPath);
-        try {
-          fs.unlinkSync(removedPath);
-        } catch {
-          // Best-effort cleanup of renamed stale lock.
-        }
+        unlinkWithRetry(removedPath, 3);
         return true;
       } catch {
         return false;
       }
     } finally {
       if (acquired) {
-        try {
-          fs.unlinkSync(reclaimPath);
-        } catch {
-          // Ignore cleanup failure.
-        }
+        unlinkWithRetry(reclaimPath, 5);
       }
     }
   }
@@ -255,13 +259,21 @@ export function createJsonStore({
 
   function releaseFileLock(lockHandle) {
     if (!lockHandle || !lockHandle.lockPath) return;
-    try {
-      const current = fs.readFileSync(lockHandle.lockPath, 'utf8').trim();
-      if (current !== lockHandle.token) return;
-      fs.unlinkSync(lockHandle.lockPath);
-    } catch {
-      // Ignore cleanup failure.
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        const current = fs.readFileSync(lockHandle.lockPath, 'utf8').trim();
+        if (current !== lockHandle.token) return;
+        break;
+      } catch (err) {
+        if (err && err.code === 'ENOENT') return;
+        if (attempt < 5 && err && TRANSIENT_FS_CODES.has(err.code)) {
+          retrySleep(15 * (attempt + 1));
+          continue;
+        }
+        return;
+      }
     }
+    unlinkWithRetry(lockHandle.lockPath, 5);
   }
 
   function saveAtomic(nextData) {
@@ -290,7 +302,7 @@ export function createJsonStore({
       throw new Error('[win-explorer:' + logTag + '] Failed to persist ' + filePath + ': ' + err.message, { cause: err });
     } finally {
       try {
-        if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+        if (fs.existsSync(tmpFile)) unlinkWithRetry(tmpFile, 3);
       } catch {
         // Ignore cleanup failure.
       }

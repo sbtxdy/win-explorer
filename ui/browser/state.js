@@ -884,13 +884,28 @@ function startInlineRename(item) {
   }
 }
 
+function restoreInlineRenameRow(targetPath) {
+  if (!targetPath || state.mode !== 'directory') return false;
+  const oldRow = Array.from(el.listContainer.querySelectorAll('.file-row')).find((r) =>
+    samePath(r.dataset.path, targetPath)
+  );
+  const item = getCurrentItems().find((it) => samePath(it.path, targetPath));
+  if (!oldRow || !item || typeof oldRow.replaceWith !== 'function') return false;
+  oldRow.replaceWith(createBrowserRow(item, true));
+  syncRowActionsTabindex();
+  return true;
+}
+
 function cancelInlineRename({ restoreFocus = false } = {}) {
   const pendingDir = inlineRenameNeedsRefreshDir;
   inlineRenameNeedsRefreshDir = null;
   if (state.renamingPath && !state.renamingSubmitting) {
+    const prevPath = state.renamingPath;
     inlineRenameSeq += 1;
     state.renamingPath = null;
-    renderList();
+    if (!(pendingDir && isStillInDirectoryView(pendingDir)) && !restoreInlineRenameRow(prevPath)) {
+      renderList();
+    }
   }
   if (restoreFocus && typeof el.listContainer.focus === 'function') {
     el.listContainer.focus({ preventScroll: true });
@@ -906,16 +921,23 @@ async function commitInlineRename(item, rawName, { restoreFocus = false, inputEl
   const seq = ++inlineRenameSeq;
   const sourceDir = state.currentPath;
   if (!nextName || nextName === item.name) {
+    const prevPath = state.renamingPath;
     state.renamingPath = null;
     state.renamingSubmitting = false;
-    renderList();
-    if (restoreFocus && typeof el.listContainer.focus === 'function') {
-      el.listContainer.focus({ preventScroll: true });
-    }
     const pendingDir = inlineRenameNeedsRefreshDir;
     inlineRenameNeedsRefreshDir = null;
     if (pendingDir && isStillInDirectoryView(pendingDir)) {
+      if (restoreFocus && typeof el.listContainer.focus === 'function') {
+        el.listContainer.focus({ preventScroll: true });
+      }
       await loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
+      return;
+    }
+    if (!restoreInlineRenameRow(prevPath)) {
+      renderList();
+    }
+    if (restoreFocus && typeof el.listContainer.focus === 'function') {
+      el.listContainer.focus({ preventScroll: true });
     }
     return;
   }
@@ -946,13 +968,14 @@ async function commitInlineRename(item, rawName, { restoreFocus = false, inputEl
     const isCurrent = seq === inlineRenameSeq;
     const pendingDir = inlineRenameNeedsRefreshDir;
     if (isCurrent && state.renamingPath && samePath(state.renamingPath, item.path)) {
+      const prevPath = state.renamingPath;
       state.renamingPath = null;
       state.renamingSubmitting = false;
       if (isStillInDirectoryView(sourceDir)) {
         if (pendingDir && samePath(pendingDir, sourceDir)) {
           inlineRenameNeedsRefreshDir = null;
           loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
-        } else {
+        } else if (!restoreInlineRenameRow(prevPath)) {
           renderList();
         }
       }

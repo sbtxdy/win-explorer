@@ -133,11 +133,19 @@ async function handleListDirectory(args, { stateStore, shell, browserService }) 
     const resolved = await browserService.resolveExplicitPath(args.path, {
       knownDrives,
       remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+      bypassRemoteCache: true,
     });
     highlightPath = resolved.highlightPath;
-    listing = await browserService.readDirectoryEntries(resolved.dirPath, { ...listOpts, knownDrives });
+    listing = await browserService.readDirectoryEntries(resolved.dirPath, {
+      ...listOpts,
+      knownDrives,
+      bypassRemoteCache: true,
+    });
   } else {
-    listing = await browserService.readDefaultDirectory(null, listOpts);
+    listing = await browserService.readDefaultDirectory(null, {
+      ...listOpts,
+      bypassRemoteCache: Boolean(args.forceRefresh),
+    });
   }
 
   try {

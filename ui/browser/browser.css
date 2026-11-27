@@ -705,6 +705,7 @@ html, body {
   color: var(--text-tertiary);
   text-align: center;
   gap: 6px;
+  overflow-wrap: anywhere;
 }
 
 .inline-rename-input {
@@ -942,6 +943,7 @@ html, body {
   color: var(--text-primary);
   max-height: 150px;
   overflow-y: auto;
+  overflow-wrap: anywhere;
 }
 
 .action-dialog-foot {

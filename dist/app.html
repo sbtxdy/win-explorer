@@ -131,6 +131,15 @@ html, body {
   -webkit-font-smoothing: antialiased;
 }
 
+html:not([data-host-ready]) {
+  background: transparent;
+}
+
+html:not([data-host-ready]) body {
+  background: transparent;
+  opacity: 0;
+}
+
 :where(button, a, input, select, textarea, [tabindex]):focus-visible {
   outline: 2px solid var(--ring-primary);
   outline-offset: 2px;
@@ -424,7 +433,8 @@ html, body {
   user-select: none;
 }
 
-.ctx-menu:focus:not(:focus-visible) {
+.ctx-menu:focus,
+.ctx-menu:focus-visible {
   outline: none;
 }
 
@@ -573,7 +583,7 @@ html, body {
   font-family: var(--font-mono-ui);
   font-size: 10.5px;
   line-height: 1.3;
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   background: var(--kbd-bg);
   padding: 1px 5px;
   border-radius: 4px;
@@ -582,7 +592,7 @@ html, body {
 
 .ctx-item:hover .ctx-item-hint,
 .ctx-item.active .ctx-item-hint {
-  color: var(--text-secondary);
+  color: var(--text-primary);
 }
 
 .ctx-sep {
@@ -671,6 +681,7 @@ dialog.win-modal::backdrop {
   overflow: hidden;
   opacity: 0;
   font-size: 11.5px;
+  overflow-wrap: anywhere;
   border-top: 0 solid var(--border-secondary);
   background: var(--bg-secondary);
   color: var(--text-info);
@@ -1441,6 +1452,7 @@ html, body {
   color: var(--text-tertiary);
   text-align: center;
   gap: 6px;
+  overflow-wrap: anywhere;
 }
 
 .inline-rename-input {
@@ -1678,6 +1690,7 @@ html, body {
   color: var(--text-primary);
   max-height: 150px;
   overflow-y: auto;
+  overflow-wrap: anywhere;
 }
 
 .action-dialog-foot {
@@ -1945,6 +1958,115 @@ function applyTheme(theme) {
   }
 }
 
+function parseRgbChannel(token) {
+  const s = token.trim();
+  if (s.endsWith('%')) {
+    const pct = parseFloat(s);
+    return Number.isFinite(pct) ? Math.max(0, Math.min(255, (pct / 100) * 255)) : NaN;
+  }
+  const num = parseFloat(s);
+  return Number.isFinite(num) ? Math.max(0, Math.min(255, num)) : NaN;
+}
+
+function parseAlphaChannel(token) {
+  if (token == null) return 1;
+  const s = token.trim();
+  if (s.endsWith('%')) {
+    const pct = parseFloat(s);
+    return Number.isFinite(pct) ? Math.max(0, Math.min(1, pct / 100)) : 1;
+  }
+  const num = parseFloat(s);
+  return Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : 1;
+}
+
+function srgbToTheme(r, g, b) {
+  if (![r, g, b].every(Number.isFinite)) return null;
+  const toLinear = (c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+  const lum = 0.2126 * toLinear(r / 255) + 0.7152 * toLinear(g / 255) + 0.0722 * toLinear(b / 255);
+  return lum < 0.2 ? 'dark' : 'light';
+}
+
+function inferThemeFromColor(rawColor) {
+  if (typeof rawColor !== 'string') return null;
+  const trimmed = rawColor.trim().toLowerCase();
+  if (!trimmed) return null;
+
+  const hexMatch = trimmed.match(/^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/);
+  if (hexMatch) {
+    const hex = hexMatch[1];
+    if (hex.length === 3 || hex.length === 4) {
+      const a = hex.length === 4 ? parseInt(hex[3] + hex[3], 16) / 255 : 1;
+      if (a === 0) return null;
+      return srgbToTheme(
+        parseInt(hex[0] + hex[0], 16),
+        parseInt(hex[1] + hex[1], 16),
+        parseInt(hex[2] + hex[2], 16)
+      );
+    }
+    const a = hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1;
+    if (a === 0) return null;
+    return srgbToTheme(
+      parseInt(hex.slice(0, 2), 16),
+      parseInt(hex.slice(2, 4), 16),
+      parseInt(hex.slice(4, 6), 16)
+    );
+  }
+
+  const rgbMatch = trimmed.match(/^rgba?\(\s*([^)]+)\)$/);
+  if (rgbMatch) {
+    const parts = rgbMatch[1].replace(/\s*\/\s*/, ' ').split(/[\s,]+/).filter(Boolean);
+    if (parts.length < 3) return null;
+    if (parts.length >= 4 && parseAlphaChannel(parts[3]) === 0) return null;
+    return srgbToTheme(parseRgbChannel(parts[0]), parseRgbChannel(parts[1]), parseRgbChannel(parts[2]));
+  }
+
+  const hslMatch = trimmed.match(/^hsla?\(\s*([^)]+)\)$/);
+  if (hslMatch) {
+    const parts = hslMatch[1].replace(/\s*\/\s*/, ' ').split(/[\s,]+/).filter(Boolean);
+    if (parts.length < 3) return null;
+    if (parts.length >= 4 && parseAlphaChannel(parts[3]) === 0) return null;
+    const hRaw = parseFloat(parts[0]);
+    const s = Math.max(0, Math.min(1, parseFloat(parts[1]) / 100));
+    const l = Math.max(0, Math.min(1, parseFloat(parts[2]) / 100));
+    if (![hRaw, s, l].every(Number.isFinite)) return null;
+    const h = ((hRaw % 360) + 360) % 360;
+    const c = (1 - Math.abs(2 * l - 1)) * s;
+    const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+    const m = l - c / 2;
+    let r1 = 0;
+    let g1 = 0;
+    let b1 = 0;
+    if (h < 60) [r1, g1, b1] = [c, x, 0];
+    else if (h < 120) [r1, g1, b1] = [x, c, 0];
+    else if (h < 180) [r1, g1, b1] = [0, c, x];
+    else if (h < 240) [r1, g1, b1] = [0, x, c];
+    else if (h < 300) [r1, g1, b1] = [x, 0, c];
+    else [r1, g1, b1] = [c, 0, x];
+    return srgbToTheme((r1 + m) * 255, (g1 + m) * 255, (b1 + m) * 255);
+  }
+
+  const okMatch = trimmed.match(/^ok(?:lch|lab)\(\s*([^)]+)\)$/);
+  if (okMatch) {
+    const parts = okMatch[1].replace(/\s*\/\s*/, ' ').split(/[\s,]+/).filter(Boolean);
+    if (parts.length < 3) return null;
+    if (parts.length >= 4 && parseAlphaChannel(parts[3]) === 0) return null;
+    const rawL = parts[0];
+    const l = rawL.endsWith('%') ? parseFloat(rawL) / 100 : parseFloat(rawL);
+    if (!Number.isFinite(l)) return null;
+    return l < 0.55 ? 'dark' : 'light';
+  }
+
+  return null;
+}
+
+function inferThemeFromStyleVariables(vars) {
+  if (!vars || typeof vars !== 'object') return null;
+  return (
+    inferThemeFromColor(vars['--color-background-primary']) ||
+    inferThemeFromColor(vars['--color-background-secondary'])
+  );
+}
+
 function applyStyleVariables(vars) {
   if (!vars || typeof vars !== 'object') return;
   const root = document.documentElement;
@@ -1955,12 +2077,21 @@ function applyStyleVariables(vars) {
   }
 }
 
-function applyHostContext(ctx) {
-  if (!ctx || typeof ctx !== 'object') return;
-  if (ctx.theme) applyTheme(ctx.theme);
+function applyHostContext(ctx, { hasExplicitTheme = false } = {}) {
+  if (!ctx || typeof ctx !== 'object') return false;
+  let explicitApplied = false;
+  if (ctx.theme === 'dark' || ctx.theme === 'light') {
+    applyTheme(ctx.theme);
+    explicitApplied = true;
+  }
   if (ctx.styles && ctx.styles.variables) {
     applyStyleVariables(ctx.styles.variables);
+    if (!explicitApplied && !hasExplicitTheme) {
+      const inferred = inferThemeFromStyleVariables(ctx.styles.variables);
+      if (inferred) applyTheme(inferred);
+    }
   }
+  return explicitApplied;
 }
 
 function mergeHostContext(prev, next) {
@@ -2009,11 +2140,34 @@ function createBridge(options = {}) {
   let rpcId = 1;
   let connected = false;
   let disposed = false;
+  let hasExplicitTheme = false;
+  let hostReady = false;
+  let hostReadyTimer = null;
   const teardownCallbacks = new Set();
   const teardownError = () => new Error('界面资源已卸载');
   let hostCapabilities = {};
   let hostContext = {};
   let lastSize = { width: -1, height: -1 };
+
+  function markHostReady() {
+    if (hostReadyTimer) {
+      clearTimeout(hostReadyTimer);
+      hostReadyTimer = null;
+    }
+    if (hostReady) return;
+    hostReady = true;
+    if (document.documentElement && typeof document.documentElement.setAttribute === 'function') {
+      document.documentElement.setAttribute('data-host-ready', '');
+    }
+  }
+
+  hostReadyTimer = setTimeout(markHostReady, 180);
+  teardownCallbacks.add(() => {
+    if (hostReadyTimer) {
+      clearTimeout(hostReadyTimer);
+      hostReadyTimer = null;
+    }
+  });
   const pending = new Map();
   const maxInFlight = Math.max(
     1,
@@ -2200,32 +2354,49 @@ function createBridge(options = {}) {
 
     if (msg.method === 'ui/notifications/host-context-changed') {
       hostContext = mergeHostContext(hostContext, msg.params);
-      applyHostContext(msg.params);
+      if (applyHostContext(msg.params, { hasExplicitTheme })) {
+        hasExplicitTheme = true;
+      }
+      markHostReady();
       if (onHostContext) onHostContext(hostContext);
     } else if (msg.method === 'ui/notifications/tool-input') {
+      markHostReady();
       if (onToolInput) onToolInput(msg.params || {});
     } else if (msg.method === 'ui/notifications/tool-result') {
+      markHostReady();
       if (onToolResult) onToolResult(msg.params || {});
     } else if (msg.method === 'ui/notifications/tool-cancelled') {
+      markHostReady();
       if (onToolCancelled) onToolCancelled(msg.params || {});
     }
   }
   window.addEventListener('message', handleMessage);
 
   async function connect() {
-    const initRes = await sendRequest('ui/initialize', {
-      protocolVersion: '2026-01-26',
-      appInfo: { name: appName, version: appVersion },
-      appCapabilities: {},
-    });
+    let initRes;
+    try {
+      initRes = await sendRequest('ui/initialize', {
+        protocolVersion: '2026-01-26',
+        appInfo: { name: appName, version: appVersion },
+        appCapabilities: {},
+      });
+    } catch (err) {
+      markHostReady();
+      throw err;
+    }
     if (disposed) throw teardownError();
     if (initRes && initRes.hostCapabilities) {
       hostCapabilities = initRes.hostCapabilities;
     }
     if (initRes && initRes.hostContext) {
       hostContext = mergeHostContext(hostContext, initRes.hostContext);
-      applyHostContext(initRes.hostContext);
+      if (applyHostContext(initRes.hostContext, { hasExplicitTheme })) {
+        hasExplicitTheme = true;
+      }
+      markHostReady();
       if (onHostContext) onHostContext(hostContext);
+    } else {
+      markHostReady();
     }
     postToHost({ jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} });
     connected = true;
@@ -4262,13 +4433,28 @@ function startInlineRename(item) {
   }
 }
 
+function restoreInlineRenameRow(targetPath) {
+  if (!targetPath || state.mode !== 'directory') return false;
+  const oldRow = Array.from(el.listContainer.querySelectorAll('.file-row')).find((r) =>
+    samePath(r.dataset.path, targetPath)
+  );
+  const item = getCurrentItems().find((it) => samePath(it.path, targetPath));
+  if (!oldRow || !item || typeof oldRow.replaceWith !== 'function') return false;
+  oldRow.replaceWith(createBrowserRow(item, true));
+  syncRowActionsTabindex();
+  return true;
+}
+
 function cancelInlineRename({ restoreFocus = false } = {}) {
   const pendingDir = inlineRenameNeedsRefreshDir;
   inlineRenameNeedsRefreshDir = null;
   if (state.renamingPath && !state.renamingSubmitting) {
+    const prevPath = state.renamingPath;
     inlineRenameSeq += 1;
     state.renamingPath = null;
-    renderList();
+    if (!(pendingDir && isStillInDirectoryView(pendingDir)) && !restoreInlineRenameRow(prevPath)) {
+      renderList();
+    }
   }
   if (restoreFocus && typeof el.listContainer.focus === 'function') {
     el.listContainer.focus({ preventScroll: true });
@@ -4284,16 +4470,23 @@ async function commitInlineRename(item, rawName, { restoreFocus = false, inputEl
   const seq = ++inlineRenameSeq;
   const sourceDir = state.currentPath;
   if (!nextName || nextName === item.name) {
+    const prevPath = state.renamingPath;
     state.renamingPath = null;
     state.renamingSubmitting = false;
-    renderList();
-    if (restoreFocus && typeof el.listContainer.focus === 'function') {
-      el.listContainer.focus({ preventScroll: true });
-    }
     const pendingDir = inlineRenameNeedsRefreshDir;
     inlineRenameNeedsRefreshDir = null;
     if (pendingDir && isStillInDirectoryView(pendingDir)) {
+      if (restoreFocus && typeof el.listContainer.focus === 'function') {
+        el.listContainer.focus({ preventScroll: true });
+      }
       await loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
+      return;
+    }
+    if (!restoreInlineRenameRow(prevPath)) {
+      renderList();
+    }
+    if (restoreFocus && typeof el.listContainer.focus === 'function') {
+      el.listContainer.focus({ preventScroll: true });
     }
     return;
   }
@@ -4324,13 +4517,14 @@ async function commitInlineRename(item, rawName, { restoreFocus = false, inputEl
     const isCurrent = seq === inlineRenameSeq;
     const pendingDir = inlineRenameNeedsRefreshDir;
     if (isCurrent && state.renamingPath && samePath(state.renamingPath, item.path)) {
+      const prevPath = state.renamingPath;
       state.renamingPath = null;
       state.renamingSubmitting = false;
       if (isStillInDirectoryView(sourceDir)) {
         if (pendingDir && samePath(pendingDir, sourceDir)) {
           inlineRenameNeedsRefreshDir = null;
           loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
-        } else {
+        } else if (!restoreInlineRenameRow(prevPath)) {
           renderList();
         }
       }

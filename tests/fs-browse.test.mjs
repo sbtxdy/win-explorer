@@ -14,7 +14,7 @@ import {
   resolveExplicitPath,
 } from '../server/fs-browse.mjs';
 import { buildInlineItems, normalizeStatusBadge } from '../server/inline-card.mjs';
-import { samePath } from '../server/paths.mjs';
+import { resetRemoteProbeState, samePath } from '../server/paths.mjs';
 import { createStateStore } from '../server/state.mjs';
 import { handleUpdateBrowserPrefs } from '../server/tools/browser-tools.mjs';
 import { resolveDrivesForPaths } from '../server/tools/common.mjs';
@@ -376,6 +376,7 @@ test('resolveExplicitPath and readDefaultDirectory bound hanging UNC and mapped 
     assert.equal(samePath(listing.currentPath, dir), true);
     assert.ok(Date.now() - started < 1500, 'bounded remote probes should settle quickly without hanging');
   } finally {
+    resetRemoteProbeState();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

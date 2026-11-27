@@ -265,9 +265,10 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.equal(themeCss.includes('.q-hdr-btn'), false);
   assert.equal(themeCss.includes('.file-chip-missing'), false);
   assert.equal(themeCss.includes('dialog.win-modal.open'), false);
+  assert.match(themeCss, /\.ctx-item-hint\s*\{[^}]*color:\s*var\(--text-secondary\)/);
   assert.match(
     themeCss,
-    /\.ctx-item:hover\s+\.ctx-item-hint,\s*\.ctx-item\.active\s+\.ctx-item-hint\s*\{[^}]*color:\s*var\(--text-secondary\)/
+    /\.ctx-item:hover\s+\.ctx-item-hint,\s*\.ctx-item\.active\s+\.ctx-item-hint\s*\{[^}]*color:\s*var\(--text-primary\)/
   );
   assert.equal(/html,\s*body\s*\{/.test(inlineCss), false);
   assert.equal(/\.hdr-btn\s*\{/.test(inlineCss), false);
@@ -286,7 +287,7 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.match(themeCss, /\.win-modal-head\s*\{[^}]*background:\s*var\(--bg-secondary\)/);
   assert.match(themeCss, /\.win-modal-body\s*\{[^}]*min-height:\s*0/);
   assert.match(themeCss, /\.search-field\s*\{/);
-  assert.match(themeCss, /\.ctx-menu:focus:not\(:focus-visible\)\s*\{[^}]*outline:\s*none/);
+  assert.match(themeCss, /\.ctx-menu:focus,\s*\.ctx-menu:focus-visible\s*\{[^}]*outline:\s*none/);
   assert.match(themeCss, /\.ctx-menu\.kb-focus\s+\.ctx-item\.active,[\s\S]*outline:\s*2px\s+solid\s+var\(--ring-primary\)/);
   assert.match(themeCss, /@media\s*\(prefers-contrast:\s*more\)/);
   assert.equal(/\.status-bar\s*\{[^}]*display:\s*none/.test(themeCss), false);
@@ -456,4 +457,28 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
     .map((rel) => fs.readFileSync(path.join(PLUGIN_ROOT, rel), 'utf8'))
     .join('\n');
   assert.equal(qScripts.includes('[data-qid="'), false, 'question UI must use findQuestionBlock() instead of unescaped [data-qid="..."] selectors');
+
+  // Inline .actions focus narrowing + wide static column + 8 overflow-wrap containers + FOUC guard + question helper dedup.
+  assert.equal(inlineCss.includes('.row:focus-within .actions'), false);
+  assert.match(inlineCss, /\.row\s+\.actions:focus-within\s*\{/);
+  assert.match(
+    inlineCss,
+    /@container\s+inline-card\s*\(width\s*<\s*660px\)[\s\S]*\.row:has\(\.actions:focus-within\)\s+\.mtime/
+  );
+  assert.match(
+    inlineCss,
+    /@container\s+inline-card\s*\(min-width:\s*660px\)[\s\S]*\.actions\s*\{[^}]*position:\s*static/
+  );
+  assert.match(themeCss, /\.status-bar\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(questionCss, /\.q-subtitle\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(questionCss, /\.q-opt-hint\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(questionCss, /\.q-receipt-q\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(questionCss, /\.q-empty\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(inlineCss, /\.empty\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(browserCss, /\.empty-state\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(browserCss, /\.action-dialog-list\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(themeCss, /html:not\(\[data-host-ready\]\)\s*\{[^}]*background:\s*transparent/);
+  assert.match(themeCss, /html:not\(\[data-host-ready\]\)\s+body\s*\{[^}]*opacity:\s*0/);
+  const qRender = fs.readFileSync(path.join(PLUGIN_ROOT, 'ui/question/render.js'), 'utf8');
+  assert.equal((qRender.match(/（其他补充说明）/g) || []).length, 1, 'question custom input box should be built via single helper');
 });

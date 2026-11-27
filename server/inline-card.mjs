@@ -171,13 +171,17 @@ export async function buildInlineItems(
       knownDrives,
       remoteTimeoutMs: directoryTimeoutMs,
     });
+    const items = mapDirectoryEntriesToInlineItems(listing);
+    const omittedCount = listing.truncated ? Math.max(0, listing.totalCount - items.length) : 0;
     return {
       title: args.title || `目录：${path.basename(listing.currentPath) || listing.currentPath}`,
       sourceDir: listing.currentPath,
       sourceMode: 'directory',
       sourceDirectory: listing.currentPath,
       maxVisible,
-      items: mapDirectoryEntriesToInlineItems(listing),
+      items,
+      ...(listing.truncated ? { truncated: true, totalCount: listing.totalCount } : {}),
+      ...(omittedCount > 0 ? { omittedCount } : {}),
     };
   }
 

@@ -23,10 +23,13 @@ async function handleShowFilesInline(args, { stateStore, shell }) {
   const missingItems = inlineData.items.filter(
     (it) => !it.exists && (!it.status || it.status.key !== 'deleted')
   );
+  const limitCap = inlineData.sourceMode === 'directory' ? 80 : 200;
   const truncatedNotice = inlineData.omittedCount > 0
-    ? `（已达 200 项上限，另省略 ${inlineData.omittedCount} 项）`
+    ? inlineData.sourceMode === 'directory' && Number.isInteger(inlineData.totalCount)
+      ? `（目录共 ${inlineData.totalCount} 项，已达 ${limitCap} 项上限，另省略 ${inlineData.omittedCount} 项）`
+      : `（已达 ${limitCap} 项上限，另省略 ${inlineData.omittedCount} 项）`
     : inlineData.truncated
-      ? '（输入项过多已截断，仅展示前 200 项内去重结果）'
+      ? `（输入项过多已截断，仅展示前 ${limitCap} 项内去重结果）`
       : '';
   const missingNotice = missingItems.length > 0
     ? `（注意：${missingItems.length} 个路径不存在：${missingItems.slice(0, 5).map((it) => it.name).join('、')}${missingItems.length > 5 ? ' 等' : ''}）`
@@ -60,6 +63,7 @@ async function refreshInlineFiles({ paths, directory, mode }, { shell, stateStor
     const { dirPath } = await resolveExplicitPath(directory, {
       knownDrives,
       remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+      bypassRemoteCache: true,
     });
     const listing = await readDirectoryEntries(dirPath, {
       showHidden: Boolean(stateStore?.getState?.().showHidden),
@@ -68,18 +72,27 @@ async function refreshInlineFiles({ paths, directory, mode }, { shell, stateStor
       limit: 80,
       knownDrives,
       remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+      bypassRemoteCache: true,
     });
     const items = mapDirectoryEntriesToInlineItems(listing);
+    const omittedCount = listing.truncated ? Math.max(0, listing.totalCount - items.length) : 0;
+    const truncText = omittedCount > 0 ? `（共 ${listing.totalCount} 项，已截断省略 ${omittedCount} 项）` : '';
     return {
-      content: [{ type: 'text', text: `已重新扫描目录（共 ${items.length} 项）` }],
-      structuredContent: { mode: 'directory', sourceDir: listing.currentPath, items },
+      content: [{ type: 'text', text: `已重新扫描目录（共 ${items.length} 项）${truncText}` }],
+      structuredContent: {
+        mode: 'directory',
+        sourceDir: listing.currentPath,
+        items,
+        ...(listing.truncated ? { truncated: true, totalCount: listing.totalCount } : {}),
+        ...(omittedCount > 0 ? { omittedCount } : {}),
+      },
     };
   }
   const deduped = dedupePaths(paths, 200);
   const knownDrives = await resolveDrivesForPaths(deduped, shell);
   const items = await mapWithConcurrency(deduped, 16, (p) => {
     const timeoutMs = getRemoteProbeTimeoutMs(p, knownDrives, REMOTE_PROBE_TIMEOUT_MS);
-    return inspectFilePathAsync(p, { timeoutMs });
+    return inspectFilePathAsync(p, { timeoutMs, bypassRemoteCache: true });
   });
   return {
     content: [{ type: 'text', text: `已刷新 ${items.length} 项文件信息` }],

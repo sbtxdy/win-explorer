@@ -12,6 +12,8 @@ import {
   isHiddenName,
   isInternalArtifactFile,
   normalizePathValue,
+  probeEntryMetadata,
+  resetRemoteProbeState,
   resolvePathAsync,
   samePath,
 } from '../server/paths.mjs';
@@ -214,6 +216,7 @@ test('inspectFilePathAsync and resolvePathAsync probe asynchronously and honor t
     );
 
     remoteProbes.length = 0;
+    resetRemoteProbeState();
     const refStarted = Date.now();
     const timedOutRef = await resolvePathAsync('\\\\offline-nas\\share\\report.pdf#L10', null, {
       allowMissing: true,
@@ -243,6 +246,7 @@ test('inspectFilePathAsync and resolvePathAsync probe asynchronously and honor t
     assert.deepEqual(remoteProbes, []);
     assert.deepEqual(syncHits, []);
   } finally {
+    resetRemoteProbeState();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -328,6 +332,7 @@ test('readEntryMetadata bounds stalled symlink target stat and remote directory/
     /读取目录超时/
   );
 
+  resetRemoteProbeState();
   const imgRes = await readImagePreviewDataUrl('\\\\offline-nas\\share\\photo.png', {
     maxDim: 1200,
     remoteTimeoutMs: 40,
@@ -353,6 +358,7 @@ test('readEntryMetadata bounds stalled symlink target stat and remote directory/
   assert.equal(timed, TIMEOUT_SENTINEL);
   lateReject(new Error('late smb failure'));
   await new Promise((r) => setTimeout(r, 10));
+  resetRemoteProbeState();
 });
 
 test('resolvePathAsync literalOnly prevents stripping #L/:line suffixes onto sibling entries', async () => {
@@ -402,4 +408,94 @@ test('normalizePathValue and resolvePathAsync handle Windows extended paths and 
     path: 'D:\\work\\100%_report.txt',
     location: 'L10-L20',
   });
+});
+
+test('remote probes enforce per-root and global concurrency limits, short-TTL negative cache, bypassRemoteCache, and symlink parentDir timeout', async (t) => {
+  resetRemoteProbeState();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-remote-guard-'));
+  try {
+    const localFile = path.join(dir, 'local-ok.txt');
+    fs.writeFileSync(localFile, 'local', 'utf8');
+
+    const origLstat = fs.promises.lstat;
+    const origStat = fs.promises.stat;
+    const remoteCalls = [];
+    const stalledResolvers = [];
+
+    t.mock.method(fs.promises, 'lstat', (target, ...rest) => {
+      const s = String(target);
+      if (s.startsWith('\\\\nas-')) {
+        remoteCalls.push(s);
+        return new Promise((resolve) => {
+          stalledResolvers.push(() => resolve({ isSymbolicLink: () => false, isDirectory: () => false, size: 7, mtimeMs: 100 }));
+        });
+      }
+      if (samePath(s, path.join(dir, 'offline-parent-link'))) {
+        return Promise.resolve({ isSymbolicLink: () => true, isDirectory: () => false, size: 0, mtimeMs: 100 });
+      }
+      if (samePath(s, path.join(dir, 'offline-parent-link', 'missing.txt'))) {
+        return Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+      }
+      return origLstat(target, ...rest);
+    });
+    t.mock.method(fs.promises, 'stat', (target, ...rest) => {
+      if (samePath(String(target), path.join(dir, 'offline-parent-link'))) {
+        return new Promise(() => {});
+      }
+      return origStat(target, ...rest);
+    });
+
+    // 1) Dispatch 6 concurrent probes across 4 distinct offline shares: global in-flight stays <= 2 (leaving >= 2 libuv slots).
+    const batch = await Promise.all([
+      inspectFilePathAsync('\\\\nas-1\\share\\a.txt', { timeoutMs: 40 }),
+      inspectFilePathAsync('\\\\nas-1\\share\\b.txt', { timeoutMs: 40 }),
+      inspectFilePathAsync('\\\\nas-2\\share\\c.txt', { timeoutMs: 40 }),
+      inspectFilePathAsync('\\\\nas-3\\share\\d.txt', { timeoutMs: 40 }),
+      inspectFilePathAsync('\\\\nas-4\\share\\e.txt', { timeoutMs: 40 }),
+      inspectFilePathAsync('\\\\nas-2\\share\\f.txt', { timeoutMs: 40 }),
+    ]);
+    assert.equal(batch.every((it) => !it.exists && !it.parentExists), true);
+    assert.ok(remoteCalls.length <= 2, `expected at most 2 concurrent remote lstats, got ${remoteCalls.length}`);
+
+    // 2) Local probes (isRemote: false) must remain completely unblocked even while 2 remote slots are stalled.
+    const localRes = await probeEntryMetadata(localFile, null, { ioTimeoutMs: 500, isRemote: false });
+    assert.equal(localRes.timedOut, false);
+    assert.equal(localRes.metadata.exists, true);
+
+    // 3) Negative cache short-circuits repeat probes to the timed-out root with 0 lstat calls; bypassRemoteCache retries after slot settles.
+    const callsBeforeCached = remoteCalls.length;
+    const cachedStart = Date.now();
+    const cachedRes = await inspectFilePathAsync('\\\\nas-1\\share\\another.txt', { timeoutMs: 300 });
+    assert.equal(cachedRes.exists, false);
+    assert.equal(remoteCalls.length, callsBeforeCached, 'negative cache should short-circuit repeat remote root probe');
+    assert.ok(Date.now() - cachedStart < 100);
+
+    // Settle stalled OS calls (simulating SMB recovery), verify negative cache still shields passive probe, while bypassRemoteCache succeeds.
+    while (stalledResolvers.length > 0) stalledResolvers.shift()();
+    await new Promise((r) => setImmediate(r));
+    const stillCached = await inspectFilePathAsync('\\\\nas-1\\share\\recovered.txt', { timeoutMs: 300 });
+    assert.equal(stillCached.exists, false);
+    assert.equal(remoteCalls.length, callsBeforeCached);
+
+    // Bypass cache triggers fresh probe immediately when network recovers.
+    const bypassPromise = inspectFilePathAsync('\\\\nas-1\\share\\recovered.txt', {
+      timeoutMs: 300,
+      bypassRemoteCache: true,
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(remoteCalls.length, callsBeforeCached + 1);
+    while (stalledResolvers.length > 0) stalledResolvers.shift()();
+    const bypassRes = await bypassPromise;
+    assert.equal(bypassRes.exists, true);
+
+    // 4) Local missing file whose parentDir is a symlink to an offline share must respect symlinkTimeoutMs (never hang).
+    const parentStarted = Date.now();
+    const childMeta = await inspectFilePathAsync(path.join(dir, 'offline-parent-link', 'missing.txt'));
+    assert.equal(childMeta.exists, false);
+    assert.equal(childMeta.parentExists, false);
+    assert.ok(Date.now() - parentStarted < 2500, 'missing child under stalled parent symlink must settle within symlinkTimeoutMs');
+  } finally {
+    resetRemoteProbeState();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

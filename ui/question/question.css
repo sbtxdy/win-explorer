@@ -139,6 +139,7 @@
   color: var(--text-secondary);
   background: var(--bg-primary);
   border-bottom: 1px solid var(--border-secondary);
+  overflow-wrap: anywhere;
 }
 
 .ref-files-bar,
@@ -498,6 +499,7 @@
   font-size: 12px;
   line-height: 1.4;
   color: var(--text-secondary);
+  overflow-wrap: anywhere;
 }
 
 .q-input-box {
@@ -730,11 +732,13 @@
   font-size: 11.5px;
   font-weight: 500;
   color: var(--text-secondary);
+  overflow-wrap: anywhere;
 }
 
 .q-receipt-q[data-icon-start] {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
   --icon-style-size: 13px;
   --icon-style-spacing: 5px;
 }
@@ -754,6 +758,7 @@
   color: var(--text-tertiary);
   font-size: 12px;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .q-empty.q-notice {

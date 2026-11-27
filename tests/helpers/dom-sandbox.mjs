@@ -293,6 +293,32 @@ export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
       el.parentElement = null;
       detach(el);
     },
+    replaceWith(...nodes) {
+      const parent = el.parentElement;
+      if (!parent || !Array.isArray(parent.children)) return;
+      const idx = parent.children.indexOf(el);
+      if (idx < 0) return;
+      if (hooks.isActiveInside?.(el)) hooks.resetFocus?.();
+      const detach = (node) => {
+        node.isConnected = false;
+        for (const g of node.children || []) detach(g);
+      };
+      const flat = [];
+      for (const node of nodes) {
+        if (node && node._isFragment) {
+          for (const ch of node.children) flat.push(ch);
+        } else if (node !== undefined && node !== null) {
+          flat.push(node);
+        }
+      }
+      for (const ch of flat) {
+        ch.parentElement = parent;
+        ch.isConnected = true;
+      }
+      parent.children.splice(idx, 1, ...flat);
+      el.parentElement = null;
+      detach(el);
+    },
   };
   if (el.tagName === 'DIALOG') {
     el.open = false;
