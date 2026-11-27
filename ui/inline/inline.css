@@ -101,7 +101,8 @@
 .status-filters {
   display: flex;
   flex-wrap: wrap;
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  max-width: 100%;
   align-items: center;
   gap: 0 14px;
   min-width: 0;
@@ -209,8 +210,6 @@
   background: transparent;
   color: var(--text-tertiary);
   cursor: pointer;
-  line-height: 20px;
-  text-align: center;
   --icon-style-size: 12px;
   --icon-style-voffset: 0em;
   transition: color 0.12s ease, background 0.12s ease;
@@ -224,6 +223,15 @@
 @container inline-card (max-width: 480px) {
   .subbar {
     padding: 0 10px;
+  }
+
+  .status-filters {
+    gap: 0 10px;
+    padding: 3px 0;
+  }
+
+  .filter-chip {
+    padding: 5px 2px;
   }
 
   .filter-bar {
@@ -289,13 +297,13 @@
 }
 
 .row:hover {
-  --row-bg: color-mix(in srgb, var(--bg-primary) 94.5%, var(--text-primary) 5.5%);
+  --row-bg: color-mix(in oklab, var(--bg-primary) 94.5%, var(--text-primary) 5.5%);
   background: var(--row-bg);
 }
 
 .row.selected,
 .row.checked {
-  --row-bg: color-mix(in srgb, var(--bg-primary) 87%, var(--ring-primary) 13%);
+  --row-bg: color-mix(in oklab, var(--bg-primary) 87%, var(--ring-primary) 13%);
   background: var(--row-bg);
 }
 
@@ -310,7 +318,7 @@
   flex-shrink: 0;
   cursor: pointer;
   accent-color: var(--bg-primary-solid);
-  opacity: 0.3;
+  opacity: 0.85;
   transition: opacity 0.12s ease;
 }
 
@@ -384,8 +392,8 @@
   white-space: nowrap;
 }
 
+.status-dot,
 .status-badge::before {
-  content: "";
   width: 6px;
   height: 6px;
   border-radius: 50%;
@@ -393,22 +401,36 @@
   background: var(--text-tertiary);
 }
 
+.status-dot {
+  display: inline-block;
+}
+
+.status-badge::before {
+  content: "";
+}
+
+.status-dot.added,
 .status-badge.added::before {
   background: var(--dot-added);
 }
 
+.status-dot.modified,
 .status-badge.modified::before {
   background: var(--dot-modified);
 }
 
+.status-dot.deleted,
 .status-badge.deleted::before {
   background: var(--dot-deleted);
 }
 
+.status-dot.renamed,
 .status-badge.renamed::before {
   background: var(--dot-renamed);
 }
 
+.status-dot.generated,
+.status-dot.exported,
 .status-badge.generated::before,
 .status-badge.exported::before {
   background: var(--dot-generated);
@@ -463,8 +485,7 @@
 }
 
 .row:hover .actions,
-.row.selected .actions,
-.row.checked .actions,
+.list:not(:has(.row.checked)) .row.selected .actions,
 .row:focus-within .actions {
   opacity: 1;
   pointer-events: auto;
@@ -472,10 +493,8 @@
 
 .row:hover .mtime,
 .row:hover .size,
-.row.selected .mtime,
-.row.selected .size,
-.row.checked .mtime,
-.row.checked .size,
+.list:not(:has(.row.checked)) .row.selected .mtime,
+.list:not(:has(.row.checked)) .row.selected .size,
 .row:focus-within .mtime,
 .row:focus-within .size {
   opacity: 0;
@@ -506,6 +525,7 @@
     background-color: CanvasText;
   }
 
+  .status-dot,
   .status-badge::before {
     border: 1px solid CanvasText;
   }

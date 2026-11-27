@@ -12,11 +12,6 @@
   inherits: false;
 }
 
-@property --icon-end {
-  syntax: "*";
-  inherits: false;
-}
-
 @property --icon {
   syntax: "*";
   inherits: false;
@@ -31,9 +26,8 @@
   --bg-danger: var(--color-background-danger, light-dark(#fdecec, #391c20));
   --bg-success: var(--color-background-success, light-dark(#e8f7ee, #153226));
   --bg-warning: var(--color-background-warning, light-dark(#fef4de, #382a14));
-  --bg-accent: light-dark(#f1ebfe, #2b2142);
-  --bg-menu: light-dark(#ffffff, #22252e);
-  --bg-menu-hover: light-dark(#eef1f6, #2e323f);
+  --bg-menu: var(--color-background-secondary, light-dark(#ffffff, #22252e));
+  --bg-menu-hover: var(--color-background-tertiary, light-dark(#eef1f6, #2e323f));
   --scrollbar-thumb: light-dark(#788090, #727a8c);
   --text-primary: var(--color-text-primary, light-dark(#16181d, #f2f4f8));
   --text-secondary: var(--color-text-secondary, light-dark(#525866, #a8aebd));
@@ -42,18 +36,18 @@
   --text-danger: var(--color-text-danger, light-dark(#c93030, #f87171));
   --text-success: var(--color-text-success, light-dark(#157a4b, #34d399));
   --text-warning: var(--color-text-warning, light-dark(#b45309, #f59e0b));
-  --text-accent: light-dark(#6d28d9, #a78bfa);
   --border-primary: var(--color-border-primary, light-dark(rgba(15, 23, 42, 0.11), rgba(255, 255, 255, 0.10)));
   --border-secondary: var(--color-border-secondary, light-dark(rgba(15, 23, 42, 0.065), rgba(255, 255, 255, 0.07)));
   --border-menu: light-dark(rgba(15, 23, 42, 0.13), rgba(255, 255, 255, 0.14));
   --shadow-menu-lg: light-dark(rgba(15, 23, 42, 0.14), rgba(0, 0, 0, 0.54));
   --shadow-menu-sm: light-dark(rgba(15, 23, 42, 0.06), rgba(0, 0, 0, 0.30));
   --shadow-menu: 0 14px 36px var(--shadow-menu-lg), 0 2px 8px var(--shadow-menu-sm);
-  --surface-highlight: light-dark(inset 0 1px 0 rgba(255, 255, 255, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.06));
-  --surface-hover: light-dark(rgba(15, 23, 42, 0.045), rgba(255, 255, 255, 0.055));
-  --surface-selected: light-dark(rgba(37, 99, 235, 0.10), rgba(76, 141, 255, 0.14));
+  --surface-highlight-color: light-dark(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.06));
+  --surface-highlight: inset 0 1px 0 var(--surface-highlight-color);
+  --surface-hover: color-mix(in oklab, var(--text-primary) 5.5%, transparent);
+  --surface-selected: color-mix(in oklab, var(--ring-primary) 12%, transparent);
   --kbd-bg: light-dark(rgba(15, 23, 42, 0.06), rgba(255, 255, 255, 0.07));
-  --input-bg: light-dark(#ffffff, #121419);
+  --input-bg: var(--color-background-primary, light-dark(#ffffff, #121419));
   --dot-added: light-dark(#16a34a, #34d399);
   --dot-modified: light-dark(#d97706, #f59e0b);
   --dot-generated: light-dark(#7c3aed, #a78bfa);
@@ -168,8 +162,6 @@ html, body {
 [data-icon="external"] { --icon: var(--icon-external); }
 [data-icon="terminal"] { --icon: var(--icon-terminal); }
 [data-icon="copy"] { --icon: var(--icon-copy); }
-[data-icon="clip"] { --icon: var(--icon-clip); }
-[data-icon="search"] { --icon: var(--icon-search); }
 [data-icon="star"] { --icon: var(--icon-star); }
 [data-icon="star-outline"] { --icon: var(--icon-star-outline); }
 [data-icon="refresh"] { --icon: var(--icon-refresh); }
@@ -178,51 +170,28 @@ html, body {
 [data-icon="arrow-r"] { --icon: var(--icon-arrow-r); }
 [data-icon="arrow-u"] { --icon: var(--icon-arrow-u); }
 [data-icon="edit"] { --icon: var(--icon-edit); }
-[data-icon="check"] { --icon: var(--icon-check); }
 [data-icon="chat"] { --icon: var(--icon-chat); }
 [data-icon="quote"] { --icon: var(--icon-quote); }
-[data-icon="plus"] { --icon: var(--icon-plus); }
 [data-icon="close"] { --icon: var(--icon-close); }
 [data-icon="trash"] { --icon: var(--icon-trash); }
 [data-icon="link"] { --icon: var(--icon-link); }
-[data-icon="warn"] { --icon: var(--icon-warn); }
 [data-icon="folder-up"] { --icon: var(--icon-folder-up); }
 
 [data-icon-start="folder"] { --icon-start: var(--icon-folder); }
-[data-icon-start="file"] { --icon-start: var(--icon-file); }
-[data-icon-start="doc"] { --icon-start: var(--icon-doc); }
-[data-icon-start="code"] { --icon-start: var(--icon-code); }
-[data-icon-start="image"] { --icon-start: var(--icon-image); }
-[data-icon-start="config"] { --icon-start: var(--icon-config); }
-[data-icon-start="pdf"] { --icon-start: var(--icon-pdf); }
-[data-icon-start="sheet"] { --icon-start: var(--icon-sheet); }
-[data-icon-start="archive"] { --icon-start: var(--icon-archive); }
-[data-icon-start="media"] { --icon-start: var(--icon-media); }
-[data-icon-start="web"] { --icon-start: var(--icon-web); }
 [data-icon-start="locate"] { --icon-start: var(--icon-locate); }
 [data-icon-start="eye"] { --icon-start: var(--icon-eye); }
 [data-icon-start="external"] { --icon-start: var(--icon-external); }
-[data-icon-start="terminal"] { --icon-start: var(--icon-terminal); }
 [data-icon-start="copy"] { --icon-start: var(--icon-copy); }
 [data-icon-start="clip"] { --icon-start: var(--icon-clip); }
-[data-icon-start="search"] { --icon-start: var(--icon-search); }
 [data-icon-start="star"] { --icon-start: var(--icon-star); }
-[data-icon-start="star-outline"] { --icon-start: var(--icon-star-outline); }
 [data-icon-start="refresh"] { --icon-start: var(--icon-refresh); }
-[data-icon-start="settings"] { --icon-start: var(--icon-settings); }
-[data-icon-start="arrow-l"] { --icon-start: var(--icon-arrow-l); }
-[data-icon-start="arrow-r"] { --icon-start: var(--icon-arrow-r); }
-[data-icon-start="arrow-u"] { --icon-start: var(--icon-arrow-u); }
 [data-icon-start="edit"] { --icon-start: var(--icon-edit); }
-[data-icon-start="check"] { --icon-start: var(--icon-check); }
-[data-icon-start="chat"] { --icon-start: var(--icon-chat); }
 [data-icon-start="quote"] { --icon-start: var(--icon-quote); }
 [data-icon-start="plus"] { --icon-start: var(--icon-plus); }
 [data-icon-start="close"] { --icon-start: var(--icon-close); }
 [data-icon-start="trash"] { --icon-start: var(--icon-trash); }
 [data-icon-start="link"] { --icon-start: var(--icon-link); }
 [data-icon-start="warn"] { --icon-start: var(--icon-warn); }
-[data-icon-start="folder-up"] { --icon-start: var(--icon-folder-up); }
 
 @container style(--icon-start) {
   ::before {
@@ -242,61 +211,6 @@ html, body {
   :where(:not(.ui-icon, :empty))::before {
     margin-inline-end: var(--icon-style-spacing, 0.35em);
   }
-}
-
-@container style(--icon-end) {
-  ::after {
-    --icon-end: inherit;
-    content: "" / var(--icon-style-alt, "");
-    display: inline-block;
-    width: var(--icon-style-size, 1em);
-    height: var(--icon-style-size, 1em);
-    vertical-align: calc(0.5cap - var(--icon-style-size, 1em) / 2 + var(--icon-style-voffset, -0.02em));
-    flex: none;
-    pointer-events: none;
-    forced-color-adjust: none;
-    background-color: var(--icon-style-color, currentColor);
-    mask: var(--icon-end) no-repeat center / contain;
-  }
-
-  :where(:not(.ui-icon, :empty))::after {
-    margin-inline-start: var(--icon-style-spacing, 0.35em);
-  }
-}
-
-/* Semantic Status Dot Helper */
-.status-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  background: var(--text-tertiary);
-}
-
-.status-dot.added {
-  background: var(--dot-added);
-}
-
-.status-dot.modified {
-  background: var(--dot-modified);
-}
-
-.status-dot.generated,
-.status-dot.exported {
-  background: var(--dot-generated);
-}
-
-.status-dot.deleted {
-  background: var(--dot-deleted);
-}
-
-.status-dot.renamed {
-  background: var(--dot-renamed);
-}
-
-.status-dot.custom {
-  background: var(--text-tertiary);
 }
 
 @keyframes flashOk {
@@ -630,10 +544,6 @@ dialog.win-modal::backdrop {
     outline-color: Highlight;
   }
 
-  .status-dot {
-    border: 1px solid CanvasText;
-  }
-
   .hdr-btn:hover:not(:disabled),
   .hdr-btn.subtle-fill,
   .mini-btn.explorer,
@@ -759,7 +669,8 @@ dialog.win-modal::backdrop {
 .status-filters {
   display: flex;
   flex-wrap: wrap;
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  max-width: 100%;
   align-items: center;
   gap: 0 14px;
   min-width: 0;
@@ -867,8 +778,6 @@ dialog.win-modal::backdrop {
   background: transparent;
   color: var(--text-tertiary);
   cursor: pointer;
-  line-height: 20px;
-  text-align: center;
   --icon-style-size: 12px;
   --icon-style-voffset: 0em;
   transition: color 0.12s ease, background 0.12s ease;
@@ -882,6 +791,15 @@ dialog.win-modal::backdrop {
 @container inline-card (max-width: 480px) {
   .subbar {
     padding: 0 10px;
+  }
+
+  .status-filters {
+    gap: 0 10px;
+    padding: 3px 0;
+  }
+
+  .filter-chip {
+    padding: 5px 2px;
   }
 
   .filter-bar {
@@ -947,13 +865,13 @@ dialog.win-modal::backdrop {
 }
 
 .row:hover {
-  --row-bg: color-mix(in srgb, var(--bg-primary) 94.5%, var(--text-primary) 5.5%);
+  --row-bg: color-mix(in oklab, var(--bg-primary) 94.5%, var(--text-primary) 5.5%);
   background: var(--row-bg);
 }
 
 .row.selected,
 .row.checked {
-  --row-bg: color-mix(in srgb, var(--bg-primary) 87%, var(--ring-primary) 13%);
+  --row-bg: color-mix(in oklab, var(--bg-primary) 87%, var(--ring-primary) 13%);
   background: var(--row-bg);
 }
 
@@ -968,7 +886,7 @@ dialog.win-modal::backdrop {
   flex-shrink: 0;
   cursor: pointer;
   accent-color: var(--bg-primary-solid);
-  opacity: 0.3;
+  opacity: 0.85;
   transition: opacity 0.12s ease;
 }
 
@@ -1042,8 +960,8 @@ dialog.win-modal::backdrop {
   white-space: nowrap;
 }
 
+.status-dot,
 .status-badge::before {
-  content: "";
   width: 6px;
   height: 6px;
   border-radius: 50%;
@@ -1051,22 +969,36 @@ dialog.win-modal::backdrop {
   background: var(--text-tertiary);
 }
 
+.status-dot {
+  display: inline-block;
+}
+
+.status-badge::before {
+  content: "";
+}
+
+.status-dot.added,
 .status-badge.added::before {
   background: var(--dot-added);
 }
 
+.status-dot.modified,
 .status-badge.modified::before {
   background: var(--dot-modified);
 }
 
+.status-dot.deleted,
 .status-badge.deleted::before {
   background: var(--dot-deleted);
 }
 
+.status-dot.renamed,
 .status-badge.renamed::before {
   background: var(--dot-renamed);
 }
 
+.status-dot.generated,
+.status-dot.exported,
 .status-badge.generated::before,
 .status-badge.exported::before {
   background: var(--dot-generated);
@@ -1121,8 +1053,7 @@ dialog.win-modal::backdrop {
 }
 
 .row:hover .actions,
-.row.selected .actions,
-.row.checked .actions,
+.list:not(:has(.row.checked)) .row.selected .actions,
 .row:focus-within .actions {
   opacity: 1;
   pointer-events: auto;
@@ -1130,10 +1061,8 @@ dialog.win-modal::backdrop {
 
 .row:hover .mtime,
 .row:hover .size,
-.row.selected .mtime,
-.row.selected .size,
-.row.checked .mtime,
-.row.checked .size,
+.list:not(:has(.row.checked)) .row.selected .mtime,
+.list:not(:has(.row.checked)) .row.selected .size,
 .row:focus-within .mtime,
 .row:focus-within .size {
   opacity: 0;
@@ -1164,6 +1093,7 @@ dialog.win-modal::backdrop {
     background-color: CanvasText;
   }
 
+  .status-dot,
   .status-badge::before {
     border: 1px solid CanvasText;
   }
@@ -1498,7 +1428,11 @@ function createBridge(options = {}) {
   }
 
   function measureFlexCardHeight(cardEl, scrollEl, maxScrollHeight = Infinity) {
-    let baseH = cardEl ? (cardEl.scrollHeight || 0) : 0;
+    const borderY =
+      cardEl && typeof cardEl.offsetHeight === 'number' && typeof cardEl.clientHeight === 'number'
+        ? Math.max(0, cardEl.offsetHeight - cardEl.clientHeight)
+        : 0;
+    let baseH = cardEl ? (cardEl.scrollHeight || 0) + borderY : 0;
     if (cardEl && typeof cardEl.getBoundingClientRect === 'function') {
       const rectH = cardEl.getBoundingClientRect()?.height;
       if (Number.isFinite(rectH) && rectH > baseH && rectH - baseH < 1) {
@@ -1703,21 +1637,6 @@ function announceAria(text, isError = false) {
       // Ignore unsupported ariaNotify options.
     }
   }
-}
-
-function getIcon(item) {
-  if (item.isDirectory) return '📁';
-  const ext = (item.ext || '').toLowerCase();
-  if (['.md', '.mdx', '.txt', '.rtf'].includes(ext)) return '📝';
-  if (IMAGE_EXTS.has(ext)) return '🖼️';
-  if (['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.go', '.rs', '.java', '.c', '.cpp', '.cs', '.ps1', '.bat', '.cmd', '.sh'].includes(ext)) return '💻';
-  if (['.json', '.yaml', '.yml', '.toml', '.xml', '.env', '.ini'].includes(ext)) return '⚙️';
-  if (['.pdf'].includes(ext)) return '📕';
-  if (['.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.csv'].includes(ext)) return '📊';
-  if (['.zip', '.7z', '.rar', '.tar', '.gz', '.exe', '.msi'].includes(ext)) return '📦';
-  if (['.mp4', '.mov', '.mkv', '.webm', '.mp3', '.wav', '.flac'].includes(ext)) return '🎬';
-  if (['.html', '.css', '.scss'].includes(ext)) return '🌐';
-  return '📄';
 }
 
 function getIconName(item) {
@@ -2041,7 +1960,6 @@ window.WinExplorerUtils = {
   announceAria,
   isFocusLost,
   focusIfAvailable,
-  getIcon,
   getIconName,
   setEmptyMessage,
   createStatusNotifier,
@@ -3335,7 +3253,7 @@ elCollapseBar.addEventListener('click', () => {
 
 elFilterInput.addEventListener('input', () => {
   state.filterQuery = elFilterInput.value;
-  elClearFilter.style.display = state.filterQuery ? 'block' : 'none';
+  elClearFilter.style.display = state.filterQuery ? 'inline-flex' : 'none';
   render();
 });
 

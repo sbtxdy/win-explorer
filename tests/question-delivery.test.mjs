@@ -59,7 +59,7 @@ test('question UI retries a rejected send and can save its acknowledgement witho
   respond(env.posted[0], { hostCapabilities: { message: {}, updateModelContext: {} } });
   respond(lastTool('get_question_state'), { structuredContent: { submission: null } });
   await flush();
-  assert.equal(env.elements.get('btn-attach').style.display, 'inline-block');
+  assert.equal(env.elements.get('btn-attach').style.display, 'inline-flex');
   const body = env.elements.get('q-body');
   assert.equal(body.querySelector('.q-textarea').value, '分支');
   body.querySelector('.q-paste-btn').click();

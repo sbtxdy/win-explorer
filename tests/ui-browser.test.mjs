@@ -1470,7 +1470,7 @@ test('browser action dialog guards async close/reopen races and search-input Esc
 
   searchInput.value = 'notes';
   searchInput.dispatch('input');
-  assert.equal(clearSearchBtn.style.display, 'block');
+  assert.equal(clearSearchBtn.style.display, 'inline-flex');
 
   // IME composing Escape must NOT clear search query.
   searchInput.dispatch('keydown', { key: 'Escape', isComposing: true });

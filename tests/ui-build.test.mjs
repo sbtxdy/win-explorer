@@ -61,12 +61,18 @@ test('dist HTML artifacts match ui/ sources, carry generated banner and synced v
     assert.ok(html.includes('@media (forced-colors: active)'));
     assert.ok(html.includes('role="status" aria-live="polite"'));
     assert.ok(html.includes('@property --icon-start'));
-    assert.ok(html.includes('@property --icon-end'));
+    assert.equal(html.includes('@property --icon-end'), false);
+    assert.equal(html.includes('--bg-accent'), false);
+    assert.equal(html.includes('--text-accent'), false);
+    assert.equal(html.includes('function getIcon('), false);
     assert.ok(html.includes('@container style(--icon-start)'));
     assert.ok(html.includes('forced-color-adjust: none;'));
     assert.equal(html.includes('::-webkit-scrollbar'), false);
     assert.equal(html.includes('--scrollbar-thumb-hover'), false);
   }
+  assert.ok(inlineHtml.includes('.status-dot'));
+  assert.equal(appHtml.includes('.status-dot'), false);
+  assert.equal(questionHtml.includes('.status-dot'), false);
 
   const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
   for (const rel of [
@@ -361,4 +367,32 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.equal(/\.quick-look-dialog\s*\{[^}]*max-height:/.test(browserCss), false);
   assert.match(questionCss, /\.q-item\.invalid\s+\.q-input-box\s*\{[^}]*border-color:\s*var\(--text-danger\)/);
   assert.equal(questionCss.includes('.q-item.invalid .q-textarea'), false);
+
+  // Guard against IACVT light-dark() shadow/length tokens across all UI stylesheets.
+  for (const [name, css] of [
+    ['theme.css', themeCss],
+    ['inline.css', inlineCss],
+    ['browser.css', browserCss],
+    ['question.css', questionCss],
+  ]) {
+    for (const match of css.matchAll(/light-dark\(([^;{}]+)\)/g)) {
+      const expr = match[1];
+      assert.equal(/\binset\b|\b\d+px\b/i.test(expr), false, `${name} must not pass shadow/length into light-dark(): ${match[0]}`);
+    }
+  }
+  assert.match(themeCss, /--surface-highlight-color:\s*light-dark\(/);
+  assert.match(themeCss, /--surface-highlight:\s*inset 0 1px 0 var\(--surface-highlight-color\)/);
+  assert.match(themeCss, /--bg-menu:\s*var\(--color-background-secondary,\s*light-dark\(/);
+  assert.match(themeCss, /--input-bg:\s*var\(--color-background-primary,\s*light-dark\(/);
+  assert.match(themeCss, /--surface-selected:\s*color-mix\(in oklab,\s*var\(--ring-primary\)/);
+  assert.match(inlineCss, /\.status-filters\s*\{[^}]*max-width:\s*100%/);
+  assert.equal(/\.status-filters\s*\{[^}]*flex-shrink:\s*0/.test(inlineCss), false);
+  assert.equal(/\.row-check\s*\{[^}]*opacity:\s*0\.3\b/.test(inlineCss), false);
+  assert.match(inlineCss, /\.row:hover\s*\{[^}]*color-mix\(in oklab,/);
+  assert.equal(inlineCss.includes('.row.checked .actions'), false);
+  assert.match(browserCss, /\.file-row:hover\s*\{[^}]*color-mix\(in oklab,/);
+  assert.match(browserCss, /\.file-row\.selected\s*\{[^}]*color-mix\(in oklab,/);
+  assert.match(browserCss, /\.list-container:not\(:has\(\.file-row\.selected\s*~\s*\.file-row\.selected\)\)\s+\.file-row\.selected\s+\.row-actions/);
+  assert.match(browserCss, /\.roots-bar\s*\{[^}]*animation-timeline:\s*scroll\(self inline\)/);
+  assert.match(browserCss, /@container\s+browser-app\s*\(max-width:\s*420px\)[\s\S]*\.batch-bar\s+\.pill-btn\s*\{[^}]*--icon-start:\s*initial/);
 });

@@ -279,7 +279,11 @@ function createBridge(options = {}) {
   }
 
   function measureFlexCardHeight(cardEl, scrollEl, maxScrollHeight = Infinity) {
-    let baseH = cardEl ? (cardEl.scrollHeight || 0) : 0;
+    const borderY =
+      cardEl && typeof cardEl.offsetHeight === 'number' && typeof cardEl.clientHeight === 'number'
+        ? Math.max(0, cardEl.offsetHeight - cardEl.clientHeight)
+        : 0;
+    let baseH = cardEl ? (cardEl.scrollHeight || 0) + borderY : 0;
     if (cardEl && typeof cardEl.getBoundingClientRect === 'function') {
       const rectH = cardEl.getBoundingClientRect()?.height;
       if (Number.isFinite(rectH) && rectH > baseH && rectH - baseH < 1) {

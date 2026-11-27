@@ -385,7 +385,7 @@ function bindToolbarEvents() {
 
   el.searchInput.addEventListener('input', () => {
     state.query = el.searchInput.value;
-    el.btnClearSearch.style.display = state.query ? 'block' : 'none';
+    el.btnClearSearch.style.display = state.query ? 'inline-flex' : 'none';
     cancelSearchTimer();
     searchTimer = setTimeout(() => {
       searchTimer = null;

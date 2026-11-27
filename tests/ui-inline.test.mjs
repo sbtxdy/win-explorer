@@ -532,7 +532,7 @@ test('inline card filter input ignores Escape while IME is composing and clears 
   const clearFilterBtn = env.elements.get('btn-clear-filter');
   filterInput.value = 'doc-3';
   filterInput.dispatch('input');
-  assert.equal(clearFilterBtn.style.display, 'block');
+  assert.equal(clearFilterBtn.style.display, 'inline-flex');
   assert.equal(env.elements.get('list').querySelectorAll('.row').length, 1);
 
   let composingPrevented = false;
@@ -544,7 +544,7 @@ test('inline card filter input ignores Escape while IME is composing and clears 
   });
   assert.equal(composingPrevented, false);
   assert.equal(filterInput.value, 'doc-3');
-  assert.equal(clearFilterBtn.style.display, 'block');
+  assert.equal(clearFilterBtn.style.display, 'inline-flex');
   assert.equal(env.elements.get('list').querySelectorAll('.row').length, 1);
 
   let legacyImePrevented = false;
@@ -556,7 +556,7 @@ test('inline card filter input ignores Escape while IME is composing and clears 
   });
   assert.equal(legacyImePrevented, false);
   assert.equal(filterInput.value, 'doc-3');
-  assert.equal(clearFilterBtn.style.display, 'block');
+  assert.equal(clearFilterBtn.style.display, 'inline-flex');
 
   let normalPrevented = false;
   env.emitWindowEvent('keydown', {

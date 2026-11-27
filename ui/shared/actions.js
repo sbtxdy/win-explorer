@@ -118,21 +118,6 @@ function announceAria(text, isError = false) {
   }
 }
 
-function getIcon(item) {
-  if (item.isDirectory) return '📁';
-  const ext = (item.ext || '').toLowerCase();
-  if (['.md', '.mdx', '.txt', '.rtf'].includes(ext)) return '📝';
-  if (IMAGE_EXTS.has(ext)) return '🖼️';
-  if (['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.go', '.rs', '.java', '.c', '.cpp', '.cs', '.ps1', '.bat', '.cmd', '.sh'].includes(ext)) return '💻';
-  if (['.json', '.yaml', '.yml', '.toml', '.xml', '.env', '.ini'].includes(ext)) return '⚙️';
-  if (['.pdf'].includes(ext)) return '📕';
-  if (['.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.csv'].includes(ext)) return '📊';
-  if (['.zip', '.7z', '.rar', '.tar', '.gz', '.exe', '.msi'].includes(ext)) return '📦';
-  if (['.mp4', '.mov', '.mkv', '.webm', '.mp3', '.wav', '.flac'].includes(ext)) return '🎬';
-  if (['.html', '.css', '.scss'].includes(ext)) return '🌐';
-  return '📄';
-}
-
 function getIconName(item) {
   if (item && item.isDirectory) return 'folder';
   const ext = ((item && item.ext) || '').toLowerCase();
@@ -454,7 +439,6 @@ window.WinExplorerUtils = {
   announceAria,
   isFocusLost,
   focusIfAvailable,
-  getIcon,
   getIconName,
   setEmptyMessage,
   createStatusNotifier,

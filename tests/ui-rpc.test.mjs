@@ -528,3 +528,36 @@ test('measureFlexCardHeight rounds subpixel card rect height up to prevent 1px r
   const latest = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').at(-1);
   assert.equal(latest.params.height, 200);
 });
+
+test('measureFlexCardHeight includes vertical borders so border-top receipt cards do not under-report height', async () => {
+  const env = createBrowserSandbox();
+  env.loadScript('ui/shared/rpc.js');
+  const rpc = env.sandbox.window.WinExplorerRpc.createBridge();
+  const connected = rpc.connect();
+  env.emitWindowMessage({ id: env.posted[0].id, result: {} });
+  await connected;
+
+  const cardEl = env.sandbox.document.createElement('div');
+  const scrollEl = env.sandbox.document.createElement('div');
+  // Settled receipt card has border-top: 2px => offsetHeight - clientHeight = 2.
+  cardEl.scrollHeight = 180;
+  cardEl.clientHeight = 180;
+  cardEl.offsetHeight = 182;
+  cardEl.getBoundingClientRect = () => ({ width: 340, height: 182.3, left: 0, top: 0, bottom: 182.3 });
+  scrollEl.clientHeight = 90;
+  scrollEl.scrollHeight = 90;
+
+  const reporter = rpc.createSizeReporter({ observeEl: cardEl, scrollEl, fallbackMaxHeight: 800 });
+  reporter.report();
+  assert.equal(env.posted.filter((m) => m.method === 'ui/notifications/size-changed').at(-1).params.height, 183);
+
+  // When scrollEl overflows while card is clamped to viewport height, include both overflow and border.
+  cardEl.scrollHeight = 148;
+  cardEl.clientHeight = 148;
+  cardEl.offsetHeight = 150;
+  cardEl.getBoundingClientRect = () => ({ width: 340, height: 150, left: 0, top: 0, bottom: 150 });
+  scrollEl.clientHeight = 80;
+  scrollEl.scrollHeight = 110;
+  reporter.report();
+  assert.equal(env.posted.filter((m) => m.method === 'ui/notifications/size-changed').at(-1).params.height, 180);
+});

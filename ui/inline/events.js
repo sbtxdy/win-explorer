@@ -52,7 +52,7 @@ elCollapseBar.addEventListener('click', () => {
 
 elFilterInput.addEventListener('input', () => {
   state.filterQuery = elFilterInput.value;
-  elClearFilter.style.display = state.filterQuery ? 'block' : 'none';
+  elClearFilter.style.display = state.filterQuery ? 'inline-flex' : 'none';
   render();
 });
 

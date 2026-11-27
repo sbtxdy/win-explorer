@@ -739,7 +739,7 @@ function render() {
     }
 
     const caps = rpc.getHostCapabilities();
-    elBtnAttach.style.display = caps && caps.updateModelContext ? 'inline-block' : 'none';
+    elBtnAttach.style.display = caps && caps.updateModelContext ? 'inline-flex' : 'none';
     elFooter.style.display = 'flex';
   }
 
