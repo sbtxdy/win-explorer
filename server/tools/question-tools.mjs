@@ -281,13 +281,6 @@ async function handleReadClipboardFiles(args, { shell, questionStore, pastedImag
 async function handleSaveQuestionDraft(args, { questionStore, shell } = {}) {
   const cardId = typeof args.cardId === 'string' ? args.cardId.trim() : '';
   if (!cardId) return errorResult('缺少提问卡片 ID');
-  if (args.clear) {
-    questionStore?.clearDraft?.(cardId);
-    return {
-      content: [{ type: 'text', text: '草稿已清理' }],
-      structuredContent: { ok: true, cleared: true },
-    };
-  }
   const record = questionStore?.getRecord?.(cardId);
   if (record?.submission) {
     return {
@@ -352,7 +345,6 @@ async function handlePickLocalFiles(args, { shell } = {}) {
     return errorResult('当前环境不支持原生文件选择弹窗');
   }
   const res = await shell.pickLocalFiles({
-    initialDir: typeof args.initialDir === 'string' ? args.initialDir : '',
     multiple: args.multiple !== false,
   });
   const rawPaths = !res?.cancelled && Array.isArray(res?.paths) ? res.paths : [];
@@ -529,7 +521,6 @@ export const QUESTION_TOOLS = [
           cardId: { type: 'string' },
           answers: { type: 'object' },
           extraFiles: { type: 'array', items: { type: 'string' } },
-          clear: { type: 'boolean' },
           cardSnapshot: { type: 'object' },
         },
         required: ['cardId'],
@@ -563,7 +554,6 @@ export const QUESTION_TOOLS = [
       inputSchema: {
         type: 'object',
         properties: {
-          initialDir: { type: 'string' },
           multiple: { type: 'boolean' },
         },
       },

@@ -269,6 +269,7 @@ function render() {
   const scopeLabel = isFiltered ? '筛选' : '全部';
   const caps = rpc.getHostCapabilities();
   const canRescanDir = state.sourceMode === 'directory' && Boolean(state.sourceDirectory);
+  const canRescanArtifacts = state.sourceMode === 'artifacts';
 
   elTitle.textContent = state.title || '产出文件列表';
   if (totalAll > 0) {
@@ -301,10 +302,12 @@ function render() {
     setScopedButtonLabel(elBtnCopyAll, '复制', scopeLabel, '路径');
   }
   elBtnCopyAll.style.display = actionScope.length > 0 ? 'inline-block' : 'none';
-  elBtnRefresh.style.display = totalAll || canRescanDir ? 'inline-block' : 'none';
+  elBtnRefresh.style.display = totalAll || canRescanDir || canRescanArtifacts ? 'inline-block' : 'none';
   elBtnRefresh.title = canRescanDir
     ? '重新扫描当前目录的最新文件列表、大小和修改时间'
-    : '重新检查文件是否存在、大小和修改时间';
+    : canRescanArtifacts
+      ? '重新扫描最近 Antigravity 产出文件列表、大小和修改时间'
+      : '重新检查文件是否存在、大小和修改时间';
   elBtnDir.title = state.sourceDir || '';
   elBtnDir.style.display = state.sourceDir ? 'inline-block' : 'none';
   elFilterBar.style.display = showFilter ? 'flex' : 'none';

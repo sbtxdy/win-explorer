@@ -203,6 +203,7 @@ test('createQuestionStore persists submissions and prunePastedImages protects re
 
     store1.saveCard(card);
     assert.equal(store1.getRecord('qcard_test_01').submission, null);
+    assert.equal('clearDraft' in store1, false);
 
     store1.saveSubmission('qcard_test_01', card, {
       answers: { q1: { text: '好的', files: [{ path: keptImg, name: path.basename(keptImg) }] } },

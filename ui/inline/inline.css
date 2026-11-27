@@ -334,3 +334,18 @@
   color: var(--text-tertiary);
   font-size: 12px;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .row-check {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .filter-chip[aria-pressed="true"],
+  .row.selected,
+  .row.checked {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

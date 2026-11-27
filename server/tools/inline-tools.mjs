@@ -1,5 +1,5 @@
 import { getRemoteProbeTimeoutMs, readDirectoryEntries, resolveExplicitPath } from '../fs-browse.mjs';
-import { buildInlineItems } from '../inline-card.mjs';
+import { buildInlineItems, collectInlineArtifactItems } from '../inline-card.mjs';
 import { INLINE_URI, dedupePaths, inspectFilePathAsync, mapWithConcurrency } from '../paths.mjs';
 import { REMOTE_ACTION_TIMEOUT_MS, REMOTE_PROBE_TIMEOUT_MS, resolveDrivesForPaths } from './common.mjs';
 
@@ -34,7 +34,18 @@ async function handleShowFilesInline(args, { stateStore, shell }) {
   };
 }
 
-async function refreshInlineFiles({ paths, directory }, { shell, stateStore } = {}) {
+async function refreshInlineFiles({ paths, directory, mode }, { shell, stateStore } = {}) {
+  if (mode === 'artifacts') {
+    const recent = await collectInlineArtifactItems({ forceRefresh: true, limit: 30 });
+    return {
+      content: [{ type: 'text', text: `已重新扫描最近产出（共 ${recent.items.length} 项）` }],
+      structuredContent: {
+        mode: 'artifacts',
+        sourceDir: recent.brainDir,
+        items: recent.items,
+      },
+    };
+  }
   if (typeof directory === 'string' && directory.trim()) {
     const knownDrives = await resolveDrivesForPaths([directory], shell);
     const { dirPath } = await resolveExplicitPath(directory, {
@@ -121,6 +132,7 @@ export const INLINE_TOOLS = [
         properties: {
           paths: { type: 'array', items: { type: 'string' } },
           directory: { type: 'string' },
+          mode: { type: 'string', enum: ['artifacts'] },
         },
       },
       _meta: { ui: { visibility: ['app'] } },

@@ -682,7 +682,7 @@ function openTrashConfirmDialog(items) {
   el.btnActionConfirm.textContent = '移入回收站';
   el.btnActionConfirm.className = 'pill-btn danger-btn';
   openModalDialog(el.actionDialog);
-  el.btnActionConfirm.focus();
+  el.btnActionCancel.focus();
 }
 
 function startInlineRename(item) {

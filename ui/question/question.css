@@ -657,3 +657,21 @@
   background: var(--bg-secondary);
   border-top: 1px solid var(--border-secondary);
 }
+
+@media (forced-colors: active) {
+  .q-btn.primary {
+    border-color: ButtonBorder;
+  }
+
+  .q-opt.selected {
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .q-opt.selected .q-opt-indicator {
+    border-color: Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+}

@@ -1375,3 +1375,117 @@ test('question card refreshes ref-files chips after connect capability downgrade
   assert.ok(failNotice);
   assert.match(failNotice.textContent, /重试发送/);
 });
+
+test('question card blocks paste and Ctrl+Enter while image lightbox modal is open', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { message: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        card: {
+          cardId: 'qcard_lightbox_guard_01',
+          title: '灯箱快捷键拦截',
+          files: [
+            {
+              name: 'shot.png',
+              path: 'D:\\repo\\shot.png',
+              relativePath: 'shot.png',
+              exists: true,
+              isDirectory: false,
+              ext: '.png',
+              size: 120,
+              thumbDataUrl: 'data:image/png;base64,AA==',
+            },
+          ],
+          questions: [
+            {
+              id: 'q1',
+              prompt: '确认结果',
+              type: 'single',
+              options: [
+                { value: 'ok', label: '通过' },
+                { value: 'no', label: '打回' },
+              ],
+              recommended: 'ok',
+            },
+          ],
+        },
+        submission: null,
+      },
+    },
+  });
+
+  const thumbBtn = env.elements.get('ref-files-list').querySelector('.file-chip-thumb-btn');
+  assert.ok(thumbBtn);
+  thumbBtn.click();
+
+  const lightbox = env.elements.get('img-lightbox');
+  assert.equal(lightbox.open, true);
+
+  const countTool = (name) => env.posted.filter((m) => m.params?.name === name).length;
+  const pasteBefore = countTool('read_clipboard_files');
+  const submitBefore = countTool('submit_question_answer');
+
+  let pastePrevented = false;
+  env.emitDocumentEvent('paste', {
+    target: lightbox,
+    clipboardData: { files: [{}], types: ['Files'], getData: () => '' },
+    preventDefault() {
+      pastePrevented = true;
+    },
+  });
+  assert.equal(pastePrevented, false);
+  assert.equal(countTool('read_clipboard_files'), pasteBefore, 'paste must not penetrate open lightbox');
+
+  let keyPrevented = false;
+  env.emitWindowEvent('keydown', {
+    key: 'Enter',
+    ctrlKey: true,
+    target: lightbox,
+    preventDefault() {
+      keyPrevented = true;
+    },
+  });
+  assert.equal(keyPrevented, false);
+  assert.equal(countTool('submit_question_answer'), submitBefore, 'Ctrl+Enter must not submit behind open lightbox');
+
+  // Closing the lightbox restores paste and Ctrl+Enter shortcuts.
+  env.elements.get('btn-lightbox-close').click();
+  assert.equal(lightbox.open, false);
+
+  env.emitDocumentEvent('paste', {
+    target: env.sandbox.document.body,
+    clipboardData: { files: [{}], types: ['Files'], getData: () => '' },
+    preventDefault() {
+      pastePrevented = true;
+    },
+  });
+  assert.equal(pastePrevented, true);
+  assert.equal(countTool('read_clipboard_files'), pasteBefore + 1);
+  const clipReq = env.posted.filter((m) => m.params?.name === 'read_clipboard_files').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: clipReq.id,
+    result: { structuredContent: { kind: 'empty', items: [] } },
+  });
+  await flush();
+
+  env.emitWindowEvent('keydown', {
+    key: 'Enter',
+    ctrlKey: true,
+    target: env.sandbox.document.body,
+    preventDefault() {
+      keyPrevented = true;
+    },
+  });
+  assert.equal(keyPrevented, true);
+  assert.equal(countTool('submit_question_answer'), submitBefore + 1);
+});

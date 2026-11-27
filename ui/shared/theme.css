@@ -317,3 +317,29 @@ dialog.win-modal::backdrop {
 .status-bar.error {
   color: var(--text-danger);
 }
+
+@media (forced-colors: active) {
+  :where(button, a, input, select, textarea, [tabindex]):focus-visible {
+    outline-color: Highlight;
+  }
+
+  .mini-btn.explorer,
+  .mini-btn.preview,
+  .ctx-bar-btn.explorer,
+  .ctx-bar-btn.preview {
+    border-color: ButtonBorder;
+  }
+
+  .ctx-menu,
+  dialog.win-modal {
+    border-color: CanvasText;
+  }
+
+  .ctx-item:hover,
+  .ctx-item.active,
+  .ctx-bar-btn:hover,
+  .ctx-bar-btn.active {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

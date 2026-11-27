@@ -483,17 +483,20 @@ function Start-PwshInDir([string]$dirPath) {
     }
 }
 
+function Format-GitBashCdArg([string]$dirPath) {
+    $gbDir = $dirPath.TrimEnd('\')
+    if ($gbDir.EndsWith(':')) {
+        $gbDir = $gbDir + '\\'
+    }
+    return '--cd="' + $gbDir + '"'
+}
+
 function Start-GitBashInDir([string]$dirPath) {
     $gb = Find-GitBashExe
     if (-not $gb) { return $false }
-    $gbDir = $dirPath
-    if ($gbDir.Length -gt 3) { $gbDir = $gbDir.TrimEnd('\') }
-    try {
-        Start-Process -FilePath $gb -ArgumentList @('--cd=' + $gbDir) -WorkingDirectory $dirPath -WindowStyle Normal
-        return $true
-    } catch {
-        return $false
-    }
+    $argStr = Format-GitBashCdArg $dirPath
+    $rc = [WinExplorerNative]::ShellExecuteW([IntPtr]::Zero, 'open', $gb, $argStr, $dirPath, [WinExplorerNative]::SW_SHOWNORMAL).ToInt64()
+    return ($rc -gt 32)
 }
 
 function New-ImageThumbnailDataUrl([string]$filePath, [int]$maxDim) {

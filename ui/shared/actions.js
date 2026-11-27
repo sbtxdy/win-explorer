@@ -62,10 +62,11 @@ function formatMarkdownLink(item) {
   return `[${safeName}](${uri}${suffix})`;
 }
 
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.svg']);
+
 function isImageFile(item) {
   if (!item || item.isDirectory) return false;
-  const ext = (item.ext || '').toLowerCase();
-  return ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.svg'].includes(ext);
+  return IMAGE_EXTS.has((item.ext || '').toLowerCase());
 }
 
 function openModalDialog(dialogEl) {
@@ -116,7 +117,7 @@ function getIcon(item) {
   if (item.isDirectory) return '📁';
   const ext = (item.ext || '').toLowerCase();
   if (['.md', '.mdx', '.txt', '.rtf'].includes(ext)) return '📝';
-  if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.ico', '.bmp'].includes(ext)) return '🖼️';
+  if (IMAGE_EXTS.has(ext)) return '🖼️';
   if (['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.go', '.rs', '.java', '.c', '.cpp', '.cs', '.ps1', '.bat', '.cmd', '.sh'].includes(ext)) return '💻';
   if (['.json', '.yaml', '.yml', '.toml', '.xml', '.env', '.ini'].includes(ext)) return '⚙️';
   if (['.pdf'].includes(ext)) return '📕';

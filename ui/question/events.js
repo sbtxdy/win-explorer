@@ -342,8 +342,12 @@ elBtnCopyAnswer.addEventListener('click', () => {
   }
 });
 
+function isLightboxOpen() {
+  return Boolean(elLightbox.open || elLightbox.classList.contains('open'));
+}
+
 document.addEventListener('paste', (e) => {
-  if (state.submission || state.submitting || !state.card) return;
+  if (isLightboxOpen() || state.submission || state.submitting || !state.card) return;
   const tag = (e.target && e.target.tagName) || '';
   if (tag === 'INPUT' || tag === 'TEXTAREA') return;
   const cd = e && e.clipboardData;
@@ -355,6 +359,7 @@ document.addEventListener('paste', (e) => {
 
 window.addEventListener('keydown', (e) => {
   if (ctxMenu.handleKeydown(e)) return;
+  if (isLightboxOpen()) return;
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !state.submission && state.card) {
     e.preventDefault();
     handleSubmit('send');

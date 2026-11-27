@@ -53,6 +53,7 @@ test('dist HTML artifacts match ui/ sources, carry generated banner and synced v
     assert.ok(html.includes('light-dark('));
     assert.ok(html.includes(':focus-visible'));
     assert.ok(html.includes('@media (prefers-reduced-motion: reduce)'));
+    assert.ok(html.includes('@media (forced-colors: active)'));
     assert.ok(html.includes('role="status" aria-live="polite"'));
     assert.equal(html.includes('::-webkit-scrollbar'), false);
     assert.equal(html.includes('--scrollbar-thumb-hover'), false);
@@ -284,4 +285,11 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.match(questionCss, /\.qcard\.receipt-failed\s*\{[^}]*border-left-color:\s*var\(--text-danger\)/);
   assert.match(questionCss, /\.q-empty\.q-notice\.danger\s*\{[^}]*background:\s*var\(--bg-danger\)/);
   assert.match(browserCss, /@container\s+browser-app\s*\(max-width:\s*540px\)[\s\S]*\.batch-sep\s*\{[^}]*opacity:\s*0/);
+  assert.match(themeCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*outline-color:\s*Highlight/);
+  assert.match(themeCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*border-color:\s*ButtonBorder/);
+  assert.match(browserCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*\.row-actions\s*\{[^}]*background:\s*Canvas/);
+  assert.match(browserCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*\.file-meta,\s*\.row-actions\s*\{[^}]*transition:\s*none/);
+  assert.match(inlineCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*\.row-check\s*\{[^}]*transition:\s*none/);
+  assert.match(inlineCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*\.row\.selected,\s*\.row\.checked\s*\{[^}]*outline:\s*2px\s+solid\s+Highlight/);
+  assert.match(questionCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*\.q-opt\.selected\s*\{[^}]*outline:\s*2px\s+solid\s+Highlight/);
 });

@@ -326,6 +326,32 @@ dialog.win-modal::backdrop {
 .status-bar.error {
   color: var(--text-danger);
 }
+
+@media (forced-colors: active) {
+  :where(button, a, input, select, textarea, [tabindex]):focus-visible {
+    outline-color: Highlight;
+  }
+
+  .mini-btn.explorer,
+  .mini-btn.preview,
+  .ctx-bar-btn.explorer,
+  .ctx-bar-btn.preview {
+    border-color: ButtonBorder;
+  }
+
+  .ctx-menu,
+  dialog.win-modal {
+    border-color: CanvasText;
+  }
+
+  .ctx-item:hover,
+  .ctx-item.active,
+  .ctx-bar-btn:hover,
+  .ctx-bar-btn.active {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
 .qcard {
   container-type: inline-size;
   container-name: question-card;
@@ -985,6 +1011,24 @@ dialog.win-modal::backdrop {
   background: var(--bg-secondary);
   border-top: 1px solid var(--border-secondary);
 }
+
+@media (forced-colors: active) {
+  .q-btn.primary {
+    border-color: ButtonBorder;
+  }
+
+  .q-opt.selected {
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .q-opt.selected .q-opt-indicator {
+    border-color: Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+}
   </style>
 </head>
 <body>
@@ -1483,10 +1527,11 @@ function formatMarkdownLink(item) {
   return `[${safeName}](${uri}${suffix})`;
 }
 
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.svg']);
+
 function isImageFile(item) {
   if (!item || item.isDirectory) return false;
-  const ext = (item.ext || '').toLowerCase();
-  return ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.svg'].includes(ext);
+  return IMAGE_EXTS.has((item.ext || '').toLowerCase());
 }
 
 function openModalDialog(dialogEl) {
@@ -1537,7 +1582,7 @@ function getIcon(item) {
   if (item.isDirectory) return '📁';
   const ext = (item.ext || '').toLowerCase();
   if (['.md', '.mdx', '.txt', '.rtf'].includes(ext)) return '📝';
-  if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.ico', '.bmp'].includes(ext)) return '🖼️';
+  if (IMAGE_EXTS.has(ext)) return '🖼️';
   if (['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.go', '.rs', '.java', '.c', '.cpp', '.cs', '.ps1', '.bat', '.cmd', '.sh'].includes(ext)) return '💻';
   if (['.json', '.yaml', '.yml', '.toml', '.xml', '.env', '.ini'].includes(ext)) return '⚙️';
   if (['.pdf'].includes(ext)) return '📕';
@@ -4144,8 +4189,12 @@ elBtnCopyAnswer.addEventListener('click', () => {
   }
 });
 
+function isLightboxOpen() {
+  return Boolean(elLightbox.open || elLightbox.classList.contains('open'));
+}
+
 document.addEventListener('paste', (e) => {
-  if (state.submission || state.submitting || !state.card) return;
+  if (isLightboxOpen() || state.submission || state.submitting || !state.card) return;
   const tag = (e.target && e.target.tagName) || '';
   if (tag === 'INPUT' || tag === 'TEXTAREA') return;
   const cd = e && e.clipboardData;
@@ -4157,6 +4206,7 @@ document.addEventListener('paste', (e) => {
 
 window.addEventListener('keydown', (e) => {
   if (ctxMenu.handleKeydown(e)) return;
+  if (isLightboxOpen()) return;
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !state.submission && state.card) {
     e.preventDefault();
     handleSubmit('send');

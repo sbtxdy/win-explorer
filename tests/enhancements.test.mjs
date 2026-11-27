@@ -307,6 +307,36 @@ test('server supports drive volume labels, recursive search, persisted sort/term
     const inlineRefresh = await h.handle('refresh_inline_files', { directory: inlineInit.structuredContent.sourceDirectory });
     assert.equal(inlineRefresh.structuredContent.mode, 'directory');
     assert.equal(inlineRefresh.structuredContent.items.length, 2);
+
+    // Inline card artifacts mode starts empty and rescans new conversations/files immediately (bypassing 5s cache).
+    const prevAppData = process.env.ANTIGRAVITY_APP_DATA_DIR;
+    const fakeAppData = path.join(tmpDir, 'antigravity-data');
+    const fakeBrain = path.join(fakeAppData, 'brain');
+    fs.mkdirSync(fakeBrain, { recursive: true });
+    process.env.ANTIGRAVITY_APP_DATA_DIR = fakeAppData;
+    try {
+      const artInit = await h.handle('show_files_inline', {});
+      assert.equal(artInit.structuredContent.sourceMode, 'artifacts');
+      assert.equal(artInit.structuredContent.items.length, 0);
+
+      const conv1 = path.join(fakeBrain, 'conv-1');
+      fs.mkdirSync(conv1, { recursive: true });
+      fs.writeFileSync(path.join(conv1, 'report.md'), '# report', 'utf8');
+      const artRef1 = await h.handle('refresh_inline_files', { mode: 'artifacts' });
+      assert.equal(artRef1.structuredContent.mode, 'artifacts');
+      assert.equal(artRef1.structuredContent.items.length, 1);
+      assert.equal(artRef1.structuredContent.items[0].name, 'report.md');
+
+      const conv2 = path.join(fakeBrain, 'conv-2');
+      fs.mkdirSync(conv2, { recursive: true });
+      fs.writeFileSync(path.join(conv2, 'summary.txt'), 'done', 'utf8');
+      const artRef2 = await h.handle('refresh_inline_files', { mode: 'artifacts' });
+      assert.equal(artRef2.structuredContent.mode, 'artifacts');
+      assert.equal(artRef2.structuredContent.items.length, 2);
+    } finally {
+      if (prevAppData === undefined) delete process.env.ANTIGRAVITY_APP_DATA_DIR;
+      else process.env.ANTIGRAVITY_APP_DATA_DIR = prevAppData;
+    }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

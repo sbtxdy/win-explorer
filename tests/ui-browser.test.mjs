@@ -1006,6 +1006,11 @@ test('browser scrolls on Shift+Arrow range selection, omits invalid aria-selecte
   freshRows[0].dispatch('click');
   freshRows[1].dispatch('click', { shiftKey: true });
   env.elements.get('btn-batch-trash').click();
+  assert.strictEqual(
+    env.sandbox.document.activeElement,
+    env.elements.get('btn-action-cancel'),
+    'destructive trash confirm dialog must focus the safe Cancel button by default'
+  );
   const listCallsBefore = env.posted.filter((m) => m.params?.name === 'list_directory').length;
   env.elements.get('btn-action-confirm').click();
   const trashReq = env.posted.filter((m) => m.params?.name === 'trash_entries').at(-1);
@@ -1039,4 +1044,92 @@ test('browser scrolls on Shift+Arrow range selection, omits invalid aria-selecte
   await flush();
   assert.equal(listEl.querySelectorAll('.file-row').length, 2);
   assert.strictEqual(env.sandbox.document.activeElement, listEl);
+});
+
+test('browser pref persistence ignores stale out-of-order responses and isolates concurrent keys', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        mode: 'directory',
+        listing: {
+          currentPath: 'D:\\repo',
+          parentPath: 'D:\\',
+          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }],
+          entries: [],
+          totalCount: 0,
+          truncated: false,
+        },
+        roots: [],
+        prefs: {
+          showHidden: false,
+          folderDoubleClick: 'enter',
+          terminalApp: 'auto',
+          wtMode: 'new_tab',
+          pinnedPaths: [],
+        },
+      },
+    },
+  });
+
+  const selTerm = env.elements.get('sel-terminal-app');
+  const chkHidden = env.elements.get('chk-hidden');
+
+  // 1) Rapid same-key switches: slower first response must not overwrite newer second response.
+  selTerm.value = 'gitbash';
+  selTerm.dispatch('change');
+  selTerm.value = 'pwsh';
+  selTerm.dispatch('change');
+
+  const prefReqs = env.posted.filter((m) => m.params?.name === 'update_browser_prefs');
+  assert.equal(prefReqs.length, 2);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: prefReqs[1].id,
+    result: { structuredContent: { prefs: { terminalApp: 'pwsh', wtMode: 'new_tab', showHidden: false } } },
+  });
+  await flush();
+  assert.equal(selTerm.value, 'pwsh');
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: prefReqs[0].id,
+    result: { structuredContent: { prefs: { terminalApp: 'gitbash', wtMode: 'new_tab', showHidden: false } } },
+  });
+  await flush();
+  assert.equal(selTerm.value, 'pwsh', 'stale terminalApp response must not clobber newer value');
+
+  // 2) Concurrent distinct keys: resolving terminalApp with old showHidden must not clobber in-flight chkHidden, and failure rolls back cleanly.
+  selTerm.value = 'wt';
+  selTerm.dispatch('change');
+  chkHidden.checked = true;
+  chkHidden.dispatch('change');
+
+  const reqTerm = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-2);
+  const reqHidden = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: reqTerm.id,
+    result: { structuredContent: { prefs: { terminalApp: 'wt', wtMode: 'new_tab', showHidden: false } } },
+  });
+  await flush();
+  assert.equal(selTerm.value, 'wt');
+  assert.equal(chkHidden.checked, true, 'unrelated pref response must not overwrite in-flight showHidden toggle');
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: reqHidden.id,
+    result: { isError: true, content: [{ type: 'text', text: '磁盘只读' }] },
+  });
+  await flush();
+  assert.equal(chkHidden.checked, false, 'failed showHidden save must roll back to baseline false');
 });

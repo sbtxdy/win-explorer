@@ -214,25 +214,43 @@ function computeViewState() {
 
 async function refreshFiles() {
   const canRescanDir = state.sourceMode === 'directory' && Boolean(state.sourceDirectory);
-  if (elBtnRefresh.disabled || (!state.items.length && !canRescanDir)) return;
+  const canRescanArtifacts = state.sourceMode === 'artifacts';
+  if (elBtnRefresh.disabled || (!state.items.length && !canRescanDir && !canRescanArtifacts)) return;
   const generation = refreshGeneration;
+  const hadFocus = document.activeElement === elBtnRefresh;
   elBtnRefresh.disabled = true;
   try {
     const args = canRescanDir
       ? { directory: state.sourceDirectory }
-      : { paths: state.items.map((item) => item.path) };
+      : canRescanArtifacts
+        ? { mode: 'artifacts' }
+        : { paths: state.items.map((item) => item.path) };
     const res = await rpc.callServerTool('refresh_inline_files', args);
     if (generation !== refreshGeneration) return;
     const updates = res?.structuredContent?.items;
     if (!Array.isArray(updates)) throw new Error('缺少文件信息');
-    if (canRescanDir && res?.structuredContent?.mode === 'directory') {
+    const rescanMode = res?.structuredContent?.mode;
+    if (
+      (canRescanDir && rescanMode === 'directory') ||
+      (canRescanArtifacts && rescanMode === 'artifacts')
+    ) {
+      if (canRescanArtifacts && res?.structuredContent?.sourceDir) {
+        state.sourceDir = res.structuredContent.sourceDir;
+      }
       state.items = updates;
       const presentKeys = new Set(state.items.map((it) => normalizeUiPath(it.path)));
       for (const k of [...state.checkedPaths]) {
         if (!presentKeys.has(k)) state.checkedPaths.delete(k);
       }
+      if (state.selectedPath && !presentKeys.has(normalizeUiPath(state.selectedPath))) {
+        state.selectedPath = null;
+      }
       render();
-      showStatus(`已重新扫描目录（共 ${updates.length} 项）`);
+      showStatus(
+        canRescanArtifacts
+          ? `已重新扫描最近产出（共 ${updates.length} 项）`
+          : `已重新扫描目录（共 ${updates.length} 项）`
+      );
       return;
     }
     state.items = state.items.map((item) => {
@@ -244,6 +262,23 @@ async function refreshFiles() {
   } catch (err) {
     if (generation === refreshGeneration) showStatus(`刷新失败：${err.message}`, true);
   } finally {
-    if (generation === refreshGeneration) elBtnRefresh.disabled = false;
+    if (generation === refreshGeneration) {
+      elBtnRefresh.disabled = false;
+      const activeEl = document.activeElement;
+      const focusLost =
+        !activeEl ||
+        activeEl === document.body ||
+        activeEl === document.documentElement ||
+        activeEl.isConnected === false ||
+        activeEl.style?.display === 'none';
+      if (
+        hadFocus &&
+        focusLost &&
+        elBtnRefresh.style.display !== 'none' &&
+        typeof elBtnRefresh.focus === 'function'
+      ) {
+        elBtnRefresh.focus({ preventScroll: true });
+      }
+    }
   }
 }

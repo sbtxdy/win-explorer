@@ -301,3 +301,98 @@ test('inline card restores keyboard focus to status filter chip after re-render'
   assert.equal(btnClearCheck.style.display, 'none');
   assert.strictEqual(env.sandbox.document.activeElement, env.elements.get('btn-attach-all'));
 });
+
+test('inline card rescans artifacts mode even when empty and preserves refresh button focus', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        title: '最近 Antigravity 产出文件',
+        sourceDir: 'C:\\brain',
+        sourceMode: 'artifacts',
+        maxVisible: 5,
+        items: [],
+      },
+    },
+  });
+
+  const btnRefresh = env.elements.get('btn-refresh');
+  const btnOpenDir = env.elements.get('btn-open-dir');
+  assert.equal(btnRefresh.style.display, 'inline-block');
+  assert.match(btnRefresh.title, /最近 Antigravity 产出/);
+
+  // 1) Refreshing empty artifacts mode calls refresh_inline_files({ mode: 'artifacts' }) and restores focus to btn-refresh.
+  btnRefresh.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, btnRefresh);
+  btnRefresh.click();
+  assert.equal(btnRefresh.disabled, true);
+  assert.strictEqual(env.sandbox.document.activeElement, env.sandbox.document.body);
+
+  const req1 = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
+  assert.deepEqual({ ...req1.params.arguments }, { mode: 'artifacts' });
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: req1.id,
+    result: {
+      structuredContent: {
+        mode: 'artifacts',
+        sourceDir: 'C:\\brain',
+        items: [
+          { name: 'plan.md', path: 'C:\\brain\\c1\\plan.md', relativePath: 'plan.md', exists: true, size: 42, ext: '.md' },
+          { name: 'diff.txt', path: 'C:\\brain\\c1\\diff.txt', relativePath: 'diff.txt', exists: true, size: 88, ext: '.txt' },
+        ],
+      },
+    },
+  });
+  await flush();
+
+  assert.equal(btnRefresh.disabled, false);
+  assert.equal(env.elements.get('list').querySelectorAll('.row').length, 2);
+  assert.strictEqual(
+    env.sandbox.document.activeElement,
+    btnRefresh,
+    'refresh completion must restore focus to btn-refresh when it had focus before disabling'
+  );
+
+  // 2) Failed refresh also restores focus to btn-refresh instead of leaving it on body.
+  btnRefresh.click();
+  const req2 = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: req2.id,
+    result: { isError: true, content: [{ type: 'text', text: '扫描失败' }] },
+  });
+  await flush();
+  assert.equal(btnRefresh.disabled, false);
+  assert.strictEqual(env.sandbox.document.activeElement, btnRefresh);
+
+  // 3) If user moves focus elsewhere while refresh is in flight, completion must not steal focus back.
+  btnRefresh.click();
+  btnOpenDir.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, btnOpenDir);
+  const req3 = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: req3.id,
+    result: {
+      structuredContent: {
+        mode: 'artifacts',
+        sourceDir: 'C:\\brain',
+        items: [
+          { name: 'plan.md', path: 'C:\\brain\\c1\\plan.md', relativePath: 'plan.md', exists: true, size: 42, ext: '.md' },
+        ],
+      },
+    },
+  });
+  await flush();
+  assert.strictEqual(env.sandbox.document.activeElement, btnOpenDir);
+});

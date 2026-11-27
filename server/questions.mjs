@@ -723,18 +723,6 @@ export function createQuestionStore(storeFile) {
     return saved;
   }
 
-  function clearDraft(cardId) {
-    if (!cardId || typeof cardId !== 'string') return false;
-    return store.mutate((storeDraft) => {
-      const existing = storeDraft.cards[cardId];
-      if (!existing || !existing.draft) return false;
-      const next = { ...existing, updatedAt: Date.now() };
-      delete next.draft;
-      storeDraft.cards[cardId] = next;
-      return true;
-    }).changed;
-  }
-
   function getReferencedFilePaths() {
     const data = store.getData();
     const paths = [];
@@ -762,7 +750,6 @@ export function createQuestionStore(storeFile) {
     findMatchingRecord,
     saveSubmission,
     saveDraft,
-    clearDraft,
     getReferencedFilePaths,
   };
 }

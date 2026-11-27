@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { checkPowerShellHelper } from '../scripts/doctor.mjs';
 import { IS_WIN, PLUGIN_ROOT } from '../server/paths.mjs';
 import { WinShellWorker } from '../server/shell.mjs';
@@ -18,6 +18,67 @@ test('win-shell-helper.ps1 is strictly pure ASCII for Windows PowerShell 5.1 loc
   checkPowerShellHelper({ parseAst: false });
   const ps1 = fs.readFileSync(path.join(PLUGIN_ROOT, 'server', 'win-shell-helper.ps1'), 'utf8');
   assert.equal(ps1.includes('Microsoft.VisualBasic'), false, 'must use Win32 IFileOperation instead of VB FileSystem');
+  assert.equal(ps1.includes('Format-GitBashCdArg'), true, 'Git Bash launch must quote --cd argument via helper');
+  assert.equal(
+    ps1.includes('Start-Process -FilePath $gb -ArgumentList'),
+    false,
+    'Start-GitBashInDir must use ShellExecuteW instead of PowerShell 5.1 Start-Process unquoted ArgumentList'
+  );
+});
+
+test('Format-GitBashCdArg keeps spaces and drive roots intact under Win32 CommandLineToArgvW', { skip: SKIP_PS_SPAWN }, () => {
+  const ps1 = fs.readFileSync(path.join(PLUGIN_ROOT, 'server', 'win-shell-helper.ps1'), 'utf8');
+  const fnMatch = ps1.match(/function Format-GitBashCdArg\([\s\S]*?\n\}/);
+  assert.ok(fnMatch, 'Format-GitBashCdArg definition must exist in win-shell-helper.ps1');
+
+  const probeScript = [
+    "$ErrorActionPreference = 'Stop'",
+    fnMatch[0],
+    `Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ArgvProbe {
+    [DllImport("shell32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr CommandLineToArgvW(string lpCmdLine, out int pNumArgs);
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr LocalFree(IntPtr hMem);
+    public static string[] Split(string cmdLine) {
+        int argc;
+        IntPtr argv = CommandLineToArgvW(cmdLine, out argc);
+        if (argv == IntPtr.Zero) throw new Exception("CommandLineToArgvW failed");
+        try {
+            string[] res = new string[argc];
+            for (int i = 0; i < argc; i++) {
+                res[i] = Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, i * IntPtr.Size));
+            }
+            return res;
+        } finally {
+            LocalFree(argv);
+        }
+    }
+}
+'@`,
+    "$inputs = @('C:\\Program Files\\My Project\\Sub Dir', 'C:\\Program Files\\My Project\\Sub Dir\\', 'C:\\', '\\\\server\\share\\dir with space\\')",
+    '$results = foreach ($d in $inputs) { $arg = Format-GitBashCdArg $d; @{ dir = $d; arg = $arg; argv = @([ArgvProbe]::Split("git-bash.exe " + $arg)) } }',
+    '$results | ConvertTo-Json -Compress -Depth 4',
+  ].join('\n');
+
+  const res = spawnSync(
+    'powershell.exe',
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', probeScript],
+    { encoding: 'utf8', windowsHide: true, timeout: 15000 }
+  );
+  assert.equal(res.status, 0, res.stderr || res.stdout);
+  const parsed = JSON.parse(res.stdout.trim());
+  assert.deepEqual(
+    parsed.map((item) => item.argv),
+    [
+      ['git-bash.exe', '--cd=C:\\Program Files\\My Project\\Sub Dir'],
+      ['git-bash.exe', '--cd=C:\\Program Files\\My Project\\Sub Dir'],
+      ['git-bash.exe', '--cd=C:\\'],
+      ['git-bash.exe', '--cd=\\\\server\\share\\dir with space'],
+    ]
+  );
 });
 
 test('win-shell-helper.ps1 parses cleanly and responds to ping, get_drives, make_image_thumb & guards on Windows', { skip: SKIP_PS_SPAWN }, async () => {

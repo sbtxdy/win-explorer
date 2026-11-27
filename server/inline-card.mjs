@@ -208,12 +208,20 @@ export async function buildInlineItems(
     };
   }
 
-  const recent = await collectRecentArtifacts({ limit: 30 });
+  const recent = await collectInlineArtifactItems({ limit: 30 });
   return {
     title: args.title || '最近 Antigravity 产出文件',
     sourceDir: recent.brainDir,
     sourceMode: 'artifacts',
     maxVisible,
+    items: recent.items,
+  };
+}
+
+export async function collectInlineArtifactItems({ forceRefresh = false, limit = 30, brainDirOverride = null } = {}) {
+  const recent = await collectRecentArtifacts({ brainDirOverride, forceRefresh, limit });
+  return {
+    brainDir: recent.brainDir,
     items: recent.items.map((item) => ({
       name: item.name,
       path: item.path,

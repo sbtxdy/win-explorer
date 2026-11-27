@@ -859,8 +859,45 @@ html, body {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .file-meta,
+  .row-actions {
+    transition: none;
+  }
+
   .toast {
     transform: translateX(-50%);
     transition: opacity 0.12s ease;
+  }
+}
+
+@media (forced-colors: active) {
+  .pill-btn.primary,
+  .pill-btn.danger-btn {
+    border-color: ButtonBorder;
+  }
+
+  .tab-btn.active,
+  .icon-btn.active,
+  .root-chip.active,
+  .pill-btn.toggle-btn[aria-pressed="true"],
+  .file-row.selected {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .row-actions {
+    background: Canvas;
+    padding-left: 6px;
+  }
+
+  @container browser-app (min-width: 660px) {
+    .row-actions {
+      background: transparent;
+      padding-left: 0;
+    }
+  }
+
+  .toast {
+    border: 1px solid CanvasText;
   }
 }

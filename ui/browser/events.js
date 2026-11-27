@@ -192,75 +192,78 @@ function bindToolbarEvents() {
     reportBrowserSize();
   });
 
-  el.chkHidden.addEventListener('change', async () => {
-    const prevVal = state.prefs.showHidden;
-    const nextVal = el.chkHidden.checked;
-    state.prefs.showHidden = nextVal;
+  let prefSaveSeq = 0;
+  const prefLatestSeq = new Map();
+  const prefBaseline = new Map();
+
+  async function persistBrowserPref(key, nextVal, { syncControl, onSuccess, successToast } = {}) {
+    if (!prefBaseline.has(key)) prefBaseline.set(key, state.prefs[key]);
+    const seq = ++prefSaveSeq;
+    prefLatestSeq.set(key, seq);
+    state.prefs[key] = nextVal;
+    if (syncControl) syncControl();
     try {
-      const res = await rpc.callServerTool('update_browser_prefs', { showHidden: nextVal });
-      if (res && res.structuredContent && res.structuredContent.prefs) {
-        state.prefs = { ...state.prefs, ...res.structuredContent.prefs };
+      const res = await rpc.callServerTool('update_browser_prefs', { [key]: nextVal });
+      const returned = res?.structuredContent?.prefs;
+      if (prefLatestSeq.get(key) !== seq) {
+        if (prefBaseline.has(key)) {
+          prefBaseline.set(key, returned && key in returned ? returned[key] : nextVal);
+        }
+        return;
       }
-      if (state.mode === 'directory') {
-        loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
+      prefBaseline.delete(key);
+      if (returned && typeof returned === 'object') {
+        for (const [k, v] of Object.entries(returned)) {
+          if (k === key || !prefBaseline.has(k)) {
+            state.prefs[k] = v;
+          }
+        }
       }
+      if (syncControl) syncControl();
+      if (onSuccess) onSuccess();
+      if (successToast) showToast(successToast);
     } catch (err) {
-      state.prefs.showHidden = prevVal;
-      el.chkHidden.checked = prevVal;
+      if (prefLatestSeq.get(key) !== seq) return;
+      state.prefs[key] = prefBaseline.get(key);
+      prefBaseline.delete(key);
+      if (syncControl) syncControl();
       showToast(`保存偏好失败：${err.message}`, true);
     }
+  }
+
+  el.chkHidden.addEventListener('change', () => {
+    persistBrowserPref('showHidden', el.chkHidden.checked, {
+      syncControl: () => {
+        el.chkHidden.checked = Boolean(state.prefs.showHidden);
+      },
+      onSuccess: () => {
+        if (state.mode === 'directory') {
+          loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
+        }
+      },
+    });
   });
 
-  el.selFolderDbl.addEventListener('change', async () => {
-    const prevVal = state.prefs.folderDoubleClick;
-    const nextVal = el.selFolderDbl.value;
-    state.prefs.folderDoubleClick = nextVal;
-    try {
-      const res = await rpc.callServerTool('update_browser_prefs', { folderDoubleClick: nextVal });
-      if (res && res.structuredContent && res.structuredContent.prefs) {
-        state.prefs = { ...state.prefs, ...res.structuredContent.prefs };
-      }
-    } catch (err) {
-      state.prefs.folderDoubleClick = prevVal;
-      el.selFolderDbl.value = prevVal;
-      showToast(`保存偏好失败：${err.message}`, true);
-    }
+  el.selFolderDbl.addEventListener('change', () => {
+    persistBrowserPref('folderDoubleClick', el.selFolderDbl.value, {
+      syncControl: () => {
+        el.selFolderDbl.value = state.prefs.folderDoubleClick || 'enter';
+      },
+    });
   });
 
-  el.selTerminalApp.addEventListener('change', async () => {
-    const prevVal = state.prefs.terminalApp;
-    const nextVal = el.selTerminalApp.value;
-    state.prefs.terminalApp = nextVal;
-    syncTerminalPrefControls();
-    try {
-      const res = await rpc.callServerTool('update_browser_prefs', { terminalApp: nextVal });
-      if (res?.structuredContent?.prefs) {
-        state.prefs = { ...state.prefs, ...res.structuredContent.prefs };
-        syncTerminalPrefControls();
-      }
-      showToast('终端偏好已保存');
-    } catch (err) {
-      state.prefs.terminalApp = prevVal;
-      syncTerminalPrefControls();
-      showToast(`保存偏好失败：${err.message}`, true);
-    }
+  el.selTerminalApp.addEventListener('change', () => {
+    persistBrowserPref('terminalApp', el.selTerminalApp.value, {
+      syncControl: syncTerminalPrefControls,
+      successToast: '终端偏好已保存',
+    });
   });
 
-  el.selWtMode.addEventListener('change', async () => {
-    const prevVal = state.prefs.wtMode;
-    const nextVal = el.selWtMode.value;
-    state.prefs.wtMode = nextVal;
-    try {
-      const res = await rpc.callServerTool('update_browser_prefs', { wtMode: nextVal });
-      if (res?.structuredContent?.prefs) {
-        state.prefs = { ...state.prefs, ...res.structuredContent.prefs };
-      }
-      showToast('Windows Terminal 窗口模式已保存');
-    } catch (err) {
-      state.prefs.wtMode = prevVal;
-      el.selWtMode.value = prevVal;
-      showToast(`保存偏好失败：${err.message}`, true);
-    }
+  el.selWtMode.addEventListener('change', () => {
+    persistBrowserPref('wtMode', el.selWtMode.value, {
+      syncControl: syncTerminalPrefControls,
+      successToast: 'Windows Terminal 窗口模式已保存',
+    });
   });
 
   el.chkInternal.addEventListener('change', () => {

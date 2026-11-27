@@ -319,7 +319,9 @@ test('openFolderInSystemExplorer and openTerminalInDir reuse caller isDirectory 
 test('pickLocalFiles passes localized Chinese default dialog title via environment variable', async (t) => {
   if (process.platform !== 'win32') return t.skip('Windows file picker');
   let capturedEnv = null;
-  const fakeSpawn = (_cmd, _args, opts) => {
+  let capturedArgs = null;
+  const fakeSpawn = (_cmd, args, opts) => {
+    capturedArgs = args;
     capturedEnv = opts.env;
     const child = new EventEmitter();
     child.stdout = new PassThrough();
@@ -338,4 +340,9 @@ test('pickLocalFiles passes localized Chinese default dialog title via environme
   const res = await pickLocalFiles({ spawnImpl: fakeSpawn });
   assert.equal(res.cancelled, true);
   assert.equal(capturedEnv.WIN_EXPLORER_PICKER_TITLE, '选择本地文件');
+  assert.equal(capturedEnv.WIN_EXPLORER_PICKER_DIR, undefined);
+  const encIdx = capturedArgs.indexOf('-EncodedCommand');
+  assert.ok(encIdx >= 0);
+  const decodedScript = Buffer.from(capturedArgs[encIdx + 1], 'base64').toString('utf16le');
+  assert.equal(decodedScript.includes('Directory]::Exists'), false);
 });

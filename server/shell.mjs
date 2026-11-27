@@ -588,7 +588,6 @@ export function disposeActivePickers() {
 }
 
 export function pickLocalFiles({
-  initialDir = '',
   multiple = true,
   title = '选择本地文件',
   timeoutMs = 175000,
@@ -604,7 +603,6 @@ export function pickLocalFiles({
     '$dlg.CheckFileExists = $true',
     '$dlg.DereferenceLinks = $true',
     'if ($env:WIN_EXPLORER_PICKER_TITLE) { $dlg.Title = $env:WIN_EXPLORER_PICKER_TITLE }',
-    'if ($env:WIN_EXPLORER_PICKER_DIR -and [System.IO.Directory]::Exists($env:WIN_EXPLORER_PICKER_DIR)) { $dlg.InitialDirectory = $env:WIN_EXPLORER_PICKER_DIR }',
     '$owner = New-Object System.Windows.Forms.Form',
     '$owner.TopMost = $true',
     '$owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen',
@@ -649,7 +647,6 @@ export function pickLocalFiles({
         windowsHide: true,
         env: {
           ...process.env,
-          WIN_EXPLORER_PICKER_DIR: initialDir || '',
           WIN_EXPLORER_PICKER_TITLE: title || '选择本地文件',
         },
       }
