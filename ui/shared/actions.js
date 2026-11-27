@@ -108,23 +108,14 @@ function focusIfAvailable(el, options = { preventScroll: true }) {
   return true;
 }
 
-function bindLightDismissDialog(dialogEl) {
-  if (!dialogEl) return;
-  const supportsClosedBy = typeof HTMLDialogElement !== 'undefined' && ('closedBy' in HTMLDialogElement.prototype);
-  if (supportsClosedBy) return;
-  dialogEl.addEventListener('click', (event) => {
-    if (event.target !== dialogEl) return;
-    if (typeof dialogEl.getBoundingClientRect === 'function') {
-      const rect = dialogEl.getBoundingClientRect();
-      const inside =
-        rect.top <= event.clientY &&
-        event.clientY <= rect.top + rect.height &&
-        rect.left <= event.clientX &&
-        event.clientX <= rect.left + rect.width;
-      if (inside) return;
+function announceAria(text, isError = false) {
+  if (typeof document.ariaNotify === 'function') {
+    try {
+      document.ariaNotify(text, { priority: isError ? 'high' : 'normal' });
+    } catch {
+      // Ignore unsupported ariaNotify options.
     }
-    closeModalDialog(dialogEl);
-  });
+  }
 }
 
 function getIcon(item) {
@@ -445,7 +436,7 @@ window.WinExplorerUtils = {
   isImageFile,
   openModalDialog,
   closeModalDialog,
-  bindLightDismissDialog,
+  announceAria,
   isFocusLost,
   focusIfAvailable,
   getIcon,

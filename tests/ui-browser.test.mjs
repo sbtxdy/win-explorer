@@ -1707,3 +1707,118 @@ test('browser inline rename guards navigation/tab-switch and concurrent F2 races
   assert.equal(listEl.querySelector('.file-row.selected')?.dataset.path, 'D:\\repo\\a5.txt');
   assert.strictEqual(env.sandbox.document.activeElement, listEl);
 });
+
+test('browser preserves shortcuts after partial selection deletion and returns focus to list on Arrow navigation', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const makeListing = (entries) => ({
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries,
+      totalCount: entries.length,
+      truncated: false,
+    },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+
+  const a = { name: 'a.txt', path: 'D:\\repo\\a.txt', isDirectory: false, size: 10, mtimeMs: 100, ext: '.txt' };
+  const b = { name: 'b.txt', path: 'D:\\repo\\b.txt', isDirectory: false, size: 20, mtimeMs: 200, ext: '.txt' };
+  const c = { name: 'c.txt', path: 'D:\\repo\\c.txt', isDirectory: false, size: 30, mtimeMs: 300, ext: '.txt' };
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: makeListing([a, b, c]) },
+  });
+
+  const listEl = env.elements.get('list-container');
+  const copyCalls = () => env.posted.filter((m) => m.params?.name === 'copy_text_to_clipboard');
+
+  // 1) Multi-select a.txt + b.txt (making b.txt the active selectedPath), then refresh with b.txt externally removed.
+  const rows = listEl.querySelectorAll('.file-row');
+  rows[0].dispatch('click');
+  rows[1].dispatch('click', { ctrlKey: true });
+  assert.equal(env.elements.get('batch-bar').style.display, 'flex');
+
+  env.elements.get('btn-refresh').click();
+  const refreshReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: refreshReq.id,
+    result: { structuredContent: makeListing([a, c]) },
+  });
+  await flush();
+
+  // Surviving selected item a.txt must become selectedPath so Ctrl+C and Delete stay responsive.
+  let copyPrevented = false;
+  env.emitWindowEvent('keydown', {
+    key: 'c',
+    ctrlKey: true,
+    target: listEl,
+    preventDefault() { copyPrevented = true; },
+  });
+  assert.equal(copyPrevented, true);
+  assert.equal(copyCalls().length, 1);
+  assert.equal(copyCalls()[0].params.arguments.text, 'D:\\repo\\a.txt');
+
+  env.emitWindowEvent('keydown', { key: 'Delete', target: listEl, preventDefault() {} });
+  assert.equal(env.elements.get('action-dialog').open, true);
+  assert.match(env.elements.get('action-dialog-desc').textContent, /a\.txt/);
+  env.elements.get('btn-action-cancel').click();
+  assert.equal(env.elements.get('action-dialog').open, false);
+
+  // 2) Focus on a row mini-btn or batch-bar button + ArrowDown/ArrowUp must return focus to list-container.
+  const row0RevealBtn = listEl.querySelectorAll('.file-row')[0].querySelector('.mini-btn');
+  assert.ok(row0RevealBtn);
+  row0RevealBtn.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, row0RevealBtn);
+
+  env.emitWindowEvent('keydown', { key: 'ArrowDown', target: row0RevealBtn, preventDefault() {} });
+  assert.strictEqual(
+    env.sandbox.document.activeElement,
+    listEl,
+    'ArrowDown must move focus from row action button back to list-container'
+  );
+  assert.equal(listEl.querySelector('.file-row.selected')?.dataset.path, 'D:\\repo\\c.txt');
+
+  // Pressing Space now opens Quick Look on c.txt instead of activating row0RevealBtn.
+  let spacePrevented = false;
+  env.emitWindowEvent('keydown', {
+    key: ' ',
+    target: env.sandbox.document.activeElement,
+    preventDefault() { spacePrevented = true; },
+  });
+  assert.equal(spacePrevented, true);
+  assert.equal(env.elements.get('quick-look-dialog').open, true);
+  assert.equal(env.elements.get('ql-title').textContent, 'c.txt');
+
+  // Closing Quick Look before preview_file_content rejects must ignore the stale error cleanly.
+  const qlReq = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  env.elements.get('btn-ql-close').click();
+  assert.equal(env.elements.get('quick-look-dialog').open, false);
+  env.elements.get('ql-body').replaceChildren();
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: qlReq.id,
+    result: { isError: true, content: [{ type: 'text', text: 'stale preview failure' }] },
+  });
+  await flush();
+  assert.equal(env.elements.get('ql-body').children.length, 0);
+
+  // Shift+ArrowUp from focused batch toolbar button also moves focus to list-container.
+  const btnBatchTrash = env.elements.get('btn-batch-trash');
+  btnBatchTrash.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, btnBatchTrash);
+  env.emitWindowEvent('keydown', { key: 'ArrowUp', shiftKey: true, target: btnBatchTrash, preventDefault() {} });
+  assert.strictEqual(env.sandbox.document.activeElement, listEl);
+});

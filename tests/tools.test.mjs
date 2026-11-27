@@ -463,6 +463,7 @@ test('all MCP tool schemas pass recursive Gemini-compatible JSON Schema validati
   assert.match(askCard.description, /禁止空正文提前调用/);
   const inlineTool = TOOLS.find((tool) => tool.name === 'show_files_inline');
   assert.match(inlineTool.inputSchema.properties.paths.description, /baseDir/);
+  assert.match(inlineTool.inputSchema.properties.directory.description, /最近产出/);
   assert.match(inlineTool.description, /禁止空正文提前调用/);
 });
 

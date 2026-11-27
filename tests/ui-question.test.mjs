@@ -1961,3 +1961,61 @@ test('question card surfaces server truncation and omitted counts for clipboard 
   assert.match(statusBar.textContent, /所选文件已在附带列表中（单次导入上限 15 个，已忽略 2 个）/);
   assert.equal(statusBar.classList.contains('error'), true);
 });
+
+test('question card hides empty q-header-actions container in active state and shows it in settled/edit-resubmit states', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  const headerActions = env.elements.get('q-header-actions');
+  assert.ok(headerActions);
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { message: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const card = {
+    cardId: 'qcard_header_actions_visibility',
+    title: '一个较长的标题用于验证窄栏下头部动作区不占空行',
+    questions: [{ id: 'q1', prompt: '选择方案', type: 'single', options: [{ value: 'a', label: '方案 A' }] }],
+  };
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: { card, submission: null } },
+  });
+  assert.equal(headerActions.style.display, 'none', 'active card with all header buttons hidden must hide .q-header-actions');
+
+  // Settled state shows header actions container (edit/copy buttons).
+  const submission = {
+    deliveryId: 'del-hdr-1',
+    deliveredVia: 'message',
+    answers: { q1: { selected: ['a'], files: [] } },
+    extraFiles: [],
+    formattedText: '【回答】\n1. 选择方案\n   → 方案 A',
+  };
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: { card: { ...card, cardId: 'qcard_header_actions_settled' }, submission } },
+  });
+  assert.equal(headerActions.style.display, 'flex');
+
+  // Edit-resubmit state keeps header actions visible for btn-cancel-edit.
+  env.elements.get('btn-edit-answer').click();
+  assert.equal(env.elements.get('btn-cancel-edit').style.display, 'inline-block');
+  assert.equal(headerActions.style.display, 'flex');
+
+  // Cancelling edit returns to settled receipt where header actions remain visible.
+  env.elements.get('btn-cancel-edit').click();
+  assert.equal(env.elements.get('btn-cancel-edit').style.display, 'none');
+  assert.equal(headerActions.style.display, 'flex');
+
+  // Loading a new active card hides header actions again.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: { card: { ...card, cardId: 'qcard_header_actions_active_2' }, submission: null } },
+  });
+  assert.equal(headerActions.style.display, 'none');
+});

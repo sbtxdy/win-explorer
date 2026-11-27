@@ -85,7 +85,35 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
+  if (e.key === 'Escape' && state.checkedPaths.size > 0) {
+    e.preventDefault();
+    clearInlineCheckedSelection();
+    return;
+  }
+
   const { visibleItems, filtered } = computeViewState();
+  const curIdx = visibleItems.findIndex((it) => samePath(it.path, state.selectedPath));
+
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'c') {
+    const selText = window.getSelection ? window.getSelection().toString() : '';
+    if (!selText) {
+      const checked = getCheckedItems();
+      if (checked.length > 0) {
+        e.preventDefault();
+        const text = checked.map((it) => formatItemRef(it)).join('\n');
+        actions.copyText(text, `已复制 ${checked.length} 条路径`);
+      } else if (curIdx >= 0) {
+        e.preventDefault();
+        const selectedItem = visibleItems[curIdx];
+        actions.copyText(
+          formatItemRef(selectedItem),
+          selectedItem.location ? '已复制路径（含行号）' : '已复制完整路径'
+        );
+      }
+    }
+    return;
+  }
+
   if (!visibleItems.length) return;
 
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
@@ -100,18 +128,11 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
-  if (e.key === 'Escape' && state.checkedPaths.size > 0) {
-    e.preventDefault();
-    clearInlineCheckedSelection();
-    return;
-  }
-
-  const curIdx = visibleItems.findIndex((it) => samePath(it.path, state.selectedPath));
-
   if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowDown') {
     e.preventDefault();
     const next = curIdx < 0 ? 0 : Math.min(visibleItems.length - 1, curIdx + 1);
     selectInlineRowByPath(visibleItems[next].path, true);
+    if (document.activeElement !== elList) focusIfAvailable(elList);
     return;
   }
 
@@ -119,6 +140,7 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     const next = curIdx <= 0 ? 0 : curIdx - 1;
     selectInlineRowByPath(visibleItems[next].path, true);
+    if (document.activeElement !== elList) focusIfAvailable(elList);
     return;
   }
 
@@ -161,24 +183,6 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     toggleCheckedPath(selectedItem.path);
     render();
-    return;
-  }
-
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c') {
-    const selText = window.getSelection ? window.getSelection().toString() : '';
-    if (!selText) {
-      e.preventDefault();
-      const checked = getCheckedItems();
-      if (checked.length > 0) {
-        const text = checked.map((it) => formatItemRef(it)).join('\n');
-        actions.copyText(text, `已复制 ${checked.length} 条路径`);
-      } else {
-        actions.copyText(
-          formatItemRef(selectedItem),
-          selectedItem.location ? '已复制路径（含行号）' : '已复制完整路径'
-        );
-      }
-    }
     return;
   }
 

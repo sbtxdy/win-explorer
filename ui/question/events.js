@@ -307,7 +307,6 @@ elBtnAttach.addEventListener('click', () => handleSubmit('attach', false, { rout
 elBtnPasteGlobal.addEventListener('click', () => pasteClipboardFiles({ questionId: null, parseTextPaths: true }));
 elBtnPickGlobal.addEventListener('click', () => pickLocalFilesForTarget({ questionId: null }));
 
-bindLightDismissDialog(elLightbox);
 elBtnLightboxClose.addEventListener('click', () => closeModalDialog(elLightbox));
 elBtnLightboxReveal.addEventListener('click', () => {
   if (state.lightboxItem) actions.reveal(state.lightboxItem.path);

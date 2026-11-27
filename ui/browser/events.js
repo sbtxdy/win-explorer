@@ -448,7 +448,6 @@ function bindToolbarEvents() {
   bindBatchToolbarRovingTabindex();
 
   // Quick Look dialog events.
-  bindLightDismissDialog(el.quickLookDialog);
   el.btnQlClose.addEventListener('click', () => closeModalDialog(el.quickLookDialog));
   el.btnQlAux.addEventListener('click', () => {
     if (state.quickLookItem) actions.previewInAuxPane(state.quickLookItem);
@@ -467,7 +466,6 @@ function bindToolbarEvents() {
   });
 
   // Action dialog (New Folder / Trash confirm) events.
-  bindLightDismissDialog(el.actionDialog);
   el.btnActionCancel.addEventListener('click', () => closeModalDialog(el.actionDialog));
   el.btnActionConfirm.addEventListener('click', submitActionDialog);
   el.actionDialogInput.addEventListener('input', () => {
@@ -571,6 +569,7 @@ function handleGlobalKeydown(e) {
     const next = curIdx < 0 ? 0 : Math.min(items.length - 1, curIdx + 1);
     if (e.shiftKey) selectRangeToPath(items[next].path, true);
     else selectItemByPath(items[next].path, true);
+    if (document.activeElement !== el.listContainer) focusIfAvailable(el.listContainer);
     return;
   }
 
@@ -579,6 +578,7 @@ function handleGlobalKeydown(e) {
     const next = curIdx <= 0 ? 0 : curIdx - 1;
     if (e.shiftKey) selectRangeToPath(items[next].path, true);
     else selectItemByPath(items[next].path, true);
+    if (document.activeElement !== el.listContainer) focusIfAvailable(el.listContainer);
     return;
   }
 

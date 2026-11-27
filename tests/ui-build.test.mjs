@@ -49,6 +49,9 @@ test('dist HTML artifacts match ui/ sources, carry generated banner and synced v
   assert.equal(appHtml.includes('aria-label="文件列表"'), false);
   assert.equal(questionHtml.includes('has-thumb'), false);
   assert.ok(questionHtml.includes('id="img-lightbox-status"'));
+  assert.ok(questionHtml.includes('id="q-header-actions" style="display:none;"'));
+  assert.equal(appHtml.includes('bindLightDismissDialog'), false);
+  assert.equal(questionHtml.includes('bindLightDismissDialog'), false);
   for (const html of [inlineHtml, appHtml, questionHtml]) {
     assert.ok(html.includes('<meta name="color-scheme" content="light dark"'));
     assert.ok(html.includes('color-scheme: light dark;'));

@@ -244,11 +244,7 @@ function applyQuestionInvalidState(block, isInvalid) {
       block.appendChild(errEl);
     }
   } else if (errEl) {
-    if (typeof errEl.remove === 'function') {
-      errEl.remove();
-    } else {
-      errEl.style.display = 'none';
-    }
+    errEl.remove();
   }
   const linkErrorDesc = (ctrl) => {
     if (!errId) return;
@@ -582,14 +578,16 @@ function render() {
   elKindBadge.textContent = settled
     ? receiptLabels[channel] || '旧版回执 · 发送未核实'
     : (state.isEditingResubmit ? '修改中' : '提问');
+  const showCancelEdit = !settled && state.isEditingResubmit && Boolean(state.savedSubmission);
   elBtnRetry.style.display = settled && (!sent || showUnsaved) ? 'inline-block' : 'none';
   elBtnRetry.textContent = showUnsaved ? '重试保存回执' : '重试发送';
   elTitle.textContent = state.card.title || '方案确认';
   elCount.textContent = `${(state.card.questions || []).length} 题`;
   elCount.style.display = 'inline-block';
-  elBtnCancelEdit.style.display = !settled && state.isEditingResubmit && state.savedSubmission ? 'inline-block' : 'none';
+  elBtnCancelEdit.style.display = showCancelEdit ? 'inline-block' : 'none';
   elBtnEditAnswer.style.display = settled ? 'inline-block' : 'none';
   elBtnCopyAnswer.style.display = settled ? 'inline-block' : 'none';
+  elHeaderActions.style.display = settled || showCancelEdit ? 'flex' : 'none';
   syncActionControls();
 
   if (state.card.subtitle && !settled) {

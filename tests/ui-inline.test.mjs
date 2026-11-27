@@ -396,3 +396,109 @@ test('inline card rescans artifacts mode even when empty and preserves refresh b
   await flush();
   assert.strictEqual(env.sandbox.document.activeElement, btnOpenDir);
 });
+
+test('inline card supports Ctrl+C for checkbox-only selection and returns focus to list on Arrow navigation', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const items = Array.from({ length: 6 }, (_, i) => ({
+    name: `item-${i}.ts`,
+    path: `D:\\proj\\item-${i}.ts`,
+    relativePath: `item-${i}.ts`,
+    exists: true,
+    isDirectory: false,
+    size: 50 + i,
+    ext: '.ts',
+    fileUri: `file:///D:/proj/item-${i}.ts`,
+  }));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: { title: '多选与焦点回归', sourceDir: 'D:\\proj', maxVisible: 5, items } },
+  });
+
+  const listEl = env.elements.get('list');
+  const collapseBar = env.elements.get('collapse-bar');
+  const copyCalls = () => env.posted.filter((m) => m.params?.name === 'copy_text_to_clipboard');
+
+  // 1) With nothing checked and nothing selected, Ctrl+C is a no-op and does not prevent default.
+  let idleCopyPrevented = false;
+  env.emitWindowEvent('keydown', {
+    key: 'c',
+    ctrlKey: true,
+    target: listEl,
+    preventDefault() { idleCopyPrevented = true; },
+  });
+  assert.equal(idleCopyPrevented, false);
+  assert.equal(copyCalls().length, 0);
+
+  // 2) Checking checkboxes directly (without clicking any row to set selectedPath) still lets Ctrl+C copy checked paths.
+  const checks = listEl.querySelectorAll('.row-check');
+  checks[0].checked = true;
+  checks[0].dispatch('change');
+  listEl.querySelectorAll('.row-check')[2].checked = true;
+  listEl.querySelectorAll('.row-check')[2].dispatch('change');
+
+  let checkedCopyPrevented = false;
+  env.emitWindowEvent('keydown', {
+    key: 'c',
+    ctrlKey: true,
+    target: listEl.querySelectorAll('.row-check')[2],
+    preventDefault() { checkedCopyPrevented = true; },
+  });
+  assert.equal(checkedCopyPrevented, true);
+  assert.equal(copyCalls().length, 1);
+  assert.equal(copyCalls()[0].params.arguments.text, 'D:\\proj\\item-0.ts\nD:\\proj\\item-2.ts');
+
+  // 3) Expanding via collapse-bar then pressing ArrowDown moves focus back to #list so Enter/Space operate on the row, not collapse-bar.
+  collapseBar.focus();
+  collapseBar.click();
+  assert.equal(collapseBar.getAttribute('aria-expanded'), 'true');
+  assert.strictEqual(env.sandbox.document.activeElement, collapseBar);
+
+  env.emitWindowEvent('keydown', { key: 'ArrowDown', target: collapseBar, preventDefault() {} });
+  assert.strictEqual(
+    env.sandbox.document.activeElement,
+    listEl,
+    'ArrowDown must return keyboard focus from collapse-bar back to #list'
+  );
+  assert.equal(listEl.querySelector('.row.selected')?.dataset.path, 'D:\\proj\\item-0.ts');
+
+  let enterPrevented = false;
+  const revealCountBefore = env.posted.filter((m) => m.params?.name === 'reveal_in_explorer').length;
+  env.emitWindowEvent('keydown', {
+    key: 'Enter',
+    target: env.sandbox.document.activeElement,
+    preventDefault() { enterPrevented = true; },
+  });
+  assert.equal(enterPrevented, true);
+  assert.equal(env.posted.filter((m) => m.params?.name === 'reveal_in_explorer').length, revealCountBefore + 1);
+  assert.equal(collapseBar.getAttribute('aria-expanded'), 'true', 'Enter must not re-collapse the expanded list');
+
+  // ArrowUp from a focused header button also returns focus to #list and Space toggles checkbox on the selected row.
+  const btnCopyAll = env.elements.get('btn-copy-all');
+  btnCopyAll.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, btnCopyAll);
+  env.emitWindowEvent('keydown', { key: 'ArrowDown', target: btnCopyAll, preventDefault() {} });
+  assert.strictEqual(env.sandbox.document.activeElement, listEl);
+  assert.equal(listEl.querySelector('.row.selected')?.dataset.path, 'D:\\proj\\item-1.ts');
+
+  let spacePrevented = false;
+  env.emitWindowEvent('keydown', {
+    key: ' ',
+    target: env.sandbox.document.activeElement,
+    preventDefault() { spacePrevented = true; },
+  });
+  assert.equal(spacePrevented, true);
+  assert.equal(listEl.querySelectorAll('.row-check')[1].checked, true);
+
+  btnCopyAll.focus();
+  env.emitWindowEvent('keydown', { key: 'ArrowUp', target: btnCopyAll, preventDefault() {} });
+  assert.strictEqual(env.sandbox.document.activeElement, listEl);
+  assert.equal(listEl.querySelector('.row.selected')?.dataset.path, 'D:\\proj\\item-0.ts');
+});

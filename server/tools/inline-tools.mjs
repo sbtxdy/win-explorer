@@ -116,7 +116,7 @@ export const INLINE_TOOLS = [
             description: '带状态标签和备注的富条目列表（可与 paths 混用）',
           },
           baseDir: { type: 'string', description: '解析相对路径的基准目录' },
-          directory: { type: 'string', description: '未传 paths/items 时列出该目录' },
+          directory: { type: 'string', description: '未传 paths/items 时列出该目录；均不传则列出最近产出' },
           title: { type: 'string', description: '卡片标题' },
           maxVisible: { type: 'integer', description: '折叠默认条数（默认 5）' },
         },

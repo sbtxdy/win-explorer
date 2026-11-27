@@ -6,7 +6,7 @@ const {
   isImageFile,
   openModalDialog,
   closeModalDialog,
-  bindLightDismissDialog,
+  announceAria,
   isFocusLost,
   focusIfAvailable,
   setEmptyMessage,
@@ -45,6 +45,7 @@ const elCard = document.getElementById('qcard');
 const elKindBadge = document.getElementById('q-kind-badge');
 const elTitle = document.getElementById('q-title');
 const elCount = document.getElementById('q-count');
+const elHeaderActions = document.getElementById('q-header-actions');
 const elBtnCancelEdit = document.getElementById('btn-cancel-edit');
 const elBtnRetry = document.getElementById('btn-retry-delivery');
 const elBtnEditAnswer = document.getElementById('btn-edit-answer');
@@ -91,13 +92,7 @@ function showLightboxStatus(text, isError = false) {
   elLightboxStatus.textContent = text;
   elLightboxStatus.title = text;
   elLightboxStatus.className = isError ? 'img-lightbox-status error' : 'img-lightbox-status';
-  if (typeof document.ariaNotify === 'function') {
-    try {
-      document.ariaNotify(text, { priority: isError ? 'high' : 'normal' });
-    } catch {
-      // Ignore unsupported ariaNotify options.
-    }
-  }
+  announceAria(text, isError);
   clearTimeout(lightboxStatusTimer);
   lightboxStatusTimer = setTimeout(clearLightboxStatus, 3200);
 }
@@ -623,65 +618,53 @@ function applyAttachedItems(
   } = {}
 ) {
   seedThumbCache(items);
-  const extraOmitted = Number.isInteger(serverOmitted) && serverOmitted > 0 ? serverOmitted : 0;
-  const hasUnknownMore = Boolean(truncatedBySource || (serverTruncated && extraOmitted === 0));
-  const buildIgnoredSuffix = (limitLabel, maxCount, dropped, limitReached) => {
-    const totalDropped = dropped + extraOmitted;
-    if (totalDropped === 0 && !hasUnknownMore) return { totalDropped: 0, note: '' };
-    const ignoredText = hasUnknownMore
-      ? (totalDropped > 0 ? `已忽略至少 ${totalDropped} 个` : '已忽略部分文件')
-      : `已忽略 ${totalDropped} 个`;
-    const scopeText = limitReached
-      ? `${limitLabel} ${maxCount} 个`
-      : `单次导入上限 ${getAttachmentLimit(false)} 个`;
-    return { totalDropped, note: `（${scopeText}，${ignoredText}）` };
-  };
-
-  if (questionId && state.drafts[questionId]) {
+  const isQuestion = Boolean(questionId && state.drafts[questionId]);
+  const targetFiles = isQuestion ? state.drafts[questionId].files : state.extraFiles;
+  if (isQuestion) {
     const draft = state.drafts[questionId];
     const q = (state.card.questions || []).find((it) => it.id === questionId);
     if (q && q.type !== 'text') {
       if (q.type === 'single') draft.selected = [];
       draft.customOpen = true;
     }
-    const maxCount = getAttachmentLimit(true);
-    const { added, dropped } = mergeFileList(draft.files, items, maxCount);
-    if (added > 0) {
-      state.invalidQuestionIds.delete(questionId);
-      scheduleDraftSave();
-    }
-    render();
+  }
+  const maxCount = getAttachmentLimit(isQuestion);
+  const { added, dropped } = mergeFileList(targetFiles, items, maxCount);
+  if (added > 0) {
+    if (isQuestion) state.invalidQuestionIds.delete(questionId);
+    scheduleDraftSave();
+  }
+  render();
+  if (isQuestion) {
     const nextTa = elBody.querySelector(`[data-qid="${questionId}"] .q-textarea`);
     if (nextTa) nextTa.focus({ preventScroll: true });
-    const limitReached = draft.files.length >= maxCount;
-    const { totalDropped, note: capNote } = buildIgnoredSuffix('单题上限', maxCount, dropped, limitReached);
-    const hasOverflow = totalDropped > 0 || hasUnknownMore;
-    const label = sourceKind === 'image'
-      ? (added > 0 ? `已粘贴截图并附带：${items[0].name}${capNote}` : `已达单题附件上限（${maxCount} 个）`)
-      : added > 0
-        ? `已附加 ${added} 个文件到当前问题${capNote}`
-        : hasOverflow
-          ? (limitReached ? `已达单题附件上限（${maxCount} 个）` : `所选文件已在附件列表中${capNote}`)
-          : '所选文件已在附件列表中';
-    showStatus(label, added === 0 && hasOverflow);
-    return;
   }
 
-  const maxCount = getAttachmentLimit(false);
-  const { added, dropped } = mergeFileList(state.extraFiles, items, maxCount);
-  if (added > 0) scheduleDraftSave();
-  render();
-  const limitReached = state.extraFiles.length >= maxCount;
-  const { totalDropped, note: capNote } = buildIgnoredSuffix('附带上限', maxCount, dropped, limitReached);
+  const extraOmitted = Number.isInteger(serverOmitted) && serverOmitted > 0 ? serverOmitted : 0;
+  const hasUnknownMore = Boolean(truncatedBySource || (serverTruncated && extraOmitted === 0));
+  const totalDropped = dropped + extraOmitted;
   const hasOverflow = totalDropped > 0 || hasUnknownMore;
-  const kindNoun = sourceKind === 'text_paths' ? '本地路径' : '参考文件';
+  const limitReached = targetFiles.length >= maxCount;
+  const limitLabel = isQuestion ? '单题上限' : '附带上限';
+  const limitNoun = isQuestion ? '单题附件' : '附带文件';
+  const listName = isQuestion ? '附件列表' : '附带列表';
+  const capNote = hasOverflow
+    ? `（${limitReached ? `${limitLabel} ${maxCount} 个` : `单次导入上限 ${getAttachmentLimit(false)} 个`}，${
+      hasUnknownMore
+        ? (totalDropped > 0 ? `已忽略至少 ${totalDropped} 个` : '已忽略部分文件')
+        : `已忽略 ${totalDropped} 个`
+    }）`
+    : '';
+  const addedText = isQuestion
+    ? `已附加 ${added} 个文件到当前问题`
+    : `已附加 ${added} 个${sourceKind === 'text_paths' ? '本地路径' : '参考文件'}`;
   const label = sourceKind === 'image'
-    ? (added > 0 ? `已粘贴截图并附带：${items[0].name}${capNote}` : `已达附带文件上限（${maxCount} 个）`)
+    ? (added > 0 ? `已粘贴截图并附带：${items[0].name}${capNote}` : `已达${limitNoun}上限（${maxCount} 个）`)
     : added > 0
-      ? `已附加 ${added} 个${kindNoun}${capNote}`
-      : hasOverflow
-        ? (limitReached ? `已达附带文件上限（${maxCount} 个）` : `所选文件已在附带列表中${capNote}`)
-        : '所选文件已在附带列表中';
+      ? `${addedText}${capNote}`
+      : hasOverflow && limitReached
+        ? `已达${limitNoun}上限（${maxCount} 个）`
+        : `所选文件已在${listName}中${capNote}`;
   showStatus(label, added === 0 && hasOverflow);
 }
 

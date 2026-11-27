@@ -6,7 +6,7 @@ const {
   formatFullTime,
   openModalDialog,
   closeModalDialog,
-  bindLightDismissDialog,
+  announceAria,
   isFocusLost,
   focusIfAvailable,
   getIcon,
@@ -210,12 +210,8 @@ function showToast(text, isError = false) {
       // Fall back to .toast.show styling when Popover API is unavailable.
     }
   }
-  if ((el.quickLookDialog.open || el.actionDialog.open) && typeof document.ariaNotify === 'function') {
-    try {
-      document.ariaNotify(text, { priority: isError ? 'high' : 'normal' });
-    } catch {
-      // Ignore unsupported ariaNotify options.
-    }
+  if (el.quickLookDialog.open || el.actionDialog.open) {
+    announceAria(text, isError);
   }
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
@@ -390,8 +386,12 @@ function pruneSelectionToCurrentItems() {
   if (state.selectedPath && !validKeys.has(normalizeUiPath(state.selectedPath))) {
     state.selectedPath = null;
   }
+  if (!state.selectedPath && state.selectedPaths.size > 0) {
+    const remaining = getSelectedItems();
+    state.selectedPath = remaining.length ? remaining[remaining.length - 1].path : null;
+  }
   if (state.selectionAnchorPath && !validKeys.has(normalizeUiPath(state.selectionAnchorPath))) {
-    state.selectionAnchorPath = null;
+    state.selectionAnchorPath = state.selectedPath;
   }
 }
 
@@ -713,7 +713,7 @@ function openQuickLook(item) {
       renderQuickLookBody(preview);
     })
     .catch((err) => {
-      if (seq !== quickLookReqSeq) return;
+      if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
       setEmptyMessage(el.qlBody, `加载预览失败：${err.message}`, 'ql-placeholder');
     });
 }

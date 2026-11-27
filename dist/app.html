@@ -1910,23 +1910,14 @@ function focusIfAvailable(el, options = { preventScroll: true }) {
   return true;
 }
 
-function bindLightDismissDialog(dialogEl) {
-  if (!dialogEl) return;
-  const supportsClosedBy = typeof HTMLDialogElement !== 'undefined' && ('closedBy' in HTMLDialogElement.prototype);
-  if (supportsClosedBy) return;
-  dialogEl.addEventListener('click', (event) => {
-    if (event.target !== dialogEl) return;
-    if (typeof dialogEl.getBoundingClientRect === 'function') {
-      const rect = dialogEl.getBoundingClientRect();
-      const inside =
-        rect.top <= event.clientY &&
-        event.clientY <= rect.top + rect.height &&
-        rect.left <= event.clientX &&
-        event.clientX <= rect.left + rect.width;
-      if (inside) return;
+function announceAria(text, isError = false) {
+  if (typeof document.ariaNotify === 'function') {
+    try {
+      document.ariaNotify(text, { priority: isError ? 'high' : 'normal' });
+    } catch {
+      // Ignore unsupported ariaNotify options.
     }
-    closeModalDialog(dialogEl);
-  });
+  }
 }
 
 function getIcon(item) {
@@ -2247,7 +2238,7 @@ window.WinExplorerUtils = {
   isImageFile,
   openModalDialog,
   closeModalDialog,
-  bindLightDismissDialog,
+  announceAria,
   isFocusLost,
   focusIfAvailable,
   getIcon,
@@ -2794,7 +2785,7 @@ const {
   formatFullTime,
   openModalDialog,
   closeModalDialog,
-  bindLightDismissDialog,
+  announceAria,
   isFocusLost,
   focusIfAvailable,
   getIcon,
@@ -2998,12 +2989,8 @@ function showToast(text, isError = false) {
       // Fall back to .toast.show styling when Popover API is unavailable.
     }
   }
-  if ((el.quickLookDialog.open || el.actionDialog.open) && typeof document.ariaNotify === 'function') {
-    try {
-      document.ariaNotify(text, { priority: isError ? 'high' : 'normal' });
-    } catch {
-      // Ignore unsupported ariaNotify options.
-    }
+  if (el.quickLookDialog.open || el.actionDialog.open) {
+    announceAria(text, isError);
   }
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
@@ -3178,8 +3165,12 @@ function pruneSelectionToCurrentItems() {
   if (state.selectedPath && !validKeys.has(normalizeUiPath(state.selectedPath))) {
     state.selectedPath = null;
   }
+  if (!state.selectedPath && state.selectedPaths.size > 0) {
+    const remaining = getSelectedItems();
+    state.selectedPath = remaining.length ? remaining[remaining.length - 1].path : null;
+  }
   if (state.selectionAnchorPath && !validKeys.has(normalizeUiPath(state.selectionAnchorPath))) {
-    state.selectionAnchorPath = null;
+    state.selectionAnchorPath = state.selectedPath;
   }
 }
 
@@ -3501,7 +3492,7 @@ function openQuickLook(item) {
       renderQuickLookBody(preview);
     })
     .catch((err) => {
-      if (seq !== quickLookReqSeq) return;
+      if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
       setEmptyMessage(el.qlBody, `加载预览失败：${err.message}`, 'ql-placeholder');
     });
 }
@@ -4638,7 +4629,6 @@ function bindToolbarEvents() {
   bindBatchToolbarRovingTabindex();
 
   // Quick Look dialog events.
-  bindLightDismissDialog(el.quickLookDialog);
   el.btnQlClose.addEventListener('click', () => closeModalDialog(el.quickLookDialog));
   el.btnQlAux.addEventListener('click', () => {
     if (state.quickLookItem) actions.previewInAuxPane(state.quickLookItem);
@@ -4657,7 +4647,6 @@ function bindToolbarEvents() {
   });
 
   // Action dialog (New Folder / Trash confirm) events.
-  bindLightDismissDialog(el.actionDialog);
   el.btnActionCancel.addEventListener('click', () => closeModalDialog(el.actionDialog));
   el.btnActionConfirm.addEventListener('click', submitActionDialog);
   el.actionDialogInput.addEventListener('input', () => {
@@ -4761,6 +4750,7 @@ function handleGlobalKeydown(e) {
     const next = curIdx < 0 ? 0 : Math.min(items.length - 1, curIdx + 1);
     if (e.shiftKey) selectRangeToPath(items[next].path, true);
     else selectItemByPath(items[next].path, true);
+    if (document.activeElement !== el.listContainer) focusIfAvailable(el.listContainer);
     return;
   }
 
@@ -4769,6 +4759,7 @@ function handleGlobalKeydown(e) {
     const next = curIdx <= 0 ? 0 : curIdx - 1;
     if (e.shiftKey) selectRangeToPath(items[next].path, true);
     else selectItemByPath(items[next].path, true);
+    if (document.activeElement !== el.listContainer) focusIfAvailable(el.listContainer);
     return;
   }
 
