@@ -64,6 +64,7 @@ let listReqSeq = 0;
 let quickLookReqSeq = 0;
 let actionDialogReqSeq = 0;
 let inlineRenameSeq = 0;
+let pinMutationSeq = 0;
 let inlineRenameNeedsRefreshDir = null;
 let viewIntent = { mode: 'directory', path: '' };
 let cacheStatsPending = false;
@@ -400,6 +401,15 @@ function handleStructuredPayload(
   { recordHistory = false, clearSearch = false, resetSort = false, mode = null } = {}
 ) {
   if (!sc || typeof sc !== 'object') return;
+  const activeEl = document.activeElement;
+  const navFocusedBeforeRender = Boolean(
+    activeEl &&
+      (el.rootsBar.contains(activeEl) ||
+        el.breadcrumbs.contains(activeEl) ||
+        activeEl === el.btnBack ||
+        activeEl === el.btnForward ||
+        activeEl === el.btnUp)
+  );
   state.hasPayload = true;
   resetInlineRenameState();
   if (clearSearch) {
@@ -457,6 +467,9 @@ function handleStructuredPayload(
   renderAll();
   if (shouldScrollSelected && state.selectedPath) {
     selectItemByPath(state.selectedPath, true);
+  }
+  if (navFocusedBeforeRender && isFocusLost() && !isAnyModalOpen()) {
+    focusIfAvailable(el.listContainer);
   }
   if (sc.missingRequestedPath) {
     showToast(`路径不存在，已回退到当前目录：${sc.missingRequestedPath}`, true);
@@ -558,27 +571,46 @@ function navigateHistory(delta) {
   loadDirectory(state.history[nextIdx], { recordHistory: false, targetHistoryIdx: nextIdx });
 }
 
+function applyPinMutationPayload(sc) {
+  if (!sc || typeof sc !== 'object') return;
+  if (Array.isArray(sc.roots)) {
+    state.roots = sc.roots;
+  }
+  if (sc.prefs && Array.isArray(sc.prefs.pinnedPaths)) {
+    state.prefs.pinnedPaths = sc.prefs.pinnedPaths;
+  }
+  renderRoots({ restoreChipFocus: true });
+  syncPinButton();
+  reportBrowserSize();
+}
+
 async function togglePinPath(targetPath) {
   const isPinned = Array.isArray(state.prefs.pinnedPaths)
     && state.prefs.pinnedPaths.some((p) => samePath(p, targetPath));
+  const seq = ++pinMutationSeq;
   try {
     const res = await rpc.callServerTool('update_browser_prefs', isPinned
       ? { unpinPath: targetPath }
       : { pinPath: targetPath }
     );
-    handleStructuredPayload(res.structuredContent);
+    if (seq !== pinMutationSeq) return;
+    applyPinMutationPayload(res.structuredContent);
     showToast(isPinned ? '已取消收藏目录' : '已收藏到快捷栏');
   } catch (err) {
+    if (seq !== pinMutationSeq) return;
     showToast(err.message, true);
   }
 }
 
 async function unpinExplicitPath(targetPath) {
+  const seq = ++pinMutationSeq;
   try {
     const res = await rpc.callServerTool('update_browser_prefs', { unpinPath: targetPath });
-    handleStructuredPayload(res.structuredContent);
+    if (seq !== pinMutationSeq) return;
+    applyPinMutationPayload(res.structuredContent);
     showToast('已移除收藏');
   } catch (err) {
+    if (seq !== pinMutationSeq) return;
     showToast(err.message, true);
   }
 }

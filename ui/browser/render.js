@@ -128,15 +128,33 @@ function renderTabsAndToolbar() {
   syncTerminalPrefControls();
 }
 
-function renderRoots() {
+function renderRoots({ restoreChipFocus = false } = {}) {
+  const activeEl = document.activeElement;
+  const clearBtnWasFocused = activeEl === el.btnClearInvalidPins;
+  let focusedRootPath = null;
+  let focusedRootIdx = -1;
+  if (restoreChipFocus && activeEl && el.rootsBar.contains(activeEl)) {
+    const chips = Array.from(el.rootsBar.querySelectorAll('.root-chip'));
+    focusedRootIdx = chips.findIndex((chip) => chip === activeEl || chip.contains(activeEl));
+    if (focusedRootIdx >= 0) {
+      focusedRootPath = chips[focusedRootIdx].dataset.path || null;
+    }
+  }
+
   el.rootsBar.replaceChildren();
   const invalidCount = state.roots.filter((root) => root.category === 'pinned-invalid').length;
   el.btnClearInvalidPins.textContent = `清理失效收藏 (${invalidCount})`;
   el.btnClearInvalidPins.style.display = invalidCount ? 'inline-flex' : 'none';
+  if (clearBtnWasFocused && !invalidCount) {
+    if (!(el.prefsBar.classList.contains('open') && focusIfAvailable(el.btnCleanCache))) {
+      focusIfAvailable(el.btnPrefs);
+    }
+  }
   for (const root of state.roots) {
     const isInvalid = root.category === 'pinned-invalid';
     const btn = document.createElement('button');
     btn.type = 'button';
+    btn.dataset.path = root.path;
     btn.className =
       'root-chip' +
       (isInvalid ? ' invalid' : '') +
@@ -170,6 +188,24 @@ function renderRoots() {
     });
     el.rootsBar.appendChild(btn);
   }
+
+  if (restoreChipFocus && focusedRootIdx >= 0 && isFocusLost()) {
+    const nextChips = Array.from(el.rootsBar.querySelectorAll('.root-chip'));
+    const nextTarget =
+      (focusedRootPath && nextChips.find((chip) => samePath(chip.dataset.path, focusedRootPath))) ||
+      nextChips[Math.min(focusedRootIdx, nextChips.length - 1)] ||
+      el.listContainer;
+    focusIfAvailable(nextTarget);
+  }
+}
+
+function syncPinButton() {
+  const isPinned = Array.isArray(state.prefs.pinnedPaths)
+    && state.prefs.pinnedPaths.some((p) => samePath(p, state.currentPath));
+  el.btnPin.textContent = isPinned ? '★' : '☆';
+  el.btnPin.classList.toggle('active', isPinned);
+  el.btnPin.setAttribute('aria-pressed', String(isPinned));
+  el.btnPin.setAttribute('aria-label', isPinned ? '取消收藏当前目录' : '收藏当前目录');
 }
 
 function renderBreadcrumbs() {
@@ -177,12 +213,7 @@ function renderBreadcrumbs() {
   el.btnForward.disabled = state.historyIdx < 0 || state.historyIdx >= state.history.length - 1;
   el.btnUp.disabled = !state.parentPath;
 
-  const isPinned = Array.isArray(state.prefs.pinnedPaths)
-    && state.prefs.pinnedPaths.some((p) => samePath(p, state.currentPath));
-  el.btnPin.textContent = isPinned ? '★' : '☆';
-  el.btnPin.classList.toggle('active', isPinned);
-  el.btnPin.setAttribute('aria-pressed', String(isPinned));
-  el.btnPin.setAttribute('aria-label', isPinned ? '取消收藏当前目录' : '收藏当前目录');
+  syncPinButton();
 
   if (state.editingPath) {
     el.breadcrumbs.style.display = 'none';

@@ -668,14 +668,28 @@ function applyAttachedItems(
   showStatus(label, added === 0 && hasOverflow);
 }
 
-async function pickLocalFilesForTarget({ questionId = null } = {}) {
-  if (state.submission || state.submitting || state.pasting || state.picking || !state.card) return;
+function createAttachTargetGuard(questionId) {
   const targetCard = state.card;
   const startDraft = questionId ? state.drafts[questionId] : null;
   const startQuestion = questionId
     ? (targetCard.questions || []).find((it) => it.id === questionId)
     : null;
   const requireCustomOpen = Boolean(startQuestion && startQuestion.type !== 'text' && startDraft?.customOpen);
+  return {
+    isActive() {
+      if (state.disposed || state.submission || state.submitting || state.card !== targetCard) return false;
+      if (requireCustomOpen && !state.drafts[questionId]?.customOpen) return false;
+      return true;
+    },
+    canRestoreFocus() {
+      return !state.disposed && state.card === targetCard && !state.submission;
+    },
+  };
+}
+
+async function pickLocalFilesForTarget({ questionId = null } = {}) {
+  if (state.submission || state.submitting || state.pasting || state.picking || !state.card) return;
+  const targetGuard = createAttachTargetGuard(questionId);
 
   const focusSnapshot = captureQuestionFocus();
   state.picking = true;
@@ -684,8 +698,7 @@ async function pickLocalFilesForTarget({ questionId = null } = {}) {
   let statusHandled = false;
   try {
     const res = await rpc.callServerTool('pick_local_files', { multiple: true }, { timeoutMs: 180000 });
-    if (state.disposed || state.submission || state.submitting || state.card !== targetCard) return;
-    if (requireCustomOpen && !state.drafts[questionId]?.customOpen) return;
+    if (!targetGuard.isActive()) return;
     const sc = (res && res.structuredContent) || {};
     const items = Array.isArray(sc.items) ? sc.items : [];
     if (!sc.cancelled && items.length > 0) {
@@ -706,7 +719,7 @@ async function pickLocalFilesForTarget({ questionId = null } = {}) {
   } finally {
     state.picking = false;
     syncSubmitDisabled();
-    if (!state.disposed && state.card === targetCard && !state.submission) {
+    if (targetGuard.canRestoreFocus()) {
       restoreQuestionFocus(focusSnapshot);
     }
     if (!statusHandled && !state.disposed && typeof showStatus.clear === 'function') {
@@ -722,18 +735,7 @@ async function pasteClipboardFiles({
   fallbackText = '',
 } = {}) {
   if (state.submission || state.submitting || state.pasting || state.picking || !state.card) return;
-  const targetCard = state.card;
-  const startDraft = questionId ? state.drafts[questionId] : null;
-  const startQuestion = questionId
-    ? (targetCard.questions || []).find((it) => it.id === questionId)
-    : null;
-  const requireCustomOpen = Boolean(startQuestion && startQuestion.type !== 'text' && startDraft?.customOpen);
-
-  function isTargetStillActive() {
-    if (state.disposed || state.submission || state.submitting || state.card !== targetCard) return false;
-    if (requireCustomOpen && !state.drafts[questionId]?.customOpen) return false;
-    return true;
-  }
+  const targetGuard = createAttachTargetGuard(questionId);
 
   function insertTextFallback(textVal, truncated = false) {
     if (!textVal || (!questionId && !textareaEl)) return false;
@@ -763,7 +765,7 @@ async function pasteClipboardFiles({
       'read_clipboard_files',
       parseTextPaths ? { parseTextPaths: true } : {}
     );
-    if (!isTargetStillActive()) return;
+    if (!targetGuard.isActive()) return;
     const sc = (res && res.structuredContent) || {};
     const items = Array.isArray(sc.items) ? sc.items : [];
 
@@ -787,7 +789,7 @@ async function pasteClipboardFiles({
 
     showStatus('剪贴板里暂无文件、本地路径或截图（可 Ctrl+C 复制文件/路径或截图后再 Ctrl+V）');
   } catch (err) {
-    if (isTargetStillActive() && fallbackText && insertTextFallback(fallbackText, false)) {
+    if (targetGuard.isActive() && fallbackText && insertTextFallback(fallbackText, false)) {
       showStatus('读取剪贴板文件失败，已按纯文本粘贴');
       return;
     }
@@ -795,7 +797,7 @@ async function pasteClipboardFiles({
   } finally {
     state.pasting = false;
     syncSubmitDisabled();
-    if (!state.disposed && state.card === targetCard && !state.submission) {
+    if (targetGuard.canRestoreFocus()) {
       restoreQuestionFocus(focusSnapshot);
     }
   }

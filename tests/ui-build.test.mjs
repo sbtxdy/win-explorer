@@ -321,4 +321,21 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.equal(questionCss.includes('prefers-reduced-motion: reduce'), false);
   assert.match(inlineCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*\.row\.selected,\s*\.row\.checked\s*\{[^}]*outline:\s*2px\s+solid\s+Highlight/);
   assert.match(questionCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*\.q-opt\.selected\s*\{[^}]*outline:\s*2px\s+solid\s+Highlight/);
+  assert.match(
+    browserCss,
+    /@container\s+browser-app\s*\(max-width:\s*380px\)[\s\S]*\.filter-row\s+\.select-sort\s*\{[^}]*max-width:\s*82px/
+  );
+  assert.equal(
+    /@container\s+browser-app\s*\(max-width:\s*380px\)[\s\S]*^\s*\.select-sort\s*\{/m.test(browserCss),
+    false
+  );
+  assert.match(browserCss, /\.prefs-bar\s+\.select-sort\s*\{[^}]*max-width:\s*100%/);
+  assert.match(browserCss, /\.toast\s*\{[^}]*width:\s*max-content/);
+  assert.match(browserCss, /\.toast\s*\{[^}]*max-width:\s*calc\(100vw - 24px\)/);
+  assert.match(browserCss, /\.toast\s*\{[^}]*white-space:\s*normal/);
+  assert.match(browserCss, /\.toast\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  assert.equal(/\.toast\s*\{[^}]*white-space:\s*nowrap/.test(browserCss), false);
+  assert.equal(browserCss.includes('.root-chip:disabled'), false);
+  assert.equal(browserCss.includes(':not(:disabled):not(.invalid)'), false);
+  assert.equal(/\.quick-look-dialog\s*\{[^}]*max-height:/.test(browserCss), false);
 });

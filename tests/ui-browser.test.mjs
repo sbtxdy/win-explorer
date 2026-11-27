@@ -1822,3 +1822,351 @@ test('browser preserves shortcuts after partial selection deletion and returns f
   env.emitWindowEvent('keydown', { key: 'ArrowUp', shiftKey: true, target: btnBatchTrash, preventDefault() {} });
   assert.strictEqual(env.sandbox.document.activeElement, listEl);
 });
+
+test('browser pin mutations merge partial state without clobbering prefs or inline rename and recover focus', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const listEl = env.elements.get('list-container');
+  const chkHidden = env.elements.get('chk-hidden');
+  const btnPin = env.elements.get('btn-pin');
+  const btnPrefs = env.elements.get('btn-prefs');
+  const btnClearInvalid = env.elements.get('btn-clear-invalid-pins');
+  const btnCleanCache = env.elements.get('btn-clean-cache');
+  const rootsBar = env.elements.get('roots-bar');
+
+  const baseRoot = { label: 'D:', path: 'D:\\', category: 'drive', badge: '磁盘' };
+  const goneRoot = { label: 'gone', path: 'D:\\gone', category: 'pinned-invalid', badge: '已失效' };
+  const repoRoot = { label: 'repo', path: 'D:\\repo', category: 'pinned', badge: '收藏' };
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        mode: 'directory',
+        listing: {
+          currentPath: 'D:\\repo',
+          parentPath: 'D:\\',
+          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+          entries: [
+            { name: 'a.txt', path: 'D:\\repo\\a.txt', isDirectory: false, size: 10, mtimeMs: 100, ext: '.txt' },
+            { name: 'b.txt', path: 'D:\\repo\\b.txt', isDirectory: false, size: 20, mtimeMs: 200, ext: '.txt' },
+          ],
+          totalCount: 2,
+          truncated: false,
+        },
+        roots: [baseRoot, goneRoot],
+        prefs: {
+          showHidden: false,
+          folderDoubleClick: 'enter',
+          terminalApp: 'auto',
+          wtMode: 'new_tab',
+          pinnedPaths: ['D:\\gone'],
+        },
+      },
+    },
+  });
+
+  // Start inline rename on a.txt and verify pin mutation does not kill it or rebuild list rows.
+  listEl.querySelectorAll('.file-row')[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: 'F2', target: listEl, preventDefault() {} });
+  const renameInput = listEl.querySelector('.inline-rename-input');
+  assert.ok(renameInput, 'inline rename input should be active');
+
+  // Toggle chkHidden and btnPin concurrently.
+  chkHidden.checked = true;
+  chkHidden.dispatch('change');
+  btnPin.click();
+
+  const prefReqs = env.posted.filter((m) => m.params?.name === 'update_browser_prefs');
+  assert.equal(prefReqs.length, 2);
+  const reqHidden = prefReqs[0];
+  const reqPin = prefReqs[1];
+  assert.equal(reqPin.params.arguments.pinPath, 'D:\\repo');
+
+  // Pin response returns first with stale showHidden: false -> must NOT clobber chkHidden or kill inline rename.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: reqPin.id,
+    result: {
+      structuredContent: {
+        removedPins: 0,
+        roots: [baseRoot, goneRoot, repoRoot],
+        prefs: { showHidden: false, pinnedPaths: ['D:\\gone', 'D:\\repo'] },
+      },
+    },
+  });
+  await flush();
+  assert.equal(chkHidden.checked, true, 'pin mutation must not clobber in-flight showHidden pref');
+  assert.equal(btnPin.textContent, '★');
+  assert.equal(btnPin.getAttribute('aria-pressed'), 'true');
+  assert.strictEqual(
+    listEl.querySelector('.inline-rename-input'),
+    renameInput,
+    'pin mutation must not reset active inline rename or re-render list rows'
+  );
+
+  // Stale showHidden pref response arrives later with old pinnedPaths -> must NOT clobber pinnedPaths.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: reqHidden.id,
+    result: {
+      structuredContent: {
+        removedPins: 0,
+        roots: [baseRoot, goneRoot],
+        prefs: { showHidden: true, pinnedPaths: ['D:\\gone'] },
+      },
+    },
+  });
+  await flush();
+  assert.equal(chkHidden.checked, true);
+
+  // Clicking btnPin again must recognize D:\repo is still pinned and send unpinPath.
+  btnPin.click();
+  const reqUnpin = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
+  assert.equal(reqUnpin.params.arguments.unpinPath, 'D:\\repo');
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: reqUnpin.id,
+    result: {
+      structuredContent: {
+        removedPins: 0,
+        roots: [baseRoot, goneRoot],
+        prefs: { showHidden: true, pinnedPaths: ['D:\\gone'] },
+      },
+    },
+  });
+  await flush();
+  assert.equal(btnPin.textContent, '☆');
+
+  // Clear invalid pins while focused inside open prefs drawer -> focus moves to btn-clean-cache.
+  btnPrefs.click();
+  btnClearInvalid.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, btnClearInvalid);
+  btnClearInvalid.click();
+  const reqClear1 = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
+  assert.equal(reqClear1.params.arguments.clearInvalidPins, true);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: reqClear1.id,
+    result: { structuredContent: { removedPins: 1, roots: [baseRoot], prefs: { pinnedPaths: [] } } },
+  });
+  await flush();
+  assert.equal(btnClearInvalid.style.display, 'none');
+  assert.strictEqual(
+    env.sandbox.document.activeElement,
+    btnCleanCache,
+    'clearing invalid pins must move focus to btn-clean-cache instead of dropping to body'
+  );
+
+  // If prefs drawer is closed while clearInvalidPins is in flight, focus falls back to btn-prefs.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        mode: 'directory',
+        listing: {
+          currentPath: 'D:\\repo',
+          parentPath: 'D:\\',
+          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+          entries: [],
+          totalCount: 0,
+          truncated: false,
+        },
+        roots: [baseRoot, goneRoot],
+        prefs: { showHidden: true, pinnedPaths: ['D:\\gone'] },
+      },
+    },
+  });
+  btnClearInvalid.focus();
+  btnClearInvalid.click();
+  btnPrefs.click(); // closes prefs-bar while request is in flight (moves focus to btnPrefs or body)
+  env.sandbox.document.body.focus?.();
+  const reqClear2 = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: reqClear2.id,
+    result: { structuredContent: { removedPins: 1, roots: [baseRoot], prefs: { pinnedPaths: [] } } },
+  });
+  await flush();
+  assert.strictEqual(env.sandbox.document.activeElement, btnPrefs);
+
+  // Removing an invalid root chip via context menu recovers focus to remaining root chip instead of body.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        mode: 'directory',
+        listing: {
+          currentPath: 'D:\\repo',
+          parentPath: 'D:\\',
+          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+          entries: [],
+          totalCount: 0,
+          truncated: false,
+        },
+        roots: [baseRoot, goneRoot],
+        prefs: { showHidden: true, pinnedPaths: ['D:\\gone'] },
+      },
+    },
+  });
+  const invalidChip = rootsBar.querySelectorAll('.root-chip')[1];
+  invalidChip.focus();
+  invalidChip.dispatch('contextmenu', { clientX: 10, clientY: 10 });
+  const removeItem = env.elements
+    .get('ctx-menu')
+    .querySelectorAll('.ctx-item')
+    .find((b) => b.children[0].textContent === '移除此失效收藏');
+  assert.ok(removeItem);
+  removeItem.click();
+  const reqRemoveChip = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: reqRemoveChip.id,
+    result: { structuredContent: { removedPins: 0, roots: [baseRoot], prefs: { pinnedPaths: [] } } },
+  });
+  await flush();
+  assert.strictEqual(
+    env.sandbox.document.activeElement,
+    rootsBar.querySelectorAll('.root-chip')[0],
+    'removing a focused root chip must move focus to remaining chip'
+  );
+});
+
+test('browser hands focus to list-container after keyboard navigation via roots, breadcrumbs, and disabled Up', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const listEl = env.elements.get('list-container');
+  const rootsBar = env.elements.get('roots-bar');
+  const breadcrumbs = env.elements.get('breadcrumbs');
+  const searchInput = env.elements.get('search-input');
+  const btnUp = env.elements.get('btn-up');
+
+  const roots = [
+    { label: 'C:', path: 'C:\\', category: 'drive', badge: '磁盘' },
+    { label: 'repo', path: 'D:\\repo', category: 'pinned', badge: '收藏' },
+  ];
+  const makeDirPayload = (currentPath, parentPath, crumbs) => ({
+    mode: 'directory',
+    listing: {
+      currentPath,
+      parentPath,
+      breadcrumbs: crumbs,
+      entries: [
+        { name: 'doc.md', path: `${currentPath.replace(/\\$/, '')}\\doc.md`, isDirectory: false, size: 12, mtimeMs: 100, ext: '.md' },
+      ],
+      totalCount: 1,
+      truncated: false,
+    },
+    roots,
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: ['D:\\repo'] },
+  });
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: makeDirPayload('D:\\repo\\sub', 'D:\\repo', [
+        { name: 'D:\\', path: 'D:\\' },
+        { name: 'repo', path: 'D:\\repo' },
+        { name: 'sub', path: 'D:\\repo\\sub' },
+      ]),
+    },
+  });
+
+  // 1) Activating a focused root chip hands focus cleanly to list-container after load.
+  const repoChip = rootsBar.querySelectorAll('.root-chip')[1];
+  repoChip.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, repoChip);
+  repoChip.click();
+  const req1 = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: req1.id,
+    result: {
+      structuredContent: makeDirPayload('D:\\repo', 'D:\\', [
+        { name: 'D:\\', path: 'D:\\' },
+        { name: 'repo', path: 'D:\\repo' },
+      ]),
+    },
+  });
+  await flush();
+  assert.strictEqual(
+    env.sandbox.document.activeElement,
+    listEl,
+    'navigating from a focused root-chip must hand focus to list-container'
+  );
+
+  // 2) Activating a focused breadcrumb button hands focus cleanly to list-container after load.
+  const driveCrumb = breadcrumbs.querySelectorAll('.crumb-btn')[0];
+  driveCrumb.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, driveCrumb);
+  driveCrumb.click();
+  const req2 = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: req2.id,
+    result: {
+      structuredContent: makeDirPayload('D:\\', null, [{ name: 'D:\\', path: 'D:\\' }]),
+    },
+  });
+  await flush();
+  assert.strictEqual(
+    env.sandbox.document.activeElement,
+    listEl,
+    'navigating from a focused crumb-btn must hand focus to list-container'
+  );
+
+  // 3) If user moves focus elsewhere while directory load is in flight, focus must NOT be stolen.
+  const cChip = rootsBar.querySelectorAll('.root-chip')[0];
+  cChip.focus();
+  cChip.click();
+  searchInput.focus();
+  const req3 = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: req3.id,
+    result: {
+      structuredContent: makeDirPayload('D:\\repo', 'D:\\', [
+        { name: 'D:\\', path: 'D:\\' },
+        { name: 'repo', path: 'D:\\repo' },
+      ]),
+    },
+  });
+  await flush();
+  assert.strictEqual(
+    env.sandbox.document.activeElement,
+    searchInput,
+    'focus explicitly moved to search-input during load must not be stolen'
+  );
+
+  // 4) Clicking Up button when destination disables btn-up recovers focus to list-container.
+  btnUp.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, btnUp);
+  btnUp.click();
+  const req4 = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: req4.id,
+    result: {
+      structuredContent: makeDirPayload('D:\\', null, [{ name: 'D:\\', path: 'D:\\' }]),
+    },
+  });
+  await flush();
+  assert.equal(btnUp.disabled, true);
+  assert.strictEqual(env.sandbox.document.activeElement, listEl);
+});

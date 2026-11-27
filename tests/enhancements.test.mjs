@@ -936,3 +936,82 @@ test('P1-4: Quick Look decodes UTF-16LE/BE BOM text files while rejecting UTF-32
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('create_directory and rename_entry bound stalled remote/network existence probes and write I/O', async (t) => {
+  const tmpDir = makeTempDir();
+  try {
+    const h = createMockHarness(tmpDir);
+    const handleFastTimeout = createToolHandler({
+      stateStore: h.stateStore,
+      questionStore: h.questionStore,
+      pastedImagesDir: h.pastedImagesDir,
+      shell: h.shell,
+      browserService: h.browserService,
+      remoteTimeoutMs: 40,
+    });
+
+    const fakeDirStat = { isSymbolicLink: () => false, isDirectory: () => true };
+    const fakeFileStat = { isSymbolicLink: () => false, isDirectory: () => false };
+    const origLstat = fs.promises.lstat;
+    const origMkdir = fs.promises.mkdir;
+    const origRename = fs.promises.rename;
+
+    t.mock.method(fs.promises, 'lstat', (target, ...rest) => {
+      const p = String(target);
+      if (p === '\\\\offline-nas\\share' || p === 'Z:\\share') return Promise.resolve(fakeDirStat);
+      if (p === '\\\\offline-nas\\share\\src.txt' || p === 'Z:\\share\\src.txt') return Promise.resolve(fakeFileStat);
+      if (p === '\\\\offline-nas\\share\\stall-probe' || p === '\\\\offline-nas\\share\\stall-target.txt') {
+        return new Promise(() => {});
+      }
+      if (p === 'Z:\\share\\stall-mkdir' || p === 'Z:\\share\\dst.txt') {
+        const err = new Error('ENOENT');
+        err.code = 'ENOENT';
+        return Promise.reject(err);
+      }
+      return origLstat(target, ...rest);
+    });
+    t.mock.method(fs.promises, 'mkdir', (target, ...rest) => {
+      if (String(target) === 'Z:\\share\\stall-mkdir') return new Promise(() => {});
+      return origMkdir(target, ...rest);
+    });
+    t.mock.method(fs.promises, 'rename', (from, to, ...rest) => {
+      if (String(from) === 'Z:\\share\\src.txt' && String(to) === 'Z:\\share\\dst.txt') {
+        return new Promise(() => {});
+      }
+      return origRename(from, to, ...rest);
+    });
+
+    const started = Date.now();
+    const mkdirProbeTimeout = await handleFastTimeout('create_directory', {
+      parentDir: '\\\\offline-nas\\share',
+      name: 'stall-probe',
+    });
+    assert.equal(mkdirProbeTimeout.isError, true);
+    assert.match(mkdirProbeTimeout.content[0].text, /新建文件夹超时（网络路径暂不可达）：stall-probe/);
+
+    const mkdirWriteTimeout = await handleFastTimeout('create_directory', {
+      parentDir: 'Z:\\share',
+      name: 'stall-mkdir',
+    });
+    assert.equal(mkdirWriteTimeout.isError, true);
+    assert.match(mkdirWriteTimeout.content[0].text, /新建文件夹超时（网络路径暂不可达）：stall-mkdir/);
+
+    const renameProbeTimeout = await handleFastTimeout('rename_entry', {
+      path: '\\\\offline-nas\\share\\src.txt',
+      newName: 'stall-target.txt',
+    });
+    assert.equal(renameProbeTimeout.isError, true);
+    assert.match(renameProbeTimeout.content[0].text, /重命名超时（网络路径暂不可达）：stall-target\.txt/);
+
+    const renameWriteTimeout = await handleFastTimeout('rename_entry', {
+      path: 'Z:\\share\\src.txt',
+      newName: 'dst.txt',
+    });
+    assert.equal(renameWriteTimeout.isError, true);
+    assert.match(renameWriteTimeout.content[0].text, /重命名超时（网络路径暂不可达）：dst\.txt/);
+
+    assert.ok(Date.now() - started < 1500, 'bounded remote write operations should time out quickly');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

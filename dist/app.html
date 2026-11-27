@@ -493,13 +493,12 @@ html, body {
   transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
 }
 
-.root-chip:disabled,
 .root-chip.invalid {
   opacity: 0.65;
   cursor: default;
 }
 
-.root-chip:hover:not(:disabled):not(.invalid) {
+.root-chip:hover:not(.invalid) {
   color: var(--text-primary);
   border-color: var(--ring-primary);
 }
@@ -680,6 +679,10 @@ html, body {
   gap: 5px;
   cursor: pointer;
   user-select: none;
+}
+
+.prefs-bar .select-sort {
+  max-width: 100%;
 }
 
 /* Hint strip */
@@ -874,7 +877,7 @@ html, body {
     font-size: 11.5px;
   }
 
-  .select-sort {
+  .filter-row .select-sort {
     max-width: 82px;
     padding: 0 4px;
     font-size: 11.5px;
@@ -1009,7 +1012,6 @@ html, body {
 /* Quick Look Dialog */
 .quick-look-dialog {
   width: min(680px, calc(100vw - 24px));
-  max-height: calc(100vh - 24px);
 }
 
 .ql-head {
@@ -1202,6 +1204,8 @@ html, body {
   border-radius: 8px;
   font-size: 12px;
   font-weight: 500;
+  line-height: 1.4;
+  text-align: center;
   background: var(--text-primary);
   color: var(--bg-primary);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
@@ -1211,10 +1215,10 @@ html, body {
   transition-duration: 0.18s;
   transition-timing-function: ease;
   transition-behavior: allow-discrete;
-  max-width: 90%;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  white-space: normal;
+  overflow-wrap: anywhere;
   z-index: 50;
 }
 
@@ -2843,6 +2847,7 @@ let listReqSeq = 0;
 let quickLookReqSeq = 0;
 let actionDialogReqSeq = 0;
 let inlineRenameSeq = 0;
+let pinMutationSeq = 0;
 let inlineRenameNeedsRefreshDir = null;
 let viewIntent = { mode: 'directory', path: '' };
 let cacheStatsPending = false;
@@ -3179,6 +3184,15 @@ function handleStructuredPayload(
   { recordHistory = false, clearSearch = false, resetSort = false, mode = null } = {}
 ) {
   if (!sc || typeof sc !== 'object') return;
+  const activeEl = document.activeElement;
+  const navFocusedBeforeRender = Boolean(
+    activeEl &&
+      (el.rootsBar.contains(activeEl) ||
+        el.breadcrumbs.contains(activeEl) ||
+        activeEl === el.btnBack ||
+        activeEl === el.btnForward ||
+        activeEl === el.btnUp)
+  );
   state.hasPayload = true;
   resetInlineRenameState();
   if (clearSearch) {
@@ -3236,6 +3250,9 @@ function handleStructuredPayload(
   renderAll();
   if (shouldScrollSelected && state.selectedPath) {
     selectItemByPath(state.selectedPath, true);
+  }
+  if (navFocusedBeforeRender && isFocusLost() && !isAnyModalOpen()) {
+    focusIfAvailable(el.listContainer);
   }
   if (sc.missingRequestedPath) {
     showToast(`路径不存在，已回退到当前目录：${sc.missingRequestedPath}`, true);
@@ -3337,27 +3354,46 @@ function navigateHistory(delta) {
   loadDirectory(state.history[nextIdx], { recordHistory: false, targetHistoryIdx: nextIdx });
 }
 
+function applyPinMutationPayload(sc) {
+  if (!sc || typeof sc !== 'object') return;
+  if (Array.isArray(sc.roots)) {
+    state.roots = sc.roots;
+  }
+  if (sc.prefs && Array.isArray(sc.prefs.pinnedPaths)) {
+    state.prefs.pinnedPaths = sc.prefs.pinnedPaths;
+  }
+  renderRoots({ restoreChipFocus: true });
+  syncPinButton();
+  reportBrowserSize();
+}
+
 async function togglePinPath(targetPath) {
   const isPinned = Array.isArray(state.prefs.pinnedPaths)
     && state.prefs.pinnedPaths.some((p) => samePath(p, targetPath));
+  const seq = ++pinMutationSeq;
   try {
     const res = await rpc.callServerTool('update_browser_prefs', isPinned
       ? { unpinPath: targetPath }
       : { pinPath: targetPath }
     );
-    handleStructuredPayload(res.structuredContent);
+    if (seq !== pinMutationSeq) return;
+    applyPinMutationPayload(res.structuredContent);
     showToast(isPinned ? '已取消收藏目录' : '已收藏到快捷栏');
   } catch (err) {
+    if (seq !== pinMutationSeq) return;
     showToast(err.message, true);
   }
 }
 
 async function unpinExplicitPath(targetPath) {
+  const seq = ++pinMutationSeq;
   try {
     const res = await rpc.callServerTool('update_browser_prefs', { unpinPath: targetPath });
-    handleStructuredPayload(res.structuredContent);
+    if (seq !== pinMutationSeq) return;
+    applyPinMutationPayload(res.structuredContent);
     showToast('已移除收藏');
   } catch (err) {
+    if (seq !== pinMutationSeq) return;
     showToast(err.message, true);
   }
 }
@@ -3791,15 +3827,33 @@ function renderTabsAndToolbar() {
   syncTerminalPrefControls();
 }
 
-function renderRoots() {
+function renderRoots({ restoreChipFocus = false } = {}) {
+  const activeEl = document.activeElement;
+  const clearBtnWasFocused = activeEl === el.btnClearInvalidPins;
+  let focusedRootPath = null;
+  let focusedRootIdx = -1;
+  if (restoreChipFocus && activeEl && el.rootsBar.contains(activeEl)) {
+    const chips = Array.from(el.rootsBar.querySelectorAll('.root-chip'));
+    focusedRootIdx = chips.findIndex((chip) => chip === activeEl || chip.contains(activeEl));
+    if (focusedRootIdx >= 0) {
+      focusedRootPath = chips[focusedRootIdx].dataset.path || null;
+    }
+  }
+
   el.rootsBar.replaceChildren();
   const invalidCount = state.roots.filter((root) => root.category === 'pinned-invalid').length;
   el.btnClearInvalidPins.textContent = `清理失效收藏 (${invalidCount})`;
   el.btnClearInvalidPins.style.display = invalidCount ? 'inline-flex' : 'none';
+  if (clearBtnWasFocused && !invalidCount) {
+    if (!(el.prefsBar.classList.contains('open') && focusIfAvailable(el.btnCleanCache))) {
+      focusIfAvailable(el.btnPrefs);
+    }
+  }
   for (const root of state.roots) {
     const isInvalid = root.category === 'pinned-invalid';
     const btn = document.createElement('button');
     btn.type = 'button';
+    btn.dataset.path = root.path;
     btn.className =
       'root-chip' +
       (isInvalid ? ' invalid' : '') +
@@ -3833,6 +3887,24 @@ function renderRoots() {
     });
     el.rootsBar.appendChild(btn);
   }
+
+  if (restoreChipFocus && focusedRootIdx >= 0 && isFocusLost()) {
+    const nextChips = Array.from(el.rootsBar.querySelectorAll('.root-chip'));
+    const nextTarget =
+      (focusedRootPath && nextChips.find((chip) => samePath(chip.dataset.path, focusedRootPath))) ||
+      nextChips[Math.min(focusedRootIdx, nextChips.length - 1)] ||
+      el.listContainer;
+    focusIfAvailable(nextTarget);
+  }
+}
+
+function syncPinButton() {
+  const isPinned = Array.isArray(state.prefs.pinnedPaths)
+    && state.prefs.pinnedPaths.some((p) => samePath(p, state.currentPath));
+  el.btnPin.textContent = isPinned ? '★' : '☆';
+  el.btnPin.classList.toggle('active', isPinned);
+  el.btnPin.setAttribute('aria-pressed', String(isPinned));
+  el.btnPin.setAttribute('aria-label', isPinned ? '取消收藏当前目录' : '收藏当前目录');
 }
 
 function renderBreadcrumbs() {
@@ -3840,12 +3912,7 @@ function renderBreadcrumbs() {
   el.btnForward.disabled = state.historyIdx < 0 || state.historyIdx >= state.history.length - 1;
   el.btnUp.disabled = !state.parentPath;
 
-  const isPinned = Array.isArray(state.prefs.pinnedPaths)
-    && state.prefs.pinnedPaths.some((p) => samePath(p, state.currentPath));
-  el.btnPin.textContent = isPinned ? '★' : '☆';
-  el.btnPin.classList.toggle('active', isPinned);
-  el.btnPin.setAttribute('aria-pressed', String(isPinned));
-  el.btnPin.setAttribute('aria-label', isPinned ? '取消收藏当前目录' : '收藏当前目录');
+  syncPinButton();
 
   if (state.editingPath) {
     el.breadcrumbs.style.display = 'none';
@@ -4388,15 +4455,28 @@ function bindToolbarEvents() {
 
   el.btnClearInvalidPins.addEventListener('click', async () => {
     if (el.btnClearInvalidPins.disabled) return;
+    const wasFocused = document.activeElement === el.btnClearInvalidPins;
     el.btnClearInvalidPins.disabled = true;
+    const seq = ++pinMutationSeq;
     try {
       const res = await rpc.callServerTool('update_browser_prefs', { clearInvalidPins: true });
-      handleStructuredPayload(res.structuredContent);
-      showToast(`已清理 ${res.structuredContent.removedPins} 个失效收藏`);
+      if (seq === pinMutationSeq) {
+        applyPinMutationPayload(res.structuredContent);
+        const removed = res?.structuredContent?.removedPins ?? 0;
+        showToast(`已清理 ${removed} 个失效收藏`);
+      }
     } catch (err) {
-      showToast(`清理收藏失败：${err.message}`, true);
+      if (seq === pinMutationSeq) {
+        showToast(`清理收藏失败：${err.message}`, true);
+      }
     } finally {
       el.btnClearInvalidPins.disabled = false;
+      if (wasFocused && isFocusLost()) {
+        const prefsOpen = el.prefsBar.classList.contains('open');
+        if (!(prefsOpen && (focusIfAvailable(el.btnClearInvalidPins) || focusIfAvailable(el.btnCleanCache)))) {
+          focusIfAvailable(el.btnPrefs);
+        }
+      }
     }
   });
 
@@ -4432,7 +4512,7 @@ function bindToolbarEvents() {
       prefBaseline.delete(key);
       if (returned && typeof returned === 'object') {
         for (const [k, v] of Object.entries(returned)) {
-          if (k === key || !prefBaseline.has(k)) {
+          if (k !== 'pinnedPaths' && (k === key || !prefBaseline.has(k))) {
             state.prefs[k] = v;
           }
         }

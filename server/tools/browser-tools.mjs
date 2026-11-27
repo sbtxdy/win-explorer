@@ -1,14 +1,16 @@
 import fs from 'node:fs';
 import { win32 as path } from 'node:path';
 import { readQuickLookPreview, validateWindowsEntryName } from '../file-preview.mjs';
-import { isRemoteOrNetworkPath, resolvePathWithRemoteTimeout } from '../fs-browse.mjs';
+import { getRemoteProbeTimeoutMs, isRemoteOrNetworkPath, resolvePathWithRemoteTimeout } from '../fs-browse.mjs';
 import {
   APP_URI,
+  TIMEOUT_SENTINEL,
   isFsRoot,
   normalizePathValue,
   parsePathReferenceLexical,
   pathExistsAsync,
   samePath,
+  withTimeout,
 } from '../paths.mjs';
 import { inspectPastedImagesCache, prunePastedImages } from '../questions.mjs';
 import { VALID_SORT_BY, VALID_TERMINAL_APPS } from '../state.mjs';
@@ -236,8 +238,13 @@ export async function handleUpdateBrowserPrefs(args, { stateStore, shell, browse
   };
 }
 
-async function handleCreateDirectory(args, { shell }) {
-  const check = await requireExistingPath(args.parentDir, '父目录不存在', { shell });
+async function handleCreateDirectory(args, { shell, remoteTimeoutMs = REMOTE_ACTION_TIMEOUT_MS }) {
+  const initialDrives = await resolveDrivesForPaths([args.parentDir], shell);
+  const check = await requireExistingPath(args.parentDir, '父目录不存在', {
+    shell,
+    knownDrives: initialDrives,
+    remoteTimeoutMs,
+  });
   if (!check.ok) return check.error;
   if (!check.isDirectory) {
     return errorResult('目标父路径不是文件夹');
@@ -245,11 +252,26 @@ async function handleCreateDirectory(args, { shell }) {
   const nameCheck = validateWindowsEntryName(args.name);
   if (!nameCheck.ok) return errorResult(nameCheck.error);
   const targetPath = normalizePathValue(path.join(check.targetPath, nameCheck.name));
-  if (await pathExistsAsync(targetPath)) {
+  const knownDrives = initialDrives.length || isRemoteOrNetworkPath(targetPath, initialDrives)
+    ? initialDrives
+    : await resolveDrivesForPaths([targetPath], shell);
+  const ioTimeoutMs = getRemoteProbeTimeoutMs(targetPath, knownDrives, remoteTimeoutMs);
+  const existsRes = ioTimeoutMs > 0
+    ? await withTimeout(pathExistsAsync(targetPath), ioTimeoutMs, TIMEOUT_SENTINEL)
+    : await pathExistsAsync(targetPath);
+  if (existsRes === TIMEOUT_SENTINEL) {
+    return errorResult(`新建文件夹超时（网络路径暂不可达）：${nameCheck.name}`);
+  }
+  if (existsRes) {
     return errorResult(`同名文件或文件夹已存在：${nameCheck.name}`);
   }
   try {
-    await fs.promises.mkdir(targetPath);
+    const mkdirRes = ioTimeoutMs > 0
+      ? await withTimeout(fs.promises.mkdir(targetPath), ioTimeoutMs, TIMEOUT_SENTINEL)
+      : await fs.promises.mkdir(targetPath);
+    if (mkdirRes === TIMEOUT_SENTINEL) {
+      return errorResult(`新建文件夹超时（网络路径暂不可达）：${nameCheck.name}`);
+    }
   } catch (err) {
     return errorResult(`新建文件夹失败：${err.code || err.message}`);
   }
@@ -259,8 +281,13 @@ async function handleCreateDirectory(args, { shell }) {
   };
 }
 
-async function handleRenameEntry(args, { shell }) {
-  const check = await requireExistingPath(args.path, '文件或目录不存在', { shell });
+async function handleRenameEntry(args, { shell, remoteTimeoutMs = REMOTE_ACTION_TIMEOUT_MS }) {
+  const initialDrives = await resolveDrivesForPaths([args.path], shell);
+  const check = await requireExistingPath(args.path, '文件或目录不存在', {
+    shell,
+    knownDrives: initialDrives,
+    remoteTimeoutMs,
+  });
   if (!check.ok) return check.error;
   if (isFsRoot(check.targetPath)) {
     return errorResult('不能重命名磁盘根目录');
@@ -275,12 +302,29 @@ async function handleRenameEntry(args, { shell }) {
       structuredContent: { ok: true, oldPath: check.targetPath, newPath: nextPath, name: nameCheck.name },
     };
   }
+  const knownDrives = initialDrives.length || isRemoteOrNetworkPath(check.targetPath, initialDrives)
+    ? initialDrives
+    : await resolveDrivesForPaths([check.targetPath], shell);
+  const ioTimeoutMs = getRemoteProbeTimeoutMs(check.targetPath, knownDrives, remoteTimeoutMs);
   const caseOnlyChange = samePath(check.targetPath, nextPath);
-  if (!caseOnlyChange && (await pathExistsAsync(nextPath))) {
-    return errorResult(`目标名称已存在：${nameCheck.name}`);
+  if (!caseOnlyChange) {
+    const existsRes = ioTimeoutMs > 0
+      ? await withTimeout(pathExistsAsync(nextPath), ioTimeoutMs, TIMEOUT_SENTINEL)
+      : await pathExistsAsync(nextPath);
+    if (existsRes === TIMEOUT_SENTINEL) {
+      return errorResult(`重命名超时（网络路径暂不可达）：${nameCheck.name}`);
+    }
+    if (existsRes) {
+      return errorResult(`目标名称已存在：${nameCheck.name}`);
+    }
   }
   try {
-    await fs.promises.rename(check.targetPath, nextPath);
+    const renameRes = ioTimeoutMs > 0
+      ? await withTimeout(fs.promises.rename(check.targetPath, nextPath), ioTimeoutMs, TIMEOUT_SENTINEL)
+      : await fs.promises.rename(check.targetPath, nextPath);
+    if (renameRes === TIMEOUT_SENTINEL) {
+      return errorResult(`重命名超时（网络路径暂不可达）：${nameCheck.name}`);
+    }
   } catch (err) {
     return errorResult(`重命名失败：${err.code || err.message}`);
   }

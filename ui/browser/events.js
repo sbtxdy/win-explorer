@@ -207,15 +207,28 @@ function bindToolbarEvents() {
 
   el.btnClearInvalidPins.addEventListener('click', async () => {
     if (el.btnClearInvalidPins.disabled) return;
+    const wasFocused = document.activeElement === el.btnClearInvalidPins;
     el.btnClearInvalidPins.disabled = true;
+    const seq = ++pinMutationSeq;
     try {
       const res = await rpc.callServerTool('update_browser_prefs', { clearInvalidPins: true });
-      handleStructuredPayload(res.structuredContent);
-      showToast(`已清理 ${res.structuredContent.removedPins} 个失效收藏`);
+      if (seq === pinMutationSeq) {
+        applyPinMutationPayload(res.structuredContent);
+        const removed = res?.structuredContent?.removedPins ?? 0;
+        showToast(`已清理 ${removed} 个失效收藏`);
+      }
     } catch (err) {
-      showToast(`清理收藏失败：${err.message}`, true);
+      if (seq === pinMutationSeq) {
+        showToast(`清理收藏失败：${err.message}`, true);
+      }
     } finally {
       el.btnClearInvalidPins.disabled = false;
+      if (wasFocused && isFocusLost()) {
+        const prefsOpen = el.prefsBar.classList.contains('open');
+        if (!(prefsOpen && (focusIfAvailable(el.btnClearInvalidPins) || focusIfAvailable(el.btnCleanCache)))) {
+          focusIfAvailable(el.btnPrefs);
+        }
+      }
     }
   });
 
@@ -251,7 +264,7 @@ function bindToolbarEvents() {
       prefBaseline.delete(key);
       if (returned && typeof returned === 'object') {
         for (const [k, v] of Object.entries(returned)) {
-          if (k === key || !prefBaseline.has(k)) {
+          if (k !== 'pinnedPaths' && (k === key || !prefBaseline.has(k))) {
             state.prefs[k] = v;
           }
         }
