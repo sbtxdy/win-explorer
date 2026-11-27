@@ -571,3 +571,51 @@ test('inline card filter input ignores Escape while IME is composing and clears 
   assert.equal(clearFilterBtn.style.display, 'none');
   assert.equal(env.elements.get('list').querySelectorAll('.row').length, 10);
 });
+
+test('inline card Shift+F10 scrolls offscreen row into view and clamps negative context menu top coordinate', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        title: '键盘菜单测试',
+        sourceDir: 'D:\\docs',
+        maxVisible: 5,
+        items: [{ name: 'a.md', path: 'D:\\docs\\a.md', exists: true, size: 12, ext: '.md' }],
+      },
+    },
+  });
+
+  const listEl = env.elements.get('list');
+  env.emitWindowEvent('keydown', { key: 'ArrowDown', target: listEl, preventDefault() {} });
+  const row = listEl.querySelector('.row');
+  let scrolledArgs = null;
+  row.scrollIntoView = (opts) => { scrolledArgs = opts; };
+  row.getBoundingClientRect = () => ({ left: 10, top: -220, right: 300, bottom: -190, width: 290, height: 30 });
+
+  env.emitWindowEvent('keydown', {
+    key: 'F10',
+    shiftKey: true,
+    target: listEl,
+    preventDefault() {},
+  });
+
+  const menuEl = env.elements.get('ctx-menu');
+  assert.equal(scrolledArgs?.block, 'nearest');
+  assert.equal(menuEl.classList.contains('open'), true);
+  assert.ok(parseInt(menuEl.style.top, 10) >= 6, `menu top must be clamped >= 6px, got ${menuEl.style.top}`);
+  assert.ok(menuEl.getAttribute('aria-label'));
+  const seps = menuEl.querySelectorAll('.ctx-sep');
+  assert.ok(seps.length > 0);
+  for (const sep of seps) {
+    assert.equal(sep.getAttribute('role'), 'separator');
+  }
+});

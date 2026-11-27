@@ -166,8 +166,10 @@ public static class WinExplorerNative {
             char letter = (char)('A' + i);
             string root = letter + ":\\";
             uint dt = GetDriveTypeW(root);
-            if (dt == DRIVE_FIXED || dt == DRIVE_RAMDISK) {
+            if (dt == DRIVE_FIXED) {
                 list.Add(letter + "|fixed|" + GetVolumeLabelSafe(root));
+            } else if (dt == DRIVE_RAMDISK) {
+                list.Add(letter + "|ramdisk|" + GetVolumeLabelSafe(root));
             } else if (dt == DRIVE_REMOVABLE) {
                 // Local removable check avoids empty card reader slots
                 if (Directory.Exists(root)) {
@@ -240,7 +242,7 @@ public static class WinExplorerNative {
             return unchecked((int)0x80070032);
         }
         string root = Path.GetPathRoot(path);
-        if (!string.IsNullOrEmpty(root) && GetDriveTypeW(root) == DRIVE_REMOTE) {
+        if (string.IsNullOrEmpty(root) || GetDriveTypeW(root) != DRIVE_FIXED) {
             return unchecked((int)0x80070032);
         }
         Type fileOpType = Type.GetTypeFromCLSID(CLSID_FileOperation, true);
@@ -472,15 +474,22 @@ function Start-WtInDir([string]$dirPath, [string]$wtMode) {
     return ($rc -gt 32)
 }
 
+function Start-LiteralProcess([string]$filePath, [string]$workDir) {
+    $rc = [WinExplorerNative]::ShellExecuteW(
+        [IntPtr]::Zero,
+        'open',
+        $filePath,
+        $null,
+        $workDir,
+        [WinExplorerNative]::SW_SHOWNORMAL
+    ).ToInt64()
+    return ($rc -gt 32)
+}
+
 function Start-PwshInDir([string]$dirPath) {
     $pwsh = Get-Command 'pwsh.exe' -CommandType Application -ErrorAction SilentlyContinue
     if ($null -eq $pwsh) { return $false }
-    try {
-        Start-Process -FilePath $pwsh.Source -WorkingDirectory $dirPath -WindowStyle Normal
-        return $true
-    } catch {
-        return $false
-    }
+    return (Start-LiteralProcess $pwsh.Source $dirPath)
 }
 
 function Format-GitBashCdArg([string]$dirPath) {
@@ -684,7 +693,9 @@ while ($true) {
                 continue
             }
             if ($termApp -eq 'powershell') {
-                Start-Process -FilePath 'powershell.exe' -WorkingDirectory $full -WindowStyle Normal
+                if (-not (Start-LiteralProcess 'powershell.exe' $full)) {
+                    throw "Failed to start Windows PowerShell in: $full"
+                }
                 Write-B64Response @{ id = $reqId; ok = $true; action = 'open_terminal'; engine = 'powershell' }
                 continue
             }
@@ -696,7 +707,9 @@ while ($true) {
                 Write-B64Response @{ id = $reqId; ok = $true; action = 'open_terminal'; engine = 'pwsh' }
                 continue
             }
-            Start-Process -FilePath 'powershell.exe' -WorkingDirectory $full -WindowStyle Normal
+            if (-not (Start-LiteralProcess 'powershell.exe' $full)) {
+                throw "Failed to start terminal in: $full"
+            }
             Write-B64Response @{ id = $reqId; ok = $true; action = 'open_terminal'; engine = 'powershell' }
             continue
         }
@@ -747,8 +760,12 @@ while ($true) {
                 if ($full.TrimEnd('\').Equals($root.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase)) {
                     throw "Refusing to recycle root directory: $full"
                 }
-                if ([WinExplorerNative]::GetDriveTypeW($root) -eq [WinExplorerNative]::DRIVE_REMOTE) {
+                $driveType = [WinExplorerNative]::GetDriveTypeW($root)
+                if ($driveType -eq [WinExplorerNative]::DRIVE_REMOTE) {
                     throw "Refusing to recycle network drive path: $full"
+                }
+                if ($driveType -ne [WinExplorerNative]::DRIVE_FIXED) {
+                    throw "Refusing to recycle non-fixed drive path (driveType=$driveType): $full"
                 }
                 $validated.Add($full)
             }

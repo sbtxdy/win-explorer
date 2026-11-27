@@ -634,6 +634,9 @@ html, body {
   flex-wrap: wrap;
   align-items: center;
   gap: 5px;
+  --pill-bg: transparent;
+  --pill-color: var(--text-secondary);
+  --pill-hover-bg: var(--surface-hover);
 }
 
 .icon-btn,
@@ -660,34 +663,22 @@ html, body {
   color: var(--text-secondary);
   flex-shrink: 0;
   --icon-style-size: 14px;
+  --btn-hover-bg: var(--surface-hover);
 }
 
 .pill-btn {
   padding: 0 10px;
   border: 1px solid var(--border-primary);
-  background: var(--bg-secondary);
-  color: var(--text-primary);
+  background: var(--pill-bg, var(--bg-secondary));
+  color: var(--pill-color, var(--text-primary));
   --icon-style-size: 13.5px;
   --icon-style-spacing: 0px;
-}
-
-.header-actions .pill-btn:not(.primary):not(.danger-btn) {
-  background: transparent;
-  color: var(--text-secondary);
+  --btn-hover-bg: var(--pill-hover-bg, var(--bg-tertiary));
 }
 
 .icon-btn:hover:not(:disabled),
 .pill-btn:hover:not(:disabled) {
-  background: var(--surface-hover);
-  color: var(--text-primary);
-}
-
-.pill-btn:hover:not(:disabled) {
-  background: var(--bg-tertiary);
-}
-
-.header-actions .pill-btn:not(.primary):not(.danger-btn):hover:not(:disabled) {
-  background: var(--surface-hover);
+  background: var(--btn-hover-bg);
   color: var(--text-primary);
 }
 
@@ -774,16 +765,22 @@ html, body {
   border-bottom: 1px solid var(--border-secondary);
   background: var(--bg-primary);
   flex-shrink: 0;
-  scrollbar-width: none;
+  scrollbar-width: thin;
   --fade-size: 24px;
   scroll-padding-inline: var(--fade-size);
-  mask:
-    linear-gradient(black, black) no-clip subtract,
-    linear-gradient(to right, black, transparent) 0 0 / var(--fade-start) 100% no-repeat no-clip,
-    linear-gradient(to right, transparent, black) 100% 0 / var(--fade-end) 100% no-repeat no-clip;
-  animation: reveal-fade-start linear both, hide-fade-end linear both;
-  animation-timeline: scroll(self inline);
-  animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .roots-bar {
+    scrollbar-width: none;
+    mask:
+      linear-gradient(black, black) no-clip subtract,
+      linear-gradient(to right, black, transparent) 0 0 / var(--fade-start) 100% no-repeat no-clip,
+      linear-gradient(to right, transparent, black) 100% 0 / var(--fade-end) 100% no-repeat no-clip;
+    animation: reveal-fade-start linear both, hide-fade-end linear both;
+    animation-timeline: scroll(self inline);
+    animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
+  }
 }
 
 .root-chip {
@@ -849,6 +846,7 @@ html, body {
   font-size: 12px;
   color: var(--text-secondary);
   flex-shrink: 0;
+  --pill-bg: var(--input-bg);
 }
 
 .prefs-bar.open {
@@ -867,10 +865,6 @@ html, body {
   max-width: 100%;
 }
 
-.prefs-bar .pill-btn {
-  background: var(--input-bg);
-}
-
 /* Path & Search bar */
 .toolbar {
   display: flex;
@@ -880,6 +874,7 @@ html, body {
   border-bottom: 1px solid var(--border-secondary);
   background: var(--bg-secondary);
   flex-shrink: 0;
+  --pill-bg: var(--input-bg);
 }
 
 .path-row {
@@ -956,10 +951,6 @@ html, body {
   display: flex;
   align-items: center;
   gap: 6px;
-}
-
-.toolbar .pill-btn:not(.primary):not(.danger-btn):not([aria-pressed="true"]) {
-  background: var(--input-bg);
 }
 
 .search-wrap {
@@ -1219,10 +1210,12 @@ html, body {
   pointer-events: auto;
 }
 
-.file-row:hover .file-meta,
-.list-container:not(:has(.file-row.selected ~ .file-row.selected)) .file-row.selected .file-meta,
-.file-row:focus-within .file-meta {
-  opacity: 0;
+@container browser-app (width < 660px) {
+  .file-row:hover .file-meta,
+  :where(.list-container:not(:has(.file-row.selected ~ .file-row.selected))) .file-row.selected .file-meta,
+  .file-row:focus-within .file-meta {
+    opacity: 0;
+  }
 }
 
 @container browser-app (max-width: 460px) {
@@ -1295,12 +1288,6 @@ html, body {
     border-radius: 0;
     background: none;
   }
-
-  .file-row:hover .file-meta,
-  .file-row.selected .file-meta,
-  .file-row:focus-within .file-meta {
-    opacity: 1;
-  }
 }
 
 .empty-state {
@@ -1343,6 +1330,7 @@ html, body {
   background: var(--bg-secondary);
   box-shadow: var(--surface-highlight);
   flex-shrink: 0;
+  --pill-bg: var(--bg-primary);
 }
 
 .batch-count {
@@ -1366,10 +1354,6 @@ html, body {
   height: 26px;
   padding: 0 9px;
   --icon-style-size: 12.5px;
-}
-
-.batch-bar .pill-btn:not(.primary):not(.danger-btn) {
-  background: var(--bg-primary);
 }
 
 .batch-sep {
@@ -1539,10 +1523,7 @@ html, body {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-}
-
-.ql-foot-actions .pill-btn:not(.primary):not(.danger-btn) {
-  background: var(--bg-primary);
+  --pill-bg: var(--bg-primary);
 }
 
 /* Action Dialog (New Folder / Trash Confirm) */
@@ -1617,10 +1598,7 @@ html, body {
   padding: 8px 14px;
   background: var(--bg-secondary);
   border-top: 1px solid var(--border-secondary);
-}
-
-.action-dialog-foot .pill-btn:not(.primary):not(.danger-btn) {
-  background: var(--bg-primary);
+  --pill-bg: var(--bg-primary);
 }
 
 /* Toast */
@@ -2708,6 +2686,9 @@ function createContextMenu({
   let menuOpen = false;
   let menuFocusIdx = -1;
   let returnFocusEl = null;
+  if (menuEl && typeof menuEl.getAttribute === 'function' && !menuEl.getAttribute('aria-label')) {
+    menuEl.setAttribute('aria-label', '快捷操作菜单');
+  }
 
   function restoreTriggerFocus() {
     const target = returnFocusEl;
@@ -2775,6 +2756,7 @@ function createContextMenu({
       if (entry.type === 'sep') {
         const sep = document.createElement('div');
         sep.className = 'ctx-sep';
+        sep.setAttribute('role', 'separator');
         menuEl.appendChild(sep);
         continue;
       }
@@ -2878,7 +2860,7 @@ function createContextMenu({
     const menuH = Math.min(naturalH, maxMenuH);
 
     const left = Math.max(6, Math.min(clientX, viewW - menuW - 8));
-    let top = clientY;
+    let top = Math.max(6, clientY);
     if (top + menuH + 6 > viewH) {
       if (clientY - menuH - 6 >= 6) {
         top = clientY - menuH;
@@ -2890,7 +2872,7 @@ function createContextMenu({
       top = Math.min(top, Math.max(6, initialViewH - 60));
     }
 
-    const topPx = Math.round(top);
+    const topPx = Math.max(6, Math.round(top));
     menuEl.style.left = `${Math.round(left)}px`;
     menuEl.style.top = `${topPx}px`;
     menuEl.style.maxHeight = `calc(100vh - ${topPx + 6}px)`;
@@ -5393,6 +5375,9 @@ function handleGlobalKeydown(e) {
   if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
     e.preventDefault();
     if (selectedRow) {
+      if (typeof selectedRow.scrollIntoView === 'function') {
+        selectedRow.scrollIntoView({ block: 'nearest' });
+      }
       const r = selectedRow.getBoundingClientRect();
       openBrowserItemMenu(selectedItem, selectedRow, r.left + 48, r.bottom - 4, { focusFirst: true });
     }

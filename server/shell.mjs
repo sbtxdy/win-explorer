@@ -125,7 +125,11 @@ export class WinShellWorker {
             this.pending.delete(msg.id);
             clearTimeout(entry.timer);
             if (msg.ok) entry.resolve(msg);
-            else entry.reject(new Error(msg.error || 'Win32 Shell helper error'));
+            else {
+              const helperErr = new Error(msg.error || 'Win32 Shell helper error');
+              helperErr.fromHelper = true;
+              entry.reject(helperErr);
+            }
           }
         }
       });
@@ -292,7 +296,7 @@ function spawnStartProcessFallback(targetPath) {
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      'Start-Process -FilePath $env:WIN_EXPLORER_TARGET',
+      '$psi = New-Object System.Diagnostics.ProcessStartInfo; $psi.FileName = $env:WIN_EXPLORER_TARGET; $psi.UseShellExecute = $true; [void][System.Diagnostics.Process]::Start($psi)',
     ],
     {
       env: { ...process.env, WIN_EXPLORER_TARGET: targetPath },
@@ -453,6 +457,7 @@ export async function revealInSystemExplorer(targetPath) {
     const res = await winShell.send('reveal', { path: targetPath });
     return { engine: res.mode || 'sh_select' };
   } catch (err) {
+    if (err?.fromHelper) throw err;
     logShellWarn(`reveal via winShell failed, using explorer.exe fallback: ${err.message}`);
     const safe = targetPath.replace(/"/g, '');
     spawnExplorerFallback([`/select,"${safe}"`]);
@@ -470,6 +475,7 @@ export async function openFolderInSystemExplorer(targetPath, { isDirectory } = {
     await winShell.send('open_folder', { path: folder });
     return { engine: 'win_shell' };
   } catch (err) {
+    if (err?.fromHelper) throw err;
     logShellWarn(`open_folder via winShell failed, using explorer.exe fallback: ${err.message}`);
     const safe = folder.replace(/"/g, '');
     spawnExplorerFallback([`"${safe}"`]);
@@ -483,7 +489,8 @@ export async function openWithDefaultApp(targetPath) {
     const res = await winShell.send('open', { path: targetPath });
     return { engine: 'win_shell', mode: res.mode || 'shell_open' };
   } catch (err) {
-    logShellWarn(`open via winShell failed, using Start-Process fallback: ${err.message}`);
+    if (err?.fromHelper) throw err;
+    logShellWarn(`open via winShell failed, using ShellExecute fallback: ${err.message}`);
     spawnStartProcessFallback(targetPath);
     return { engine: 'start_process_fallback', mode: 'shell_open' };
   }
@@ -508,6 +515,7 @@ export async function openTerminalInDir(
     const res = await winShell.send('open_terminal', payload);
     return { engine: res.engine || 'wt', dir };
   } catch (err) {
+    if (err?.fromHelper) throw err;
     logShellWarn(`open_terminal via winShell failed, starting terminal directly: ${err.message}`);
     const engine = await spawnTerminalFallbackWindows(dir, { terminalApp, wtMode });
     return { engine, dir };

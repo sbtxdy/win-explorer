@@ -393,6 +393,15 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.match(browserCss, /\.file-row:hover\s*\{[^}]*color-mix\(in oklab,/);
   assert.match(browserCss, /\.file-row\.selected\s*\{[^}]*color-mix\(in oklab,/);
   assert.match(browserCss, /\.list-container:not\(:has\(\.file-row\.selected\s*~\s*\.file-row\.selected\)\)\s+\.file-row\.selected\s+\.row-actions/);
-  assert.match(browserCss, /\.roots-bar\s*\{[^}]*animation-timeline:\s*scroll\(self inline\)/);
+  assert.match(
+    browserCss,
+    /@container\s+browser-app\s*\(width\s*<\s*660px\)[\s\S]*:where\(\.list-container:not\(:has\(\.file-row\.selected\s*~\s*\.file-row\.selected\)\)\)\s+\.file-row\.selected\s+\.file-meta/
+  );
+  assert.equal(browserCss.includes('.pill-btn:not(.primary):not(.danger-btn)'), false);
+  assert.match(browserCss, /\.roots-bar\s*\{[^}]*scrollbar-width:\s*thin/);
+  assert.match(
+    browserCss,
+    /@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{\s*\.roots-bar\s*\{[^}]*scrollbar-width:\s*none[^}]*animation-timeline:\s*scroll\(self inline\)/
+  );
   assert.match(browserCss, /@container\s+browser-app\s*\(max-width:\s*420px\)[\s\S]*\.batch-bar\s+\.pill-btn\s*\{[^}]*--icon-start:\s*initial/);
 });

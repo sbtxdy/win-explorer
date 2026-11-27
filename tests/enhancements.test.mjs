@@ -128,6 +128,137 @@ test('json-store reclaims stale lock files and always removes lock after mutate'
   }
 });
 
+test('json-store fails closed on live lock timeout, reclaims dead-PID lock promptly, retries EBUSY, and detects same-size same-mtime replacement', (t) => {
+  const dir = makeTempDir();
+  try {
+    const filePath = path.join(dir, 'store.json');
+    const lockPath = `${filePath}.lock`;
+    const store = createJsonStore({
+      filePath,
+      createDefault: () => ({ count: 0 }),
+      sanitize: (v) => ({ count: Number(v?.count) || 0 }),
+      lockTimeoutMs: 90,
+      staleLockMs: 5000,
+    });
+    store.mutate((draft) => {
+      draft.count = 1;
+      return true;
+    });
+
+    // 1) Active lock owned by a live PID must fail closed instead of writing without a lock.
+    fs.writeFileSync(lockPath, `${process.pid}:${Date.now()}`, 'utf8');
+    assert.throws(
+      () => store.mutate((draft) => { draft.count = 99; return true; }),
+      /Timed out acquiring lock/
+    );
+    assert.equal(JSON.parse(fs.readFileSync(filePath, 'utf8')).count, 1);
+    assert.equal(store.getData().count, 1);
+    fs.unlinkSync(lockPath);
+
+    // 2) Fresh lock owned by a dead PID must be reclaimed immediately without waiting for staleLockMs.
+    const deadPid = [2147483000, 999999, 888888].find((pid) => {
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch (err) {
+        return err?.code === 'ESRCH';
+      }
+    });
+    assert.ok(deadPid, 'expected at least one unused PID for dead-lock test');
+    fs.writeFileSync(lockPath, `${deadPid}:${Date.now()}`, 'utf8');
+    const started = Date.now();
+    store.mutate((draft) => {
+      draft.count = 2;
+      return true;
+    });
+    assert.ok(Date.now() - started < 500, 'dead-PID lock should be reclaimed immediately');
+    assert.equal(store.getData().count, 2);
+    assert.equal(fs.existsSync(lockPath), false);
+
+    // 3) Atomic replacement preserving exact byte size & mtime (different ino) must be detected by sync().
+    const prevStat = fs.statSync(filePath);
+    const tmpSwap = path.join(dir, 'swap.tmp');
+    const sameLenPayload = JSON.stringify({ count: 3 }, null, 2);
+    assert.equal(Buffer.byteLength(sameLenPayload, 'utf8'), prevStat.size);
+    fs.writeFileSync(tmpSwap, sameLenPayload, 'utf8');
+    fs.utimesSync(tmpSwap, prevStat.atime, prevStat.mtime);
+    fs.renameSync(tmpSwap, filePath);
+    assert.equal(store.getData().count, 3);
+
+    // 4) Transient EBUSY on readFileSync retries; persistent EBUSY fails closed inside mutate().
+    const origReadFileSync = fs.readFileSync;
+    let remainingBusy = 2;
+    let failAllBusy = false;
+    t.mock.method(fs, 'readFileSync', (target, ...rest) => {
+      if (String(target) === filePath) {
+        if (failAllBusy || remainingBusy > 0) {
+          remainingBusy -= 1;
+          throw Object.assign(new Error('resource busy'), { code: 'EBUSY' });
+        }
+      }
+      return origReadFileSync(target, ...rest);
+    });
+    fs.writeFileSync(filePath, JSON.stringify({ count: 4 }, null, 2), 'utf8');
+    const future = new Date(Date.now() + 2000);
+    fs.utimesSync(filePath, future, future);
+    assert.equal(store.getData().count, 4);
+
+    fs.writeFileSync(filePath, JSON.stringify({ count: 5 }, null, 2), 'utf8');
+    const future2 = new Date(Date.now() + 4000);
+    fs.utimesSync(filePath, future2, future2);
+    failAllBusy = true;
+    assert.throws(
+      () => store.mutate((draft) => { draft.count = 6; return true; }),
+      /Failed to read/
+    );
+    failAllBusy = false;
+    assert.equal(JSON.parse(origReadFileSync(filePath, 'utf8')).count, 5, 'disk state must not be clobbered on read error');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('MRU persistence failures degrade gracefully for show_files_inline, open_explorer_browser, and list_directory', async (t) => {
+  const dir = makeTempDir();
+  try {
+    const docsDir = path.join(dir, 'docs');
+    fs.mkdirSync(docsDir);
+    const sample = path.join(docsDir, 'note.md');
+    fs.writeFileSync(sample, '# ok', 'utf8');
+    const h = createMockHarness(dir);
+    const warnings = [];
+    t.mock.method(process.stderr, 'write', (chunk) => {
+      warnings.push(String(chunk));
+      return true;
+    });
+    h.stateStore.recordRecentDir = async () => {
+      throw new Error('lock timed out');
+    };
+    h.stateStore.setLastPath = () => {
+      throw new Error('lock timed out');
+    };
+
+    const inlineList = await h.handle('show_files_inline', { paths: [sample] });
+    assert.equal(inlineList.isError, undefined);
+    assert.equal(inlineList.structuredContent.items.length, 1);
+
+    const inlineDir = await h.handle('show_files_inline', { directory: docsDir });
+    assert.equal(inlineDir.isError, undefined);
+    assert.equal(inlineDir.structuredContent.items.length, 1);
+
+    const browserOpen = await h.handle('open_explorer_browser', { path: docsDir });
+    assert.equal(browserOpen.isError, undefined);
+    assert.equal(browserOpen.structuredContent.listing.totalCount, 1);
+
+    const listed = await h.handle('list_directory', { path: docsDir });
+    assert.equal(listed.isError, undefined);
+    assert.equal(listed.structuredContent.listing.totalCount, 1);
+    assert.ok(warnings.length >= 4, 'degraded MRU failures should log stderr warnings');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('collectRecentArtifacts runs fully asynchronously without sync stat/readdir calls', async (t) => {
   const brain = makeTempDir('win-explorer-brain-');
   try {
@@ -656,6 +787,23 @@ test('P0-2 & P0-4: trash_entries blocks UNC/network paths; image preview skips G
     const netDriveTrash = await h.handle('trash_entries', { paths: ['Z:\\mapped\\file.txt'] });
     assert.equal(netDriveTrash.isError, true);
     assert.match(netDriveTrash.content[0].text, /网络路径不支持安全移入回收站/);
+
+    // P0: removable (USB/SD) and ramdisk drives must also be blocked to prevent silent permanent deletion.
+    const extendedDrives = [
+      { letter: 'C', path: 'C:\\', driveType: 'fixed', label: 'System' },
+      { letter: 'E', path: 'E:\\', driveType: 'removable', label: 'USB' },
+      { letter: 'R', path: 'R:\\', driveType: 'ramdisk', label: 'RAM' },
+      { letter: 'Z', path: 'Z:\\', driveType: 'network', label: '' },
+    ];
+    h.shell.getCachedDrives = () => extendedDrives;
+    h.shell.getDrives = async () => extendedDrives;
+    const usbTrash = await h.handle('trash_entries', { paths: ['E:\\usb\\secret.txt'] });
+    assert.equal(usbTrash.isError, true);
+    assert.match(usbTrash.content[0].text, /非本地固定磁盘不支持安全移入回收站/);
+
+    const ramTrash = await h.handle('trash_entries', { paths: ['R:\\temp\\secret.txt'] });
+    assert.equal(ramTrash.isError, true);
+    assert.match(ramTrash.content[0].text, /非本地固定磁盘不支持安全移入回收站/);
     assert.equal(h.calls.filter((c) => c[0] === 'move_to_recycle_bin').length, 0);
 
     // P0-4: large .webp (>200KB) skips GDI+ makeImageThumb and reads directly as data:image/webp.

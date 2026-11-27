@@ -2171,3 +2171,53 @@ test('browser hands focus to list-container after keyboard navigation via roots,
   assert.equal(btnUp.disabled, true);
   assert.strictEqual(env.sandbox.document.activeElement, listEl);
 });
+
+test('browser Shift+F10 scrolls offscreen selected row into view and clamps negative context menu top coordinate', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'dark' } },
+  });
+  await flush();
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        mode: 'directory',
+        listing: {
+          currentPath: 'D:\\repo',
+          parentPath: 'D:\\',
+          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+          entries: [{ name: 'readme.md', path: 'D:\\repo\\readme.md', isDirectory: false, size: 100, mtimeMs: 1000, ext: '.md' }],
+          totalCount: 1,
+          truncated: false,
+        },
+        roots: [],
+        prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [], sortBy: 'name', sortDir: 'asc' },
+      },
+    },
+  });
+  await flush();
+
+  const listEl = env.elements.get('list-container');
+  env.emitWindowEvent('keydown', { key: 'ArrowDown', target: listEl, preventDefault() {} });
+  const row = listEl.querySelector('.file-row');
+  let scrolledArgs = null;
+  row.scrollIntoView = (opts) => { scrolledArgs = opts; };
+  row.getBoundingClientRect = () => ({ left: 10, top: -210, right: 360, bottom: -180, width: 350, height: 30 });
+
+  env.emitWindowEvent('keydown', {
+    key: 'F10',
+    shiftKey: true,
+    target: listEl,
+    preventDefault() {},
+  });
+
+  const menuEl = env.elements.get('ctx-menu');
+  assert.equal(scrolledArgs?.block, 'nearest');
+  assert.equal(menuEl.classList.contains('open'), true);
+  assert.ok(parseInt(menuEl.style.top, 10) >= 6, `menu top must be clamped >= 6px, got ${menuEl.style.top}`);
+});

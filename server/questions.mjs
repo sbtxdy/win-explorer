@@ -501,10 +501,8 @@ export function formatAnswerMessage(card, answers = {}, extraFiles = []) {
   return lines.join('\n');
 }
 
-export function inspectPastedImagesCache(imageDir, { keepPaths = [] } = {}) {
-  if (!imageDir || !isDirectoryPath(imageDir)) {
-    return { totalCount: 0, totalBytes: 0, unreferencedCount: 0, unreferencedBytes: 0 };
-  }
+function scanPastedImages(imageDir, keepPaths = []) {
+  if (!imageDir || !isDirectoryPath(imageDir)) return [];
   const keepKeys = new Set();
   for (const p of keepPaths || []) {
     if (typeof p === 'string' && p.trim()) keepKeys.add(pathKey(p));
@@ -513,29 +511,36 @@ export function inspectPastedImagesCache(imageDir, { keepPaths = [] } = {}) {
   try {
     entries = fs.readdirSync(imageDir, { withFileTypes: true });
   } catch {
-    return { totalCount: 0, totalBytes: 0, unreferencedCount: 0, unreferencedBytes: 0 };
+    return [];
   }
-  let totalCount = 0;
-  let totalBytes = 0;
-  let unreferencedCount = 0;
-  let unreferencedBytes = 0;
+  const files = [];
   for (const ent of entries) {
     if (!ent.isFile() || !/^clipboard-.*\.png$/i.test(ent.name)) continue;
     const full = path.join(imageDir, ent.name);
-    let size = 0;
     try {
-      size = fs.statSync(full).size;
+      const st = fs.statSync(full);
+      const key = pathKey(full);
+      files.push({ full, key, isProtected: keepKeys.has(key), mtimeMs: st.mtimeMs, size: st.size });
     } catch {
-      continue;
-    }
-    totalCount += 1;
-    totalBytes += size;
-    if (!keepKeys.has(pathKey(full))) {
-      unreferencedCount += 1;
-      unreferencedBytes += size;
+      // Ignore unreadable file.
     }
   }
-  return { totalCount, totalBytes, unreferencedCount, unreferencedBytes };
+  return files;
+}
+
+export function inspectPastedImagesCache(imageDir, { keepPaths = [] } = {}) {
+  const files = scanPastedImages(imageDir, keepPaths);
+  let totalBytes = 0;
+  let unreferencedCount = 0;
+  let unreferencedBytes = 0;
+  for (const f of files) {
+    totalBytes += f.size;
+    if (!f.isProtected) {
+      unreferencedCount += 1;
+      unreferencedBytes += f.size;
+    }
+  }
+  return { totalCount: files.length, totalBytes, unreferencedCount, unreferencedBytes };
 }
 
 export function prunePastedImages(
@@ -547,30 +552,8 @@ export function prunePastedImages(
     nowMs = Date.now(),
   } = {}
 ) {
-  if (!imageDir || !isDirectoryPath(imageDir)) return { removed: 0, kept: 0, freedBytes: 0 };
-  const keepKeys = new Set();
-  for (const p of keepPaths || []) {
-    if (typeof p === 'string' && p.trim()) keepKeys.add(pathKey(p));
-  }
-
-  let entries;
-  try {
-    entries = fs.readdirSync(imageDir, { withFileTypes: true });
-  } catch {
-    return { removed: 0, kept: 0, freedBytes: 0 };
-  }
-
-  const files = [];
-  for (const ent of entries) {
-    if (!ent.isFile() || !/^clipboard-.*\.png$/i.test(ent.name)) continue;
-    const full = path.join(imageDir, ent.name);
-    try {
-      const st = fs.statSync(full);
-      files.push({ full, key: pathKey(full), mtimeMs: st.mtimeMs, size: st.size });
-    } catch {
-      // Ignore unreadable file.
-    }
-  }
+  const files = scanPastedImages(imageDir, keepPaths);
+  if (files.length === 0) return { removed: 0, kept: 0, freedBytes: 0 };
 
   // Newest first.
   files.sort((a, b) => b.mtimeMs - a.mtimeMs);
@@ -579,10 +562,9 @@ export function prunePastedImages(
   let kept = 0;
   let freedBytes = 0;
   for (const f of files) {
-    const isProtected = keepKeys.has(f.key);
     const tooOld = maxAgeMs > 0 && nowMs - f.mtimeMs > maxAgeMs;
     const overCap = kept >= maxFiles;
-    if (!isProtected && (tooOld || overCap)) {
+    if (!f.isProtected && (tooOld || overCap)) {
       try {
         fs.unlinkSync(f.full);
         removed += 1;

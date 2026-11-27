@@ -25,9 +25,14 @@ test('win-shell-helper.ps1 is strictly pure ASCII for Windows PowerShell 5.1 loc
     'recycle_items must format failure messages with partial-progress helper'
   );
   assert.equal(
-    ps1.includes('Start-Process -FilePath $gb -ArgumentList'),
+    ps1.includes('Start-Process'),
     false,
-    'Start-GitBashInDir must use ShellExecuteW instead of PowerShell 5.1 Start-Process unquoted ArgumentList'
+    'win-shell-helper.ps1 must use Win32 ShellExecuteW instead of PowerShell 5.1 Start-Process (which breaks [ ] wildcard paths)'
+  );
+  assert.equal(
+    ps1.includes('GetDriveTypeW(root) != DRIVE_FIXED'),
+    true,
+    'RecycleItem must enforce DRIVE_FIXED whitelist to avoid permanent deletion on removable/RAMDisk volumes'
   );
 });
 
@@ -159,6 +164,14 @@ test('win-shell-helper.ps1 parses cleanly and responds to ping, get_drives, make
       () => worker.send('recycle_items', { paths: ['\\\\localhost\\share\\demo.txt'] }),
       /Refusing to recycle network/
     );
+    const activeLetters = new Set(drvRes.drives.map((d) => String(d.letter || '').toUpperCase()));
+    const nonFixedLetter = ['Q', 'W', 'Y', 'X', 'V', 'U', 'T', 'S', 'R', 'P'].find((l) => !activeLetters.has(l));
+    if (nonFixedLetter) {
+      await assert.rejects(
+        () => worker.send('recycle_items', { paths: [`${nonFixedLetter}:\\demo.txt`] }),
+        /Refusing to recycle non-fixed drive path/
+      );
+    }
 
     // Locked file must fail quickly via IFileOperation (FOF_NOERRORUI) without popping a blocking dialog.
     const lockedFile = path.join(tmpDir, 'locked.txt');

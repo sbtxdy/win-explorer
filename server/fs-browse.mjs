@@ -272,30 +272,46 @@ async function collectRecursiveMatches(
   rootDir,
   { showHidden = false, normalizedQuery = '', maxDepth = 4, timeBudgetMs = 2000, maxMatches = 1600, ioTimeoutMs = 0 }
 ) {
+  let rootDirents;
+  try {
+    const res = ioTimeoutMs > 0
+      ? await withTimeout(fs.promises.readdir(rootDir, { withFileTypes: true }), ioTimeoutMs, TIMEOUT_SENTINEL)
+      : await fs.promises.readdir(rootDir, { withFileTypes: true });
+    if (res === TIMEOUT_SENTINEL) {
+      throw new Error(`读取目录超时 ${rootDir}`);
+    }
+    rootDirents = res;
+  } catch (err) {
+    if (err?.message?.startsWith('读取目录超时 ')) throw err;
+    throw new Error(`读取目录失败 ${rootDir}：${err.code || err.message}`);
+  }
+
   const deadline = Date.now() + Math.max(200, timeBudgetMs);
   const matches = [];
   let timedOut = false;
 
-  const walk = async (dir, depth) => {
+  const walk = async (dir, depth, preloadedDirents = null) => {
     if (timedOut || matches.length >= maxMatches) return;
     if (Date.now() > deadline) {
       timedOut = true;
       return;
     }
-    let dirents;
-    try {
-      const remainingMs = Math.max(1, deadline - Date.now());
-      const readTimeout = ioTimeoutMs > 0 ? Math.min(ioTimeoutMs, remainingMs) : 0;
-      const res = readTimeout > 0
-        ? await withTimeout(fs.promises.readdir(dir, { withFileTypes: true }), readTimeout, TIMEOUT_SENTINEL)
-        : await fs.promises.readdir(dir, { withFileTypes: true });
-      if (res === TIMEOUT_SENTINEL) {
-        timedOut = true;
+    let dirents = preloadedDirents;
+    if (!dirents) {
+      try {
+        const remainingMs = Math.max(1, deadline - Date.now());
+        const readTimeout = ioTimeoutMs > 0 ? Math.min(ioTimeoutMs, remainingMs) : 0;
+        const res = readTimeout > 0
+          ? await withTimeout(fs.promises.readdir(dir, { withFileTypes: true }), readTimeout, TIMEOUT_SENTINEL)
+          : await fs.promises.readdir(dir, { withFileTypes: true });
+        if (res === TIMEOUT_SENTINEL) {
+          timedOut = true;
+          return;
+        }
+        dirents = res;
+      } catch {
         return;
       }
-      dirents = res;
-    } catch {
-      return;
     }
     const subdirs = [];
     for (const dirent of dirents) {
@@ -326,7 +342,7 @@ async function collectRecursiveMatches(
     }
   };
 
-  await walk(rootDir, 0);
+  await walk(rootDir, 0, rootDirents);
   return { matches, timedOut };
 }
 
@@ -349,39 +365,30 @@ export async function readDirectoryEntries(dirPath, options = {}) {
   const normalizedQuery = query.trim().toLowerCase();
   const useRecursive = Boolean(recursive && normalizedQuery);
   const ioTimeoutMs = getRemoteProbeTimeoutMs(resolvedDir, knownDrives, remoteTimeoutMs);
-  const metaDeadline = ioTimeoutMs > 0 ? Date.now() + ioTimeoutMs : 0;
 
-  const readMeta = (fullPath, dirent) => {
-    if (ioTimeoutMs > 0) {
-      const remaining = metaDeadline - Date.now();
-      if (remaining <= 0) {
-        const isSymlink = dirent?.isSymbolicLink?.() ?? false;
-        const isDirectory = dirent?.isDirectory?.() ?? false;
-        return Promise.resolve({ isDirectory, isSymlink, isBrokenLink: false, size: 0, mtimeMs: 0 });
+  const createMetaReader = () => {
+    const metaDeadline = ioTimeoutMs > 0 ? Date.now() + ioTimeoutMs : 0;
+    return (fullPath, dirent) => {
+      if (ioTimeoutMs > 0) {
+        const remaining = metaDeadline - Date.now();
+        if (remaining <= 0) {
+          const isSymlink = dirent?.isSymbolicLink?.() ?? false;
+          const isDirectory = dirent?.isDirectory?.() ?? false;
+          return Promise.resolve({ isDirectory, isSymlink, isBrokenLink: false, size: 0, mtimeMs: 0 });
+        }
+        return readEntryMetadata(fullPath, dirent, {
+          ioTimeoutMs: Math.max(50, remaining),
+          symlinkTimeoutMs: Math.min(symlinkTimeoutMs, Math.max(50, remaining)),
+        });
       }
-      return readEntryMetadata(fullPath, dirent, {
-        ioTimeoutMs: Math.max(50, remaining),
-        symlinkTimeoutMs: Math.min(symlinkTimeoutMs, Math.max(50, remaining)),
-      });
-    }
-    return readEntryMetadata(fullPath, dirent, { symlinkTimeoutMs });
+      return readEntryMetadata(fullPath, dirent, { symlinkTimeoutMs });
+    };
   };
 
   let entries;
   let searchTimedOut = false;
 
   if (useRecursive) {
-    try {
-      const probeRes = ioTimeoutMs > 0
-        ? await withTimeout(fs.promises.readdir(resolvedDir), ioTimeoutMs, TIMEOUT_SENTINEL)
-        : await fs.promises.readdir(resolvedDir);
-      if (probeRes === TIMEOUT_SENTINEL) {
-        throw new Error(`读取目录超时 ${resolvedDir}`);
-      }
-    } catch (err) {
-      if (err?.message?.startsWith('读取目录超时 ')) throw err;
-      throw new Error(`读取目录失败 ${resolvedDir}：${err.code || err.message}`);
-    }
     const scanned = await collectRecursiveMatches(resolvedDir, {
       showHidden,
       normalizedQuery,
@@ -391,6 +398,7 @@ export async function readDirectoryEntries(dirPath, options = {}) {
       ioTimeoutMs,
     });
     searchTimedOut = scanned.timedOut;
+    const readMeta = createMetaReader();
     entries = await mapWithConcurrency(scanned.matches, 32, async ({ dirent, fullPath, relativePath }) => {
       const { isDirectory, isSymlink, isBrokenLink, size, mtimeMs } = await readMeta(fullPath, dirent);
       return {
@@ -420,6 +428,7 @@ export async function readDirectoryEntries(dirPath, options = {}) {
     const visible = dirents.filter(({ name }) =>
       (showHidden || !isHiddenName(name)) && name.toLowerCase().includes(normalizedQuery)
     );
+    const readMeta = createMetaReader();
     entries = await mapWithConcurrency(visible, 32, async (dirent) => {
       const fullPath = normalizePathValue(path.join(resolvedDir, dirent.name));
       const { isDirectory, isSymlink, isBrokenLink, size, mtimeMs } = await readMeta(fullPath, dirent);

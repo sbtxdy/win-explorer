@@ -10,9 +10,11 @@ import {
   getWindowsDrivesFast,
   openFolderInSystemExplorer,
   openTerminalInDir,
+  openWithDefaultApp,
   pickLocalFiles,
   probeDriveAsync,
   resetDriveCache,
+  revealInSystemExplorer,
   spawnDetachedSafe,
   winShell,
 } from '../server/shell.mjs';
@@ -345,4 +347,55 @@ test('pickLocalFiles passes localized Chinese default dialog title via environme
   assert.ok(encIdx >= 0);
   const decodedScript = Buffer.from(capturedArgs[encIdx + 1], 'base64').toString('utf16le');
   assert.equal(decodedScript.includes('Directory]::Exists'), false);
+});
+
+test('WinShellWorker tags helper business errors with fromHelper and actions rethrow them without secondary fallback', async (t) => {
+  if (process.platform !== 'win32') return t.skip('Windows shell actions');
+  const worker = new WinShellWorker('mock.ps1', {
+    spawnImpl: () => {
+      const child = createFakeChild({ autoRespond: false });
+      queueMicrotask(() => {
+        child.stdout.write(encodeMsg({ ready: true, pid: 4001 }));
+      });
+      let buf = '';
+      child.stdin.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        const lines = buf.split('\n');
+        buf = lines.pop() || '';
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const req = JSON.parse(Buffer.from(line.trim(), 'base64').toString('utf8'));
+          child.stdout.write(encodeMsg({ id: req.id, ok: false, error: 'ShellExecuteW failed with code 1223' }));
+        }
+      });
+      return child;
+    },
+  });
+  try {
+    let caught = null;
+    try {
+      await worker.send('open', { path: 'C:\\setup.exe' });
+    } catch (err) {
+      caught = err;
+    }
+    assert.ok(caught instanceof Error);
+    assert.equal(caught.fromHelper, true);
+    assert.match(caught.message, /1223/);
+  } finally {
+    worker.dispose();
+  }
+
+  const helperErr = Object.assign(new Error('ShellExecuteW failed with code 1223'), { fromHelper: true });
+  t.mock.method(winShell, 'send', async () => {
+    throw helperErr;
+  });
+
+  await assert.rejects(() => revealInSystemExplorer('C:\\missing.txt'), /1223/);
+  await assert.rejects(() => openFolderInSystemExplorer('C:\\missing', { isDirectory: true }), /1223/);
+  await assert.rejects(() => openWithDefaultApp('C:\\setup.exe'), /1223/);
+  await assert.rejects(() => openTerminalInDir('C:\\missing', { isDirectory: true }), /1223/);
+
+  const shellSrc = fs.readFileSync(new URL('../server/shell.mjs', import.meta.url), 'utf8');
+  assert.equal(shellSrc.includes('Start-Process -FilePath'), false, 'fallback open must avoid PS 5.1 wildcard Start-Process');
+  assert.match(shellSrc, /ProcessStartInfo[\s\S]*UseShellExecute = \$true/);
 });

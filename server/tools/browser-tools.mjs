@@ -71,7 +71,11 @@ async function handleOpenExplorerBrowser(args, { stateStore, shell, browserServi
   });
 
   if (args.path && requestedExists && listing.currentPath) {
-    stateStore.setLastPath(listing.currentPath);
+    try {
+      stateStore.setLastPath(listing.currentPath);
+    } catch (err) {
+      process.stderr.write(`[win-explorer:browser] Failed to persist lastPath: ${err.message}\n`);
+    }
   }
 
   const highlightPath =
@@ -130,7 +134,11 @@ async function handleListDirectory(args, { stateStore, shell, browserService }) 
     listing = await browserService.readDefaultDirectory(null, listOpts);
   }
 
-  stateStore.setLastPath(listing.currentPath);
+  try {
+    stateStore.setLastPath(listing.currentPath);
+  } catch (err) {
+    process.stderr.write(`[win-explorer:browser] Failed to persist lastPath: ${err.message}\n`);
+  }
   if (args.saveSort) {
     stateStore.mutate((draft) => {
       if (draft.sortBy === nextSortBy && draft.sortDir === nextSortDir) return false;
@@ -334,6 +342,22 @@ async function handleRenameEntry(args, { shell, remoteTimeoutMs = REMOTE_ACTION_
   };
 }
 
+function getUnsupportedRecycleReason(targetPath, knownDrives = []) {
+  if (isRemoteOrNetworkPath(targetPath, knownDrives)) {
+    return `网络路径不支持安全移入回收站（为防止永久删除已拦截）：${targetPath}`;
+  }
+  const match = typeof targetPath === 'string' ? targetPath.trim().match(/^([a-zA-Z]):/) : null;
+  if (!match || !Array.isArray(knownDrives) || knownDrives.length === 0) return null;
+  const letter = match[1].toUpperCase();
+  const matched = knownDrives.find(
+    (drv) => drv && String(drv.letter || '').toUpperCase() === letter
+  );
+  if (matched && matched.driveType && matched.driveType !== 'fixed') {
+    return `非本地固定磁盘不支持安全移入回收站（为防止永久删除已拦截）：${targetPath}`;
+  }
+  return null;
+}
+
 async function handleTrashEntries(args, { shell }) {
   const rawCandidates = [
     ...(Array.isArray(args.paths) ? args.paths : []),
@@ -342,8 +366,9 @@ async function handleTrashEntries(args, { shell }) {
   const knownDrives = await resolveDrivesForPaths(rawCandidates, shell);
   for (const raw of rawCandidates) {
     const parsed = parsePathReferenceLexical(raw).literal || raw;
-    if (isRemoteOrNetworkPath(parsed, knownDrives)) {
-      return errorResult(`网络路径不支持安全移入回收站（为防止永久删除已拦截）：${parsed}`);
+    const blocked = getUnsupportedRecycleReason(parsed, knownDrives);
+    if (blocked) {
+      return errorResult(blocked);
     }
   }
   const check = await resolveBatchExistingPaths(args, { shell, knownDrives });
@@ -352,8 +377,9 @@ async function handleTrashEntries(args, { shell }) {
     if (isFsRoot(p)) {
       return errorResult(`拒绝将磁盘根目录移入回收站：${p}`);
     }
-    if (isRemoteOrNetworkPath(p, knownDrives)) {
-      return errorResult(`网络路径不支持安全移入回收站（为防止永久删除已拦截）：${p}`);
+    const blocked = getUnsupportedRecycleReason(p, knownDrives);
+    if (blocked) {
+      return errorResult(blocked);
     }
   }
   if (!shell || typeof shell.moveToRecycleBin !== 'function') {

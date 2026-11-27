@@ -190,6 +190,9 @@ window.addEventListener('keydown', (e) => {
   if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
     e.preventDefault();
     if (selectedRow) {
+      if (typeof selectedRow.scrollIntoView === 'function') {
+        selectedRow.scrollIntoView({ block: 'nearest' });
+      }
       const r = selectedRow.getBoundingClientRect();
       openItemMenu(selectedItem, selectedRow, r.left + 48, r.bottom - 4, { focusFirst: true });
     }

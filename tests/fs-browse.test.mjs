@@ -407,3 +407,47 @@ test('getQuickRoots prioritizes explicit pinnedPaths over recentDirs so pinned r
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('recursive remote directory search reads root only once and grants fresh metadata budget after scan', async (t) => {
+  const dir = makeTempDir();
+  try {
+    const subA = path.join(dir, 'sub-a');
+    const subB = path.join(dir, 'sub-b');
+    fs.mkdirSync(subA);
+    fs.mkdirSync(subB);
+    const target = path.join(subB, 'report-match.txt');
+    fs.writeFileSync(target, 'hello remote metadata', 'utf8');
+
+    const rootDrive = path.parse(dir).root.replace(/\\$/, '').replace(/:$/, '').toUpperCase();
+    const fakeRemoteDrives = [{ letter: rootDrive, path: `${rootDrive}:\\`, driveType: 'network' }];
+
+    const origReaddir = fs.promises.readdir;
+    let rootReadCount = 0;
+    t.mock.method(fs.promises, 'readdir', async (targetDir, opts) => {
+      if (samePath(String(targetDir), dir)) {
+        rootReadCount += 1;
+      } else if (samePath(String(targetDir), subA) || samePath(String(targetDir), subB)) {
+        // Two slow subdirs consume ~120ms (> remoteTimeoutMs 90ms) while each single readdir succeeds;
+        // metadata phase must still start with a fresh budget so size & mtimeMs are populated.
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      }
+      return origReaddir(targetDir, opts);
+    });
+
+    const listing = await readDirectoryEntries(dir, {
+      query: 'report-match',
+      recursive: true,
+      knownDrives: fakeRemoteDrives,
+      remoteTimeoutMs: 90,
+      timeBudgetMs: 500,
+    });
+
+    assert.equal(rootReadCount, 1, 'recursive search must not call readdir on rootDir twice');
+    assert.equal(listing.entries.length, 1);
+    assert.equal(listing.entries[0].name, 'report-match.txt');
+    assert.ok(listing.entries[0].size > 0, 'remote recursive match must retain non-zero size');
+    assert.ok(listing.entries[0].mtimeMs > 0, 'remote recursive match must retain non-zero mtimeMs');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

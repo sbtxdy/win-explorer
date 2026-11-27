@@ -1,55 +1,55 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+const TRANSIENT_FS_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && err.code === 'EPERM');
+  }
+}
+
+function inspectLockOwner(lockPath) {
+  try {
+    const content = fs.readFileSync(lockPath, 'utf8').trim();
+    const match = content.match(/^(\d+):(\d+)$/);
+    if (!match) return { valid: false, pid: 0, ts: 0 };
+    return { valid: true, pid: Number(match[1]), ts: Number(match[2]) };
+  } catch {
+    return { valid: false, pid: 0, ts: 0 };
+  }
+}
+
+function statFileMeta(targetPath) {
+  const st = fs.statSync(targetPath, { bigint: true });
+  return {
+    mtime: st.mtimeNs ?? st.mtimeMs,
+    size: st.size,
+    ino: st.ino ?? null,
+  };
+}
+
+function sameStat(a, b) {
+  if (!a || !b) return false;
+  return a.mtime === b.mtime && a.size === b.size && a.ino === b.ino;
+}
+
 export function createJsonStore({
   filePath,
   logTag = 'store',
   createDefault,
   sanitize,
   clone = (v) => structuredClone(v),
+  lockTimeoutMs = 1500,
+  staleLockMs = 5000,
 }) {
   let data = createDefault();
-  let lastKnownMtimeMs = 0;
-  let lastKnownSize = -1;
+  let lastKnownStat = null;
   let version = 0;
-
-  function readFromDisk() {
-    if (!filePath) return null;
-    try {
-      const stat = fs.statSync(filePath);
-      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-      const clean = sanitize(parsed);
-      lastKnownMtimeMs = stat.mtimeMs;
-      lastKnownSize = stat.size;
-      return clean;
-    } catch {
-      return null;
-    }
-  }
-
-  function sync() {
-    if (!filePath) return false;
-    try {
-      const stat = fs.statSync(filePath);
-      if (stat.mtimeMs !== lastKnownMtimeMs || stat.size !== lastKnownSize) {
-        const disk = readFromDisk();
-        if (disk) {
-          data = disk;
-          version += 1;
-          return true;
-        }
-      }
-    } catch (err) {
-      if (err.code === 'ENOENT' && lastKnownSize >= 0) {
-        data = createDefault();
-        lastKnownMtimeMs = 0;
-        lastKnownSize = -1;
-        version += 1;
-        return true;
-      }
-    }
-    return false;
-  }
 
   const retrySleep = (ms) => {
     try {
@@ -59,17 +59,91 @@ export function createJsonStore({
     }
   };
 
+  function readFromDisk({ throwOnIoError = false } = {}) {
+    if (!filePath) return { status: 'none' };
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        const stat = statFileMeta(filePath);
+        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        const clean = sanitize(parsed);
+        lastKnownStat = stat;
+        return { status: 'ok', data: clean };
+      } catch (err) {
+        if (err && err.code === 'ENOENT') {
+          return { status: 'enoent' };
+        }
+        if (err instanceof SyntaxError) {
+          return { status: 'corrupt', error: err };
+        }
+        if (attempt < 5 && err && TRANSIENT_FS_CODES.has(err.code)) {
+          retrySleep(15 * (attempt + 1));
+          continue;
+        }
+        if (throwOnIoError) {
+          throw new Error(`[win-explorer:${logTag}] Failed to read ${filePath}: ${err.message}`, { cause: err });
+        }
+        return { status: 'error', error: err };
+      }
+    }
+  }
+
+  function sync({ strict = false } = {}) {
+    if (!filePath) return false;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        const stat = statFileMeta(filePath);
+        if (!sameStat(stat, lastKnownStat)) {
+          const disk = readFromDisk({ throwOnIoError: strict });
+          if (disk.status === 'ok') {
+            data = disk.data;
+            version += 1;
+            return true;
+          }
+          if (disk.status === 'enoent' && lastKnownStat !== null) {
+            data = createDefault();
+            lastKnownStat = null;
+            version += 1;
+            return true;
+          }
+        }
+        return false;
+      } catch (err) {
+        if (err && err.code === 'ENOENT') {
+          if (lastKnownStat !== null) {
+            data = createDefault();
+            lastKnownStat = null;
+            version += 1;
+            return true;
+          }
+          return false;
+        }
+        if (attempt < 5 && err && TRANSIENT_FS_CODES.has(err.code)) {
+          retrySleep(15 * (attempt + 1));
+          continue;
+        }
+        if (strict) {
+          throw err instanceof Error && err.message.startsWith(`[win-explorer:${logTag}]`)
+            ? err
+            : new Error(`[win-explorer:${logTag}] Failed to sync ${filePath}: ${err.message}`, { cause: err });
+        }
+        return false;
+      }
+    }
+  }
+
   function acquireFileLock() {
     if (!filePath) return null;
     const lockPath = `${filePath}.lock`;
     const dir = path.dirname(filePath);
     try {
       fs.mkdirSync(dir, { recursive: true });
-    } catch {
-      return null;
+    } catch (err) {
+      throw new Error(`[win-explorer:${logTag}] Failed to prepare lock directory for ${filePath}: ${err.message}`, {
+        cause: err,
+      });
     }
-    const deadline = Date.now() + 1500;
-    const staleMs = 5000;
+    const deadline = Date.now() + lockTimeoutMs;
+    let lastErr = null;
     while (true) {
       try {
         const fd = fs.openSync(lockPath, 'wx');
@@ -80,10 +154,18 @@ export function createJsonStore({
         }
         return lockPath;
       } catch (err) {
-        if (err.code !== 'EEXIST') return null;
-        try {
-          const st = fs.statSync(lockPath);
-          if (Date.now() - st.mtimeMs > staleMs) {
+        lastErr = err;
+        if (err.code === 'EEXIST') {
+          let st;
+          try {
+            st = fs.statSync(lockPath);
+          } catch {
+            // Lock disappeared between EEXIST and stat; retry immediately.
+            continue;
+          }
+          const owner = inspectLockOwner(lockPath);
+          const ownerDead = owner.valid && owner.pid !== process.pid && !isPidAlive(owner.pid);
+          if (ownerDead || Date.now() - st.mtimeMs > staleLockMs) {
             try {
               fs.unlinkSync(lockPath);
             } catch {
@@ -91,12 +173,16 @@ export function createJsonStore({
             }
             continue;
           }
-        } catch {
-          // Lock disappeared between EEXIST and stat; retry immediately.
-          continue;
+        } else if (!TRANSIENT_FS_CODES.has(err.code)) {
+          throw new Error(`[win-explorer:${logTag}] Failed to acquire lock for ${filePath}: ${err.message}`, {
+            cause: err,
+          });
         }
         if (Date.now() >= deadline) {
-          return null;
+          throw new Error(
+            `[win-explorer:${logTag}] Timed out acquiring lock for ${filePath} (${lastErr?.code || 'LOCKED'})`,
+            { cause: lastErr }
+          );
         }
         retrySleep(12 + Math.floor(Math.random() * 14));
       }
@@ -123,18 +209,17 @@ export function createJsonStore({
     try {
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(tmpFile, payload, 'utf8');
-      const stat = fs.statSync(tmpFile);
+      const stat = statFileMeta(tmpFile);
       for (let attempt = 0; ; attempt += 1) {
         try {
           fs.renameSync(tmpFile, filePath);
           break;
         } catch (err) {
-          if (attempt >= 2 || !['EPERM', 'EACCES', 'EBUSY'].includes(err.code)) throw err;
+          if (attempt >= 7 || !TRANSIENT_FS_CODES.has(err.code)) throw err;
           retrySleep(15 * (attempt + 1));
         }
       }
-      lastKnownMtimeMs = stat.mtimeMs;
-      lastKnownSize = stat.size;
+      lastKnownStat = stat;
     } catch (err) {
       throw new Error('[win-explorer:' + logTag + '] Failed to persist ' + filePath + ': ' + err.message, { cause: err });
     } finally {
@@ -159,7 +244,7 @@ export function createJsonStore({
   function mutate(updater) {
     const lockPath = acquireFileLock();
     try {
-      sync();
+      sync({ strict: true });
       const draft = clone(data);
       const changed = updater(draft);
       if (changed === false) return { changed: false, data };
@@ -174,7 +259,7 @@ export function createJsonStore({
   }
 
   const initial = readFromDisk();
-  if (initial) data = initial;
+  if (initial.status === 'ok') data = initial.data;
 
   return {
     getData,

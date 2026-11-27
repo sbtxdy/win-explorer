@@ -131,7 +131,11 @@ export async function buildInlineItems(
         if (rel) item.relativePath = rel;
       }
       if (!isRemoteOrNetworkPath(sourceDir, knownDrives)) {
-        await stateStore?.recordRecentDir(sourceDir);
+        try {
+          await stateStore?.recordRecentDir(sourceDir);
+        } catch (err) {
+          process.stderr.write(`[win-explorer:inline] Failed to record recent dir: ${err.message}\n`);
+        }
       }
     }
 
@@ -152,7 +156,11 @@ export async function buildInlineItems(
       remoteTimeoutMs: directoryTimeoutMs,
     });
     if (!isRemoteOrNetworkPath(targetDir, knownDrives)) {
-      await stateStore?.recordRecentDir(targetDir, { verified: true });
+      try {
+        await stateStore?.recordRecentDir(targetDir, { verified: true });
+      } catch (err) {
+        process.stderr.write(`[win-explorer:inline] Failed to record recent dir: ${err.message}\n`);
+      }
     }
     const listing = await readDirectoryEntries(targetDir, {
       showHidden: Boolean(stateStore?.getState().showHidden),

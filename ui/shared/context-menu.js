@@ -9,6 +9,9 @@ function createContextMenu({
   let menuOpen = false;
   let menuFocusIdx = -1;
   let returnFocusEl = null;
+  if (menuEl && typeof menuEl.getAttribute === 'function' && !menuEl.getAttribute('aria-label')) {
+    menuEl.setAttribute('aria-label', '快捷操作菜单');
+  }
 
   function restoreTriggerFocus() {
     const target = returnFocusEl;
@@ -76,6 +79,7 @@ function createContextMenu({
       if (entry.type === 'sep') {
         const sep = document.createElement('div');
         sep.className = 'ctx-sep';
+        sep.setAttribute('role', 'separator');
         menuEl.appendChild(sep);
         continue;
       }
@@ -179,7 +183,7 @@ function createContextMenu({
     const menuH = Math.min(naturalH, maxMenuH);
 
     const left = Math.max(6, Math.min(clientX, viewW - menuW - 8));
-    let top = clientY;
+    let top = Math.max(6, clientY);
     if (top + menuH + 6 > viewH) {
       if (clientY - menuH - 6 >= 6) {
         top = clientY - menuH;
@@ -191,7 +195,7 @@ function createContextMenu({
       top = Math.min(top, Math.max(6, initialViewH - 60));
     }
 
-    const topPx = Math.round(top);
+    const topPx = Math.max(6, Math.round(top));
     menuEl.style.left = `${Math.round(left)}px`;
     menuEl.style.top = `${topPx}px`;
     menuEl.style.maxHeight = `calc(100vh - ${topPx + 6}px)`;
