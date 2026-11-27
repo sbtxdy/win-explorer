@@ -132,10 +132,17 @@ function readResourceHtml(resource) {
   return text;
 }
 
+let stdoutNeedsDrain = false;
+process.stdout.on('drain', () => {
+  stdoutNeedsDrain = false;
+});
+
 function writeJsonLine(obj) {
   if (process.stdout.destroyed || !process.stdout.writable) return;
   try {
-    process.stdout.write(`${JSON.stringify(obj)}\n`);
+    if (!process.stdout.write(`${JSON.stringify(obj)}\n`)) {
+      stdoutNeedsDrain = true;
+    }
   } catch {
     // Ignore write failure on closing pipe.
   }
@@ -241,6 +248,7 @@ async function handleMessage(msg) {
 }
 
 let shuttingDown = false;
+let flushScheduled = false;
 let eofReceived = false;
 let inFlightCount = 0;
 
@@ -257,9 +265,25 @@ function exitCleanly(code = 0) {
 }
 
 function maybeExitAfterDrain() {
-  if (eofReceived && inFlightCount === 0) {
+  if (!eofReceived || inFlightCount > 0 || shuttingDown) return;
+  const needsFlush = !process.stdout.destroyed && process.stdout.writable && (
+    stdoutNeedsDrain || process.stdout.writableLength > 0
+  );
+  if (!needsFlush) {
     exitCleanly(0);
+    return;
   }
+  if (flushScheduled) return;
+  flushScheduled = true;
+  const done = () => {
+    clearTimeout(flushTimer);
+    exitCleanly(0);
+  };
+  const flushTimer = setTimeout(done, 1500);
+  flushTimer.unref?.();
+  process.stdout.once('drain', done);
+  process.stdout.once('close', done);
+  process.stdout.once('error', done);
 }
 
 process.on('exit', cleanup);
@@ -279,7 +303,7 @@ const rl = readline.createInterface({
 rl.on('close', () => {
   eofReceived = true;
   if (inFlightCount === 0) {
-    exitCleanly(0);
+    maybeExitAfterDrain();
     return;
   }
   const drainTimer = setTimeout(() => exitCleanly(0), 5000);

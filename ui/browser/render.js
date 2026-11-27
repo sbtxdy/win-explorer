@@ -119,8 +119,10 @@ function renderTabsAndToolbar() {
   const isDirMode = state.mode === 'directory';
   el.tabDir.classList.toggle('active', isDirMode);
   el.tabDir.setAttribute('aria-selected', String(isDirMode));
+  el.tabDir.tabIndex = isDirMode ? 0 : -1;
   el.tabArtifacts.classList.toggle('active', !isDirMode);
   el.tabArtifacts.setAttribute('aria-selected', String(!isDirMode));
+  el.tabArtifacts.tabIndex = !isDirMode ? 0 : -1;
   el.listContainer.setAttribute('aria-labelledby', isDirMode ? 'tab-dir' : 'tab-artifacts');
   el.pathRow.style.display = isDirMode ? 'flex' : 'none';
   el.selSort.style.display = isDirMode ? 'inline-block' : 'none';
@@ -246,9 +248,13 @@ function renderBreadcrumbs() {
       sep.textContent = '›';
       el.breadcrumbs.appendChild(sep);
     }
+    const isLast = idx === state.breadcrumbs.length - 1;
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'crumb-btn' + (idx === state.breadcrumbs.length - 1 ? ' last' : '');
+    btn.className = 'crumb-btn' + (isLast ? ' last' : '');
+    if (isLast) {
+      btn.setAttribute('aria-current', 'page');
+    }
     btn.textContent = crumb.name;
     btn.title = crumb.path;
     btn.addEventListener('click', () => loadDirectory(crumb.path));
@@ -443,7 +449,9 @@ function createBrowserRow(item, isDirMode) {
   if (!isDirMode) {
     const sub = document.createElement('div');
     sub.className = 'file-sub';
-    sub.textContent = `${item.conversationId.slice(0, 8)} · ${item.relativePath}`;
+    const convShort = typeof item.conversationId === 'string' ? item.conversationId.slice(0, 8) : '';
+    const relPath = item.relativePath || item.name || '';
+    sub.textContent = convShort ? `${convShort} · ${relPath}` : relPath;
     main.appendChild(sub);
   } else if (item.relativePath && item.relativePath !== item.name) {
     const sub = document.createElement('div');
@@ -557,6 +565,7 @@ function renderList() {
     frag.appendChild(createBrowserRow(item, isDirMode));
   }
   container.replaceChildren(frag);
+  syncRowActionsTabindex();
   container.scrollTop = prevScrollTop;
 }
 

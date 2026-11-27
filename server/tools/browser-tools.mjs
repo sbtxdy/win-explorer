@@ -68,6 +68,7 @@ async function handleOpenExplorerBrowser(args, { stateStore, shell, browserServi
     sortBy: appState.sortBy || 'name',
     sortDir: appState.sortDir || 'asc',
     limit: 800,
+    requestedDirVerified: Boolean(requestedTargetDir),
   });
 
   if (args.path && requestedExists && listing.currentPath) {
@@ -135,17 +136,28 @@ async function handleListDirectory(args, { stateStore, shell, browserService }) 
   }
 
   try {
-    stateStore.setLastPath(listing.currentPath);
+    if (args.saveSort) {
+      const resolvedPath = listing.currentPath ? normalizePathValue(listing.currentPath) : null;
+      stateStore.mutate((draft) => {
+        let changed = false;
+        if (resolvedPath && !samePath(draft.lastPath, resolvedPath)) {
+          draft.lastPath = resolvedPath;
+          changed = true;
+        }
+        if (draft.sortBy !== nextSortBy || draft.sortDir !== nextSortDir) {
+          draft.sortBy = nextSortBy;
+          draft.sortDir = nextSortDir;
+          changed = true;
+        }
+        return changed;
+      });
+    } else {
+      stateStore.setLastPath(listing.currentPath);
+    }
   } catch (err) {
-    process.stderr.write(`[win-explorer:browser] Failed to persist lastPath: ${err.message}\n`);
-  }
-  if (args.saveSort) {
-    stateStore.mutate((draft) => {
-      if (draft.sortBy === nextSortBy && draft.sortDir === nextSortDir) return false;
-      draft.sortBy = nextSortBy;
-      draft.sortDir = nextSortDir;
-      return true;
-    });
+    process.stderr.write(
+      `[win-explorer:browser] Failed to persist ${args.saveSort ? 'lastPath/sort' : 'lastPath'}: ${err.message}\n`
+    );
   }
   const roots = await browserService.getQuickRoots(Boolean(args.forceRefresh));
 
@@ -182,6 +194,7 @@ export async function handleUpdateBrowserPrefs(args, { stateStore, shell, browse
     ? await resolvePathWithRemoteTimeout(args.pinPath, {
         knownDrives: await resolveDrivesForPaths([args.pinPath], shell),
         remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+        literalOnly: true,
       })
     : null;
   if (args.pinPath && (!pinInfo || !pinInfo.isDirectory)) {
@@ -408,6 +421,7 @@ async function handlePreviewFileContent(args, { shell }) {
     knownDrives,
     remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
     includeMeta: true,
+    literalOnly: true,
   });
   if (!check.ok) return check.error;
   const res = await readQuickLookPreview(check.targetPath, {

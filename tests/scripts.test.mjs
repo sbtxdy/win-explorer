@@ -104,18 +104,27 @@ test('doctor rejects an eager app-only tool and invalid or union-only nested sch
       type: 'object',
       properties: {
         rows: { type: 'array' },
+        arrayType: { type: ['string', 'null'] },
         unionItems: { type: 'array', items: { anyOf: [{ type: 'string' }, { type: 'object', properties: { a: { type: 'string' } } }] } },
         unionField: { anyOf: [{ type: 'string' }, { type: 'number' }] },
       },
     },
   };
   const { issues } = checkConfigAndRulesConsistency({
-    tools: [tool], rulesText: '', mcpCfg: { mcpServers: { explorer: { tools: { internal: { eager: true } } } } },
+    tools: [tool],
+    rulesText: '不要引用 app-only 工具 `internal_app_tool`',
+    mcpCfg: { mcpServers: { explorer: { tools: { internal: { eager: true } } } } },
   });
   assert.ok(issues.some((line) => line.includes('model-visible')));
   assert.ok(issues.some((line) => line.includes('rows') && line.includes('items')));
+  assert.ok(issues.some((line) => line.includes('arrayType') && line.includes('missing concrete type')));
   assert.ok(issues.some((line) => line.includes('unionItems.items.anyOf')));
   assert.ok(issues.some((line) => line.includes('unionField.anyOf')));
+
+  const appOnlyMention = checkConfigAndRulesConsistency({
+    rulesText: '使用 `show_files_inline`、`ask_card`、`open_explorer_browser`、`reveal_in_explorer` 与 `trash_entries`。',
+  });
+  assert.ok(appOnlyMention.issues.some((line) => line.includes('trash_entries')));
 });
 
 test('failed installation switch restores the complete previous directory', async (t) => {

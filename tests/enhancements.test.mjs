@@ -8,7 +8,13 @@ import { collectRecentArtifacts } from '../server/artifacts.mjs';
 import { readImagePreviewDataUrl, readQuickLookPreview, validateWindowsEntryName } from '../server/file-preview.mjs';
 import { createBrowserService, readDirectoryEntries } from '../server/fs-browse.mjs';
 import { createJsonStore } from '../server/json-store.mjs';
-import { createQuestionStore, inspectPastedImagesCache, prunePastedImages } from '../server/questions.mjs';
+import {
+  createQuestionStore,
+  inspectPastedImagesCache,
+  normalizeDraftInput,
+  prunePastedImages,
+  validateAndNormalizeAnswers,
+} from '../server/questions.mjs';
 import { createStateStore } from '../server/state.mjs';
 import { createToolHandler } from '../server/tools/index.mjs';
 import { createPageSandbox } from './helpers/dom-sandbox.mjs';
@@ -1286,6 +1292,129 @@ test('destructive app-only tools use literalOnly resolution and oversized local 
     assert.equal(giantRes.ok, false);
     assert.match(giantRes.error, /图片体积过大/);
     assert.equal(h.calls.filter((c) => c[0] === 'make_image_thumb').length, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('list_directory saveSort merges state lock and degrades gracefully alongside ask_card saveCard failures', async (t) => {
+  const tmpDir = makeTempDir();
+  try {
+    const docsDir = path.join(tmpDir, 'docs');
+    fs.mkdirSync(docsDir);
+    fs.writeFileSync(path.join(docsDir, 'a.txt'), '1', 'utf8');
+    fs.writeFileSync(path.join(docsDir, 'b.txt'), '22', 'utf8');
+
+    const h = createMockHarness(tmpDir);
+    const warnings = [];
+    t.mock.method(process.stderr, 'write', (chunk) => {
+      warnings.push(String(chunk));
+      return true;
+    });
+
+    let mutateCalls = 0;
+    let setLastPathCalls = 0;
+    const origMutate = h.stateStore.mutate;
+    h.stateStore.mutate = (fn) => {
+      mutateCalls += 1;
+      return origMutate(fn);
+    };
+    const origSetLastPath = h.stateStore.setLastPath;
+    h.stateStore.setLastPath = (p) => {
+      setLastPathCalls += 1;
+      return origSetLastPath(p);
+    };
+
+    const okList = await h.handle('list_directory', {
+      path: docsDir,
+      sortBy: 'size',
+      sortDir: 'desc',
+      saveSort: true,
+    });
+    assert.equal(okList.isError, undefined);
+    assert.equal(mutateCalls, 1, 'saveSort should combine lastPath + sort into a single mutate call');
+    assert.equal(setLastPathCalls, 0);
+    assert.equal(h.stateStore.getState().sortBy, 'size');
+    assert.equal(h.stateStore.getState().sortDir, 'desc');
+
+    h.stateStore.mutate = () => {
+      throw new Error('state lock timed out');
+    };
+    const degradedList = await h.handle('list_directory', {
+      path: docsDir,
+      sortBy: 'mtime',
+      sortDir: 'desc',
+      saveSort: true,
+    });
+    assert.equal(degradedList.isError, undefined);
+    assert.equal(degradedList.structuredContent.listing.totalCount, 2);
+
+    h.questionStore.saveCard = () => {
+      throw new Error('question lock timed out');
+    };
+    const degradedCard = await h.handle('ask_card', {
+      title: '锁降级测试',
+      questions: [{ prompt: '选择方案', options: [{ label: 'A' }, { label: 'B' }] }],
+    });
+    assert.equal(degradedCard.isError, undefined);
+    assert.equal(degradedCard.structuredContent.card.title, '锁降级测试');
+    assert.ok(warnings.some((w) => w.includes('Failed to persist lastPath/sort')));
+    assert.ok(warnings.some((w) => w.includes('Failed to persist card')));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('non-destructive app-only tools and question attachments enforce literalOnly resolution', async () => {
+  const tmpDir = makeTempDir();
+  try {
+    const h = createMockHarness(tmpDir);
+    const siblingFile = path.join(tmpDir, 'note');
+    const siblingDir = path.join(tmpDir, 'sub');
+    const siblingPng = path.join(tmpDir, 'shot.png');
+    fs.writeFileSync(siblingFile, 'hello', 'utf8');
+    fs.mkdirSync(siblingDir);
+    fs.writeFileSync(siblingPng, ONE_PX_PNG);
+
+    for (const [toolName, args] of [
+      ['open_folder_in_explorer', { path: `${siblingDir}#L1` }],
+      ['open_in_system', { path: `${siblingFile}#L1` }],
+      ['open_terminal', { path: `${siblingDir}#L1` }],
+      ['copy_file_to_clipboard', { paths: [`${siblingFile}#L1`] }],
+      ['preview_file_content', { path: `${siblingFile}#L1` }],
+      ['update_browser_prefs', { pinPath: `${siblingDir}#L1` }],
+      ['get_image_preview', { path: `${siblingPng}#L1` }],
+    ]) {
+      const res = await h.handle(toolName, args);
+      assert.equal(res.isError, true, `${toolName} must reject missing #L1 path instead of matching sibling`);
+    }
+
+    const card = {
+      cardId: 'card-literal',
+      title: 'Literal Check',
+      questions: [{ id: 'q1', type: 'text', prompt: '补充说明' }],
+    };
+    const validated = await validateAndNormalizeAnswers(
+      card,
+      { q1: { text: 'ok', files: [`${siblingFile}#L1`] } },
+      [`${siblingFile}#L2`]
+    );
+    assert.equal(validated.ok, true);
+    assert.equal(validated.answers.q1.files[0].exists, false);
+    assert.equal(validated.answers.q1.files[0].path.endsWith('#L1'), true);
+    assert.equal(validated.extraFiles[0].exists, false);
+    assert.equal(validated.extraFiles[0].path.endsWith('#L2'), true);
+
+    const draftRes = await normalizeDraftInput(
+      card,
+      { q1: { text: 'draft', files: [`${siblingFile}#L3`] } },
+      [`${siblingFile}#L4`]
+    );
+    assert.equal(draftRes.ok, true);
+    assert.equal(draftRes.draft.answers.q1.files[0].exists, false);
+    assert.equal(draftRes.draft.answers.q1.files[0].path.endsWith('#L3'), true);
+    assert.equal(draftRes.draft.extraFiles[0].exists, false);
+    assert.equal(draftRes.draft.extraFiles[0].path.endsWith('#L4'), true);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

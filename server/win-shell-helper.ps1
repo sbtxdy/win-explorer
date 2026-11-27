@@ -721,7 +721,7 @@ while ($true) {
                 Write-B64Response @{ id = $reqId; ok = $true; action = 'open_terminal'; engine = 'wt'; wtMode = $wtMode }
                 continue
             }
-            if (Start-PwshInDir $full) {
+            if ($termApp -ne 'pwsh' -and (Start-PwshInDir $full)) {
                 Write-B64Response @{ id = $reqId; ok = $true; action = 'open_terminal'; engine = 'pwsh' }
                 continue
             }

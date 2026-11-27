@@ -14,8 +14,8 @@
   <div class="app" id="app">
     <div class="header">
       <div class="tabs" role="tablist" aria-label="浏览视图">
-        <button class="tab-btn active" id="tab-dir" type="button" role="tab" aria-selected="true">目录浏览</button>
-        <button class="tab-btn" id="tab-artifacts" type="button" role="tab" aria-selected="false">最近产出</button>
+        <button class="tab-btn active" id="tab-dir" type="button" role="tab" aria-selected="true" tabindex="0">目录浏览</button>
+        <button class="tab-btn" id="tab-artifacts" type="button" role="tab" aria-selected="false" tabindex="-1">最近产出</button>
       </div>
       <div class="header-actions">
         <button class="pill-btn" id="btn-new-folder" type="button" data-icon-start="plus" title="在当前目录新建文件夹">新建文件夹</button>
@@ -69,7 +69,7 @@
         <button class="icon-btn ui-icon" id="btn-back" type="button" data-icon="arrow-l" title="后退 (Alt+←)" aria-label="后退" disabled></button>
         <button class="icon-btn ui-icon" id="btn-forward" type="button" data-icon="arrow-r" title="前进 (Alt+→)" aria-label="前进" disabled></button>
         <button class="icon-btn ui-icon" id="btn-up" type="button" data-icon="arrow-u" title="返回上级目录 (Alt+↑)" aria-label="返回上级目录"></button>
-        <div class="breadcrumbs" id="breadcrumbs" title="点击面包屑跳转，点击右侧编辑完整路径"></div>
+        <div class="breadcrumbs" id="breadcrumbs" role="navigation" aria-label="当前路径" title="点击面包屑跳转，点击右侧编辑完整路径"></div>
         <input class="path-input" id="path-input" type="text" style="display:none;" aria-label="输入目录路径" placeholder="输入路径后回车，例如 C:\Projects\demo 或 ~/.gemini" />
         <button class="icon-btn ui-icon" id="btn-edit-path" type="button" data-icon="edit" title="手动输入路径 (Ctrl+L)" aria-label="手动输入路径"></button>
         <button class="icon-btn ui-icon" id="btn-pin" type="button" data-icon="star-outline" title="收藏/取消收藏当前目录" aria-label="收藏当前目录" aria-pressed="false"></button>

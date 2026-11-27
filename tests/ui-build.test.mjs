@@ -350,7 +350,7 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.match(questionCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*\.q-opt\.selected\s*\{[^}]*outline:\s*2px\s+solid\s+Highlight/);
   assert.match(
     browserCss,
-    /@container\s+browser-app\s*\(max-width:\s*380px\)[\s\S]*\.filter-row\s+\.select-sort\s*\{[^}]*max-width:\s*82px/
+    /@container\s+browser-app\s*\(max-width:\s*380px\)[\s\S]*\.filter-row\s+\.select-sort\s*\{[^}]*max-width:\s*90px/
   );
   assert.equal(
     /@container\s+browser-app\s*\(max-width:\s*380px\)[\s\S]*^\s*\.select-sort\s*\{/m.test(browserCss),
@@ -403,5 +403,12 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
     browserCss,
     /@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{\s*\.roots-bar\s*\{[^}]*scrollbar-width:\s*none[^}]*animation-timeline:\s*scroll\(self inline\)/
   );
-  assert.match(browserCss, /@container\s+browser-app\s*\(max-width:\s*420px\)[\s\S]*\.batch-bar\s+\.pill-btn\s*\{[^}]*--icon-start:\s*initial/);
+  assert.match(browserCss, /@container\s+browser-app\s*\(max-width:\s*420px\)[\s\S]*\.batch-bar\s+\.pill-btn\s*\{[^}]*min-block-size:\s*24px[^}]*--icon-start:\s*initial/);
+  assert.match(themeCss, /\.ctx-menu\s*\{[^}]*max-width:\s*min\(276px,\s*calc\(100vw - 12px\)\)/);
+  assert.match(themeCss, /\.ctx-item-main\s*\{[^}]*white-space:\s*nowrap/);
+  assert.match(questionCss, /\.q-prompt-row\s*\{[^}]*flex-wrap:\s*nowrap/);
+  assert.match(questionCss, /\.q-opt-top\s*\{[^}]*flex-wrap:\s*nowrap/);
+  assert.match(questionCss, /@container\s+question-card\s*\(max-width:\s*420px\)[\s\S]*\.ref-files-bar[\s\S]*flex-direction:\s*column;\s*flex-wrap:\s*nowrap/);
+  assert.match(browserCss, /\.crumb-btn:focus-visible\s*\{[^}]*outline-offset:\s*-2px/);
+  assert.match(browserCss, /\.select-sort\s*\{[^}]*transition:[^;]*color 0\.12s ease/);
 });

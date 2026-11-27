@@ -8,7 +8,6 @@ import {
   TIMEOUT_SENTINEL,
   buildBreadcrumbs,
   getBrainDir,
-  isDirectoryPath,
   isFsRoot,
   isHiddenName,
   mapWithConcurrency,
@@ -273,36 +272,7 @@ export async function resolveExplicitPath(
   throw new Error(`路径不存在：${requestedPath}`);
 }
 
-export function getDefaultPathCandidates(appState, knownDrives = []) {
-  const candidates = [];
-  const seen = new Set();
-  const push = (raw) => {
-    if (!raw) return;
-    const norm = normalizePathValue(raw);
-    const key = pathKey(norm);
-    if (!norm || seen.has(key)) return;
-    seen.add(key);
-    candidates.push(norm);
-  };
-  const isSafeLocalDir = (raw) => Boolean(raw) && !isRemoteOrNetworkPath(raw, knownDrives) && isDirectoryPath(raw);
-
-  if (isSafeLocalDir(appState?.lastPath)) {
-    push(appState.lastPath);
-  }
-  const cwd = normalizePathValue(process.cwd());
-  if (cwd && !isFsRoot(cwd) && !samePath(cwd, PLUGIN_ROOT) && isSafeLocalDir(cwd)) {
-    push(cwd);
-  }
-  for (const recentDir of appState?.recentDirs || []) {
-    if (isSafeLocalDir(recentDir)) push(recentDir);
-  }
-  const brain = getBrainDir();
-  if (isDirectoryPath(brain)) push(brain);
-  push(os.homedir());
-  return candidates;
-}
-
-async function getDefaultPathCandidatesAsync(
+export async function getDefaultPathCandidatesAsync(
   appState,
   knownDrives = [],
   { symlinkTimeoutMs = SYMLINK_TARGET_TIMEOUT_MS } = {}
@@ -338,25 +308,33 @@ async function getDefaultPathCandidatesAsync(
 
 export async function readDefaultDirectory(appState, requestedPath, options = {}, knownDrives = []) {
   const symlinkTimeoutMs = options.symlinkTimeoutMs ?? SYMLINK_TARGET_TIMEOUT_MS;
-  const candidates = [];
+  const { requestedDirVerified = false, ...readOpts } = options;
+  let primaryDir = null;
   if (requestedPath) {
-    const info = await resolvePathWithRemoteTimeout(requestedPath, {
-      knownDrives,
-      remoteTimeoutMs: options.remoteTimeoutMs ?? REMOTE_FALLBACK_TIMEOUT_MS,
-    });
-    if (info.isDirectory) candidates.push(info.path);
-    else if (info.exists) candidates.push(normalizePathValue(path.dirname(info.path)));
-  }
-  const defaultCandidates = await getDefaultPathCandidatesAsync(appState, knownDrives, { symlinkTimeoutMs });
-  for (const candidate of defaultCandidates) {
-    if (!candidates.some((c) => samePath(c, candidate))) {
-      candidates.push(candidate);
+    if (requestedDirVerified) {
+      primaryDir = normalizePathValue(requestedPath);
+    } else {
+      const info = await resolvePathWithRemoteTimeout(requestedPath, {
+        knownDrives,
+        remoteTimeoutMs: options.remoteTimeoutMs ?? REMOTE_FALLBACK_TIMEOUT_MS,
+      });
+      if (info.isDirectory) primaryDir = info.path;
+      else if (info.exists) primaryDir = normalizePathValue(path.dirname(info.path));
     }
   }
   let lastError = null;
-  for (const candidate of candidates) {
+  if (primaryDir) {
     try {
-      return await readDirectoryEntries(candidate, { ...options, knownDrives });
+      return await readDirectoryEntries(primaryDir, { ...readOpts, knownDrives });
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  const defaultCandidates = await getDefaultPathCandidatesAsync(appState, knownDrives, { symlinkTimeoutMs });
+  for (const candidate of defaultCandidates) {
+    if (primaryDir && samePath(primaryDir, candidate)) continue;
+    try {
+      return await readDirectoryEntries(candidate, { ...readOpts, knownDrives });
     } catch (err) {
       lastError = err;
     }

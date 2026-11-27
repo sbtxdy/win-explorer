@@ -6,7 +6,7 @@ import path from 'node:path';
 import { collectRecentArtifacts } from '../server/artifacts.mjs';
 import {
   createBrowserService,
-  getDefaultPathCandidates,
+  getDefaultPathCandidatesAsync,
   isRemoteOrNetworkPath,
   readDefaultDirectory,
   readDirectoryEntries,
@@ -179,7 +179,7 @@ test('collectRecentArtifacts reports true totalConversations and expands scan ca
   }
 });
 
-test('isRemoteOrNetworkPath skips UNC and mapped network drives in default candidates', () => {
+test('isRemoteOrNetworkPath skips UNC and mapped network drives in default candidates', async () => {
   const drives = [
     { letter: 'C', path: 'C:\\', driveType: 'fixed' },
     { letter: 'Z', path: 'Z:\\', driveType: 'network' },
@@ -188,7 +188,7 @@ test('isRemoteOrNetworkPath skips UNC and mapped network drives in default candi
   assert.equal(isRemoteOrNetworkPath('Z:\\team\\notes', drives), true);
   assert.equal(isRemoteOrNetworkPath('C:\\Users', drives), false);
 
-  const candidates = getDefaultPathCandidates(
+  const candidates = await getDefaultPathCandidatesAsync(
     { lastPath: 'Z:\\offline\\share', recentDirs: ['\\\\server\\offline'] },
     drives
   );
@@ -526,6 +526,46 @@ test('getQuickRoots, readDefaultDirectory, and clearInvalidPins avoid fs.statSyn
     assert.equal(samePath(listing.currentPath, hangingLink), false);
     assert.deepEqual(syncStatHits, [], 'getQuickRoots, clearInvalidPins, and readDefaultDirectory must not call fs.statSync on browse paths');
     assert.ok(Date.now() - started < 1500, 'hanging local symlinks must settle promptly within symlinkTimeoutMs');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('readDefaultDirectory with requestedDirVerified skips re-probing target and fallback candidates until needed', async (t) => {
+  const dir = makeTempDir();
+  try {
+    const targetDir = path.join(dir, 'target');
+    const fallbackDir = path.join(dir, 'fallback');
+    fs.mkdirSync(targetDir);
+    fs.mkdirSync(fallbackDir);
+    fs.writeFileSync(path.join(targetDir, 'ok.txt'), 'ok', 'utf8');
+    fs.writeFileSync(path.join(fallbackDir, 'fb.txt'), 'fb', 'utf8');
+
+    const probed = [];
+    const origLstat = fs.promises.lstat;
+    t.mock.method(fs.promises, 'lstat', (p, ...rest) => {
+      probed.push(String(p));
+      return origLstat(p, ...rest);
+    });
+
+    const listing = await readDefaultDirectory(
+      { lastPath: fallbackDir, recentDirs: [] },
+      targetDir,
+      { requestedDirVerified: true },
+      []
+    );
+    assert.equal(samePath(listing.currentPath, targetDir), true);
+    assert.equal(probed.some((p) => samePath(p, targetDir)), false, 'verified target dir should not be re-lstat probed');
+    assert.equal(probed.some((p) => samePath(p, fallbackDir)), false, 'fallback candidates should stay lazy when primary dir succeeds');
+
+    const goneDir = path.join(dir, 'vanished-after-verify');
+    const fallbackListing = await readDefaultDirectory(
+      { lastPath: fallbackDir, recentDirs: [] },
+      goneDir,
+      { requestedDirVerified: true },
+      []
+    );
+    assert.equal(samePath(fallbackListing.currentPath, fallbackDir), true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

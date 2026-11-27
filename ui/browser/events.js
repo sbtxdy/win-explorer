@@ -179,11 +179,19 @@ function bindToolbarEvents() {
   const bindTabArrow = (tabEl, siblingEl) => {
     tabEl.addEventListener('keydown', (e) => {
       if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      let target = null;
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') target = siblingEl;
+      else if (e.key === 'Home') target = el.tabDir;
+      else if (e.key === 'End') target = el.tabArtifacts;
+      if (!target) return;
       e.preventDefault();
       e.stopPropagation();
-      siblingEl.focus();
-      siblingEl.click();
+      if (target !== tabEl) {
+        tabEl.tabIndex = -1;
+        target.tabIndex = 0;
+        target.focus();
+        target.click();
+      }
     });
   };
   bindTabArrow(el.tabDir, el.tabArtifacts);

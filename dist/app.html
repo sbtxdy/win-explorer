@@ -336,7 +336,7 @@ html, body {
   z-index: 1000;
   display: none;
   min-width: 224px;
-  max-width: 276px;
+  max-width: min(276px, calc(100vw - 12px));
   max-height: calc(100vh - 12px);
   overflow-y: auto;
   padding: 6px;
@@ -441,6 +441,12 @@ html, body {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  white-space: nowrap;
+}
+
+.ctx-item-main > span:not(.ctx-item-ico) {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ctx-item-ico {
@@ -897,6 +903,20 @@ html, body {
   border: 1px solid var(--border-primary);
   background: var(--input-bg);
   scrollbar-width: none;
+  --fade-size: 20px;
+  scroll-padding-inline: var(--fade-size);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .breadcrumbs {
+    mask:
+      linear-gradient(black, black) no-clip subtract,
+      linear-gradient(to right, black, transparent) 2px 1px / var(--fade-start) calc(100% - 2px) no-repeat no-clip,
+      linear-gradient(to right, transparent, black) calc(100% - 2px) 1px / var(--fade-end) calc(100% - 2px) no-repeat no-clip;
+    animation: reveal-fade-start linear both, hide-fade-end linear both;
+    animation-timeline: scroll(self inline);
+    animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
+  }
 }
 
 .crumb-btn {
@@ -910,6 +930,12 @@ html, body {
   cursor: pointer;
   white-space: nowrap;
   transition: background 0.1s ease, color 0.1s ease;
+}
+
+.crumb-btn:focus-visible {
+  outline-offset: -2px;
+  position: relative;
+  z-index: 1;
 }
 
 .crumb-btn:hover {
@@ -1033,7 +1059,7 @@ html, body {
   font-family: inherit;
   font-size: 12px;
   cursor: pointer;
-  transition: border-color 0.12s ease, background 0.12s ease;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
 }
 
 .select-sort:focus-visible {
@@ -1264,7 +1290,7 @@ html, body {
   }
 
   .filter-row .select-sort {
-    max-width: 82px;
+    max-width: 90px;
     padding: 0 4px;
     font-size: 11.5px;
   }
@@ -1408,7 +1434,7 @@ html, body {
 
   .batch-bar .pill-btn {
     padding: 2px 5px;
-    min-block-size: 22px;
+    min-block-size: 24px;
     --icon-start: initial;
   }
 }
@@ -1698,6 +1724,10 @@ html, body {
     }
   }
 
+  .crumb-btn[aria-current="page"] {
+    text-decoration: underline;
+  }
+
   .toast {
     border: 1px solid CanvasText;
   }
@@ -1708,8 +1738,8 @@ html, body {
   <div class="app" id="app">
     <div class="header">
       <div class="tabs" role="tablist" aria-label="浏览视图">
-        <button class="tab-btn active" id="tab-dir" type="button" role="tab" aria-selected="true">目录浏览</button>
-        <button class="tab-btn" id="tab-artifacts" type="button" role="tab" aria-selected="false">最近产出</button>
+        <button class="tab-btn active" id="tab-dir" type="button" role="tab" aria-selected="true" tabindex="0">目录浏览</button>
+        <button class="tab-btn" id="tab-artifacts" type="button" role="tab" aria-selected="false" tabindex="-1">最近产出</button>
       </div>
       <div class="header-actions">
         <button class="pill-btn" id="btn-new-folder" type="button" data-icon-start="plus" title="在当前目录新建文件夹">新建文件夹</button>
@@ -1763,7 +1793,7 @@ html, body {
         <button class="icon-btn ui-icon" id="btn-back" type="button" data-icon="arrow-l" title="后退 (Alt+←)" aria-label="后退" disabled></button>
         <button class="icon-btn ui-icon" id="btn-forward" type="button" data-icon="arrow-r" title="前进 (Alt+→)" aria-label="前进" disabled></button>
         <button class="icon-btn ui-icon" id="btn-up" type="button" data-icon="arrow-u" title="返回上级目录 (Alt+↑)" aria-label="返回上级目录"></button>
-        <div class="breadcrumbs" id="breadcrumbs" title="点击面包屑跳转，点击右侧编辑完整路径"></div>
+        <div class="breadcrumbs" id="breadcrumbs" role="navigation" aria-label="当前路径" title="点击面包屑跳转，点击右侧编辑完整路径"></div>
         <input class="path-input" id="path-input" type="text" style="display:none;" aria-label="输入目录路径" placeholder="输入路径后回车，例如 C:\Projects\demo 或 ~/.gemini" />
         <button class="icon-btn ui-icon" id="btn-edit-path" type="button" data-icon="edit" title="手动输入路径 (Ctrl+L)" aria-label="手动输入路径"></button>
         <button class="icon-btn ui-icon" id="btn-pin" type="button" data-icon="star-outline" title="收藏/取消收藏当前目录" aria-label="收藏当前目录" aria-pressed="false"></button>
@@ -3146,6 +3176,7 @@ function createItemRowActions({
   const exists = item.exists !== false;
   const broken = Boolean(item.isBrokenLink);
   const canOpenParent = !exists && item.parentDir && item.parentExists !== false;
+  const targetName = item.name || item.relativePath || item.path || '';
 
   const wrap = document.createElement('div');
   wrap.className = className;
@@ -3156,6 +3187,7 @@ function createItemRowActions({
     btnReveal.className = 'mini-btn explorer';
     btnReveal.textContent = '定位';
     btnReveal.title = '在资源管理器中定位并高亮显示';
+    if (targetName) btnReveal.setAttribute('aria-label', `定位 ${targetName}`);
     btnReveal.addEventListener('click', (e) => {
       e.stopPropagation();
       actions.reveal(item.path, rowEl);
@@ -3168,6 +3200,7 @@ function createItemRowActions({
     btnParent.textContent = '上级目录';
     btnParent.disabled = !canOpenParent;
     btnParent.title = canOpenParent ? `打开所在目录：${item.parentDir}` : '所在目录亦不存在';
+    if (targetName) btnParent.setAttribute('aria-label', `上级目录 ${targetName}`);
     btnParent.addEventListener('click', (e) => {
       e.stopPropagation();
       if (canOpenParent) actions.openFolder(item.parentDir, rowEl);
@@ -3182,6 +3215,7 @@ function createItemRowActions({
       btnPreview.className = 'mini-btn preview';
       btnPreview.textContent = '预览';
       btnPreview.title = '在 Antigravity 侧栏直接预览此文件';
+      if (targetName) btnPreview.setAttribute('aria-label', `预览 ${targetName}`);
       btnPreview.addEventListener('click', (e) => {
         e.stopPropagation();
         actions.previewInAuxPane(item, rowEl);
@@ -3193,6 +3227,7 @@ function createItemRowActions({
       btnQuickLook.className = 'mini-btn preview';
       btnQuickLook.textContent = '预览';
       btnQuickLook.title = '快速预览此文件 (Space)';
+      if (targetName) btnQuickLook.setAttribute('aria-label', `预览 ${targetName}`);
       btnQuickLook.addEventListener('click', (e) => {
         e.stopPropagation();
         onQuickLook(item, rowEl);
@@ -3207,6 +3242,7 @@ function createItemRowActions({
     btnOpen.className = 'mini-btn secondary-action';
     btnOpen.textContent = '打开';
     btnOpen.title = '用系统默认程序打开';
+    if (targetName) btnOpen.setAttribute('aria-label', `打开 ${targetName}`);
     btnOpen.addEventListener('click', (e) => {
       e.stopPropagation();
       actions.openDefault(item.path);
@@ -3219,6 +3255,7 @@ function createItemRowActions({
   btnCopy.className = 'mini-btn secondary-action';
   btnCopy.textContent = '路径';
   btnCopy.title = item.location ? `复制路径（含行号 ${item.location}）` : '复制绝对路径';
+  if (targetName) btnCopy.setAttribute('aria-label', `复制路径 ${targetName}`);
   btnCopy.addEventListener('click', (e) => {
     e.stopPropagation();
     actions.copyText(
@@ -3309,6 +3346,7 @@ let pinMutationSeq = 0;
 let inlineRenameNeedsRefreshDir = null;
 let viewIntent = { mode: 'directory', path: '' };
 let cacheStatsPending = false;
+let cleanCachePending = false;
 let toastTimer = null;
 let searchTimer = null;
 
@@ -3440,7 +3478,8 @@ function hideToastPopover() {
 
 function showToast(text, isError = false) {
   el.toast.textContent = text;
-  el.toast.className = isError ? 'toast error show' : 'toast show';
+  el.toast.classList.toggle('error', Boolean(isError));
+  el.toast.classList.add('show');
   if (typeof el.toast.showPopover === 'function') {
     try {
       // Re-open to promote above any modal dialog currently in the Top Layer.
@@ -3457,7 +3496,7 @@ function showToast(text, isError = false) {
   }
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
-    el.toast.className = 'toast';
+    el.toast.classList.remove('show');
     hideToastPopover();
   }, 2600);
 }
@@ -3861,6 +3900,26 @@ async function unpinExplicitPath(targetPath) {
   }
 }
 
+function syncRowActionsTabindex() {
+  const rows = Array.from(el.listContainer.querySelectorAll('.file-row'));
+  if (!rows.length) return;
+  const multiSelected = state.selectedPaths.size > 1;
+  let activeRow = null;
+  if (!multiSelected) {
+    if (state.selectedPaths.size === 1) {
+      activeRow = rows.find((r) => state.selectedPaths.has(normalizeUiPath(r.dataset.path))) || null;
+    } else {
+      activeRow = rows.find((r) => r.querySelector('.row-actions button')) || rows[0];
+    }
+  }
+  for (const r of rows) {
+    const allowTab = !multiSelected && r === activeRow;
+    for (const btn of r.querySelectorAll('.row-actions button')) {
+      btn.tabIndex = allowTab ? 0 : -1;
+    }
+  }
+}
+
 function syncSelectionDom() {
   let matchedRow = null;
   for (const r of el.listContainer.querySelectorAll('.file-row')) {
@@ -3869,6 +3928,7 @@ function syncSelectionDom() {
     r.classList.toggle('selected', isSel);
     if (samePath(r.dataset.path, state.selectedPath)) matchedRow = r;
   }
+  syncRowActionsTabindex();
   renderBatchBar();
   return matchedRow;
 }
@@ -3949,6 +4009,9 @@ async function refreshCacheStatsUi() {
 }
 
 async function cleanPastedCache() {
+  if (cleanCachePending || el.btnCleanCache.disabled) return;
+  cleanCachePending = true;
+  el.btnCleanCache.disabled = true;
   try {
     const res = await rpc.callServerTool('manage_pasted_cache', { action: 'prune' });
     const sc = res?.structuredContent;
@@ -3960,6 +4023,9 @@ async function cleanPastedCache() {
     await refreshCacheStatsUi();
   } catch (err) {
     showToast(`清理缓存失败：${err.message}`, true);
+  } finally {
+    cleanCachePending = false;
+    el.btnCleanCache.disabled = false;
   }
 }
 
@@ -4281,8 +4347,10 @@ function renderTabsAndToolbar() {
   const isDirMode = state.mode === 'directory';
   el.tabDir.classList.toggle('active', isDirMode);
   el.tabDir.setAttribute('aria-selected', String(isDirMode));
+  el.tabDir.tabIndex = isDirMode ? 0 : -1;
   el.tabArtifacts.classList.toggle('active', !isDirMode);
   el.tabArtifacts.setAttribute('aria-selected', String(!isDirMode));
+  el.tabArtifacts.tabIndex = !isDirMode ? 0 : -1;
   el.listContainer.setAttribute('aria-labelledby', isDirMode ? 'tab-dir' : 'tab-artifacts');
   el.pathRow.style.display = isDirMode ? 'flex' : 'none';
   el.selSort.style.display = isDirMode ? 'inline-block' : 'none';
@@ -4408,9 +4476,13 @@ function renderBreadcrumbs() {
       sep.textContent = '›';
       el.breadcrumbs.appendChild(sep);
     }
+    const isLast = idx === state.breadcrumbs.length - 1;
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'crumb-btn' + (idx === state.breadcrumbs.length - 1 ? ' last' : '');
+    btn.className = 'crumb-btn' + (isLast ? ' last' : '');
+    if (isLast) {
+      btn.setAttribute('aria-current', 'page');
+    }
     btn.textContent = crumb.name;
     btn.title = crumb.path;
     btn.addEventListener('click', () => loadDirectory(crumb.path));
@@ -4605,7 +4677,9 @@ function createBrowserRow(item, isDirMode) {
   if (!isDirMode) {
     const sub = document.createElement('div');
     sub.className = 'file-sub';
-    sub.textContent = `${item.conversationId.slice(0, 8)} · ${item.relativePath}`;
+    const convShort = typeof item.conversationId === 'string' ? item.conversationId.slice(0, 8) : '';
+    const relPath = item.relativePath || item.name || '';
+    sub.textContent = convShort ? `${convShort} · ${relPath}` : relPath;
     main.appendChild(sub);
   } else if (item.relativePath && item.relativePath !== item.name) {
     const sub = document.createElement('div');
@@ -4719,6 +4793,7 @@ function renderList() {
     frag.appendChild(createBrowserRow(item, isDirMode));
   }
   container.replaceChildren(frag);
+  syncRowActionsTabindex();
   container.scrollTop = prevScrollTop;
 }
 
@@ -4913,11 +4988,19 @@ function bindToolbarEvents() {
   const bindTabArrow = (tabEl, siblingEl) => {
     tabEl.addEventListener('keydown', (e) => {
       if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      let target = null;
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') target = siblingEl;
+      else if (e.key === 'Home') target = el.tabDir;
+      else if (e.key === 'End') target = el.tabArtifacts;
+      if (!target) return;
       e.preventDefault();
       e.stopPropagation();
-      siblingEl.focus();
-      siblingEl.click();
+      if (target !== tabEl) {
+        tabEl.tabIndex = -1;
+        target.tabIndex = 0;
+        target.focus();
+        target.click();
+      }
     });
   };
   bindTabArrow(el.tabDir, el.tabArtifacts);

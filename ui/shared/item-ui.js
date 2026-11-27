@@ -189,6 +189,7 @@ function createItemRowActions({
   const exists = item.exists !== false;
   const broken = Boolean(item.isBrokenLink);
   const canOpenParent = !exists && item.parentDir && item.parentExists !== false;
+  const targetName = item.name || item.relativePath || item.path || '';
 
   const wrap = document.createElement('div');
   wrap.className = className;
@@ -199,6 +200,7 @@ function createItemRowActions({
     btnReveal.className = 'mini-btn explorer';
     btnReveal.textContent = '定位';
     btnReveal.title = '在资源管理器中定位并高亮显示';
+    if (targetName) btnReveal.setAttribute('aria-label', `定位 ${targetName}`);
     btnReveal.addEventListener('click', (e) => {
       e.stopPropagation();
       actions.reveal(item.path, rowEl);
@@ -211,6 +213,7 @@ function createItemRowActions({
     btnParent.textContent = '上级目录';
     btnParent.disabled = !canOpenParent;
     btnParent.title = canOpenParent ? `打开所在目录：${item.parentDir}` : '所在目录亦不存在';
+    if (targetName) btnParent.setAttribute('aria-label', `上级目录 ${targetName}`);
     btnParent.addEventListener('click', (e) => {
       e.stopPropagation();
       if (canOpenParent) actions.openFolder(item.parentDir, rowEl);
@@ -225,6 +228,7 @@ function createItemRowActions({
       btnPreview.className = 'mini-btn preview';
       btnPreview.textContent = '预览';
       btnPreview.title = '在 Antigravity 侧栏直接预览此文件';
+      if (targetName) btnPreview.setAttribute('aria-label', `预览 ${targetName}`);
       btnPreview.addEventListener('click', (e) => {
         e.stopPropagation();
         actions.previewInAuxPane(item, rowEl);
@@ -236,6 +240,7 @@ function createItemRowActions({
       btnQuickLook.className = 'mini-btn preview';
       btnQuickLook.textContent = '预览';
       btnQuickLook.title = '快速预览此文件 (Space)';
+      if (targetName) btnQuickLook.setAttribute('aria-label', `预览 ${targetName}`);
       btnQuickLook.addEventListener('click', (e) => {
         e.stopPropagation();
         onQuickLook(item, rowEl);
@@ -250,6 +255,7 @@ function createItemRowActions({
     btnOpen.className = 'mini-btn secondary-action';
     btnOpen.textContent = '打开';
     btnOpen.title = '用系统默认程序打开';
+    if (targetName) btnOpen.setAttribute('aria-label', `打开 ${targetName}`);
     btnOpen.addEventListener('click', (e) => {
       e.stopPropagation();
       actions.openDefault(item.path);
@@ -262,6 +268,7 @@ function createItemRowActions({
   btnCopy.className = 'mini-btn secondary-action';
   btnCopy.textContent = '路径';
   btnCopy.title = item.location ? `复制路径（含行号 ${item.location}）` : '复制绝对路径';
+  if (targetName) btnCopy.setAttribute('aria-label', `复制路径 ${targetName}`);
   btnCopy.addEventListener('click', (e) => {
     e.stopPropagation();
     actions.copyText(

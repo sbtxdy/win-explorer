@@ -2308,3 +2308,146 @@ test('browser reports iframe size changes when batch-bar or wrap-wt-mode visibil
   assert.equal(wrapWtMode.style.display, 'none');
   assert.equal(sizeEvents().at(-1).params.height, 576);
 });
+
+test('browser preserves error toast class during exit, sets breadcrumb semantics, roves tab/row-action tabIndex, guards clean cache and missing conversationId', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const timers = [];
+  env.sandbox.setTimeout = (fn) => {
+    timers.push(fn);
+    return timers.length;
+  };
+
+  const toastEl = env.elements.get('toast');
+  let popoverOpen = false;
+  toastEl.matches = (sel) => sel === ':popover-open' && popoverOpen;
+  toastEl.showPopover = () => {
+    popoverOpen = true;
+  };
+  toastEl.hidePopover = () => {
+    popoverOpen = false;
+  };
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { message: {}, updateModelContext: {} }, hostContext: { theme: 'dark' } },
+  });
+  await flush();
+
+  // Tablist starts with roving tabIndex 0 / -1 and breadcrumbs has navigation landmark.
+  const tabDir = env.elements.get('tab-dir');
+  const tabArtifacts = env.elements.get('tab-artifacts');
+  const breadcrumbsEl = env.elements.get('breadcrumbs');
+  assert.equal(tabDir.tabIndex, 0);
+  assert.equal(tabArtifacts.tabIndex, -1);
+  assert.equal(breadcrumbsEl.getAttribute('role'), 'navigation');
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        mode: 'directory',
+        listing: {
+          currentPath: 'D:\\repo\\nested',
+          parentPath: 'D:\\repo',
+          breadcrumbs: [
+            { name: 'D:\\', path: 'D:\\' },
+            { name: 'repo', path: 'D:\\repo' },
+            { name: 'nested', path: 'D:\\repo\\nested' },
+          ],
+          entries: [
+            { name: 'alpha.md', path: 'D:\\repo\\nested\\alpha.md', isDirectory: false, size: 10, mtimeMs: 1000, ext: '.md' },
+            { name: 'beta.md', path: 'D:\\repo\\nested\\beta.md', isDirectory: false, size: 20, mtimeMs: 1000, ext: '.md' },
+            { name: 'gamma.md', path: 'D:\\repo\\nested\\gamma.md', isDirectory: false, size: 30, mtimeMs: 1000, ext: '.md' },
+          ],
+          totalCount: 3,
+          truncated: false,
+        },
+        roots: [],
+        prefs: {
+          showHidden: false,
+          folderDoubleClick: 'enter',
+          pinnedPaths: [],
+          sortBy: 'name',
+          sortDir: 'asc',
+          terminalApp: 'auto',
+          wtMode: 'new_tab',
+        },
+      },
+    },
+  });
+  await flush();
+
+  // Last breadcrumb carries aria-current="page".
+  const crumbs = breadcrumbsEl.querySelectorAll('.crumb-btn');
+  assert.equal(crumbs.length, 3);
+  assert.equal(crumbs[0].getAttribute('aria-current'), null);
+  assert.equal(crumbs[2].getAttribute('aria-current'), 'page');
+
+  // Row-action buttons carry disambiguated aria-labels and avoid Tab-stop explosion.
+  const rows = env.elements.get('list-container').querySelectorAll('.file-row');
+  const rowBtnTabs = (row) => row.querySelectorAll('.row-actions button').map((b) => b.tabIndex);
+  assert.ok(rows[0].querySelectorAll('.row-actions button')[0].getAttribute('aria-label').includes('alpha.md'));
+  assert.equal(rowBtnTabs(rows[0]).every((t) => t === 0), true, 'first row actions focusable when nothing selected');
+  assert.equal(rowBtnTabs(rows[1]).every((t) => t === -1), true);
+  assert.equal(rowBtnTabs(rows[2]).every((t) => t === -1), true);
+
+  // Single selection exposes only selected row actions to Tab order.
+  rows[1].dispatch('click');
+  assert.equal(rowBtnTabs(rows[0]).every((t) => t === -1), true);
+  assert.equal(rowBtnTabs(rows[1]).every((t) => t === 0), true);
+  assert.equal(rowBtnTabs(rows[2]).every((t) => t === -1), true);
+
+  // Multi-selection removes all row actions from Tab order so Tab goes straight to batch-bar.
+  rows[2].dispatch('click', { ctrlKey: true });
+  assert.equal(rowBtnTabs(rows[0]).every((t) => t === -1), true);
+  assert.equal(rowBtnTabs(rows[1]).every((t) => t === -1), true);
+  assert.equal(rowBtnTabs(rows[2]).every((t) => t === -1), true);
+
+  // cleanPastedCache disables button while in-flight to prevent double-click duplicate prune calls.
+  const btnClean = env.elements.get('btn-clean-cache');
+  btnClean.click();
+  btnClean.click();
+  const pruneReqs = env.posted.filter((m) => m.params?.name === 'manage_pasted_cache' && m.params?.arguments?.action === 'prune');
+  assert.equal(pruneReqs.length, 1);
+  assert.equal(btnClean.disabled, true);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: pruneReqs[0].id,
+    result: { isError: true, content: [{ type: 'text', text: '磁盘繁忙' }] },
+  });
+  await flush();
+  assert.equal(btnClean.disabled, false);
+
+  // Error toast keeps .error class while fading out so exit transition does not flash neutral background.
+  assert.equal(toastEl.classList.contains('error'), true);
+  assert.equal(toastEl.classList.contains('show'), true);
+  timers.at(-1)();
+  assert.equal(popoverOpen, false);
+  assert.equal(toastEl.classList.contains('show'), false);
+  assert.equal(toastEl.classList.contains('error'), true);
+
+  // Switching to artifacts via ArrowRight updates roving tabIndex and tolerates missing conversationId.
+  tabDir.dispatch('keydown', { key: 'ArrowRight' });
+  assert.equal(tabDir.tabIndex, -1);
+  assert.equal(tabArtifacts.tabIndex, 0);
+  const artReq = env.posted.filter((m) => m.params?.name === 'get_recent_artifacts').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: artReq.id,
+    result: {
+      structuredContent: {
+        mode: 'artifacts',
+        artifacts: {
+          items: [{ name: 'orphan.md', path: 'D:\\brain\\orphan.md', relativePath: 'orphan.md', isDirectory: false, size: 5, mtimeMs: 1000 }],
+        },
+        roots: [],
+      },
+    },
+  });
+  await flush();
+  const artRows = env.elements.get('list-container').querySelectorAll('.file-row');
+  assert.equal(artRows.length, 1);
+  assert.equal(artRows[0].querySelector('.file-sub').textContent, 'orphan.md');
+});

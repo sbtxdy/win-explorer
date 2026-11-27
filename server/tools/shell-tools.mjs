@@ -11,7 +11,7 @@ async function handleRevealInExplorer(args, { shell }) {
 }
 
 async function handleOpenFolderInExplorer(args, { shell }) {
-  const check = await requireExistingPath(args.path, '目录不存在', { shell });
+  const check = await requireExistingPath(args.path, '目录不存在', { shell, literalOnly: true });
   if (!check.ok) return check.error;
   const meta = await shell.openFolderInSystemExplorer(check.targetPath, {
     isDirectory: check.isDirectory,
@@ -23,7 +23,7 @@ async function handleOpenFolderInExplorer(args, { shell }) {
 }
 
 async function handleOpenInSystem(args, { shell }) {
-  const check = await requireExistingPath(args.path, '文件或目录不存在', { shell });
+  const check = await requireExistingPath(args.path, '文件或目录不存在', { shell, literalOnly: true });
   if (!check.ok) return check.error;
   const meta = await shell.openWithDefaultApp(check.targetPath);
   const openMsg = meta.mode === 'openas'
@@ -36,7 +36,7 @@ async function handleOpenInSystem(args, { shell }) {
 }
 
 async function handleOpenTerminal(args, { shell, stateStore }) {
-  const check = await requireExistingPath(args.path, '路径不存在', { shell });
+  const check = await requireExistingPath(args.path, '路径不存在', { shell, literalOnly: true });
   if (!check.ok) return check.error;
   const appState = stateStore?.getState?.();
   const opts = { isDirectory: check.isDirectory };
@@ -54,7 +54,7 @@ async function handleOpenTerminal(args, { shell, stateStore }) {
 }
 
 async function handleCopyFileToClipboard(args, { shell }) {
-  const check = await resolveBatchExistingPaths(args, { shell });
+  const check = await resolveBatchExistingPaths(args, { shell, literalOnly: true });
   if (!check.ok) return check.error;
   const meta = await shell.copyFilesToSystemClipboard(check.paths);
   const paths = meta.paths || check.paths;

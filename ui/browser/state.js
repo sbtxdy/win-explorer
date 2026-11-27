@@ -68,6 +68,7 @@ let pinMutationSeq = 0;
 let inlineRenameNeedsRefreshDir = null;
 let viewIntent = { mode: 'directory', path: '' };
 let cacheStatsPending = false;
+let cleanCachePending = false;
 let toastTimer = null;
 let searchTimer = null;
 
@@ -199,7 +200,8 @@ function hideToastPopover() {
 
 function showToast(text, isError = false) {
   el.toast.textContent = text;
-  el.toast.className = isError ? 'toast error show' : 'toast show';
+  el.toast.classList.toggle('error', Boolean(isError));
+  el.toast.classList.add('show');
   if (typeof el.toast.showPopover === 'function') {
     try {
       // Re-open to promote above any modal dialog currently in the Top Layer.
@@ -216,7 +218,7 @@ function showToast(text, isError = false) {
   }
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
-    el.toast.className = 'toast';
+    el.toast.classList.remove('show');
     hideToastPopover();
   }, 2600);
 }
@@ -620,6 +622,26 @@ async function unpinExplicitPath(targetPath) {
   }
 }
 
+function syncRowActionsTabindex() {
+  const rows = Array.from(el.listContainer.querySelectorAll('.file-row'));
+  if (!rows.length) return;
+  const multiSelected = state.selectedPaths.size > 1;
+  let activeRow = null;
+  if (!multiSelected) {
+    if (state.selectedPaths.size === 1) {
+      activeRow = rows.find((r) => state.selectedPaths.has(normalizeUiPath(r.dataset.path))) || null;
+    } else {
+      activeRow = rows.find((r) => r.querySelector('.row-actions button')) || rows[0];
+    }
+  }
+  for (const r of rows) {
+    const allowTab = !multiSelected && r === activeRow;
+    for (const btn of r.querySelectorAll('.row-actions button')) {
+      btn.tabIndex = allowTab ? 0 : -1;
+    }
+  }
+}
+
 function syncSelectionDom() {
   let matchedRow = null;
   for (const r of el.listContainer.querySelectorAll('.file-row')) {
@@ -628,6 +650,7 @@ function syncSelectionDom() {
     r.classList.toggle('selected', isSel);
     if (samePath(r.dataset.path, state.selectedPath)) matchedRow = r;
   }
+  syncRowActionsTabindex();
   renderBatchBar();
   return matchedRow;
 }
@@ -708,6 +731,9 @@ async function refreshCacheStatsUi() {
 }
 
 async function cleanPastedCache() {
+  if (cleanCachePending || el.btnCleanCache.disabled) return;
+  cleanCachePending = true;
+  el.btnCleanCache.disabled = true;
   try {
     const res = await rpc.callServerTool('manage_pasted_cache', { action: 'prune' });
     const sc = res?.structuredContent;
@@ -719,6 +745,9 @@ async function cleanPastedCache() {
     await refreshCacheStatsUi();
   } catch (err) {
     showToast(`清理缓存失败：${err.message}`, true);
+  } finally {
+    cleanCachePending = false;
+    el.btnCleanCache.disabled = false;
   }
 }
 

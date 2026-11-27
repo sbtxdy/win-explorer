@@ -315,6 +315,7 @@ export async function validateAndNormalizeAnswers(
       maxLen: MAX_ATTACHMENTS_PER_Q,
       knownDrives,
       remoteTimeoutMs,
+      literalOnly: true,
     });
 
     if (q.type === 'text') {
@@ -381,6 +382,7 @@ export async function validateAndNormalizeAnswers(
     maxLen: MAX_CARD_ATTACHMENTS,
     knownDrives,
     remoteTimeoutMs,
+    literalOnly: true,
   });
   return { ok: true, answers: normalized, extraFiles };
 }
@@ -405,6 +407,7 @@ export async function normalizeDraftInput(
       maxLen: MAX_ATTACHMENTS_PER_Q,
       knownDrives,
       remoteTimeoutMs,
+      literalOnly: true,
     });
 
     if (q.type === 'text') {
@@ -444,6 +447,7 @@ export async function normalizeDraftInput(
     maxLen: MAX_CARD_ATTACHMENTS,
     knownDrives,
     remoteTimeoutMs,
+    literalOnly: true,
   });
 
   return {

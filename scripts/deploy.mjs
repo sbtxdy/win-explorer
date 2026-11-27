@@ -157,6 +157,7 @@ async function refreshAntigravityMcp(pluginName) {
           'x-codeium-csrf-token': token,
         },
         body: JSON.stringify({ serverName: `${pluginName}_explorer` }),
+        signal: AbortSignal.timeout(3000),
       }
     );
     if (!res.ok) {

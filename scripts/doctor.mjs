@@ -31,7 +31,7 @@ export function collectSchemaIssues(schema, label, issues = []) {
     issues.push(`${label}: expected a schema object`);
     return issues;
   }
-  if (!schema.type) {
+  if (typeof schema.type !== 'string' || !schema.type.trim()) {
     issues.push(`${label}: missing concrete type declaration`);
   }
   for (const keyword of ['anyOf', 'oneOf', 'allOf']) {
@@ -88,7 +88,7 @@ export function checkConfigAndRulesConsistency({
   const seenUnknown = new Set();
   for (const match of resolvedRules.matchAll(/`([a-z][a-z0-9]*_[a-z0-9_]+)`/g)) {
     const token = match[1];
-    if (toolNames.has(token) || RULES_NON_TOOL_TOKENS.has(token) || seenUnknown.has(token)) {
+    if (modelNames.has(token) || RULES_NON_TOOL_TOKENS.has(token) || seenUnknown.has(token)) {
       continue;
     }
     seenUnknown.add(token);

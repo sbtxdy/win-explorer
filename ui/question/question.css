@@ -149,6 +149,7 @@
   align-items: center;
   flex-shrink: 0;
   max-height: 120px;
+  overflow-x: hidden;
   overflow-y: auto;
   gap: 6px 10px;
   padding: 9px 16px;
@@ -186,6 +187,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   max-width: 100%;
   padding: 4px 9px;
   border-radius: var(--radius-btn);
@@ -261,6 +263,8 @@
 }
 
 .file-chip-name {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -269,6 +273,8 @@
 }
 
 .file-chip-note {
+  flex: 0 1 auto;
+  min-width: 0;
   color: var(--text-tertiary);
   font-size: 11px;
   max-width: 120px;
@@ -351,10 +357,11 @@
   display: flex;
   align-items: baseline;
   gap: 6px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .q-num {
+  flex-shrink: 0;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   color: var(--text-primary);
@@ -362,13 +369,18 @@
 }
 
 .q-prompt {
+  flex: 1 1 auto;
+  min-width: 0;
   font-weight: 700;
   font-size: 13px;
   letter-spacing: -0.005em;
   color: var(--text-primary);
+  overflow-wrap: break-word;
 }
 
 .q-meta-tag {
+  flex-shrink: 0;
+  white-space: nowrap;
   font-size: 11px;
   font-weight: 500;
   padding: 0 5px;
@@ -453,15 +465,20 @@
 
 .q-opt-top {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px 8px;
+  flex-wrap: nowrap;
 }
 
 .q-opt-label {
+  flex: 1 1 auto;
+  min-width: 0;
   font-size: 13px;
   font-weight: 600;
+  line-height: 1.35;
   color: var(--text-primary);
+  overflow-wrap: break-word;
 }
 
 .q-rec-badge {
@@ -472,7 +489,8 @@
   background: var(--bg-info);
   color: var(--text-info);
   flex-shrink: 0;
-  margin-left: auto;
+  white-space: nowrap;
+  margin-top: 1px;
 }
 
 .q-opt-hint {
@@ -593,6 +611,41 @@
 
   .q-footer-hint {
     display: none;
+  }
+}
+
+@container question-card (max-width: 420px) {
+  .q-header {
+    padding: 10px 10px 9px;
+    gap: 6px 8px;
+  }
+
+  .q-subtitle {
+    padding: 0 10px 9px;
+  }
+
+  .ref-files-bar,
+  .extra-files-bar {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: 6px;
+    padding: 8px 10px;
+  }
+
+  .ref-files-bar .file-chip-list,
+  .extra-files-bar .file-chip-list {
+    flex: 0 1 auto;
+  }
+
+  .q-body {
+    padding: 12px 10px;
+    gap: 14px;
+  }
+
+  .q-footer {
+    padding: 8px 10px;
+    gap: 6px 8px;
   }
 }
 

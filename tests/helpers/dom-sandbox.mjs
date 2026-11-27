@@ -219,7 +219,12 @@ export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
       return child;
     },
     setAttribute(name, val) {
-      attrs.set(String(name), String(val));
+      const key = String(name);
+      const strVal = String(val);
+      attrs.set(key, strVal);
+      if (key.toLowerCase() === 'tabindex') {
+        tabIndexVal = Number(strVal);
+      }
     },
     getAttribute(name) {
       return attrs.has(String(name)) ? attrs.get(String(name)) : null;
@@ -350,7 +355,13 @@ export function createBrowserSandbox(elementIds = [], { strictIds = false } = {}
     if (typeof spec === 'string') {
       elements.set(spec, makeFakeElement('div', spec, focusControl));
     } else if (spec && spec.id) {
-      elements.set(spec.id, makeFakeElement(spec.tag || 'div', spec.id, focusControl));
+      const fake = makeFakeElement(spec.tag || 'div', spec.id, focusControl);
+      if (spec.attrs) {
+        for (const [k, v] of Object.entries(spec.attrs)) {
+          fake.setAttribute(k, v);
+        }
+      }
+      elements.set(spec.id, fake);
     }
   }
   const winListeners = new Map();
@@ -477,12 +488,24 @@ export function createBrowserSandbox(elementIds = [], { strictIds = false } = {}
 
 function extractTemplateElementSpecs(templateHtml) {
   const tagsById = new Map();
-  for (const m of templateHtml.matchAll(/<([a-zA-Z][a-zA-Z0-9-]*)\b[^>]*\bid="([^"]+)"/g)) {
-    tagsById.set(m[2], m[1].toLowerCase());
+  const attrsById = new Map();
+  for (const m of templateHtml.matchAll(/<([a-zA-Z][a-zA-Z0-9-]*)\b([^>]*)>/g)) {
+    const tag = m[1].toLowerCase();
+    const rawAttrs = m[2] || '';
+    const idMatch = rawAttrs.match(/\bid="([^"]+)"/);
+    if (!idMatch) continue;
+    const id = idMatch[1];
+    tagsById.set(id, tag);
+    const parsedAttrs = {};
+    for (const am of rawAttrs.matchAll(/\b(role|tabindex|aria-[a-z-]+)="([^"]*)"/gi)) {
+      parsedAttrs[am[1].toLowerCase()] = am[2];
+    }
+    attrsById.set(id, parsedAttrs);
   }
   return [...extractTemplateIds(templateHtml)].map((id) => ({
     id,
     tag: tagsById.get(id) || 'div',
+    attrs: attrsById.get(id) || {},
   }));
 }
 

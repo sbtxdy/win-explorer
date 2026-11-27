@@ -50,6 +50,7 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
     chip.appendChild(noteSpan);
   }
 
+  const targetName = fileItem.relativePath || fileItem.name || '';
   if (!exists) {
     const miss = document.createElement('span');
     miss.className = 'missing-tag';
@@ -61,6 +62,7 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
       btnParent.className = 'file-chip-btn';
       btnParent.textContent = '上级目录';
       btnParent.title = `打开所在目录：${fileItem.parentDir}`;
+      if (targetName) btnParent.setAttribute('aria-label', `上级目录 ${targetName}`);
       btnParent.addEventListener('click', (e) => {
         e.stopPropagation();
         actions.openFolder(fileItem.parentDir, chip);
@@ -73,6 +75,7 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
     btnPrev.className = 'file-chip-btn';
     btnPrev.textContent = '预览';
     btnPrev.title = '在反重力侧栏直接预览';
+    if (targetName) btnPrev.setAttribute('aria-label', `预览 ${targetName}`);
     btnPrev.addEventListener('click', (e) => {
       e.stopPropagation();
       actions.previewInAuxPane(fileItem, chip);
@@ -83,6 +86,7 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
     btnReveal.type = 'button';
     btnReveal.className = 'file-chip-btn';
     btnReveal.textContent = '定位';
+    if (targetName) btnReveal.setAttribute('aria-label', `定位 ${targetName}`);
     btnReveal.addEventListener('click', (e) => {
       e.stopPropagation();
       if (fileItem.isDirectory) actions.openFolder(fileItem.path, chip);
@@ -97,7 +101,6 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
     btnRm.className = 'file-chip-btn remove ui-icon';
     btnRm.dataset.icon = 'close';
     btnRm.title = '移除此附件';
-    const targetName = fileItem.relativePath || fileItem.name;
     btnRm.setAttribute('aria-label', targetName ? `移除附件 ${targetName}` : '移除此附件');
     btnRm.addEventListener('click', (e) => {
       e.stopPropagation();

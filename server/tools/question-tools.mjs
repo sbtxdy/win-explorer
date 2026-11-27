@@ -79,7 +79,11 @@ async function handleAskCard(args, { shell, questionStore }) {
   if (!parsed.ok) {
     return errorResult(`提问卡片参数校验失败：\n- ${parsed.issues.join('\n- ')}`);
   }
-  questionStore?.saveCard(parsed.card);
+  try {
+    questionStore?.saveCard(parsed.card);
+  } catch (err) {
+    process.stderr.write(`[win-explorer:question] Failed to persist card: ${err.message}\n`);
+  }
   const missingFiles = parsed.card.files.filter((f) => !f.exists);
   const missingNotice = missingFiles.length > 0
     ? `（注意：${missingFiles.length} 个参考路径不存在：${missingFiles.slice(0, 5).map((f) => f.name).join('、')}${missingFiles.length > 5 ? ' 等' : ''}）`
@@ -336,6 +340,7 @@ async function handleGetImagePreview(args, { shell } = {}) {
     knownDrives,
     remoteTimeoutMs: REMOTE_PROBE_TIMEOUT_MS,
     includeMeta: true,
+    literalOnly: true,
   });
   if (!check.ok) return check.error;
   const maxDim = Number.isFinite(args.maxDim) ? args.maxDim : 160;
