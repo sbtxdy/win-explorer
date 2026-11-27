@@ -335,12 +335,6 @@
   font-size: 12px;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .row-check {
-    transition: none;
-  }
-}
-
 @media (forced-colors: active) {
   .filter-chip[aria-pressed="true"],
   .row.selected,

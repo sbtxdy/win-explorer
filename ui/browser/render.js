@@ -346,19 +346,14 @@ function createBrowserRow(item, isDirMode) {
     input.type = 'text';
     input.className = 'inline-rename-input';
     input.value = item.name;
+    input.disabled = Boolean(state.renamingSubmitting);
     input.setAttribute('aria-label', `重命名 ${item.name}`);
     let settled = false;
     const finish = (commit, restoreFocus = false) => {
       if (settled) return;
       settled = true;
-      if (commit) commitInlineRename(item, input.value, { restoreFocus });
-      else {
-        state.renamingPath = null;
-        renderList();
-        if (restoreFocus && typeof el.listContainer.focus === 'function') {
-          el.listContainer.focus({ preventScroll: true });
-        }
-      }
+      if (commit) commitInlineRename(item, input.value, { restoreFocus, inputEl: input });
+      else cancelInlineRename({ restoreFocus });
     };
     input.addEventListener('click', (e) => e.stopPropagation());
     input.addEventListener('dblclick', (e) => e.stopPropagation());

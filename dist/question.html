@@ -78,10 +78,12 @@ html, body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .file-row.flash,
-  .row.flash,
-  .file-chip.flash {
-    animation: none;
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
   }
 }
 
@@ -2149,9 +2151,13 @@ function createContextMenu({
 
   function handleKeydown(e) {
     if (!menuOpen) return false;
-    if (e.key === 'Escape' || e.key === 'Tab') {
+    if (e.key === 'Escape') {
       e.preventDefault();
-      closeMenu(true, { restoreFocus: e.key === 'Escape' });
+      closeMenu(true, { restoreFocus: true });
+      return true;
+    }
+    if (e.key === 'Tab') {
+      closeMenu(true, { restoreFocus: true });
       return true;
     }
     if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {

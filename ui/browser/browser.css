@@ -581,6 +581,10 @@ html, body {
   font-size: 12.5px;
 }
 
+.inline-rename-input:disabled {
+  opacity: 0.65;
+}
+
 /* Batch Action Toolbar */
 .batch-bar {
   position: relative;
@@ -892,17 +896,6 @@ html, body {
 .toast.error {
   background: var(--bg-danger-solid);
   color: #fff;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .file-meta,
-  .row-actions {
-    transition: none;
-  }
-
-  .toast {
-    transition-duration: 0.1s;
-  }
 }
 
 @media (forced-colors: active) {

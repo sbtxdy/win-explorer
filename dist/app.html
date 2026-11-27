@@ -78,10 +78,12 @@ html, body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .file-row.flash,
-  .row.flash,
-  .file-chip.flash {
-    animation: none;
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
   }
 }
 
@@ -930,6 +932,10 @@ html, body {
   font-size: 12.5px;
 }
 
+.inline-rename-input:disabled {
+  opacity: 0.65;
+}
+
 /* Batch Action Toolbar */
 .batch-bar {
   position: relative;
@@ -1241,17 +1247,6 @@ html, body {
 .toast.error {
   background: var(--bg-danger-solid);
   color: #fff;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .file-meta,
-  .row-actions {
-    transition: none;
-  }
-
-  .toast {
-    transition-duration: 0.1s;
-  }
 }
 
 @media (forced-colors: active) {
@@ -2449,9 +2444,13 @@ function createContextMenu({
 
   function handleKeydown(e) {
     if (!menuOpen) return false;
-    if (e.key === 'Escape' || e.key === 'Tab') {
+    if (e.key === 'Escape') {
       e.preventDefault();
-      closeMenu(true, { restoreFocus: e.key === 'Escape' });
+      closeMenu(true, { restoreFocus: true });
+      return true;
+    }
+    if (e.key === 'Tab') {
+      closeMenu(true, { restoreFocus: true });
       return true;
     }
     if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
@@ -2839,6 +2838,7 @@ const state = {
   selectedPaths: new Set(),
   selectionAnchorPath: null,
   renamingPath: null,
+  renamingSubmitting: false,
   editingPath: false,
   quickLookItem: null,
   pendingDialogAction: null,
@@ -2851,9 +2851,32 @@ const state = {
 let listReqSeq = 0;
 let quickLookReqSeq = 0;
 let actionDialogReqSeq = 0;
+let inlineRenameSeq = 0;
+let inlineRenameNeedsRefreshDir = null;
+let viewIntent = { mode: 'directory', path: '' };
 let cacheStatsPending = false;
 let toastTimer = null;
 let searchTimer = null;
+
+function resetInlineRenameState({ clearPendingRefresh = true } = {}) {
+  if (state.renamingPath || state.renamingSubmitting) {
+    inlineRenameSeq += 1;
+  }
+  state.renamingPath = null;
+  state.renamingSubmitting = false;
+  if (clearPendingRefresh) {
+    inlineRenameNeedsRefreshDir = null;
+  }
+}
+
+function isStillInDirectoryView(targetDir) {
+  return (
+    state.mode === 'directory' &&
+    samePath(state.currentPath, targetDir) &&
+    viewIntent.mode === 'directory' &&
+    samePath(viewIntent.path, targetDir)
+  );
+}
 
 function cancelSearchTimer() {
   clearTimeout(searchTimer);
@@ -3166,7 +3189,7 @@ function handleStructuredPayload(
 ) {
   if (!sc || typeof sc !== 'object') return;
   state.hasPayload = true;
-  state.renamingPath = null;
+  resetInlineRenameState();
   if (clearSearch) {
     clearSearchState();
   }
@@ -3202,6 +3225,7 @@ function handleStructuredPayload(
   if (sc.artifacts) {
     state.artifacts = sc.artifacts.items || [];
   }
+  viewIntent = { mode: state.mode, path: state.currentPath };
   const locationChanged = state.mode !== prevMode || (sc.listing && !samePath(prevPath, state.currentPath));
   if (locationChanged) {
     el.listContainer.scrollTop = 0;
@@ -3239,7 +3263,7 @@ async function loadDirectory(targetPath, options = {}) {
   } = options;
   ctxMenu.close();
   cancelSearchTimer();
-  state.renamingPath = null;
+  resetInlineRenameState();
   if (state.editingPath) {
     state.editingPath = false;
     if (state.mode === 'directory') renderBreadcrumbs();
@@ -3251,6 +3275,7 @@ async function loadDirectory(targetPath, options = {}) {
     (state.mode !== 'directory' || (Boolean(targetPath) && !samePath(targetPath, state.currentPath)));
   const requestQuery = shouldClearSearch ? '' : state.query;
 
+  viewIntent = { mode: 'directory', path: nextPath };
   const seq = ++listReqSeq;
   try {
     const res = await rpc.callServerTool('list_directory', {
@@ -3278,6 +3303,7 @@ async function loadDirectory(targetPath, options = {}) {
     });
   } catch (err) {
     if (seq !== listReqSeq) return;
+    viewIntent = { mode: state.mode, path: state.currentPath };
     showToast(err.message, true);
   }
 }
@@ -3285,7 +3311,7 @@ async function loadDirectory(targetPath, options = {}) {
 async function loadArtifacts({ forceRefresh = false } = {}) {
   ctxMenu.close();
   cancelSearchTimer();
-  state.renamingPath = null;
+  resetInlineRenameState();
   if (state.editingPath) {
     state.editingPath = false;
     if (state.mode === 'directory') renderBreadcrumbs();
@@ -3294,6 +3320,7 @@ async function loadArtifacts({ forceRefresh = false } = {}) {
   const shouldClearSearch = state.mode !== 'artifacts';
   const requestQuery = shouldClearSearch ? '' : state.query;
 
+  viewIntent = { mode: 'artifacts', path: '' };
   const seq = ++listReqSeq;
   try {
     const res = await rpc.callServerTool('get_recent_artifacts', {
@@ -3308,6 +3335,7 @@ async function loadArtifacts({ forceRefresh = false } = {}) {
     });
   } catch (err) {
     if (seq !== listReqSeq) return;
+    viewIntent = { mode: state.mode, path: state.currentPath };
     showToast(err.message, true);
   }
 }
@@ -3535,8 +3563,13 @@ function openTrashConfirmDialog(items) {
 
 function startInlineRename(item) {
   if (!item || !item.path || state.mode !== 'directory') return;
+  if (state.renamingSubmitting && state.renamingPath && samePath(state.renamingPath, item.path)) {
+    return;
+  }
   ctxMenu.close();
+  inlineRenameSeq += 1;
   state.renamingPath = item.path;
+  state.renamingSubmitting = false;
   renderList();
   const input = el.listContainer.querySelector('.inline-rename-input');
   if (input) {
@@ -3550,31 +3583,83 @@ function startInlineRename(item) {
   }
 }
 
-async function commitInlineRename(item, rawName, { restoreFocus = false } = {}) {
-  if (!state.renamingPath || !samePath(state.renamingPath, item.path)) return;
+function cancelInlineRename({ restoreFocus = false } = {}) {
+  const pendingDir = inlineRenameNeedsRefreshDir;
+  inlineRenameNeedsRefreshDir = null;
+  if (state.renamingPath && !state.renamingSubmitting) {
+    inlineRenameSeq += 1;
+    state.renamingPath = null;
+    renderList();
+  }
+  if (restoreFocus && typeof el.listContainer.focus === 'function') {
+    el.listContainer.focus({ preventScroll: true });
+  }
+  if (pendingDir && isStillInDirectoryView(pendingDir)) {
+    loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
+  }
+}
+
+async function commitInlineRename(item, rawName, { restoreFocus = false, inputEl = null } = {}) {
+  if (!state.renamingPath || !samePath(state.renamingPath, item.path) || state.renamingSubmitting) return;
   const nextName = String(rawName || '').trim();
-  state.renamingPath = null;
+  const seq = ++inlineRenameSeq;
+  const sourceDir = state.currentPath;
   if (!nextName || nextName === item.name) {
+    state.renamingPath = null;
+    state.renamingSubmitting = false;
     renderList();
     if (restoreFocus && typeof el.listContainer.focus === 'function') {
       el.listContainer.focus({ preventScroll: true });
     }
+    const pendingDir = inlineRenameNeedsRefreshDir;
+    inlineRenameNeedsRefreshDir = null;
+    if (pendingDir && isStillInDirectoryView(pendingDir)) {
+      await loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
+    }
     return;
   }
+  state.renamingSubmitting = true;
+  if (inputEl) inputEl.disabled = true;
   try {
     const res = await rpc.callServerTool('rename_entry', { path: item.path, newName: nextName });
     const newPath = res?.structuredContent?.newPath || null;
+    const isCurrent = seq === inlineRenameSeq;
+    if (isCurrent && state.renamingPath && samePath(state.renamingPath, item.path)) {
+      state.renamingPath = null;
+      state.renamingSubmitting = false;
+    }
     showToast(`已重命名为：${nextName}`);
-    await loadDirectory(state.currentPath, {
-      recordHistory: false,
-      preserveQuery: true,
-      highlightPath: newPath,
-    });
+    if (isStillInDirectoryView(sourceDir)) {
+      if (!state.renamingPath) {
+        inlineRenameNeedsRefreshDir = null;
+        await loadDirectory(state.currentPath, {
+          recordHistory: false,
+          preserveQuery: true,
+          highlightPath: isCurrent ? newPath : null,
+        });
+      } else {
+        inlineRenameNeedsRefreshDir = sourceDir;
+      }
+    }
   } catch (err) {
-    renderList();
+    const isCurrent = seq === inlineRenameSeq;
+    const pendingDir = inlineRenameNeedsRefreshDir;
+    if (isCurrent && state.renamingPath && samePath(state.renamingPath, item.path)) {
+      state.renamingPath = null;
+      state.renamingSubmitting = false;
+      if (isStillInDirectoryView(sourceDir)) {
+        if (pendingDir && samePath(pendingDir, sourceDir)) {
+          inlineRenameNeedsRefreshDir = null;
+          loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
+        } else {
+          renderList();
+        }
+      }
+    }
     showToast(err.message, true);
   } finally {
     if (
+      seq === inlineRenameSeq &&
       restoreFocus &&
       typeof el.listContainer.focus === 'function' &&
       isFocusLost()
@@ -3933,19 +4018,14 @@ function createBrowserRow(item, isDirMode) {
     input.type = 'text';
     input.className = 'inline-rename-input';
     input.value = item.name;
+    input.disabled = Boolean(state.renamingSubmitting);
     input.setAttribute('aria-label', `重命名 ${item.name}`);
     let settled = false;
     const finish = (commit, restoreFocus = false) => {
       if (settled) return;
       settled = true;
-      if (commit) commitInlineRename(item, input.value, { restoreFocus });
-      else {
-        state.renamingPath = null;
-        renderList();
-        if (restoreFocus && typeof el.listContainer.focus === 'function') {
-          el.listContainer.focus({ preventScroll: true });
-        }
-      }
+      if (commit) commitInlineRename(item, input.value, { restoreFocus, inputEl: input });
+      else cancelInlineRename({ restoreFocus });
     };
     input.addEventListener('click', (e) => e.stopPropagation());
     input.addEventListener('dblclick', (e) => e.stopPropagation());

@@ -69,10 +69,12 @@ html, body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .file-row.flash,
-  .row.flash,
-  .file-chip.flash {
-    animation: none;
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
   }
 }
 

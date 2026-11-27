@@ -92,7 +92,7 @@ export async function buildInlineItems(
     : 5;
 
   if (richEntries.length > 0 || (hasExplicitList && !hasDirectory)) {
-    const { entries: resolvedEntries } = await resolveUniquePathEntries(richEntries, {
+    const { entries: resolvedEntries, truncated, omittedCount } = await resolveUniquePathEntries(richEntries, {
       baseDir: explicitBaseDir,
       maxLen: 200,
       rawCap: 2000,
@@ -141,6 +141,8 @@ export async function buildInlineItems(
       sourceMode: 'list',
       maxVisible,
       items,
+      ...(truncated ? { truncated: true } : {}),
+      ...(omittedCount > 0 ? { omittedCount } : {}),
     };
   }
 

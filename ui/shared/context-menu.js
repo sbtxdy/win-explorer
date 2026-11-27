@@ -183,9 +183,13 @@ function createContextMenu({
 
   function handleKeydown(e) {
     if (!menuOpen) return false;
-    if (e.key === 'Escape' || e.key === 'Tab') {
+    if (e.key === 'Escape') {
       e.preventDefault();
-      closeMenu(true, { restoreFocus: e.key === 'Escape' });
+      closeMenu(true, { restoreFocus: true });
+      return true;
+    }
+    if (e.key === 'Tab') {
+      closeMenu(true, { restoreFocus: true });
       return true;
     }
     if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {

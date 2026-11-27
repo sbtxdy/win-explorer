@@ -375,6 +375,26 @@ test('context-menu quick-action bar, on-demand short-card expansion, focus scrol
   assert.equal(menuContainer.getAttribute('aria-activedescendant'), null);
   assert.strictEqual(env.sandbox.document.activeElement, triggerEl);
 
+  // Tab and Shift+Tab close the menu, restore focus to triggerEl, and allow native Tab traversal without preventDefault.
+  for (const shiftKey of [false, true]) {
+    triggerEl.focus();
+    menu.open(10, 10, sampleEntries, { focusFirst: true });
+    assert.strictEqual(env.sandbox.document.activeElement, menuContainer);
+    let tabPrevented = false;
+    const handled = menu.handleKeydown({
+      key: 'Tab',
+      shiftKey,
+      preventDefault() {
+        tabPrevented = true;
+      },
+    });
+    assert.equal(handled, true);
+    assert.equal(tabPrevented, false, 'Tab must not call preventDefault so browser moves focus natively from triggerEl');
+    assert.equal(menu.isOpen(), false);
+    assert.equal(menuContainer.getAttribute('aria-activedescendant'), null);
+    assert.strictEqual(env.sandbox.document.activeElement, triggerEl);
+  }
+
   // Calling open() with empty entries while open still closes cleanly and fires onClose.
   env.sandbox.window.innerHeight = 120;
   menu.open(10, 10, sampleEntries);

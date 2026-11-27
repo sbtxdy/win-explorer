@@ -1487,3 +1487,223 @@ test('browser action dialog guards async close/reopen races and search-input Esc
   assert.equal(listAfterEsc.length, listCallsBefore + 1);
   assert.equal(listAfterEsc.at(-1).params.arguments.query, '');
 });
+
+test('browser inline rename guards navigation/tab-switch and concurrent F2 races', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const entries = [
+    { name: 'a.txt', path: 'D:\\repo\\a.txt', isDirectory: false, size: 10, mtimeMs: 100, ext: '.txt' },
+    { name: 'b.txt', path: 'D:\\repo\\b.txt', isDirectory: false, size: 20, mtimeMs: 200, ext: '.txt' },
+    { name: 'sub', path: 'D:\\repo\\sub', isDirectory: true, size: 0, mtimeMs: 300, ext: '' },
+  ];
+  const makeListing = (currentPath = 'D:\\repo', list = entries) => ({
+    mode: 'directory',
+    listing: {
+      currentPath,
+      parentPath: currentPath === 'D:\\repo' ? 'D:\\' : 'D:\\repo',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: list,
+      totalCount: list.length,
+      truncated: false,
+    },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: makeListing() },
+  });
+
+  const listEl = env.elements.get('list-container');
+  const toastEl = env.elements.get('toast');
+  const listCalls = () => env.posted.filter((m) => m.params?.name === 'list_directory');
+  const renameCalls = () => env.posted.filter((m) => m.params?.name === 'rename_entry');
+
+  // 1) Committing inline rename disables input immediately; switching to Artifacts tab while in flight must NOT
+  //    be hijacked or cancelled when rename_entry resolves.
+  listEl.querySelectorAll('.file-row')[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: 'F2', preventDefault() {} });
+  const input1 = listEl.querySelector('.inline-rename-input');
+  assert.ok(input1);
+  input1.value = 'a1.txt';
+  input1.dispatch('keydown', { key: 'Enter', preventDefault() {}, stopPropagation() {} });
+  assert.equal(input1.disabled, true, 'committing rename must disable the input while RPC is in flight');
+  assert.equal(renameCalls().length, 1);
+  const renameReq1 = renameCalls().at(-1);
+
+  const listCountBeforeArt = listCalls().length;
+  env.elements.get('tab-artifacts').click();
+  const artReq = env.posted.filter((m) => m.params?.name === 'get_recent_artifacts').at(-1);
+  assert.ok(artReq);
+
+  // rename_entry resolves while get_recent_artifacts is still in flight -> must NOT call list_directory.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: renameReq1.id,
+    result: { structuredContent: { ok: true, oldPath: 'D:\\repo\\a.txt', newPath: 'D:\\repo\\a1.txt', name: 'a1.txt' } },
+  });
+  await flush();
+  assert.equal(listCalls().length, listCountBeforeArt, 'rename completion must not cancel in-flight tab switch');
+  assert.match(toastEl.textContent, /已重命名为：a1\.txt/);
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: artReq.id,
+    result: { structuredContent: { mode: 'artifacts', artifacts: { items: [] } } },
+  });
+  await flush();
+  assert.equal(env.elements.get('tab-artifacts').classList.contains('active'), true);
+
+  // Return to D:\repo directory view.
+  env.elements.get('tab-dir').click();
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: listCalls().at(-1).id,
+    result: { structuredContent: makeListing() },
+  });
+  await flush();
+
+  // 2) Navigating into a subdirectory while rename_entry is in flight must NOT pull the user back on completion.
+  listEl.querySelectorAll('.file-row')[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: 'F2', preventDefault() {} });
+  const input2 = listEl.querySelector('.inline-rename-input');
+  input2.value = 'a2.txt';
+  input2.dispatch('keydown', { key: 'Enter', preventDefault() {}, stopPropagation() {} });
+  const renameReq2 = renameCalls().at(-1);
+
+  listEl.querySelectorAll('.file-row')[2].dispatch('dblclick');
+  const subListReq = listCalls().at(-1);
+  assert.equal(subListReq.params.arguments.path, 'D:\\repo\\sub');
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: subListReq.id,
+    result: { structuredContent: makeListing('D:\\repo\\sub', []) },
+  });
+  await flush();
+
+  const listCountInSub = listCalls().length;
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: renameReq2.id,
+    result: { structuredContent: { ok: true, oldPath: 'D:\\repo\\a.txt', newPath: 'D:\\repo\\a2.txt', name: 'a2.txt' } },
+  });
+  await flush();
+  assert.equal(listCalls().length, listCountInSub, 'rename completion must not reload previous directory after navigating away');
+
+  // Navigate back to D:\repo.
+  env.elements.get('btn-up').click();
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: listCalls().at(-1).id,
+    result: { structuredContent: makeListing() },
+  });
+  await flush();
+
+  // 3) Concurrent F2 on another row while first rename is in flight:
+  //    a) First rename failure must NOT clobber the second row's active rename input.
+  listEl.querySelectorAll('.file-row')[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: 'F2', preventDefault() {} });
+  const input3 = listEl.querySelector('.inline-rename-input');
+  input3.value = 'a3.txt';
+  input3.dispatch('keydown', { key: 'Enter', preventDefault() {}, stopPropagation() {} });
+  const renameReq3 = renameCalls().at(-1);
+
+  listEl.querySelectorAll('.file-row')[1].dispatch('click');
+  env.emitWindowEvent('keydown', { key: 'F2', preventDefault() {} });
+  const bInput = listEl.querySelector('.inline-rename-input');
+  assert.ok(bInput);
+  assert.equal(bInput.disabled, false);
+  bInput.value = 'b-editing.txt';
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: renameReq3.id,
+    result: { isError: true, content: [{ type: 'text', text: '文件被占用' }] },
+  });
+  await flush();
+  assert.strictEqual(
+    listEl.querySelector('.inline-rename-input'),
+    bInput,
+    'failed prior rename must not re-render and wipe the active second rename input'
+  );
+  assert.equal(bInput.value, 'b-editing.txt');
+  assert.equal(toastEl.classList.contains('error'), true);
+
+  //    b) First rename success while second row is actively editing must defer directory reload until second rename closes.
+  bInput.dispatch('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  listEl.querySelectorAll('.file-row')[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: 'F2', preventDefault() {} });
+  const input4 = listEl.querySelector('.inline-rename-input');
+  input4.value = 'a4.txt';
+  input4.dispatch('keydown', { key: 'Enter', preventDefault() {}, stopPropagation() {} });
+  const renameReq4 = renameCalls().at(-1);
+
+  listEl.querySelectorAll('.file-row')[1].dispatch('click');
+  env.emitWindowEvent('keydown', { key: 'F2', preventDefault() {} });
+  const bInput2 = listEl.querySelector('.inline-rename-input');
+  bInput2.value = 'b-still-typing.txt';
+
+  const listCountBeforeDeferred = listCalls().length;
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: renameReq4.id,
+    result: { structuredContent: { ok: true, oldPath: 'D:\\repo\\a.txt', newPath: 'D:\\repo\\a4.txt', name: 'a4.txt' } },
+  });
+  await flush();
+  assert.equal(listCalls().length, listCountBeforeDeferred, 'must not trigger loadDirectory while another inline rename is active');
+  assert.strictEqual(listEl.querySelector('.inline-rename-input'), bInput2);
+  assert.equal(bInput2.value, 'b-still-typing.txt');
+
+  // Cancelling the second rename flushes the deferred directory refresh cleanly.
+  bInput2.dispatch('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  assert.equal(listCalls().length, listCountBeforeDeferred + 1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: listCalls().at(-1).id,
+    result: {
+      structuredContent: makeListing('D:\\repo', [
+        { name: 'a4.txt', path: 'D:\\repo\\a4.txt', isDirectory: false, size: 10, mtimeMs: 100, ext: '.txt' },
+        entries[1],
+        entries[2],
+      ]),
+    },
+  });
+  await flush();
+
+  // 4) Normal inline rename still reloads directory, highlights renamed entry, and restores focus to list-container.
+  listEl.querySelectorAll('.file-row')[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: 'F2', preventDefault() {} });
+  const input5 = listEl.querySelector('.inline-rename-input');
+  input5.value = 'a5.txt';
+  env.sandbox.document.activeElement = env.sandbox.document.body;
+  input5.dispatch('keydown', { key: 'Enter', preventDefault() {}, stopPropagation() {} });
+  const renameReq5 = renameCalls().at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: renameReq5.id,
+    result: { structuredContent: { ok: true, oldPath: 'D:\\repo\\a4.txt', newPath: 'D:\\repo\\a5.txt', name: 'a5.txt' } },
+  });
+  await flush();
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: listCalls().at(-1).id,
+    result: {
+      structuredContent: makeListing('D:\\repo', [
+        { name: 'a5.txt', path: 'D:\\repo\\a5.txt', isDirectory: false, size: 10, mtimeMs: 100, ext: '.txt' },
+        entries[1],
+        entries[2],
+      ]),
+    },
+  });
+  await flush();
+  assert.equal(listEl.querySelector('.file-row.selected')?.dataset.path, 'D:\\repo\\a5.txt');
+  assert.strictEqual(env.sandbox.document.activeElement, listEl);
+});

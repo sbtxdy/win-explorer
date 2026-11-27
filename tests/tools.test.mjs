@@ -135,6 +135,38 @@ test('show_files_inline warns in model text for unexpected missing paths and res
   }
 });
 
+test('show_files_inline surfaces truncation and omittedCount when exceeding 200 unique items', async () => {
+  const tmpDir = makeTempDir();
+  try {
+    const { handle } = createHarness(tmpDir);
+    const overLimitItems = Array.from({ length: 205 }, (_, i) => ({
+      path: path.join(tmpDir, `file-${i}.txt`),
+      status: 'deleted',
+    }));
+    const truncRes = await handle('show_files_inline', {
+      title: '大批量文件',
+      items: overLimitItems,
+    });
+    assert.equal(truncRes.isError, undefined);
+    assert.equal(truncRes.structuredContent.items.length, 200);
+    assert.equal(truncRes.structuredContent.truncated, true);
+    assert.equal(truncRes.structuredContent.omittedCount, 5);
+    assert.match(truncRes.content[0].text, /已达 200 项上限，另省略 5 项/);
+
+    // Duplicate inputs exceeding 200 raw items but deduplicating under 200 must NOT report truncation.
+    const dupPaths = Array.from({ length: 210 }, (_, i) => path.join(tmpDir, `dup-${i % 10}.txt`));
+    const dedupRes = await handle('show_files_inline', { paths: dupPaths });
+    assert.equal(dedupRes.isError, undefined);
+    assert.equal(dedupRes.structuredContent.items.length, 10);
+    assert.equal(dedupRes.structuredContent.truncated, undefined);
+    assert.equal(dedupRes.structuredContent.omittedCount, undefined);
+    assert.equal(dedupRes.content[0].text.includes('省略'), false);
+    assert.equal(dedupRes.content[0].text.includes('截断'), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('open_explorer_browser skips directory scan in artifacts mode and falls back on unreadable default dir', async () => {
   const tmpDir = makeTempDir();
   try {

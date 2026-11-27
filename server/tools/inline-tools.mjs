@@ -23,6 +23,11 @@ async function handleShowFilesInline(args, { stateStore, shell }) {
   const missingItems = inlineData.items.filter(
     (it) => !it.exists && (!it.status || it.status.key !== 'deleted')
   );
+  const truncatedNotice = inlineData.omittedCount > 0
+    ? `（已达 200 项上限，另省略 ${inlineData.omittedCount} 项）`
+    : inlineData.truncated
+      ? '（输入项过多已截断，仅展示前 200 项内去重结果）'
+      : '';
   const missingNotice = missingItems.length > 0
     ? `（注意：${missingItems.length} 个路径不存在：${missingItems.slice(0, 5).map((it) => it.name).join('、')}${missingItems.length > 5 ? ' 等' : ''}）`
     : '';
@@ -31,7 +36,7 @@ async function handleShowFilesInline(args, { stateStore, shell }) {
     content: [
       {
         type: 'text',
-        text: `已在消息中展示 ${inlineData.items.length} 个文件（${inlineData.title}）。${missingNotice}（卡片已渲染在当前位置，请仅用简短一句收尾，勿在卡片下方重复长篇汇报）`,
+        text: `已在消息中展示 ${inlineData.items.length} 个文件（${inlineData.title}）。${truncatedNotice}${missingNotice}（卡片已渲染在当前位置，请仅用简短一句收尾，勿在卡片下方重复长篇汇报）`,
       },
     ],
     structuredContent: inlineData,

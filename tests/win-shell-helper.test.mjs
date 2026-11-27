@@ -20,10 +20,43 @@ test('win-shell-helper.ps1 is strictly pure ASCII for Windows PowerShell 5.1 loc
   assert.equal(ps1.includes('Microsoft.VisualBasic'), false, 'must use Win32 IFileOperation instead of VB FileSystem');
   assert.equal(ps1.includes('Format-GitBashCdArg'), true, 'Git Bash launch must quote --cd argument via helper');
   assert.equal(
+    ps1.includes('Format-RecycleFailureMessage'),
+    true,
+    'recycle_items must format failure messages with partial-progress helper'
+  );
+  assert.equal(
     ps1.includes('Start-Process -FilePath $gb -ArgumentList'),
     false,
     'Start-GitBashInDir must use ShellExecuteW instead of PowerShell 5.1 Start-Process unquoted ArgumentList'
   );
+});
+
+test('Format-RecycleFailureMessage includes already-moved count only on partial batch failure', { skip: SKIP_PS_SPAWN }, () => {
+  const ps1 = fs.readFileSync(path.join(PLUGIN_ROOT, 'server', 'win-shell-helper.ps1'), 'utf8');
+  const fnMatch = ps1.match(/function Format-RecycleFailureMessage\([\s\S]*?\n\}/);
+  assert.ok(fnMatch, 'Format-RecycleFailureMessage definition must exist in win-shell-helper.ps1');
+
+  const probeScript = [
+    "$ErrorActionPreference = 'Stop'",
+    fnMatch[0],
+    '@(',
+    '  (Format-RecycleFailureMessage "HRESULT 0x80070020, aborted=False" "C:\\tmp\\locked.txt" 0),',
+    '  (Format-RecycleFailureMessage "HRESULT 0x80070020, aborted=False" "C:\\tmp\\locked.txt" 2),',
+    '  (Format-RecycleFailureMessage "item still exists" "C:\\tmp\\locked.txt" 1)',
+    ') | ConvertTo-Json -Compress',
+  ].join('\n');
+
+  const res = spawnSync(
+    'powershell.exe',
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', probeScript],
+    { encoding: 'utf8', windowsHide: true, timeout: 15000 }
+  );
+  assert.equal(res.status, 0, res.stderr || res.stdout);
+  assert.deepEqual(JSON.parse(res.stdout.trim()), [
+    'Failed to move to Recycle Bin (HRESULT 0x80070020, aborted=False): C:\\tmp\\locked.txt',
+    'Failed to move to Recycle Bin (already moved 2, HRESULT 0x80070020, aborted=False): C:\\tmp\\locked.txt',
+    'Failed to move to Recycle Bin (already moved 1, item still exists): C:\\tmp\\locked.txt',
+  ]);
 });
 
 test('Format-GitBashCdArg keeps spaces and drive roots intact under Win32 CommandLineToArgvW', { skip: SKIP_PS_SPAWN }, () => {

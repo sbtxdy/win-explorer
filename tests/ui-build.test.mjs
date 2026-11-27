@@ -307,8 +307,15 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.match(themeCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*outline-color:\s*Highlight/);
   assert.match(themeCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*border-color:\s*ButtonBorder/);
   assert.match(browserCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*\.row-actions\s*\{[^}]*background:\s*Canvas/);
-  assert.match(browserCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*\.file-meta,\s*\.row-actions\s*\{[^}]*transition:\s*none/);
-  assert.match(inlineCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*\.row-check\s*\{[^}]*transition:\s*none/);
+  assert.match(browserCss, /\.inline-rename-input:disabled\s*\{[^}]*opacity:/);
+  assert.match(browserCss, /@media\s*\(prefers-reduced-motion:\s*no-preference\)/);
+  assert.match(
+    themeCss,
+    /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*\*,\s*\*::before,\s*\*::after\s*\{[^}]*animation:\s*none\s*!important;[^}]*transition:\s*none\s*!important;/
+  );
+  assert.equal(browserCss.includes('prefers-reduced-motion: reduce'), false);
+  assert.equal(inlineCss.includes('prefers-reduced-motion: reduce'), false);
+  assert.equal(questionCss.includes('prefers-reduced-motion: reduce'), false);
   assert.match(inlineCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*\.row\.selected,\s*\.row\.checked\s*\{[^}]*outline:\s*2px\s+solid\s+Highlight/);
   assert.match(questionCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*\.q-opt\.selected\s*\{[^}]*outline:\s*2px\s+solid\s+Highlight/);
 });

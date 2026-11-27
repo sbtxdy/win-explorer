@@ -565,6 +565,11 @@ function New-ImageThumbnailDataUrl([string]$filePath, [int]$maxDim) {
     }
 }
 
+function Format-RecycleFailureMessage([string]$reason, [string]$itemPath, [int]$movedCount) {
+    $movedPrefix = if ($movedCount -gt 0) { "already moved $movedCount, " } else { '' }
+    return "Failed to move to Recycle Bin ($movedPrefix$reason): $itemPath"
+}
+
 function Write-B64Response($obj) {
     $json = $obj | ConvertTo-Json -Compress -Depth 6
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
@@ -757,10 +762,11 @@ while ($true) {
                 $aborted = $false
                 $hr = [WinExplorerNative]::RecycleItem($full, [ref]$aborted)
                 if ($hr -lt 0 -or $aborted) {
-                    throw ("Failed to move to Recycle Bin (HRESULT 0x{0:X8}, aborted={1}): {2}" -f ($hr -band 0xFFFFFFFF), $aborted, $full)
+                    $reason = ("HRESULT 0x{0:X8}, aborted={1}" -f ($hr -band 0xFFFFFFFF), $aborted)
+                    throw (Format-RecycleFailureMessage $reason $full $moved.Count)
                 }
                 if ([System.IO.File]::Exists($full) -or [System.IO.Directory]::Exists($full)) {
-                    throw "Failed to move to Recycle Bin (item still exists): $full"
+                    throw (Format-RecycleFailureMessage 'item still exists' $full $moved.Count)
                 }
                 $moved.Add($full)
             }
