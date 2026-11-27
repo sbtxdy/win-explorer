@@ -108,8 +108,7 @@ html, body {
   cursor: not-allowed;
 }
 
-.hdr-btn,
-.q-hdr-btn {
+.hdr-btn {
   border: 1px solid var(--border-primary);
   background: var(--bg-primary);
   color: var(--text-secondary);
@@ -122,14 +121,12 @@ html, body {
   transition: color 0.1s ease, border-color 0.1s ease;
 }
 
-.hdr-btn:hover:not(:disabled),
-.q-hdr-btn:hover:not(:disabled) {
+.hdr-btn:hover:not(:disabled) {
   color: var(--text-primary);
   border-color: var(--ring-primary);
 }
 
-.hdr-btn:disabled,
-.q-hdr-btn:disabled {
+.hdr-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -148,8 +145,7 @@ html, body {
   font-weight: 500;
 }
 
-.missing-tag,
-.file-chip-missing {
+.missing-tag {
   font-size: 10px;
   color: var(--text-danger);
   background: var(--bg-danger);
@@ -293,8 +289,7 @@ dialog.win-modal {
   overflow: hidden;
 }
 
-dialog.win-modal[open],
-dialog.win-modal.open {
+dialog.win-modal[open] {
   display: flex;
   flex-direction: column;
 }
@@ -1160,6 +1155,17 @@ html, body {
   font-size: 12.5px;
 }
 
+.action-dialog-input[aria-invalid="true"] {
+  border-color: var(--text-danger);
+}
+
+.action-dialog-error {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--text-danger);
+  word-break: break-word;
+}
+
 .action-dialog-list {
   margin: 0;
   padding-left: 18px;
@@ -1182,9 +1188,10 @@ html, body {
 /* Toast */
 .toast {
   position: fixed;
-  bottom: 12px;
-  left: 50%;
-  transform: translateX(-50%) translateY(16px);
+  inset: auto auto 12px 50%;
+  margin: 0;
+  border: none;
+  transform: translateX(-50%);
   padding: 7px 12px;
   border-radius: 8px;
   font-size: 12px;
@@ -1194,7 +1201,10 @@ html, body {
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.18s ease, transform 0.18s ease;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 0.18s;
+  transition-timing-function: ease;
+  transition-behavior: allow-discrete;
   max-width: 90%;
   white-space: nowrap;
   overflow: hidden;
@@ -1202,9 +1212,30 @@ html, body {
   z-index: 50;
 }
 
-.toast.show {
+.toast:is(:popover-open, .show) {
   opacity: 1;
-  transform: translateX(-50%) translateY(0);
+}
+
+@starting-style {
+  .toast:popover-open {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .toast {
+    transform: translateX(-50%) translateY(16px);
+  }
+
+  .toast:is(:popover-open, .show) {
+    transform: translateX(-50%) translateY(0);
+  }
+
+  @starting-style {
+    .toast:popover-open {
+      transform: translateX(-50%) translateY(16px);
+    }
+  }
 }
 
 .toast.error {
@@ -1219,8 +1250,7 @@ html, body {
   }
 
   .toast {
-    transform: translateX(-50%);
-    transition: opacity 0.12s ease;
+    transition-duration: 0.1s;
   }
 }
 
@@ -1392,6 +1422,7 @@ html, body {
     <div class="action-dialog-body">
       <p class="action-dialog-desc" id="action-dialog-desc"></p>
       <input class="action-dialog-input" id="action-dialog-input" type="text" style="display:none;" aria-label="文件夹名称" />
+      <div class="action-dialog-error" id="action-dialog-error" role="alert" style="display:none;"></div>
       <ul class="action-dialog-list" id="action-dialog-list" style="display:none;"></ul>
     </div>
     <div class="action-dialog-foot">
@@ -1401,7 +1432,7 @@ html, body {
   </dialog>
 
   <div class="ctx-menu" id="ctx-menu" role="menu" tabindex="-1"></div>
-  <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div class="toast" id="toast" popover="manual" role="status" aria-live="polite" aria-atomic="true"></div>
 
   <script>
 // --- ui/shared/rpc.js ---
@@ -1687,7 +1718,13 @@ function createBridge(options = {}) {
   }
 
   function measureFlexCardHeight(cardEl, scrollEl, maxScrollHeight = Infinity) {
-    const baseH = cardEl ? (cardEl.scrollHeight || 0) : 0;
+    let baseH = cardEl ? (cardEl.scrollHeight || 0) : 0;
+    if (cardEl && typeof cardEl.getBoundingClientRect === 'function') {
+      const rectH = cardEl.getBoundingClientRect()?.height;
+      if (Number.isFinite(rectH) && rectH > baseH && rectH - baseH < 1) {
+        baseH = Math.ceil(rectH);
+      }
+    }
     if (
       cardEl &&
       scrollEl &&
@@ -1841,27 +1878,26 @@ function isImageFile(item) {
 
 function openModalDialog(dialogEl) {
   if (!dialogEl) return;
-  if (typeof dialogEl.showModal === 'function') {
-    if (!dialogEl.open) dialogEl.showModal();
-  } else {
-    dialogEl.open = true;
-    dialogEl.setAttribute('open', '');
-    dialogEl.classList.add('open');
+  if (!dialogEl.open && typeof dialogEl.showModal === 'function') {
+    dialogEl.showModal();
   }
 }
 
 function closeModalDialog(dialogEl, returnValue) {
   if (!dialogEl) return;
-  if (typeof dialogEl.close === 'function') {
-    if (dialogEl.open) dialogEl.close(returnValue);
-  } else if (dialogEl.open || dialogEl.classList.contains('open')) {
-    dialogEl.open = false;
-    dialogEl.removeAttribute('open');
-    dialogEl.classList.remove('open');
-    if (typeof dialogEl.dispatch === 'function') {
-      dialogEl.dispatch('close');
-    }
+  if (dialogEl.open && typeof dialogEl.close === 'function') {
+    dialogEl.close(returnValue);
   }
+}
+
+function isFocusLost(activeEl = document.activeElement) {
+  return (
+    !activeEl ||
+    activeEl === document.body ||
+    activeEl === document.documentElement ||
+    activeEl.isConnected === false ||
+    activeEl.style?.display === 'none'
+  );
 }
 
 function bindLightDismissDialog(dialogEl) {
@@ -2202,6 +2238,7 @@ window.WinExplorerUtils = {
   openModalDialog,
   closeModalDialog,
   bindLightDismissDialog,
+  isFocusLost,
   getIcon,
   setEmptyMessage,
   createStatusNotifier,
@@ -2742,6 +2779,7 @@ const {
   openModalDialog,
   closeModalDialog,
   bindLightDismissDialog,
+  isFocusLost,
   getIcon,
   setEmptyMessage,
 } = window.WinExplorerUtils;
@@ -2859,6 +2897,7 @@ const el = {
   actionDialogTitle: document.getElementById('action-dialog-title'),
   actionDialogDesc: document.getElementById('action-dialog-desc'),
   actionDialogInput: document.getElementById('action-dialog-input'),
+  actionDialogError: document.getElementById('action-dialog-error'),
   actionDialogList: document.getElementById('action-dialog-list'),
   btnActionCancel: document.getElementById('btn-action-cancel'),
   btnActionConfirm: document.getElementById('btn-action-confirm'),
@@ -2876,12 +2915,58 @@ function getSelectedItems() {
   return items.filter((it) => state.selectedPaths.has(normalizeUiPath(it.path)));
 }
 
+function setActionDialogError(message = '') {
+  const text = String(message || '').trim();
+  if (!text) {
+    el.actionDialogError.textContent = '';
+    el.actionDialogError.style.display = 'none';
+    el.actionDialogInput.setAttribute('aria-invalid', 'false');
+    el.actionDialogInput.removeAttribute('aria-describedby');
+    return;
+  }
+  el.actionDialogError.textContent = text;
+  el.actionDialogError.style.display = 'block';
+  el.actionDialogInput.setAttribute('aria-invalid', 'true');
+  el.actionDialogInput.setAttribute('aria-describedby', 'action-dialog-error');
+}
+
+function hideToastPopover() {
+  if (typeof el.toast.hidePopover === 'function') {
+    try {
+      if (typeof el.toast.matches !== 'function' || el.toast.matches(':popover-open')) {
+        el.toast.hidePopover();
+      }
+    } catch {
+      // Ignore if popover is already closed or detached.
+    }
+  }
+}
+
 function showToast(text, isError = false) {
   el.toast.textContent = text;
   el.toast.className = isError ? 'toast error show' : 'toast show';
+  if (typeof el.toast.showPopover === 'function') {
+    try {
+      // Re-open to promote above any modal dialog currently in the Top Layer.
+      if (typeof el.toast.matches === 'function' && el.toast.matches(':popover-open')) {
+        el.toast.hidePopover();
+      }
+      el.toast.showPopover();
+    } catch {
+      // Fall back to .toast.show styling when Popover API is unavailable.
+    }
+  }
+  if ((el.quickLookDialog.open || el.actionDialog.open) && typeof document.ariaNotify === 'function') {
+    try {
+      document.ariaNotify(text, { priority: isError ? 'high' : 'normal' });
+    } catch {
+      // Ignore unsupported ariaNotify options.
+    }
+  }
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     el.toast.className = 'toast';
+    hideToastPopover();
   }, 2600);
 }
 
@@ -3380,6 +3465,7 @@ function openNewFolderDialog() {
   el.actionDialogDesc.textContent = `在当前目录创建子文件夹：${state.currentPath}`;
   el.actionDialogInput.style.display = 'block';
   el.actionDialogInput.value = '新建文件夹';
+  setActionDialogError('');
   el.actionDialogList.style.display = 'none';
   el.actionDialogList.replaceChildren();
   el.btnActionConfirm.textContent = '创建';
@@ -3398,6 +3484,7 @@ function openTrashConfirmDialog(items) {
     ? `确定将「${targets[0].name}」移入 Windows 回收站吗？（可随时在回收站还原）`
     : `确定将以下 ${targets.length} 项移入 Windows 回收站吗？（可随时在回收站还原）`;
   el.actionDialogInput.style.display = 'none';
+  setActionDialogError('');
   el.actionDialogList.replaceChildren();
   if (targets.length > 1) {
     for (const it of targets.slice(0, 8)) {
@@ -3463,7 +3550,7 @@ async function commitInlineRename(item, rawName, { restoreFocus = false } = {}) 
     if (
       restoreFocus &&
       typeof el.listContainer.focus === 'function' &&
-      (!document.activeElement || document.activeElement === document.body || document.activeElement === document.documentElement)
+      isFocusLost()
     ) {
       el.listContainer.focus({ preventScroll: true });
     }
@@ -4064,9 +4151,11 @@ async function submitActionDialog() {
   if (pending.type === 'new_folder') {
     const name = el.actionDialogInput.value.trim();
     if (!name) {
-      showToast('文件夹名称不能为空', true);
+      setActionDialogError('文件夹名称不能为空');
+      el.actionDialogInput.focus();
       return;
     }
+    setActionDialogError('');
     el.btnActionConfirm.disabled = true;
     try {
       const res = await rpc.callServerTool('create_directory', {
@@ -4081,7 +4170,8 @@ async function submitActionDialog() {
         highlightPath: res?.structuredContent?.path || null,
       });
     } catch (err) {
-      showToast(err.message, true);
+      setActionDialogError(err?.message || '新建文件夹失败');
+      el.actionDialogInput.focus();
     } finally {
       el.btnActionConfirm.disabled = false;
     }
@@ -4098,8 +4188,15 @@ async function submitActionDialog() {
       if (typeof el.listContainer.focus === 'function') {
         el.listContainer.focus({ preventScroll: true });
       }
-      const count = res?.structuredContent?.count || paths.length;
-      showToast(count > 1 ? `已将 ${count} 项移入回收站` : '已移入回收站');
+      const sc = res?.structuredContent || {};
+      const count = typeof sc.count === 'number' ? sc.count : paths.length;
+      const skipped = typeof sc.skipped === 'number' ? sc.skipped : 0;
+      const skipNote = skipped > 0 ? `（跳过 ${skipped} 个失效路径）` : '';
+      if (count === 0) {
+        showToast(skipped > 0 ? `没有项目被移入回收站${skipNote}` : '没有项目被移入回收站', true);
+      } else {
+        showToast((count > 1 ? `已将 ${count} 项移入回收站` : '已移入回收站') + skipNote);
+      }
       await loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
     } catch (err) {
       closeModalDialog(el.actionDialog);
@@ -4415,6 +4512,9 @@ function bindToolbarEvents() {
   bindLightDismissDialog(el.actionDialog);
   el.btnActionCancel.addEventListener('click', () => closeModalDialog(el.actionDialog));
   el.btnActionConfirm.addEventListener('click', submitActionDialog);
+  el.actionDialogInput.addEventListener('input', () => {
+    setActionDialogError('');
+  });
   el.actionDialogInput.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter') {
@@ -4425,6 +4525,7 @@ function bindToolbarEvents() {
   });
   el.actionDialog.addEventListener('close', () => {
     state.pendingDialogAction = null;
+    setActionDialogError('');
   });
 
   bindHorizontalWheel(el.rootsBar);
@@ -4432,12 +4533,7 @@ function bindToolbarEvents() {
 }
 
 function isAnyModalOpen() {
-  return Boolean(
-    el.quickLookDialog.open ||
-    el.quickLookDialog.classList.contains('open') ||
-    el.actionDialog.open ||
-    el.actionDialog.classList.contains('open')
-  );
+  return Boolean(el.quickLookDialog.open || el.actionDialog.open);
 }
 
 function handleGlobalKeydown(e) {

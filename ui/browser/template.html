@@ -145,6 +145,7 @@
     <div class="action-dialog-body">
       <p class="action-dialog-desc" id="action-dialog-desc"></p>
       <input class="action-dialog-input" id="action-dialog-input" type="text" style="display:none;" aria-label="文件夹名称" />
+      <div class="action-dialog-error" id="action-dialog-error" role="alert" style="display:none;"></div>
       <ul class="action-dialog-list" id="action-dialog-list" style="display:none;"></ul>
     </div>
     <div class="action-dialog-foot">
@@ -154,7 +155,7 @@
   </dialog>
 
   <div class="ctx-menu" id="ctx-menu" role="menu" tabindex="-1"></div>
-  <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div class="toast" id="toast" popover="manual" role="status" aria-live="polite" aria-atomic="true"></div>
 
   <script>
 /*__SHARED_JS__*/

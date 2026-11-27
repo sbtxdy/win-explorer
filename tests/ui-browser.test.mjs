@@ -1133,3 +1133,180 @@ test('browser pref persistence ignores stale out-of-order responses and isolates
   await flush();
   assert.equal(chkHidden.checked, false, 'failed showHidden save must roll back to baseline false');
 });
+
+test('browser action dialog shows inline validation errors, Quick Look promotes popover toast + ariaNotify, and trash toast reflects count/skipped', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const timers = [];
+  env.sandbox.setTimeout = (fn) => {
+    timers.push(fn);
+    return timers.length;
+  };
+
+  let popoverOpen = false;
+  const popoverOps = [];
+  const toastEl = env.elements.get('toast');
+  toastEl.matches = (sel) => sel === ':popover-open' && popoverOpen;
+  toastEl.showPopover = () => {
+    popoverOpen = true;
+    popoverOps.push('show');
+  };
+  toastEl.hidePopover = () => {
+    popoverOpen = false;
+    popoverOps.push('hide');
+  };
+  const ariaAnnouncements = [];
+  env.sandbox.document.ariaNotify = (msg, opts) => {
+    ariaAnnouncements.push({ msg, opts });
+  };
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const entries = [
+    { name: 'a.txt', path: 'D:\\repo\\a.txt', isDirectory: false, size: 10, mtimeMs: 100, ext: '.txt' },
+    { name: 'b.txt', path: 'D:\\repo\\b.txt', isDirectory: false, size: 20, mtimeMs: 200, ext: '.txt' },
+  ];
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        mode: 'directory',
+        listing: {
+          currentPath: 'D:\\repo',
+          parentPath: 'D:\\',
+          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+          entries,
+          totalCount: 2,
+          truncated: false,
+        },
+        roots: [],
+        prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+      },
+    },
+  });
+
+  // 1) New folder dialog empty name & server error render inline inside #action-dialog-error (not outer #toast).
+  env.elements.get('btn-new-folder').click();
+  const inputEl = env.elements.get('action-dialog-input');
+  const errEl = env.elements.get('action-dialog-error');
+  assert.equal(env.elements.get('action-dialog').open, true);
+  assert.equal(inputEl.getAttribute('aria-invalid'), 'false');
+  assert.equal(inputEl.getAttribute('aria-describedby'), null);
+
+  inputEl.value = '   ';
+  env.elements.get('btn-action-confirm').click();
+  assert.equal(errEl.style.display, 'block');
+  assert.match(errEl.textContent, /不能为空/);
+  assert.equal(inputEl.getAttribute('aria-invalid'), 'true');
+  assert.equal(inputEl.getAttribute('aria-describedby'), 'action-dialog-error');
+  assert.equal(popoverOps.length, 0, 'new folder validation error must stay inside modal dialog');
+
+  // Typing clears inline error.
+  inputEl.value = 'bad:name';
+  inputEl.dispatch('input');
+  assert.equal(errEl.style.display, 'none');
+  assert.equal(inputEl.getAttribute('aria-invalid'), 'false');
+  assert.equal(inputEl.getAttribute('aria-describedby'), null);
+
+  // Server failure shows inline error inside dialog and keeps dialog open.
+  env.elements.get('btn-action-confirm').click();
+  const mkdirReq = env.posted.filter((m) => m.params?.name === 'create_directory').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: mkdirReq.id,
+    result: { isError: true, content: [{ type: 'text', text: '名称不能包含非法字符' }] },
+  });
+  await flush();
+  assert.equal(env.elements.get('action-dialog').open, true);
+  assert.equal(errEl.style.display, 'block');
+  assert.match(errEl.textContent, /非法字符/);
+  assert.equal(inputEl.getAttribute('aria-invalid'), 'true');
+  assert.equal(popoverOps.length, 0);
+
+  env.elements.get('btn-action-cancel').click();
+  assert.equal(env.elements.get('action-dialog').open, false);
+  assert.equal(errEl.style.display, 'none');
+
+  // 2) Quick Look open + Copy Path promotes popover toast above modal and calls ariaNotify.
+  const rows = env.elements.get('list-container').querySelectorAll('.file-row');
+  rows[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ' });
+  assert.equal(env.elements.get('quick-look-dialog').open, true);
+
+  env.elements.get('btn-ql-copy').click();
+  const copyReq = env.posted.filter((m) => m.params?.name === 'copy_text_to_clipboard').at(-1);
+  env.emitWindowMessage({ jsonrpc: '2.0', id: copyReq.id, result: { structuredContent: { ok: true } } });
+  await flush();
+  assert.equal(popoverOpen, true);
+  assert.deepEqual(popoverOps, ['show']);
+  assert.equal(ariaAnnouncements.length, 1);
+  assert.match(ariaAnnouncements[0].msg, /已复制完整路径/);
+
+  // Re-triggering toast while already popover-open hides then re-shows to stay atop the Top Layer.
+  env.elements.get('btn-ql-copy').click();
+  const copyReq2 = env.posted.filter((m) => m.params?.name === 'copy_text_to_clipboard').at(-1);
+  env.emitWindowMessage({ jsonrpc: '2.0', id: copyReq2.id, result: { structuredContent: { ok: true } } });
+  await flush();
+  assert.deepEqual(popoverOps, ['show', 'hide', 'show']);
+
+  // Firing the toast dismissal timer hides the popover cleanly.
+  timers.at(-1)();
+  assert.equal(popoverOpen, false);
+  env.elements.get('btn-ql-close').click();
+
+  // 3) Trash result with count=0, skipped=2 must report error toast instead of "已将 2 项移入回收站".
+  rows[0].dispatch('click');
+  rows[1].dispatch('click', { shiftKey: true });
+  env.elements.get('btn-batch-trash').click();
+  env.elements.get('btn-action-confirm').click();
+  const trashReq0 = env.posted.filter((m) => m.params?.name === 'trash_entries').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: trashReq0.id,
+    result: { structuredContent: { ok: true, count: 0, skipped: 2, paths: [] } },
+  });
+  await flush();
+  assert.equal(toastEl.classList.contains('error'), true);
+  assert.match(toastEl.textContent, /没有项目被移入回收站.*跳过 2 个失效路径/);
+
+  // Partial trash (count=1, skipped=1) includes skipped count in non-error toast.
+  const listReqAfter0 = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: listReqAfter0.id,
+    result: {
+      structuredContent: {
+        mode: 'directory',
+        listing: {
+          currentPath: 'D:\\repo',
+          parentPath: 'D:\\',
+          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+          entries,
+          totalCount: 2,
+          truncated: false,
+        },
+      },
+    },
+  });
+  await flush();
+
+  const freshRows = env.elements.get('list-container').querySelectorAll('.file-row');
+  freshRows[0].dispatch('click');
+  freshRows[1].dispatch('click', { shiftKey: true });
+  env.elements.get('btn-batch-trash').click();
+  env.elements.get('btn-action-confirm').click();
+  const trashReq1 = env.posted.filter((m) => m.params?.name === 'trash_entries').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: trashReq1.id,
+    result: { structuredContent: { ok: true, count: 1, skipped: 1, paths: ['D:\\repo\\a.txt'] } },
+  });
+  await flush();
+  assert.equal(toastEl.classList.contains('error'), false);
+  assert.match(toastEl.textContent, /已移入回收站（跳过 1 个失效路径）/);
+});

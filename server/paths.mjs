@@ -195,13 +195,16 @@ export function parsePathReferenceLexical(inputPath, baseDir = null) {
   return { literal, stripped, location: 'L' + digits, uriFragment };
 }
 
-const TIMEOUT_SENTINEL = Symbol('timeout');
+export const TIMEOUT_SENTINEL = Symbol('timeout');
+export const SYMLINK_TARGET_TIMEOUT_MS = 1000;
 
-function withTimeout(promise, timeoutMs, fallbackValue) {
+export function withTimeout(promise, timeoutMs, fallbackValue) {
   if (!timeoutMs || timeoutMs <= 0) return promise;
   let timer = null;
+  const safePromise = Promise.resolve(promise);
+  safePromise.catch(() => {});
   return Promise.race([
-    promise,
+    safePromise,
     new Promise((resolve) => {
       timer = setTimeout(() => resolve(fallbackValue), timeoutMs);
     }),
@@ -219,7 +222,13 @@ async function probePathAsync(targetPath, timeoutMs = 0) {
         return { exists: true, isDirectory: lst.isDirectory(), timedOut: false };
       }
       try {
-        const st = await fs.promises.stat(targetPath);
+        const symlinkTimeout = timeoutMs > 0
+          ? Math.min(timeoutMs, SYMLINK_TARGET_TIMEOUT_MS)
+          : SYMLINK_TARGET_TIMEOUT_MS;
+        const st = await withTimeout(fs.promises.stat(targetPath), symlinkTimeout, TIMEOUT_SENTINEL);
+        if (st === TIMEOUT_SENTINEL) {
+          return { exists: true, isDirectory: false, timedOut: false };
+        }
         return { exists: true, isDirectory: st.isDirectory(), timedOut: false };
       } catch {
         return { exists: true, isDirectory: false, timedOut: false };
@@ -359,12 +368,33 @@ function pathMetadata(stat, targetStat, fallback = null) {
   };
 }
 
-export async function readEntryMetadata(fullPath, dirent = null) {
+export async function readEntryMetadata(
+  fullPath,
+  dirent = null,
+  { symlinkTimeoutMs = SYMLINK_TARGET_TIMEOUT_MS, ioTimeoutMs = 0 } = {}
+) {
   let stat;
   let target;
   try {
-    stat = await fs.promises.lstat(fullPath);
-    if (stat.isSymbolicLink()) target = await fs.promises.stat(fullPath);
+    const lstatRes = ioTimeoutMs > 0
+      ? await withTimeout(fs.promises.lstat(fullPath), ioTimeoutMs, TIMEOUT_SENTINEL)
+      : await fs.promises.lstat(fullPath);
+    if (lstatRes !== TIMEOUT_SENTINEL) {
+      stat = lstatRes;
+      if (stat.isSymbolicLink()) {
+        const targetTimeout = ioTimeoutMs > 0 && symlinkTimeoutMs > 0
+          ? Math.min(ioTimeoutMs, symlinkTimeoutMs)
+          : (ioTimeoutMs || symlinkTimeoutMs);
+        const targetRes = await withTimeout(
+          fs.promises.stat(fullPath),
+          targetTimeout,
+          TIMEOUT_SENTINEL
+        );
+        if (targetRes !== TIMEOUT_SENTINEL) {
+          target = targetRes;
+        }
+      }
+    }
   } catch {
     // Missing file, broken link, or keep directory entry fallback if the file disappears.
   }
@@ -389,8 +419,11 @@ export async function inspectFilePathAsync(resolvedPath, { timeoutMs = 0, timedO
   if (presetTimedOut) {
     return formatFileMeta(resolved, pathMetadata(null, null), parentDir, false);
   }
+  const symlinkTimeoutMs = timeoutMs > 0
+    ? Math.min(timeoutMs, SYMLINK_TARGET_TIMEOUT_MS)
+    : SYMLINK_TARGET_TIMEOUT_MS;
   const probed = await withTimeout(
-    readEntryMetadata(resolved),
+    readEntryMetadata(resolved, null, { symlinkTimeoutMs }),
     timeoutMs,
     TIMEOUT_SENTINEL
   );

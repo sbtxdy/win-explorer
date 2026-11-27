@@ -123,7 +123,7 @@ async function handleListDirectory(args, { stateStore, shell, browserService }) 
       remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
     });
     highlightPath = resolved.highlightPath;
-    listing = await browserService.readDirectoryEntries(resolved.dirPath, listOpts);
+    listing = await browserService.readDirectoryEntries(resolved.dirPath, { ...listOpts, knownDrives });
   } else {
     listing = await browserService.readDefaultDirectory(null, listOpts);
   }

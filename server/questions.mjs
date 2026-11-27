@@ -308,6 +308,14 @@ export async function normalizeQuestionCardInput(args = {}, { knownDrives = [], 
   };
 }
 
+function extractRawSelected(raw, obj) {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string') return [raw];
+  if (obj && Array.isArray(obj.selected)) return obj.selected;
+  if (obj && typeof obj.selected === 'string') return [obj.selected];
+  return [];
+}
+
 export async function validateAndNormalizeAnswers(
   card,
   rawAnswers = {},
@@ -349,15 +357,7 @@ export async function validateAndNormalizeAnswers(
       continue;
     }
 
-    const rawSelected = Array.isArray(raw)
-      ? raw
-      : typeof raw === 'string'
-        ? [raw]
-        : obj && Array.isArray(obj.selected)
-          ? obj.selected
-          : obj && typeof obj.selected === 'string'
-            ? [obj.selected]
-            : [];
+    const rawSelected = extractRawSelected(raw, obj);
 
     const validValues = new Set((q.options || []).map((o) => o.value));
     const selected = [];
@@ -435,15 +435,7 @@ export async function normalizeDraftInput(
       continue;
     }
 
-    const rawSelected = Array.isArray(raw)
-      ? raw
-      : typeof raw === 'string'
-        ? [raw]
-        : obj && Array.isArray(obj.selected)
-          ? obj.selected
-          : obj && typeof obj.selected === 'string'
-            ? [obj.selected]
-            : [];
+    const rawSelected = extractRawSelected(raw, obj);
     const validValues = new Set((q.options || []).map((o) => o.value));
     const selected = [];
     for (const v of rawSelected) {

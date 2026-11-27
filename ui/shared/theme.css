@@ -99,8 +99,7 @@ html, body {
   cursor: not-allowed;
 }
 
-.hdr-btn,
-.q-hdr-btn {
+.hdr-btn {
   border: 1px solid var(--border-primary);
   background: var(--bg-primary);
   color: var(--text-secondary);
@@ -113,14 +112,12 @@ html, body {
   transition: color 0.1s ease, border-color 0.1s ease;
 }
 
-.hdr-btn:hover:not(:disabled),
-.q-hdr-btn:hover:not(:disabled) {
+.hdr-btn:hover:not(:disabled) {
   color: var(--text-primary);
   border-color: var(--ring-primary);
 }
 
-.hdr-btn:disabled,
-.q-hdr-btn:disabled {
+.hdr-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -139,8 +136,7 @@ html, body {
   font-weight: 500;
 }
 
-.missing-tag,
-.file-chip-missing {
+.missing-tag {
   font-size: 10px;
   color: var(--text-danger);
   background: var(--bg-danger);
@@ -284,8 +280,7 @@ dialog.win-modal {
   overflow: hidden;
 }
 
-dialog.win-modal[open],
-dialog.win-modal.open {
+dialog.win-modal[open] {
   display: flex;
   flex-direction: column;
 }

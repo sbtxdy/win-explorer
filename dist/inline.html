@@ -108,8 +108,7 @@ html, body {
   cursor: not-allowed;
 }
 
-.hdr-btn,
-.q-hdr-btn {
+.hdr-btn {
   border: 1px solid var(--border-primary);
   background: var(--bg-primary);
   color: var(--text-secondary);
@@ -122,14 +121,12 @@ html, body {
   transition: color 0.1s ease, border-color 0.1s ease;
 }
 
-.hdr-btn:hover:not(:disabled),
-.q-hdr-btn:hover:not(:disabled) {
+.hdr-btn:hover:not(:disabled) {
   color: var(--text-primary);
   border-color: var(--ring-primary);
 }
 
-.hdr-btn:disabled,
-.q-hdr-btn:disabled {
+.hdr-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -148,8 +145,7 @@ html, body {
   font-weight: 500;
 }
 
-.missing-tag,
-.file-chip-missing {
+.missing-tag {
   font-size: 10px;
   color: var(--text-danger);
   background: var(--bg-danger);
@@ -293,8 +289,7 @@ dialog.win-modal {
   overflow: hidden;
 }
 
-dialog.win-modal[open],
-dialog.win-modal.open {
+dialog.win-modal[open] {
   display: flex;
   flex-direction: column;
 }
@@ -1019,7 +1014,13 @@ function createBridge(options = {}) {
   }
 
   function measureFlexCardHeight(cardEl, scrollEl, maxScrollHeight = Infinity) {
-    const baseH = cardEl ? (cardEl.scrollHeight || 0) : 0;
+    let baseH = cardEl ? (cardEl.scrollHeight || 0) : 0;
+    if (cardEl && typeof cardEl.getBoundingClientRect === 'function') {
+      const rectH = cardEl.getBoundingClientRect()?.height;
+      if (Number.isFinite(rectH) && rectH > baseH && rectH - baseH < 1) {
+        baseH = Math.ceil(rectH);
+      }
+    }
     if (
       cardEl &&
       scrollEl &&
@@ -1173,27 +1174,26 @@ function isImageFile(item) {
 
 function openModalDialog(dialogEl) {
   if (!dialogEl) return;
-  if (typeof dialogEl.showModal === 'function') {
-    if (!dialogEl.open) dialogEl.showModal();
-  } else {
-    dialogEl.open = true;
-    dialogEl.setAttribute('open', '');
-    dialogEl.classList.add('open');
+  if (!dialogEl.open && typeof dialogEl.showModal === 'function') {
+    dialogEl.showModal();
   }
 }
 
 function closeModalDialog(dialogEl, returnValue) {
   if (!dialogEl) return;
-  if (typeof dialogEl.close === 'function') {
-    if (dialogEl.open) dialogEl.close(returnValue);
-  } else if (dialogEl.open || dialogEl.classList.contains('open')) {
-    dialogEl.open = false;
-    dialogEl.removeAttribute('open');
-    dialogEl.classList.remove('open');
-    if (typeof dialogEl.dispatch === 'function') {
-      dialogEl.dispatch('close');
-    }
+  if (dialogEl.open && typeof dialogEl.close === 'function') {
+    dialogEl.close(returnValue);
   }
+}
+
+function isFocusLost(activeEl = document.activeElement) {
+  return (
+    !activeEl ||
+    activeEl === document.body ||
+    activeEl === document.documentElement ||
+    activeEl.isConnected === false ||
+    activeEl.style?.display === 'none'
+  );
 }
 
 function bindLightDismissDialog(dialogEl) {
@@ -1534,6 +1534,7 @@ window.WinExplorerUtils = {
   openModalDialog,
   closeModalDialog,
   bindLightDismissDialog,
+  isFocusLost,
   getIcon,
   setEmptyMessage,
   createStatusNotifier,
@@ -2073,6 +2074,7 @@ const {
   formatFullTime,
   formatItemRef,
   getIcon,
+  isFocusLost,
   setEmptyMessage,
   createStatusNotifier,
 } = window.WinExplorerUtils;
@@ -2331,16 +2333,9 @@ async function refreshFiles() {
   } finally {
     if (generation === refreshGeneration) {
       elBtnRefresh.disabled = false;
-      const activeEl = document.activeElement;
-      const focusLost =
-        !activeEl ||
-        activeEl === document.body ||
-        activeEl === document.documentElement ||
-        activeEl.isConnected === false ||
-        activeEl.style?.display === 'none';
       if (
         hadFocus &&
-        focusLost &&
+        isFocusLost() &&
         elBtnRefresh.style.display !== 'none' &&
         typeof elBtnRefresh.focus === 'function'
       ) {

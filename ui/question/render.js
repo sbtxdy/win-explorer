@@ -51,7 +51,7 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
 
   if (!exists) {
     const miss = document.createElement('span');
-    miss.className = 'file-chip-missing';
+    miss.className = 'missing-tag';
     miss.textContent = '不存在';
     chip.appendChild(miss);
     if (fileItem.parentDir && fileItem.parentExists !== false) {
@@ -234,11 +234,68 @@ function renderInputBox({ questionId, label, value, placeholder, files, onInput 
   return { box, textarea: ta };
 }
 
+function applyQuestionInvalidState(block, isInvalid) {
+  if (!block) return;
+  const errId = block.dataset?.errorId || '';
+  block.classList.toggle('invalid', isInvalid);
+  let errEl = block.querySelector('.q-error-msg');
+  if (isInvalid) {
+    if (!errEl) {
+      errEl = document.createElement('div');
+      errEl.className = 'q-error-msg';
+      if (errId) errEl.id = errId;
+      errEl.textContent = '⚠ 此题为必填项，请先选择或填写回答';
+      block.appendChild(errEl);
+    }
+  } else if (errEl) {
+    if (typeof errEl.remove === 'function') {
+      errEl.remove();
+    } else {
+      errEl.style.display = 'none';
+    }
+  }
+  const controls = [
+    ...block.querySelectorAll('.q-textarea'),
+    ...block.querySelectorAll('.q-options'),
+  ];
+  for (const ctrl of controls) {
+    ctrl.setAttribute('aria-invalid', isInvalid ? 'true' : 'false');
+    if (errId) {
+      const ids = (ctrl.getAttribute('aria-describedby') || '')
+        .split(/\s+/)
+        .filter((id) => id && id !== errId);
+      if (isInvalid) ids.push(errId);
+      if (ids.length) ctrl.setAttribute('aria-describedby', ids.join(' '));
+      else ctrl.removeAttribute('aria-describedby');
+    }
+  }
+}
+
+function syncQuestionValidationUi() {
+  for (const block of elBody.querySelectorAll('.q-item')) {
+    applyQuestionInvalidState(block, state.invalidQuestionIds.has(block.dataset?.qid));
+  }
+  reportSize();
+}
+
+function clearQuestionInvalid(questionId, { syncDom = false } = {}) {
+  if (!questionId || !state.invalidQuestionIds.has(questionId)) return;
+  state.invalidQuestionIds.delete(questionId);
+  if (syncDom) {
+    const block = Array.from(elBody.querySelectorAll('.q-item')).find(
+      (node) => node.dataset?.qid === questionId
+    );
+    applyQuestionInvalidState(block, false);
+    reportSize();
+  }
+}
+
 function renderQuestionBlock(q, index) {
   const draft = state.drafts[q.id];
   const block = document.createElement('div');
   block.className = 'q-item';
   block.dataset.qid = q.id;
+  block.dataset.errorId = `q-err-${index}`;
 
   const promptRow = document.createElement('div');
   promptRow.className = 'q-prompt-row';
@@ -276,10 +333,12 @@ function renderQuestionBlock(q, index) {
       files: draft.files,
       onInput: (val) => {
         draft.text = val;
+        clearQuestionInvalid(q.id, { syncDom: true });
         scheduleDraftSave();
       },
     });
     block.appendChild(box);
+    applyQuestionInvalidState(block, state.invalidQuestionIds.has(q.id));
     return block;
   }
 
@@ -344,6 +403,7 @@ function renderQuestionBlock(q, index) {
       } else {
         draft.selected = [...draft.selected, opt.value];
       }
+      state.invalidQuestionIds.delete(q.id);
       scheduleDraftSave();
       render();
     });
@@ -384,6 +444,7 @@ function renderQuestionBlock(q, index) {
       } else {
         draft.customOpen = !draft.customOpen;
       }
+      state.invalidQuestionIds.delete(q.id);
       scheduleDraftSave();
       render();
       const targetTa = elBody.querySelector(`[data-qid="${q.id}"] .q-textarea`);
@@ -400,6 +461,7 @@ function renderQuestionBlock(q, index) {
         files: draft.files,
         onInput: (val) => {
           draft.custom = val;
+          clearQuestionInvalid(q.id, { syncDom: true });
           scheduleDraftSave();
         },
       });
@@ -408,6 +470,7 @@ function renderQuestionBlock(q, index) {
   }
 
   block.appendChild(optsWrap);
+  applyQuestionInvalidState(block, state.invalidQuestionIds.has(q.id));
   return block;
 }
 

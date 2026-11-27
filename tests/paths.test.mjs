@@ -246,3 +246,111 @@ test('inspectFilePathAsync and resolvePathAsync probe asynchronously and honor t
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('readEntryMetadata bounds stalled symlink target stat and remote directory/preview I/O timeouts', async (t) => {
+  const { readEntryMetadata, withTimeout, TIMEOUT_SENTINEL } = await import('../server/paths.mjs');
+  const { readDirectoryEntries } = await import('../server/fs-browse.mjs');
+  const { readImagePreviewDataUrl, readQuickLookPreview } = await import('../server/file-preview.mjs');
+
+  // 1) Stalled symlink target stat in a local directory must degrade to broken link within symlinkTimeoutMs.
+  const origLstat = fs.promises.lstat;
+  const origStat = fs.promises.stat;
+  t.mock.method(fs.promises, 'lstat', (target, ...rest) => {
+    if (String(target) === 'C:\\local\\offline-link') {
+      return Promise.resolve({
+        isSymbolicLink: () => true,
+        isDirectory: () => false,
+        size: 0,
+        mtimeMs: 123,
+      });
+    }
+    if (String(target) === '\\\\offline-nas\\share\\photo.png') {
+      return Promise.resolve({
+        isSymbolicLink: () => false,
+        isDirectory: () => false,
+        size: 1024,
+        mtimeMs: 123,
+      });
+    }
+    if (String(target) === '\\\\offline-nas\\share\\notes.txt') {
+      return Promise.resolve({
+        isSymbolicLink: () => false,
+        isDirectory: () => false,
+        size: 256,
+        mtimeMs: 123,
+      });
+    }
+    return origLstat(target, ...rest);
+  });
+  t.mock.method(fs.promises, 'stat', (target, ...rest) => {
+    if (String(target) === 'C:\\local\\offline-link') {
+      return new Promise(() => {});
+    }
+    return origStat(target, ...rest);
+  });
+
+  const startedLink = Date.now();
+  const linkMeta = await readEntryMetadata('C:\\local\\offline-link', null, { symlinkTimeoutMs: 40 });
+  assert.equal(linkMeta.exists, true);
+  assert.equal(linkMeta.isSymlink, true);
+  assert.equal(linkMeta.isBrokenLink, true);
+  assert.ok(Date.now() - startedLink < 1000);
+
+  // 2) Stalled remote readdir/readFile/open must time out cleanly without unhandled rejections.
+  const origReaddir = fs.promises.readdir;
+  const origReadFile = fs.promises.readFile;
+  const origOpen = fs.promises.open;
+  let delayedHandleClosed = false;
+  let resolveDelayedOpen;
+  t.mock.method(fs.promises, 'readdir', (target, ...rest) => {
+    if (String(target).startsWith('\\\\offline-nas')) {
+      return new Promise(() => {});
+    }
+    return origReaddir(target, ...rest);
+  });
+  t.mock.method(fs.promises, 'readFile', (target, ...rest) => {
+    if (String(target).startsWith('\\\\offline-nas')) {
+      return new Promise(() => {});
+    }
+    return origReadFile(target, ...rest);
+  });
+  t.mock.method(fs.promises, 'open', (target, ...rest) => {
+    if (String(target).startsWith('\\\\offline-nas')) {
+      return new Promise((resolve) => {
+        resolveDelayedOpen = resolve;
+      });
+    }
+    return origOpen(target, ...rest);
+  });
+
+  await assert.rejects(
+    readDirectoryEntries('\\\\offline-nas\\share', { remoteTimeoutMs: 40 }),
+    /读取目录超时/
+  );
+
+  const imgRes = await readImagePreviewDataUrl('\\\\offline-nas\\share\\photo.png', {
+    maxDim: 1200,
+    remoteTimeoutMs: 40,
+  });
+  assert.equal(imgRes.ok, false);
+  assert.match(imgRes.error, /超时/);
+
+  const qlRes = await readQuickLookPreview('\\\\offline-nas\\share\\notes.txt', {
+    remoteTimeoutMs: 40,
+  });
+  assert.equal(qlRes.ok, true);
+  assert.equal(qlRes.preview.kind, 'binary');
+  assert.match(qlRes.preview.reason, /超时/);
+  // Resolving the delayed handle after timeout must auto-close it.
+  resolveDelayedOpen({ close: async () => { delayedHandleClosed = true; } });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(delayedHandleClosed, true);
+
+  // 3) withTimeout swallows late rejection after timeout instead of crashing with unhandledRejection.
+  let lateReject;
+  const latePromise = new Promise((_, reject) => { lateReject = reject; });
+  const timed = await withTimeout(latePromise, 20, TIMEOUT_SENTINEL);
+  assert.equal(timed, TIMEOUT_SENTINEL);
+  lateReject(new Error('late smb failure'));
+  await new Promise((r) => setTimeout(r, 10));
+});

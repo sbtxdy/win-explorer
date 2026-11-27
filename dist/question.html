@@ -108,8 +108,7 @@ html, body {
   cursor: not-allowed;
 }
 
-.hdr-btn,
-.q-hdr-btn {
+.hdr-btn {
   border: 1px solid var(--border-primary);
   background: var(--bg-primary);
   color: var(--text-secondary);
@@ -122,14 +121,12 @@ html, body {
   transition: color 0.1s ease, border-color 0.1s ease;
 }
 
-.hdr-btn:hover:not(:disabled),
-.q-hdr-btn:hover:not(:disabled) {
+.hdr-btn:hover:not(:disabled) {
   color: var(--text-primary);
   border-color: var(--ring-primary);
 }
 
-.hdr-btn:disabled,
-.q-hdr-btn:disabled {
+.hdr-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -148,8 +145,7 @@ html, body {
   font-weight: 500;
 }
 
-.missing-tag,
-.file-chip-missing {
+.missing-tag {
   font-size: 10px;
   color: var(--text-danger);
   background: var(--bg-danger);
@@ -293,8 +289,7 @@ dialog.win-modal {
   overflow: hidden;
 }
 
-dialog.win-modal[open],
-dialog.win-modal.open {
+dialog.win-modal[open] {
   display: flex;
   flex-direction: column;
 }
@@ -604,6 +599,21 @@ dialog.win-modal::backdrop {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.q-item.invalid {
+  padding-left: 8px;
+  border-left: 2.5px solid var(--text-danger);
+}
+
+.q-item.invalid .q-textarea {
+  border-color: var(--text-danger);
+}
+
+.q-error-msg {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-danger);
 }
 
 .q-prompt-row {
@@ -999,6 +1009,12 @@ dialog.win-modal::backdrop {
   font-size: 11.5px;
   color: var(--text-secondary);
   margin-top: 6px;
+  text-align: center;
+  word-break: break-word;
+}
+
+.img-lightbox-loading.error {
+  color: var(--text-danger);
 }
 
 .img-lightbox-foot {
@@ -1028,6 +1044,10 @@ dialog.win-modal::backdrop {
     background: Highlight;
     color: HighlightText;
   }
+
+  .q-item.invalid {
+    border-left-color: Highlight;
+  }
 }
   </style>
 </head>
@@ -1040,10 +1060,10 @@ dialog.win-modal::backdrop {
         <span class="q-count" id="q-count" style="display:none;"></span>
       </div>
       <div class="q-header-actions">
-        <button class="q-hdr-btn" id="btn-cancel-edit" type="button" style="display:none;" title="放弃修改并恢复原回答">取消修改</button>
-        <button class="q-hdr-btn" id="btn-edit-answer" type="button" style="display:none;" title="基于已填内容修改并重新提交">修改重填</button>
-        <button class="q-hdr-btn" id="btn-retry-delivery" type="button" style="display:none;">重试发送</button>
-        <button class="q-hdr-btn" id="btn-copy-answer" type="button" style="display:none;">复制回答</button>
+        <button class="hdr-btn" id="btn-cancel-edit" type="button" style="display:none;" title="放弃修改并恢复原回答">取消修改</button>
+        <button class="hdr-btn" id="btn-edit-answer" type="button" style="display:none;" title="基于已填内容修改并重新提交">修改重填</button>
+        <button class="hdr-btn" id="btn-retry-delivery" type="button" style="display:none;">重试发送</button>
+        <button class="hdr-btn" id="btn-copy-answer" type="button" style="display:none;">复制回答</button>
       </div>
     </div>
 
@@ -1084,15 +1104,15 @@ dialog.win-modal::backdrop {
         <span class="img-lightbox-title" id="img-lightbox-title">图片预览</span>
         <span class="img-lightbox-meta" id="img-lightbox-meta"></span>
       </div>
-      <button class="q-hdr-btn" id="btn-lightbox-close" type="button" aria-label="关闭图片预览">关闭</button>
+      <button class="hdr-btn" id="btn-lightbox-close" type="button" aria-label="关闭图片预览">关闭</button>
     </div>
     <div class="img-lightbox-body">
       <img class="img-lightbox-img" id="img-lightbox-img" alt="" />
       <div class="img-lightbox-loading" id="img-lightbox-loading" style="display:none;">正在加载高清预览...</div>
     </div>
     <div class="img-lightbox-foot">
-      <button class="q-hdr-btn" id="btn-lightbox-reveal" type="button">定位文件</button>
-      <button class="q-hdr-btn" id="btn-lightbox-open" type="button">默认程序打开</button>
+      <button class="hdr-btn" id="btn-lightbox-reveal" type="button">定位文件</button>
+      <button class="hdr-btn" id="btn-lightbox-open" type="button">默认程序打开</button>
     </div>
   </dialog>
 
@@ -1382,7 +1402,13 @@ function createBridge(options = {}) {
   }
 
   function measureFlexCardHeight(cardEl, scrollEl, maxScrollHeight = Infinity) {
-    const baseH = cardEl ? (cardEl.scrollHeight || 0) : 0;
+    let baseH = cardEl ? (cardEl.scrollHeight || 0) : 0;
+    if (cardEl && typeof cardEl.getBoundingClientRect === 'function') {
+      const rectH = cardEl.getBoundingClientRect()?.height;
+      if (Number.isFinite(rectH) && rectH > baseH && rectH - baseH < 1) {
+        baseH = Math.ceil(rectH);
+      }
+    }
     if (
       cardEl &&
       scrollEl &&
@@ -1536,27 +1562,26 @@ function isImageFile(item) {
 
 function openModalDialog(dialogEl) {
   if (!dialogEl) return;
-  if (typeof dialogEl.showModal === 'function') {
-    if (!dialogEl.open) dialogEl.showModal();
-  } else {
-    dialogEl.open = true;
-    dialogEl.setAttribute('open', '');
-    dialogEl.classList.add('open');
+  if (!dialogEl.open && typeof dialogEl.showModal === 'function') {
+    dialogEl.showModal();
   }
 }
 
 function closeModalDialog(dialogEl, returnValue) {
   if (!dialogEl) return;
-  if (typeof dialogEl.close === 'function') {
-    if (dialogEl.open) dialogEl.close(returnValue);
-  } else if (dialogEl.open || dialogEl.classList.contains('open')) {
-    dialogEl.open = false;
-    dialogEl.removeAttribute('open');
-    dialogEl.classList.remove('open');
-    if (typeof dialogEl.dispatch === 'function') {
-      dialogEl.dispatch('close');
-    }
+  if (dialogEl.open && typeof dialogEl.close === 'function') {
+    dialogEl.close(returnValue);
   }
+}
+
+function isFocusLost(activeEl = document.activeElement) {
+  return (
+    !activeEl ||
+    activeEl === document.body ||
+    activeEl === document.documentElement ||
+    activeEl.isConnected === false ||
+    activeEl.style?.display === 'none'
+  );
 }
 
 function bindLightDismissDialog(dialogEl) {
@@ -1897,6 +1922,7 @@ window.WinExplorerUtils = {
   openModalDialog,
   closeModalDialog,
   bindLightDismissDialog,
+  isFocusLost,
   getIcon,
   setEmptyMessage,
   createStatusNotifier,
@@ -2437,6 +2463,7 @@ const {
   openModalDialog,
   closeModalDialog,
   bindLightDismissDialog,
+  isFocusLost,
   setEmptyMessage,
   createStatusNotifier,
 } = window.WinExplorerUtils;
@@ -2459,6 +2486,7 @@ const state = {
   receivedInitial: false,
   thumbCache: new Map(),
   lightboxItem: null,
+  invalidQuestionIds: new Set(),
   renderedRefCardId: null,
   renderedRefFiles: null,
   renderedRefCanPreview: null,
@@ -2619,6 +2647,7 @@ function initDraftsForCard(card, { useRecommended = true } = {}) {
   }
   state.drafts = drafts;
   state.extraFiles = [];
+  state.invalidQuestionIds.clear();
 }
 
 function cancelDraftSave() {
@@ -2724,19 +2753,31 @@ function openImageLightbox(fileItem) {
   state.lightboxItem = fileItem;
   const key = normalizeUiPath(fileItem.path);
   const cachedThumb = state.thumbCache.get(key);
+  let hasPreviewImage = false;
   elLightboxTitle.textContent = fileItem.name || fileItem.relativePath || fileItem.path;
   elLightboxMeta.textContent = fileItem.size ? formatSize(fileItem.size) : '';
   elLightboxImg.alt = fileItem.name || '图片预览';
   if (cachedThumb && cachedThumb !== 'pending' && cachedThumb !== 'failed') {
     elLightboxImg.src = cachedThumb;
     elLightboxImg.style.display = 'block';
+    hasPreviewImage = true;
   } else {
-    elLightboxImg.src = '';
+    elLightboxImg.removeAttribute('src');
     elLightboxImg.style.display = 'none';
   }
+  elLightboxLoading.className = 'img-lightbox-loading';
+  elLightboxLoading.removeAttribute('role');
+  elLightboxLoading.textContent = '正在加载高清预览...';
   elLightboxLoading.style.display = 'block';
   if (sizeReporter) sizeReporter.expandForMenu(460);
   openModalDialog(elLightbox);
+
+  const showLightboxError = (msg) => {
+    elLightboxLoading.className = 'img-lightbox-loading error';
+    elLightboxLoading.setAttribute('role', 'alert');
+    elLightboxLoading.textContent = msg;
+    elLightboxLoading.style.display = 'block';
+  };
 
   const seq = ++lightboxReqSeq;
   rpc.callServerTool('get_image_preview', { path: fileItem.path, maxDim: 1440 })
@@ -2746,16 +2787,24 @@ function openImageLightbox(fileItem) {
       if (sc?.dataUrl) {
         elLightboxImg.src = sc.dataUrl;
         elLightboxImg.style.display = 'block';
+        hasPreviewImage = true;
       }
       const dims = sc?.origWidth && sc?.origHeight ? `${sc.origWidth}×${sc.origHeight}` : '';
       const sz = fileItem.size ? formatSize(fileItem.size) : (sc?.size ? formatSize(sc.size) : '');
       elLightboxMeta.textContent = [dims, sz].filter(Boolean).join(' · ');
-      elLightboxLoading.style.display = 'none';
+      if (hasPreviewImage) {
+        elLightboxLoading.style.display = 'none';
+      } else {
+        showLightboxError('加载图片失败：未返回可用的图片预览');
+      }
     })
     .catch((err) => {
-      if (state.disposed || seq !== lightboxReqSeq) return;
-      elLightboxLoading.style.display = 'none';
-      if (!elLightboxImg.src) showStatus(`加载图片失败：${err.message}`, true);
+      if (state.disposed || seq !== lightboxReqSeq || state.lightboxItem !== fileItem) return;
+      if (hasPreviewImage) {
+        elLightboxLoading.style.display = 'none';
+      } else {
+        showLightboxError(`加载图片失败：${err?.message || '未知错误'}`);
+      }
     });
 }
 
@@ -2852,6 +2901,7 @@ function applyPayload(sc) {
   cancelDraftSave();
   state.unsavedReceipt = null;
   state.hasUserEdited = false;
+  state.invalidQuestionIds.clear();
   state.card = sc.card;
   state.submission = sc.submission || null;
   state.savedSubmission = null;
@@ -2940,7 +2990,7 @@ function shouldInterceptPasteEvent(e) {
 
 function captureQuestionFocus() {
   const activeEl = document.activeElement;
-  if (!activeEl || activeEl === document.body || activeEl === document.documentElement) {
+  if (isFocusLost(activeEl)) {
     return null;
   }
   if (elBody.contains(activeEl)) {
@@ -2960,14 +3010,7 @@ function captureQuestionFocus() {
 
 function restoreQuestionFocus(snapshot) {
   if (!snapshot) return;
-  const activeEl = document.activeElement;
-  const focusLost =
-    !activeEl ||
-    activeEl === document.body ||
-    activeEl === document.documentElement ||
-    activeEl.isConnected === false ||
-    activeEl.style?.display === 'none';
-  if (!focusLost) return;
+  if (!isFocusLost()) return;
 
   let target = null;
   if (snapshot.kind === 'paste') {
@@ -3005,7 +3048,10 @@ function applyAttachedItems(items, { questionId = null, sourceKind = 'files' } =
     }
     const maxCount = getAttachmentLimit(true);
     const { added, dropped } = mergeFileList(draft.files, items, maxCount);
-    if (added > 0) scheduleDraftSave();
+    if (added > 0) {
+      state.invalidQuestionIds.delete(questionId);
+      scheduleDraftSave();
+    }
     render();
     const nextTa = elBody.querySelector(`[data-qid="${questionId}"] .q-textarea`);
     if (nextTa) nextTa.focus({ preventScroll: true });
@@ -3109,6 +3155,7 @@ async function pasteClipboardFiles({
       const q = (state.card.questions || []).find((it) => it.id === questionId);
       if (q && q.type === 'text') state.drafts[questionId].text = liveTa.value;
       else state.drafts[questionId].custom = liveTa.value;
+      clearQuestionInvalid(questionId, { syncDom: true });
       scheduleDraftSave();
     }
     if (truncated) {
@@ -3211,7 +3258,7 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
 
   if (!exists) {
     const miss = document.createElement('span');
-    miss.className = 'file-chip-missing';
+    miss.className = 'missing-tag';
     miss.textContent = '不存在';
     chip.appendChild(miss);
     if (fileItem.parentDir && fileItem.parentExists !== false) {
@@ -3394,11 +3441,68 @@ function renderInputBox({ questionId, label, value, placeholder, files, onInput 
   return { box, textarea: ta };
 }
 
+function applyQuestionInvalidState(block, isInvalid) {
+  if (!block) return;
+  const errId = block.dataset?.errorId || '';
+  block.classList.toggle('invalid', isInvalid);
+  let errEl = block.querySelector('.q-error-msg');
+  if (isInvalid) {
+    if (!errEl) {
+      errEl = document.createElement('div');
+      errEl.className = 'q-error-msg';
+      if (errId) errEl.id = errId;
+      errEl.textContent = '⚠ 此题为必填项，请先选择或填写回答';
+      block.appendChild(errEl);
+    }
+  } else if (errEl) {
+    if (typeof errEl.remove === 'function') {
+      errEl.remove();
+    } else {
+      errEl.style.display = 'none';
+    }
+  }
+  const controls = [
+    ...block.querySelectorAll('.q-textarea'),
+    ...block.querySelectorAll('.q-options'),
+  ];
+  for (const ctrl of controls) {
+    ctrl.setAttribute('aria-invalid', isInvalid ? 'true' : 'false');
+    if (errId) {
+      const ids = (ctrl.getAttribute('aria-describedby') || '')
+        .split(/\s+/)
+        .filter((id) => id && id !== errId);
+      if (isInvalid) ids.push(errId);
+      if (ids.length) ctrl.setAttribute('aria-describedby', ids.join(' '));
+      else ctrl.removeAttribute('aria-describedby');
+    }
+  }
+}
+
+function syncQuestionValidationUi() {
+  for (const block of elBody.querySelectorAll('.q-item')) {
+    applyQuestionInvalidState(block, state.invalidQuestionIds.has(block.dataset?.qid));
+  }
+  reportSize();
+}
+
+function clearQuestionInvalid(questionId, { syncDom = false } = {}) {
+  if (!questionId || !state.invalidQuestionIds.has(questionId)) return;
+  state.invalidQuestionIds.delete(questionId);
+  if (syncDom) {
+    const block = Array.from(elBody.querySelectorAll('.q-item')).find(
+      (node) => node.dataset?.qid === questionId
+    );
+    applyQuestionInvalidState(block, false);
+    reportSize();
+  }
+}
+
 function renderQuestionBlock(q, index) {
   const draft = state.drafts[q.id];
   const block = document.createElement('div');
   block.className = 'q-item';
   block.dataset.qid = q.id;
+  block.dataset.errorId = `q-err-${index}`;
 
   const promptRow = document.createElement('div');
   promptRow.className = 'q-prompt-row';
@@ -3436,10 +3540,12 @@ function renderQuestionBlock(q, index) {
       files: draft.files,
       onInput: (val) => {
         draft.text = val;
+        clearQuestionInvalid(q.id, { syncDom: true });
         scheduleDraftSave();
       },
     });
     block.appendChild(box);
+    applyQuestionInvalidState(block, state.invalidQuestionIds.has(q.id));
     return block;
   }
 
@@ -3504,6 +3610,7 @@ function renderQuestionBlock(q, index) {
       } else {
         draft.selected = [...draft.selected, opt.value];
       }
+      state.invalidQuestionIds.delete(q.id);
       scheduleDraftSave();
       render();
     });
@@ -3544,6 +3651,7 @@ function renderQuestionBlock(q, index) {
       } else {
         draft.customOpen = !draft.customOpen;
       }
+      state.invalidQuestionIds.delete(q.id);
       scheduleDraftSave();
       render();
       const targetTa = elBody.querySelector(`[data-qid="${q.id}"] .q-textarea`);
@@ -3560,6 +3668,7 @@ function renderQuestionBlock(q, index) {
         files: draft.files,
         onInput: (val) => {
           draft.custom = val;
+          clearQuestionInvalid(q.id, { syncDom: true });
           scheduleDraftSave();
         },
       });
@@ -3568,6 +3677,7 @@ function renderQuestionBlock(q, index) {
   }
 
   block.appendChild(optsWrap);
+  applyQuestionInvalidState(block, state.invalidQuestionIds.has(q.id));
   return block;
 }
 
@@ -3879,6 +3989,7 @@ async function deliverAnswer(mode, formattedText) {
 function showReceipt(submission) {
   state.isEditingResubmit = false;
   state.savedSubmission = null;
+  state.invalidQuestionIds.clear();
   state.submission = submission;
   render();
 }
@@ -3916,23 +4027,27 @@ async function saveReceipt() {
   }
 }
 
-function findFirstMissingRequiredQuestion(card) {
+function findMissingRequiredQuestions(card) {
+  const missing = [];
   for (const q of (card && card.questions) || []) {
     if (q.optional) continue;
     const d = state.drafts[q.id];
-    if (!d) return q;
+    if (!d) {
+      missing.push(q);
+      continue;
+    }
     if (q.type === 'text') {
       const hasText = typeof d.text === 'string' && Boolean(d.text.trim());
       const hasFiles = Array.isArray(d.files) && d.files.length > 0;
-      if (!hasText && !hasFiles) return q;
+      if (!hasText && !hasFiles) missing.push(q);
     } else {
       const hasSelected = Array.isArray(d.selected) && d.selected.length > 0;
       const hasCustom = Boolean(d.customOpen && typeof d.custom === 'string' && d.custom.trim());
       const hasFiles = Boolean(d.customOpen && Array.isArray(d.files) && d.files.length > 0);
-      if (!hasSelected && !hasCustom && !hasFiles) return q;
+      if (!hasSelected && !hasCustom && !hasFiles) missing.push(q);
     }
   }
-  return null;
+  return missing;
 }
 
 function findQuestionPrimaryControl(block, question) {
@@ -3986,11 +4101,7 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
   cancelDraftSave();
   const prevFocused = document.activeElement;
   const restoreFocusTarget =
-    prevFocused &&
-    prevFocused !== document.body &&
-    prevFocused !== document.documentElement &&
-    prevFocused.isConnected !== false &&
-    typeof prevFocused.focus === 'function'
+    !isFocusLost(prevFocused) && typeof prevFocused.focus === 'function'
       ? prevFocused
       : null;
   const restoreSelection =
@@ -4030,6 +4141,10 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
       cardSnapshot: card,
     });
     if (state.disposed || state.card !== card) return;
+    if (state.invalidQuestionIds.size > 0) {
+      state.invalidQuestionIds.clear();
+      syncQuestionValidationUi();
+    }
     const { submission, formattedText, alreadySubmitted } = res.structuredContent;
     if (alreadySubmitted) {
       if (state.isEditingResubmit) {
@@ -4081,7 +4196,9 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
     showStatus(labels[result.deliveredVia], result.deliveredVia === 'failed');
   } catch (err) {
     if (!retry && err && typeof err.message === 'string' && err.message.includes('必填问题')) {
-      validationMissingQ = findFirstMissingRequiredQuestion(card);
+      const missingList = findMissingRequiredQuestions(card);
+      state.invalidQuestionIds = new Set(missingList.map((q) => q.id));
+      validationMissingQ = missingList[0] || null;
     }
     showStatus(err.message || '提交失败', true);
   } finally {
@@ -4092,13 +4209,14 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
       render();
     } else {
       syncActionControls();
+      if (!state.disposed && state.card === card && !state.submission && validationMissingQ) {
+        syncQuestionValidationUi();
+      }
     }
     let routedFocus = false;
     if (!state.disposed && state.card === card && !state.submission && validationMissingQ) {
       const canMoveFocus =
-        !document.activeElement ||
-        document.activeElement === document.body ||
-        document.activeElement === document.documentElement ||
+        isFocusLost() ||
         document.activeElement === elBtnSubmit ||
         document.activeElement === elBtnAttach;
       const moveFocus =
@@ -4118,9 +4236,7 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
       restoreFocusTarget.isConnected !== false &&
       !restoreFocusTarget.disabled &&
       restoreFocusTarget.style?.display !== 'none' &&
-      (!document.activeElement ||
-        document.activeElement === document.body ||
-        document.activeElement === document.documentElement)
+      isFocusLost()
     ) {
       restoreFocusTarget.focus({ preventScroll: true });
       if (restoreSelection && typeof restoreFocusTarget.setSelectionRange === 'function') {
@@ -4175,6 +4291,7 @@ elBtnCancelEdit.addEventListener('click', () => {
   state.submission = state.savedSubmission;
   state.savedSubmission = null;
   state.isEditingResubmit = false;
+  state.invalidQuestionIds.clear();
   render();
   const returnTarget = !elBtnEditAnswer.disabled ? elBtnEditAnswer : elBtnCopyAnswer;
   if (returnTarget && returnTarget.style.display !== 'none' && typeof returnTarget.focus === 'function') {
@@ -4190,7 +4307,7 @@ elBtnCopyAnswer.addEventListener('click', () => {
 });
 
 function isLightboxOpen() {
-  return Boolean(elLightbox.open || elLightbox.classList.contains('open'));
+  return Boolean(elLightbox.open);
 }
 
 document.addEventListener('paste', (e) => {

@@ -68,9 +68,11 @@ async function submitActionDialog() {
   if (pending.type === 'new_folder') {
     const name = el.actionDialogInput.value.trim();
     if (!name) {
-      showToast('文件夹名称不能为空', true);
+      setActionDialogError('文件夹名称不能为空');
+      el.actionDialogInput.focus();
       return;
     }
+    setActionDialogError('');
     el.btnActionConfirm.disabled = true;
     try {
       const res = await rpc.callServerTool('create_directory', {
@@ -85,7 +87,8 @@ async function submitActionDialog() {
         highlightPath: res?.structuredContent?.path || null,
       });
     } catch (err) {
-      showToast(err.message, true);
+      setActionDialogError(err?.message || '新建文件夹失败');
+      el.actionDialogInput.focus();
     } finally {
       el.btnActionConfirm.disabled = false;
     }
@@ -102,8 +105,15 @@ async function submitActionDialog() {
       if (typeof el.listContainer.focus === 'function') {
         el.listContainer.focus({ preventScroll: true });
       }
-      const count = res?.structuredContent?.count || paths.length;
-      showToast(count > 1 ? `已将 ${count} 项移入回收站` : '已移入回收站');
+      const sc = res?.structuredContent || {};
+      const count = typeof sc.count === 'number' ? sc.count : paths.length;
+      const skipped = typeof sc.skipped === 'number' ? sc.skipped : 0;
+      const skipNote = skipped > 0 ? `（跳过 ${skipped} 个失效路径）` : '';
+      if (count === 0) {
+        showToast(skipped > 0 ? `没有项目被移入回收站${skipNote}` : '没有项目被移入回收站', true);
+      } else {
+        showToast((count > 1 ? `已将 ${count} 项移入回收站` : '已移入回收站') + skipNote);
+      }
       await loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
     } catch (err) {
       closeModalDialog(el.actionDialog);
@@ -419,6 +429,9 @@ function bindToolbarEvents() {
   bindLightDismissDialog(el.actionDialog);
   el.btnActionCancel.addEventListener('click', () => closeModalDialog(el.actionDialog));
   el.btnActionConfirm.addEventListener('click', submitActionDialog);
+  el.actionDialogInput.addEventListener('input', () => {
+    setActionDialogError('');
+  });
   el.actionDialogInput.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter') {
@@ -429,6 +442,7 @@ function bindToolbarEvents() {
   });
   el.actionDialog.addEventListener('close', () => {
     state.pendingDialogAction = null;
+    setActionDialogError('');
   });
 
   bindHorizontalWheel(el.rootsBar);
@@ -436,12 +450,7 @@ function bindToolbarEvents() {
 }
 
 function isAnyModalOpen() {
-  return Boolean(
-    el.quickLookDialog.open ||
-    el.quickLookDialog.classList.contains('open') ||
-    el.actionDialog.open ||
-    el.actionDialog.classList.contains('open')
-  );
+  return Boolean(el.quickLookDialog.open || el.actionDialog.open);
 }
 
 function handleGlobalKeydown(e) {

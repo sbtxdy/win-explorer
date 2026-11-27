@@ -276,7 +276,35 @@ export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
       }
       return false;
     },
+    remove() {
+      if (!el.parentElement || !Array.isArray(el.parentElement.children)) return;
+      const idx = el.parentElement.children.indexOf(el);
+      if (idx >= 0) el.parentElement.children.splice(idx, 1);
+      if (hooks.isActiveInside?.(el)) hooks.resetFocus?.();
+      const detach = (node) => {
+        node.isConnected = false;
+        for (const g of node.children || []) detach(g);
+      };
+      el.parentElement = null;
+      detach(el);
+    },
   };
+  if (el.tagName === 'DIALOG') {
+    el.open = false;
+    el.returnValue = '';
+    el.showModal = () => {
+      if (el.open) return;
+      el.open = true;
+      el.setAttribute('open', '');
+    };
+    el.close = (retVal) => {
+      if (!el.open) return;
+      el.open = false;
+      el.removeAttribute('open');
+      if (retVal !== undefined) el.returnValue = String(retVal);
+      el.dispatch('close');
+    };
+  }
   return el;
 }
 
@@ -318,8 +346,12 @@ export function createBrowserSandbox(elementIds = [], { strictIds = false } = {}
   bodyEl = makeFakeElement('body', '', focusControl);
 
   const elements = new Map();
-  for (const id of elementIds) {
-    elements.set(id, makeFakeElement('div', id, focusControl));
+  for (const spec of elementIds) {
+    if (typeof spec === 'string') {
+      elements.set(spec, makeFakeElement('div', spec, focusControl));
+    } else if (spec && spec.id) {
+      elements.set(spec.id, makeFakeElement(spec.tag || 'div', spec.id, focusControl));
+    }
   }
   const winListeners = new Map();
   const docListeners = new Map();
@@ -437,10 +469,21 @@ export function createBrowserSandbox(elementIds = [], { strictIds = false } = {}
   };
 }
 
+function extractTemplateElementSpecs(templateHtml) {
+  const tagsById = new Map();
+  for (const m of templateHtml.matchAll(/<([a-zA-Z][a-zA-Z0-9-]*)\b[^>]*\bid="([^"]+)"/g)) {
+    tagsById.set(m[2], m[1].toLowerCase());
+  }
+  return [...extractTemplateIds(templateHtml)].map((id) => ({
+    id,
+    tag: tagsById.get(id) || 'div',
+  }));
+}
+
 export function createPageSandbox(target, { loadScripts = true, strictIds = true } = {}) {
   const templateHtml = fs.readFileSync(path.join(PLUGIN_ROOT, target.template), 'utf8');
-  const ids = [...extractTemplateIds(templateHtml)];
-  const env = createBrowserSandbox(ids, { strictIds });
+  const specs = extractTemplateElementSpecs(templateHtml);
+  const env = createBrowserSandbox(specs, { strictIds });
   if (loadScripts) {
     for (const relPath of target.sharedScripts || []) {
       env.loadScript(relPath);

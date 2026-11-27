@@ -71,27 +71,26 @@ function isImageFile(item) {
 
 function openModalDialog(dialogEl) {
   if (!dialogEl) return;
-  if (typeof dialogEl.showModal === 'function') {
-    if (!dialogEl.open) dialogEl.showModal();
-  } else {
-    dialogEl.open = true;
-    dialogEl.setAttribute('open', '');
-    dialogEl.classList.add('open');
+  if (!dialogEl.open && typeof dialogEl.showModal === 'function') {
+    dialogEl.showModal();
   }
 }
 
 function closeModalDialog(dialogEl, returnValue) {
   if (!dialogEl) return;
-  if (typeof dialogEl.close === 'function') {
-    if (dialogEl.open) dialogEl.close(returnValue);
-  } else if (dialogEl.open || dialogEl.classList.contains('open')) {
-    dialogEl.open = false;
-    dialogEl.removeAttribute('open');
-    dialogEl.classList.remove('open');
-    if (typeof dialogEl.dispatch === 'function') {
-      dialogEl.dispatch('close');
-    }
+  if (dialogEl.open && typeof dialogEl.close === 'function') {
+    dialogEl.close(returnValue);
   }
+}
+
+function isFocusLost(activeEl = document.activeElement) {
+  return (
+    !activeEl ||
+    activeEl === document.body ||
+    activeEl === document.documentElement ||
+    activeEl.isConnected === false ||
+    activeEl.style?.display === 'none'
+  );
 }
 
 function bindLightDismissDialog(dialogEl) {
@@ -432,6 +431,7 @@ window.WinExplorerUtils = {
   openModalDialog,
   closeModalDialog,
   bindLightDismissDialog,
+  isFocusLost,
   getIcon,
   setEmptyMessage,
   createStatusNotifier,

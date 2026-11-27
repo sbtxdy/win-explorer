@@ -32,6 +32,7 @@ async function deliverAnswer(mode, formattedText) {
 function showReceipt(submission) {
   state.isEditingResubmit = false;
   state.savedSubmission = null;
+  state.invalidQuestionIds.clear();
   state.submission = submission;
   render();
 }
@@ -69,23 +70,27 @@ async function saveReceipt() {
   }
 }
 
-function findFirstMissingRequiredQuestion(card) {
+function findMissingRequiredQuestions(card) {
+  const missing = [];
   for (const q of (card && card.questions) || []) {
     if (q.optional) continue;
     const d = state.drafts[q.id];
-    if (!d) return q;
+    if (!d) {
+      missing.push(q);
+      continue;
+    }
     if (q.type === 'text') {
       const hasText = typeof d.text === 'string' && Boolean(d.text.trim());
       const hasFiles = Array.isArray(d.files) && d.files.length > 0;
-      if (!hasText && !hasFiles) return q;
+      if (!hasText && !hasFiles) missing.push(q);
     } else {
       const hasSelected = Array.isArray(d.selected) && d.selected.length > 0;
       const hasCustom = Boolean(d.customOpen && typeof d.custom === 'string' && d.custom.trim());
       const hasFiles = Boolean(d.customOpen && Array.isArray(d.files) && d.files.length > 0);
-      if (!hasSelected && !hasCustom && !hasFiles) return q;
+      if (!hasSelected && !hasCustom && !hasFiles) missing.push(q);
     }
   }
-  return null;
+  return missing;
 }
 
 function findQuestionPrimaryControl(block, question) {
@@ -139,11 +144,7 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
   cancelDraftSave();
   const prevFocused = document.activeElement;
   const restoreFocusTarget =
-    prevFocused &&
-    prevFocused !== document.body &&
-    prevFocused !== document.documentElement &&
-    prevFocused.isConnected !== false &&
-    typeof prevFocused.focus === 'function'
+    !isFocusLost(prevFocused) && typeof prevFocused.focus === 'function'
       ? prevFocused
       : null;
   const restoreSelection =
@@ -183,6 +184,10 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
       cardSnapshot: card,
     });
     if (state.disposed || state.card !== card) return;
+    if (state.invalidQuestionIds.size > 0) {
+      state.invalidQuestionIds.clear();
+      syncQuestionValidationUi();
+    }
     const { submission, formattedText, alreadySubmitted } = res.structuredContent;
     if (alreadySubmitted) {
       if (state.isEditingResubmit) {
@@ -234,7 +239,9 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
     showStatus(labels[result.deliveredVia], result.deliveredVia === 'failed');
   } catch (err) {
     if (!retry && err && typeof err.message === 'string' && err.message.includes('必填问题')) {
-      validationMissingQ = findFirstMissingRequiredQuestion(card);
+      const missingList = findMissingRequiredQuestions(card);
+      state.invalidQuestionIds = new Set(missingList.map((q) => q.id));
+      validationMissingQ = missingList[0] || null;
     }
     showStatus(err.message || '提交失败', true);
   } finally {
@@ -245,13 +252,14 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
       render();
     } else {
       syncActionControls();
+      if (!state.disposed && state.card === card && !state.submission && validationMissingQ) {
+        syncQuestionValidationUi();
+      }
     }
     let routedFocus = false;
     if (!state.disposed && state.card === card && !state.submission && validationMissingQ) {
       const canMoveFocus =
-        !document.activeElement ||
-        document.activeElement === document.body ||
-        document.activeElement === document.documentElement ||
+        isFocusLost() ||
         document.activeElement === elBtnSubmit ||
         document.activeElement === elBtnAttach;
       const moveFocus =
@@ -271,9 +279,7 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
       restoreFocusTarget.isConnected !== false &&
       !restoreFocusTarget.disabled &&
       restoreFocusTarget.style?.display !== 'none' &&
-      (!document.activeElement ||
-        document.activeElement === document.body ||
-        document.activeElement === document.documentElement)
+      isFocusLost()
     ) {
       restoreFocusTarget.focus({ preventScroll: true });
       if (restoreSelection && typeof restoreFocusTarget.setSelectionRange === 'function') {
@@ -328,6 +334,7 @@ elBtnCancelEdit.addEventListener('click', () => {
   state.submission = state.savedSubmission;
   state.savedSubmission = null;
   state.isEditingResubmit = false;
+  state.invalidQuestionIds.clear();
   render();
   const returnTarget = !elBtnEditAnswer.disabled ? elBtnEditAnswer : elBtnCopyAnswer;
   if (returnTarget && returnTarget.style.display !== 'none' && typeof returnTarget.focus === 'function') {
@@ -343,7 +350,7 @@ elBtnCopyAnswer.addEventListener('click', () => {
 });
 
 function isLightboxOpen() {
-  return Boolean(elLightbox.open || elLightbox.classList.contains('open'));
+  return Boolean(elLightbox.open);
 }
 
 document.addEventListener('paste', (e) => {

@@ -189,6 +189,8 @@ export async function buildInlineItems(
       sortBy: 'mtime',
       sortDir: 'desc',
       limit: 80,
+      knownDrives,
+      remoteTimeoutMs: directoryTimeoutMs,
     });
     return {
       title: args.title || `目录：${path.basename(listing.currentPath) || listing.currentPath}`,

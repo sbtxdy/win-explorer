@@ -806,6 +806,17 @@ html, body {
   font-size: 12.5px;
 }
 
+.action-dialog-input[aria-invalid="true"] {
+  border-color: var(--text-danger);
+}
+
+.action-dialog-error {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--text-danger);
+  word-break: break-word;
+}
+
 .action-dialog-list {
   margin: 0;
   padding-left: 18px;
@@ -828,9 +839,10 @@ html, body {
 /* Toast */
 .toast {
   position: fixed;
-  bottom: 12px;
-  left: 50%;
-  transform: translateX(-50%) translateY(16px);
+  inset: auto auto 12px 50%;
+  margin: 0;
+  border: none;
+  transform: translateX(-50%);
   padding: 7px 12px;
   border-radius: 8px;
   font-size: 12px;
@@ -840,7 +852,10 @@ html, body {
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.18s ease, transform 0.18s ease;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 0.18s;
+  transition-timing-function: ease;
+  transition-behavior: allow-discrete;
   max-width: 90%;
   white-space: nowrap;
   overflow: hidden;
@@ -848,9 +863,30 @@ html, body {
   z-index: 50;
 }
 
-.toast.show {
+.toast:is(:popover-open, .show) {
   opacity: 1;
-  transform: translateX(-50%) translateY(0);
+}
+
+@starting-style {
+  .toast:popover-open {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .toast {
+    transform: translateX(-50%) translateY(16px);
+  }
+
+  .toast:is(:popover-open, .show) {
+    transform: translateX(-50%) translateY(0);
+  }
+
+  @starting-style {
+    .toast:popover-open {
+      transform: translateX(-50%) translateY(16px);
+    }
+  }
 }
 
 .toast.error {
@@ -865,8 +901,7 @@ html, body {
   }
 
   .toast {
-    transform: translateX(-50%);
-    transition: opacity 0.12s ease;
+    transition-duration: 0.1s;
   }
 }
 

@@ -456,3 +456,45 @@ test('teardown disconnects the observer and settles active and queued requests',
   assert.equal(env.posted.filter((m) => m.method === 'tools/call').length, 1);
   assert.equal(env.posted.some((m) => m.method === 'ui/notifications/size-changed'), false);
 });
+
+test('measureFlexCardHeight rounds subpixel card rect height up to prevent 1px resize oscillation', async () => {
+  const env = createBrowserSandbox();
+  let observerCb = null;
+  env.sandbox.ResizeObserver = class {
+    constructor(cb) {
+      observerCb = cb;
+    }
+    observe() {}
+    disconnect() {}
+  };
+  env.loadScript('ui/shared/rpc.js');
+  const rpc = env.sandbox.window.WinExplorerRpc.createBridge();
+  const connected = rpc.connect();
+  env.emitWindowMessage({ id: env.posted[0].id, result: {} });
+  await connected;
+
+  const cardEl = env.sandbox.document.createElement('div');
+  const scrollEl = env.sandbox.document.createElement('div');
+  // Simulate Chromium subpixel layout: card rect is 746.42px (scrollHeight rounds to 746),
+  // while host resized to 747px so scrollEl no longer overflows (clientHeight === scrollHeight === 519).
+  cardEl.scrollHeight = 746;
+  cardEl.getBoundingClientRect = () => ({ width: 380, height: 746.4167, left: 0, top: 0, bottom: 746.4167 });
+  scrollEl.clientHeight = 519;
+  scrollEl.scrollHeight = 519;
+
+  const reporter = rpc.createSizeReporter({ observeEl: cardEl, scrollEl, fallbackMaxHeight: 800 });
+  reporter.report();
+  observerCb?.();
+  const sizeMsgs = env.posted.filter((m) => m.method === 'ui/notifications/size-changed');
+  assert.equal(sizeMsgs.length, 1, 'subpixel height should settle in one report without 746/747 oscillation');
+  assert.equal(sizeMsgs[0].params.height, 747);
+
+  // Differences >= 1px (e.g. non-subpixel mock rects) must not inflate baseH.
+  cardEl.scrollHeight = 200;
+  cardEl.getBoundingClientRect = () => ({ width: 380, height: 220, left: 0, top: 0, bottom: 220 });
+  scrollEl.clientHeight = 120;
+  scrollEl.scrollHeight = 120;
+  reporter.report();
+  const latest = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').at(-1);
+  assert.equal(latest.params.height, 200);
+});

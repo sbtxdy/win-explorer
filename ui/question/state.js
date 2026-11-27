@@ -7,6 +7,7 @@ const {
   openModalDialog,
   closeModalDialog,
   bindLightDismissDialog,
+  isFocusLost,
   setEmptyMessage,
   createStatusNotifier,
 } = window.WinExplorerUtils;
@@ -29,6 +30,7 @@ const state = {
   receivedInitial: false,
   thumbCache: new Map(),
   lightboxItem: null,
+  invalidQuestionIds: new Set(),
   renderedRefCardId: null,
   renderedRefFiles: null,
   renderedRefCanPreview: null,
@@ -189,6 +191,7 @@ function initDraftsForCard(card, { useRecommended = true } = {}) {
   }
   state.drafts = drafts;
   state.extraFiles = [];
+  state.invalidQuestionIds.clear();
 }
 
 function cancelDraftSave() {
@@ -294,19 +297,31 @@ function openImageLightbox(fileItem) {
   state.lightboxItem = fileItem;
   const key = normalizeUiPath(fileItem.path);
   const cachedThumb = state.thumbCache.get(key);
+  let hasPreviewImage = false;
   elLightboxTitle.textContent = fileItem.name || fileItem.relativePath || fileItem.path;
   elLightboxMeta.textContent = fileItem.size ? formatSize(fileItem.size) : '';
   elLightboxImg.alt = fileItem.name || '图片预览';
   if (cachedThumb && cachedThumb !== 'pending' && cachedThumb !== 'failed') {
     elLightboxImg.src = cachedThumb;
     elLightboxImg.style.display = 'block';
+    hasPreviewImage = true;
   } else {
-    elLightboxImg.src = '';
+    elLightboxImg.removeAttribute('src');
     elLightboxImg.style.display = 'none';
   }
+  elLightboxLoading.className = 'img-lightbox-loading';
+  elLightboxLoading.removeAttribute('role');
+  elLightboxLoading.textContent = '正在加载高清预览...';
   elLightboxLoading.style.display = 'block';
   if (sizeReporter) sizeReporter.expandForMenu(460);
   openModalDialog(elLightbox);
+
+  const showLightboxError = (msg) => {
+    elLightboxLoading.className = 'img-lightbox-loading error';
+    elLightboxLoading.setAttribute('role', 'alert');
+    elLightboxLoading.textContent = msg;
+    elLightboxLoading.style.display = 'block';
+  };
 
   const seq = ++lightboxReqSeq;
   rpc.callServerTool('get_image_preview', { path: fileItem.path, maxDim: 1440 })
@@ -316,16 +331,24 @@ function openImageLightbox(fileItem) {
       if (sc?.dataUrl) {
         elLightboxImg.src = sc.dataUrl;
         elLightboxImg.style.display = 'block';
+        hasPreviewImage = true;
       }
       const dims = sc?.origWidth && sc?.origHeight ? `${sc.origWidth}×${sc.origHeight}` : '';
       const sz = fileItem.size ? formatSize(fileItem.size) : (sc?.size ? formatSize(sc.size) : '');
       elLightboxMeta.textContent = [dims, sz].filter(Boolean).join(' · ');
-      elLightboxLoading.style.display = 'none';
+      if (hasPreviewImage) {
+        elLightboxLoading.style.display = 'none';
+      } else {
+        showLightboxError('加载图片失败：未返回可用的图片预览');
+      }
     })
     .catch((err) => {
-      if (state.disposed || seq !== lightboxReqSeq) return;
-      elLightboxLoading.style.display = 'none';
-      if (!elLightboxImg.src) showStatus(`加载图片失败：${err.message}`, true);
+      if (state.disposed || seq !== lightboxReqSeq || state.lightboxItem !== fileItem) return;
+      if (hasPreviewImage) {
+        elLightboxLoading.style.display = 'none';
+      } else {
+        showLightboxError(`加载图片失败：${err?.message || '未知错误'}`);
+      }
     });
 }
 
@@ -422,6 +445,7 @@ function applyPayload(sc) {
   cancelDraftSave();
   state.unsavedReceipt = null;
   state.hasUserEdited = false;
+  state.invalidQuestionIds.clear();
   state.card = sc.card;
   state.submission = sc.submission || null;
   state.savedSubmission = null;
@@ -510,7 +534,7 @@ function shouldInterceptPasteEvent(e) {
 
 function captureQuestionFocus() {
   const activeEl = document.activeElement;
-  if (!activeEl || activeEl === document.body || activeEl === document.documentElement) {
+  if (isFocusLost(activeEl)) {
     return null;
   }
   if (elBody.contains(activeEl)) {
@@ -530,14 +554,7 @@ function captureQuestionFocus() {
 
 function restoreQuestionFocus(snapshot) {
   if (!snapshot) return;
-  const activeEl = document.activeElement;
-  const focusLost =
-    !activeEl ||
-    activeEl === document.body ||
-    activeEl === document.documentElement ||
-    activeEl.isConnected === false ||
-    activeEl.style?.display === 'none';
-  if (!focusLost) return;
+  if (!isFocusLost()) return;
 
   let target = null;
   if (snapshot.kind === 'paste') {
@@ -575,7 +592,10 @@ function applyAttachedItems(items, { questionId = null, sourceKind = 'files' } =
     }
     const maxCount = getAttachmentLimit(true);
     const { added, dropped } = mergeFileList(draft.files, items, maxCount);
-    if (added > 0) scheduleDraftSave();
+    if (added > 0) {
+      state.invalidQuestionIds.delete(questionId);
+      scheduleDraftSave();
+    }
     render();
     const nextTa = elBody.querySelector(`[data-qid="${questionId}"] .q-textarea`);
     if (nextTa) nextTa.focus({ preventScroll: true });
@@ -679,6 +699,7 @@ async function pasteClipboardFiles({
       const q = (state.card.questions || []).find((it) => it.id === questionId);
       if (q && q.type === 'text') state.drafts[questionId].text = liveTa.value;
       else state.drafts[questionId].custom = liveTa.value;
+      clearQuestionInvalid(questionId, { syncDom: true });
       scheduleDraftSave();
     }
     if (truncated) {

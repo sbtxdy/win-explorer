@@ -226,10 +226,13 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   }
 
   assert.match(themeCss, /html,\s*body\s*\{[^}]*line-height:\s*1\.45/);
-  assert.match(themeCss, /\.hdr-btn,\s*\.q-hdr-btn\s*\{[^}]*white-space:\s*nowrap/);
-  assert.match(themeCss, /\.hdr-btn:hover:not\(:disabled\),\s*\.q-hdr-btn:hover:not\(:disabled\)/);
-  assert.match(themeCss, /\.hdr-btn:disabled,\s*\.q-hdr-btn:disabled\s*\{[^}]*cursor:\s*not-allowed/);
-  assert.match(themeCss, /\.missing-tag,\s*\.file-chip-missing\s*\{/);
+  assert.match(themeCss, /\.hdr-btn\s*\{[^}]*white-space:\s*nowrap/);
+  assert.match(themeCss, /\.hdr-btn:hover:not\(:disabled\)\s*\{/);
+  assert.match(themeCss, /\.hdr-btn:disabled\s*\{[^}]*cursor:\s*not-allowed/);
+  assert.match(themeCss, /\.missing-tag\s*\{/);
+  assert.equal(themeCss.includes('.q-hdr-btn'), false);
+  assert.equal(themeCss.includes('.file-chip-missing'), false);
+  assert.equal(themeCss.includes('dialog.win-modal.open'), false);
   assert.match(
     themeCss,
     /\.ctx-item:hover\s+\.ctx-item-hint,\s*\.ctx-item\.active\s+\.ctx-item-hint\s*\{[^}]*color:\s*var\(--text-secondary\)/
@@ -277,7 +280,12 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.equal(browserCss.includes('.list-container:focus:not(:focus-visible)'), false);
   assert.equal(browserCss.includes('border: 1px solid transparent;'), false);
   assert.match(inlineCss, /container-type:\s*inline-size/);
-  assert.match(themeCss, /dialog\.win-modal\[open\],\s*dialog\.win-modal\.open\s*\{[^}]*display:\s*flex/);
+  assert.match(themeCss, /dialog\.win-modal\[open\]\s*\{[^}]*display:\s*flex/);
+  assert.match(browserCss, /\.action-dialog-error\s*\{/);
+  assert.match(browserCss, /\.toast:is\(:popover-open,\s*\.show\)\s*\{/);
+  assert.match(browserCss, /transition-behavior:\s*allow-discrete/);
+  assert.match(questionCss, /\.q-item\.invalid\s*\{/);
+  assert.match(questionCss, /\.img-lightbox-loading\.error\s*\{/);
   assert.equal(questionCss.includes('.img-lightbox[open]'), false);
   assert.equal(browserCss.includes('.quick-look-dialog[open]'), false);
   assert.equal(browserCss.includes('.action-dialog[open]'), false);

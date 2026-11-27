@@ -7,6 +7,7 @@ const {
   openModalDialog,
   closeModalDialog,
   bindLightDismissDialog,
+  isFocusLost,
   getIcon,
   setEmptyMessage,
 } = window.WinExplorerUtils;
@@ -124,6 +125,7 @@ const el = {
   actionDialogTitle: document.getElementById('action-dialog-title'),
   actionDialogDesc: document.getElementById('action-dialog-desc'),
   actionDialogInput: document.getElementById('action-dialog-input'),
+  actionDialogError: document.getElementById('action-dialog-error'),
   actionDialogList: document.getElementById('action-dialog-list'),
   btnActionCancel: document.getElementById('btn-action-cancel'),
   btnActionConfirm: document.getElementById('btn-action-confirm'),
@@ -141,12 +143,58 @@ function getSelectedItems() {
   return items.filter((it) => state.selectedPaths.has(normalizeUiPath(it.path)));
 }
 
+function setActionDialogError(message = '') {
+  const text = String(message || '').trim();
+  if (!text) {
+    el.actionDialogError.textContent = '';
+    el.actionDialogError.style.display = 'none';
+    el.actionDialogInput.setAttribute('aria-invalid', 'false');
+    el.actionDialogInput.removeAttribute('aria-describedby');
+    return;
+  }
+  el.actionDialogError.textContent = text;
+  el.actionDialogError.style.display = 'block';
+  el.actionDialogInput.setAttribute('aria-invalid', 'true');
+  el.actionDialogInput.setAttribute('aria-describedby', 'action-dialog-error');
+}
+
+function hideToastPopover() {
+  if (typeof el.toast.hidePopover === 'function') {
+    try {
+      if (typeof el.toast.matches !== 'function' || el.toast.matches(':popover-open')) {
+        el.toast.hidePopover();
+      }
+    } catch {
+      // Ignore if popover is already closed or detached.
+    }
+  }
+}
+
 function showToast(text, isError = false) {
   el.toast.textContent = text;
   el.toast.className = isError ? 'toast error show' : 'toast show';
+  if (typeof el.toast.showPopover === 'function') {
+    try {
+      // Re-open to promote above any modal dialog currently in the Top Layer.
+      if (typeof el.toast.matches === 'function' && el.toast.matches(':popover-open')) {
+        el.toast.hidePopover();
+      }
+      el.toast.showPopover();
+    } catch {
+      // Fall back to .toast.show styling when Popover API is unavailable.
+    }
+  }
+  if ((el.quickLookDialog.open || el.actionDialog.open) && typeof document.ariaNotify === 'function') {
+    try {
+      document.ariaNotify(text, { priority: isError ? 'high' : 'normal' });
+    } catch {
+      // Ignore unsupported ariaNotify options.
+    }
+  }
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     el.toast.className = 'toast';
+    hideToastPopover();
   }, 2600);
 }
 
@@ -645,6 +693,7 @@ function openNewFolderDialog() {
   el.actionDialogDesc.textContent = `在当前目录创建子文件夹：${state.currentPath}`;
   el.actionDialogInput.style.display = 'block';
   el.actionDialogInput.value = '新建文件夹';
+  setActionDialogError('');
   el.actionDialogList.style.display = 'none';
   el.actionDialogList.replaceChildren();
   el.btnActionConfirm.textContent = '创建';
@@ -663,6 +712,7 @@ function openTrashConfirmDialog(items) {
     ? `确定将「${targets[0].name}」移入 Windows 回收站吗？（可随时在回收站还原）`
     : `确定将以下 ${targets.length} 项移入 Windows 回收站吗？（可随时在回收站还原）`;
   el.actionDialogInput.style.display = 'none';
+  setActionDialogError('');
   el.actionDialogList.replaceChildren();
   if (targets.length > 1) {
     for (const it of targets.slice(0, 8)) {
@@ -728,7 +778,7 @@ async function commitInlineRename(item, rawName, { restoreFocus = false } = {}) 
     if (
       restoreFocus &&
       typeof el.listContainer.focus === 'function' &&
-      (!document.activeElement || document.activeElement === document.body || document.activeElement === document.documentElement)
+      isFocusLost()
     ) {
       el.listContainer.focus({ preventScroll: true });
     }

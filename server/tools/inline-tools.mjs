@@ -57,6 +57,8 @@ async function refreshInlineFiles({ paths, directory, mode }, { shell, stateStor
       sortBy: 'mtime',
       sortDir: 'desc',
       limit: 80,
+      knownDrives,
+      remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
     });
     const items = listing.entries.map((e) => ({
       ...e,

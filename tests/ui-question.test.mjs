@@ -203,7 +203,7 @@ test('question card supports optional single unselect, cancel-edit without losin
 
   // Missing ref file chip shows "不存在" badge and "上级目录" button.
   const refList = env.elements.get('ref-files-list');
-  assert.ok(refList.querySelector('.file-chip-missing'));
+  assert.ok(refList.querySelector('.missing-tag'));
   assert.ok(refList.querySelectorAll('.file-chip-btn').some((b) => b.textContent === '上级目录'));
 
   // Optional single-choice with pre-selected recommended can be unselected by clicking again.
@@ -1488,4 +1488,121 @@ test('question card blocks paste and Ctrl+Enter while image lightbox modal is op
   });
   assert.equal(keyPrevented, true);
   assert.equal(countTool('submit_question_answer'), submitBefore + 1);
+});
+
+test('question lightbox shows inline error on failure without empty src, and required validation flags invalid blocks with aria-invalid', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { message: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        card: {
+          cardId: 'qcard_lightbox_and_validation',
+          title: '灯箱与校验回归',
+          files: [{ name: 'big.webp', path: 'D:\\imgs\\big.webp', exists: true, isDirectory: false, ext: '.webp' }],
+          questions: [
+            {
+              id: 'q1',
+              prompt: '必选题一',
+              type: 'single',
+              options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }],
+            },
+            {
+              id: 'q2',
+              prompt: '必填文本',
+              type: 'text',
+            },
+          ],
+        },
+        submission: null,
+      },
+    },
+  });
+
+  // Fail initial thumbnail so cache has no thumb, then open lightbox and fail high-res preview.
+  const thumbReq = env.posted.filter((m) => m.params?.name === 'get_image_preview').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: thumbReq.id,
+    result: { isError: true, content: [{ type: 'text', text: '图片体积过大' }] },
+  });
+  await flush();
+
+  const thumbBtn = env.elements.get('ref-files-list').querySelector('.file-chip-thumb-btn');
+  thumbBtn.click();
+  const lightboxImg = env.elements.get('img-lightbox-img');
+  const lightboxLoading = env.elements.get('img-lightbox-loading');
+  assert.equal(lightboxImg.getAttribute('src'), null, 'missing thumb must remove src attribute instead of setting empty src');
+  assert.equal(lightboxImg.style.display, 'none');
+
+  const hiResReq = env.posted.filter((m) => m.params?.name === 'get_image_preview').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: hiResReq.id,
+    result: { isError: true, content: [{ type: 'text', text: '图片体积过大，请使用默认程序查看' }] },
+  });
+  await flush();
+
+  assert.equal(lightboxLoading.style.display, 'block');
+  assert.equal(lightboxLoading.classList.contains('error'), true);
+  assert.equal(lightboxLoading.getAttribute('role'), 'alert');
+  assert.match(lightboxLoading.textContent, /图片体积过大/);
+  assert.equal(env.elements.get('status-bar').classList.contains('show'), false, 'lightbox failure must not rely on inert outer status bar');
+
+  env.elements.get('btn-lightbox-close').click();
+  assert.equal(env.elements.get('img-lightbox').open, false);
+
+  // Trigger Ctrl+Enter submit from q2 textarea while both q1 and q2 are empty:
+  // both blocks must be flagged .invalid with aria-invalid="true" & aria-describedby, while keeping focus in q2 textarea.
+  const bodyEl = env.elements.get('q-body');
+  const blocks = bodyEl.querySelectorAll('.q-item');
+  const q1Opts = blocks[0].querySelector('.q-options');
+  const q2Textarea = blocks[1].querySelector('.q-textarea');
+  assert.equal(q1Opts.getAttribute('aria-invalid'), 'false');
+  assert.equal(q2Textarea.getAttribute('aria-invalid'), 'false');
+  assert.equal(q1Opts.getAttribute('aria-describedby'), null);
+
+  q2Textarea.focus();
+  env.emitWindowEvent('keydown', { key: 'Enter', ctrlKey: true, target: q2Textarea });
+  const submitReq = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: submitReq.id,
+    result: { isError: true, content: [{ type: 'text', text: '请先回答必填问题：必选题一' }] },
+  });
+  await flush();
+
+  assert.equal(blocks[0].classList.contains('invalid'), true);
+  assert.equal(blocks[1].classList.contains('invalid'), true);
+  assert.ok(blocks[0].querySelector('.q-error-msg'));
+  assert.ok(blocks[1].querySelector('.q-error-msg'));
+  assert.equal(q1Opts.getAttribute('aria-invalid'), 'true');
+  assert.equal(q1Opts.getAttribute('aria-describedby'), blocks[0].querySelector('.q-error-msg').id);
+  assert.equal(q2Textarea.getAttribute('aria-invalid'), 'true');
+  assert.equal(q2Textarea.getAttribute('aria-describedby'), blocks[1].querySelector('.q-error-msg').id);
+  assert.strictEqual(env.sandbox.document.activeElement, q2Textarea, 'Ctrl+Enter keeps caret in active textarea');
+
+  // Typing in q2 clears only q2's invalid state in-place without dropping q1's flag.
+  q2Textarea.value = '补充说明';
+  q2Textarea.dispatch('input');
+  assert.equal(blocks[1].classList.contains('invalid'), false);
+  assert.equal(blocks[1].querySelector('.q-error-msg'), null);
+  assert.equal(q2Textarea.getAttribute('aria-invalid'), 'false');
+  assert.equal(q2Textarea.getAttribute('aria-describedby'), null);
+  assert.equal(blocks[0].classList.contains('invalid'), true);
+
+  // Selecting an option on q1 clears q1's invalid state.
+  blocks[0].querySelector('.q-opt').click();
+  const freshBlocks = bodyEl.querySelectorAll('.q-item');
+  assert.equal(freshBlocks[0].classList.contains('invalid'), false);
+  assert.equal(freshBlocks[0].querySelector('.q-options').getAttribute('aria-invalid'), 'false');
+  assert.equal(freshBlocks[0].querySelector('.q-options').getAttribute('aria-describedby'), null);
 });
