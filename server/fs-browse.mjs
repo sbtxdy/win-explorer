@@ -66,14 +66,14 @@ export function getRemoteProbeTimeoutMs(targetPath, knownDrives = [], remoteTime
 
 export async function resolvePathWithRemoteTimeout(
   inputPath,
-  { baseDir = null, allowMissing = false, knownDrives = [], remoteTimeoutMs = 0 } = {}
+  { baseDir = null, allowMissing = false, knownDrives = [], remoteTimeoutMs = 0, includeMeta = false } = {}
 ) {
   const lexical = parsePathReferenceLexical(inputPath, baseDir);
   if (!lexical.literal) {
     return { path: '', location: null, exists: false, isDirectory: false, timedOut: false };
   }
   const timeoutMs = getRemoteProbeTimeoutMs(lexical.literal, knownDrives, remoteTimeoutMs);
-  return resolvePathAsync(inputPath, baseDir, { allowMissing, timeoutMs });
+  return resolvePathAsync(inputPath, baseDir, { allowMissing, timeoutMs, includeMeta });
 }
 
 export async function resolveBaseDirAsync(baseDir, { knownDrives = [], remoteTimeoutMs = 0 } = {}) {

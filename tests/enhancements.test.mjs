@@ -1015,3 +1015,77 @@ test('create_directory and rename_entry bound stalled remote/network existence p
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('preview_file_content, get_image_preview, and pick_local_files reuse prefetched metadata without duplicate lstat probes', async (t) => {
+  const tmpDir = makeTempDir();
+  try {
+    const h = createMockHarness(tmpDir);
+    const imgFile = path.join(tmpDir, 'sample.png');
+    const txtFile = path.join(tmpDir, 'notes.txt');
+    const missingFile = path.join(tmpDir, 'missing.png');
+    fs.writeFileSync(imgFile, ONE_PX_PNG);
+    fs.writeFileSync(txtFile, 'hello preview\nline 2', 'utf8');
+
+    const lstatCounts = new Map();
+    const origLstat = fs.promises.lstat.bind(fs.promises);
+    t.mock.method(fs.promises, 'lstat', (target, ...rest) => {
+      const key = String(target).toLowerCase();
+      lstatCounts.set(key, (lstatCounts.get(key) || 0) + 1);
+      return origLstat(target, ...rest);
+    });
+    const countFor = (p) => lstatCounts.get(String(p).toLowerCase()) || 0;
+
+    // 1) preview_file_content on image: requireExistingPath + readQuickLookPreview + readImagePreviewDataUrl => 1 lstat total.
+    lstatCounts.clear();
+    const imgQl = await h.handle('preview_file_content', { path: imgFile });
+    assert.equal(imgQl.isError, undefined);
+    assert.equal(imgQl.structuredContent.preview.kind, 'image');
+    assert.ok(imgQl.structuredContent.preview.dataUrl.startsWith('data:image/png;base64,'));
+    assert.equal(countFor(imgFile), 1, 'image preview_file_content must perform only 1 lstat');
+
+    // 2) preview_file_content on text: requireExistingPath + readQuickLookPreview => 1 lstat total.
+    lstatCounts.clear();
+    const txtQl = await h.handle('preview_file_content', { path: txtFile });
+    assert.equal(txtQl.isError, undefined);
+    assert.equal(txtQl.structuredContent.preview.kind, 'text');
+    assert.equal(txtQl.structuredContent.preview.lineCount, 2);
+    assert.equal(countFor(txtFile), 1, 'text preview_file_content must perform only 1 lstat');
+
+    // 3) get_image_preview: requireExistingPath + readImagePreviewDataUrl => 1 lstat total.
+    lstatCounts.clear();
+    const imgPrev = await h.handle('get_image_preview', { path: imgFile, maxDim: 160 });
+    assert.equal(imgPrev.isError, undefined);
+    assert.ok(imgPrev.structuredContent.dataUrl.startsWith('data:image/png;base64,'));
+    assert.equal(countFor(imgFile), 1, 'get_image_preview must perform only 1 lstat');
+
+    // 4) Direct readQuickLookPreview on image without prefetchedMeta => 1 lstat total.
+    lstatCounts.clear();
+    const directQl = await readQuickLookPreview(imgFile);
+    assert.equal(directQl.ok, true);
+    assert.equal(directQl.preview.kind, 'image');
+    assert.equal(countFor(imgFile), 1, 'direct readQuickLookPreview on image must perform only 1 lstat');
+
+    // 5) pick_local_files with an image => resolveFileListWithMeta + thumbnail reuse => 1 lstat total.
+    lstatCounts.clear();
+    h.setPickerResult({ cancelled: false, paths: [imgFile] });
+    const picked = await h.handle('pick_local_files', { multiple: true });
+    assert.equal(picked.isError, undefined);
+    assert.ok(picked.structuredContent.items[0].thumbDataUrl.startsWith('data:image/png;base64,'));
+    assert.equal(countFor(imgFile), 1, 'pick_local_files thumbnail generation must reuse prefetched metadata');
+
+    // 6) Existing error messages for missing paths and unsupported image extensions stay intact.
+    const missingQl = await h.handle('preview_file_content', { path: missingFile });
+    assert.equal(missingQl.isError, true);
+    assert.match(missingQl.content[0].text, /文件或目录不存在/);
+
+    const missingImg = await h.handle('get_image_preview', { path: missingFile });
+    assert.equal(missingImg.isError, true);
+    assert.match(missingImg.content[0].text, /图片文件不存在/);
+
+    const badExt = await h.handle('get_image_preview', { path: txtFile });
+    assert.equal(badExt.isError, true);
+    assert.match(badExt.content[0].text, /不支持的图片格式/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -258,7 +258,11 @@ async function handleReadClipboardFiles(args, { shell, questionStore, pastedImag
 
   if (kind === 'image' && items.length > 0 && items[0].exists) {
     try {
-      const thumb = await readImagePreviewDataUrl(items[0].path, { maxDim: 160, shell });
+      const thumb = await readImagePreviewDataUrl(items[0].path, {
+        maxDim: 160,
+        shell,
+        prefetchedMeta: items[0],
+      });
       if (thumb.ok && thumb.dataUrl) {
         items[0].thumbDataUrl = thumb.dataUrl;
       }
@@ -331,6 +335,7 @@ async function handleGetImagePreview(args, { shell } = {}) {
     shell,
     knownDrives,
     remoteTimeoutMs: REMOTE_PROBE_TIMEOUT_MS,
+    includeMeta: true,
   });
   if (!check.ok) return check.error;
   const maxDim = Number.isFinite(args.maxDim) ? args.maxDim : 160;
@@ -339,6 +344,7 @@ async function handleGetImagePreview(args, { shell } = {}) {
     shell,
     knownDrives,
     remoteTimeoutMs: REMOTE_PROBE_TIMEOUT_MS,
+    prefetchedMeta: check.meta,
   });
   if (!preview.ok) {
     return errorResult(preview.error || '无法生成图片预览');
@@ -386,6 +392,7 @@ async function handlePickLocalFiles(args, { shell } = {}) {
           shell,
           knownDrives,
           isRemote: false,
+          prefetchedMeta: item,
         });
         if (thumb.ok && thumb.dataUrl) item.thumbDataUrl = thumb.dataUrl;
       } catch {

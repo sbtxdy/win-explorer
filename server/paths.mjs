@@ -214,37 +214,32 @@ export function withTimeout(promise, timeoutMs, fallbackValue) {
 }
 
 async function probePathAsync(targetPath, timeoutMs = 0) {
-  if (!targetPath) return { exists: false, isDirectory: false, timedOut: false };
-  const probe = (async () => {
-    try {
-      const lst = await fs.promises.lstat(targetPath);
-      if (!lst.isSymbolicLink()) {
-        return { exists: true, isDirectory: lst.isDirectory(), timedOut: false };
-      }
-      try {
-        const symlinkTimeout = timeoutMs > 0
-          ? Math.min(timeoutMs, SYMLINK_TARGET_TIMEOUT_MS)
-          : SYMLINK_TARGET_TIMEOUT_MS;
-        const st = await withTimeout(fs.promises.stat(targetPath), symlinkTimeout, TIMEOUT_SENTINEL);
-        if (st === TIMEOUT_SENTINEL) {
-          return { exists: true, isDirectory: false, timedOut: false };
-        }
-        return { exists: true, isDirectory: st.isDirectory(), timedOut: false };
-      } catch {
-        return { exists: true, isDirectory: false, timedOut: false };
-      }
-    } catch {
-      return { exists: false, isDirectory: false, timedOut: false };
-    }
-  })();
-  const res = await withTimeout(probe, timeoutMs, TIMEOUT_SENTINEL);
-  if (res === TIMEOUT_SENTINEL) {
-    return { exists: false, isDirectory: false, timedOut: true };
+  if (!targetPath) return { exists: false, isDirectory: false, timedOut: false, metadata: null };
+  const symlinkTimeoutMs = timeoutMs > 0
+    ? Math.min(timeoutMs, SYMLINK_TARGET_TIMEOUT_MS)
+    : SYMLINK_TARGET_TIMEOUT_MS;
+  const probed = await withTimeout(
+    readEntryMetadata(targetPath, null, { symlinkTimeoutMs }),
+    timeoutMs,
+    TIMEOUT_SENTINEL
+  );
+  if (probed === TIMEOUT_SENTINEL) {
+    return { exists: false, isDirectory: false, timedOut: true, metadata: null };
   }
-  return res;
+  return { exists: probed.exists, isDirectory: probed.isDirectory, timedOut: false, metadata: probed };
 }
 
-export async function resolvePathAsync(inputPath, baseDir = null, { allowMissing = false, timeoutMs = 0 } = {}) {
+function buildResolvedMeta(targetPath, metadata) {
+  const resolved = normalizePathValue(targetPath);
+  const parentDir = normalizePathValue(path.win32.dirname(resolved));
+  return formatFileMeta(resolved, metadata, parentDir, true);
+}
+
+export async function resolvePathAsync(
+  inputPath,
+  baseDir = null,
+  { allowMissing = false, timeoutMs = 0, includeMeta = false } = {}
+) {
   const parsed = parsePathReferenceLexical(inputPath, baseDir);
   if (!parsed.literal) {
     return { path: '', location: null, exists: false, isDirectory: false, timedOut: false };
@@ -257,6 +252,7 @@ export async function resolvePathAsync(inputPath, baseDir = null, { allowMissing
       exists: probe.exists,
       isDirectory: probe.isDirectory,
       timedOut: probe.timedOut,
+      ...(includeMeta && probe.exists ? { meta: buildResolvedMeta(parsed.literal, probe.metadata) } : {}),
     };
   }
   if (!parsed.uriFragment) {
@@ -268,6 +264,7 @@ export async function resolvePathAsync(inputPath, baseDir = null, { allowMissing
         exists: true,
         isDirectory: literalProbe.isDirectory,
         timedOut: false,
+        ...(includeMeta ? { meta: buildResolvedMeta(parsed.literal, literalProbe.metadata) } : {}),
       };
     }
     if (literalProbe.timedOut) {
@@ -284,6 +281,7 @@ export async function resolvePathAsync(inputPath, baseDir = null, { allowMissing
       exists: true,
       isDirectory: strippedProbe.isDirectory,
       timedOut: false,
+      ...(includeMeta ? { meta: buildResolvedMeta(parsed.stripped, strippedProbe.metadata) } : {}),
     };
   }
   if (allowMissing || parsed.uriFragment) {

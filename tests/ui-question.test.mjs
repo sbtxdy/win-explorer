@@ -2019,3 +2019,114 @@ test('question card hides empty q-header-actions container in active state and s
   });
   assert.equal(headerActions.style.display, 'none');
 });
+
+test('question card serializes and coalesces in-flight draft saves and cancels queued flushes on card switch', async () => {
+  const target = getTarget('question');
+  const env = createPageSandbox(target, { loadScripts: false });
+  const timers = [];
+  env.sandbox.setTimeout = (fn, ms) => {
+    const id = timers.length + 1;
+    timers.push({ id, fn, ms, cleared: false });
+    return id;
+  };
+  env.sandbox.clearTimeout = (id) => {
+    const t = timers.find((item) => item.id === id);
+    if (t) t.cleared = true;
+  };
+  for (const relPath of target.sharedScripts) env.loadScript(relPath);
+  env.loadScriptsTogether(target.pageScripts);
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { message: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const card1 = {
+    cardId: 'qcard_draft_serial_1',
+    title: '草稿串行队列',
+    questions: [{ id: 'q1', prompt: '说明', type: 'text' }],
+  };
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: { card: card1, submission: null } },
+  });
+
+  const draftRequests = () => env.posted.filter((m) => m.params?.name === 'save_question_draft');
+  const fireLatestDraftTimer = () => {
+    const t = timers.filter((item) => !item.cleared && item.ms === 500).at(-1);
+    assert.ok(t, 'expected a pending 500ms draft save timer');
+    t.cleared = true;
+    t.fn();
+  };
+
+  const ta = env.elements.get('q-body').querySelector('.q-textarea');
+  ta.value = '第一版（慢路径）';
+  ta.dispatch('input');
+  fireLatestDraftTimer();
+  assert.equal(draftRequests().length, 1);
+  assert.equal(draftRequests()[0].params.arguments.answers.q1.text, '第一版（慢路径）');
+
+  // While save #1 is still in-flight, multiple subsequent debounce ticks coalesce without concurrent RPCs.
+  ta.value = '第二版（中间态）';
+  ta.dispatch('input');
+  fireLatestDraftTimer();
+  assert.equal(draftRequests().length, 1, 'must not overlap a second save_question_draft while #1 is in-flight');
+
+  ta.value = '第三版（最终态）';
+  ta.dispatch('input');
+  fireLatestDraftTimer();
+  assert.equal(draftRequests().length, 1, 'subsequent dirty edits must stay coalesced behind in-flight #1');
+
+  // Completing save #1 immediately flushes a single coalesced save with the latest snapshot.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: draftRequests()[0].id,
+    result: { structuredContent: { ok: true, saved: true } },
+  });
+  await flush();
+  assert.equal(draftRequests().length, 2);
+  assert.equal(draftRequests()[1].params.arguments.answers.q1.text, '第三版（最终态）');
+
+  // Rejecting in-flight save #2 must still release the queue and flush dirty edit #4.
+  ta.value = '第四版（失败后补发）';
+  ta.dispatch('input');
+  fireLatestDraftTimer();
+  assert.equal(draftRequests().length, 2);
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: draftRequests()[1].id,
+    error: { code: -32000, message: 'transient write lock' },
+  });
+  await flush();
+  assert.equal(draftRequests().length, 3);
+  assert.equal(draftRequests()[2].params.arguments.answers.q1.text, '第四版（失败后补发）');
+
+  // Switching to a new card cancels any dirty flush queued behind an old in-flight save.
+  ta.value = '第五版（切换前废弃）';
+  ta.dispatch('input');
+  fireLatestDraftTimer();
+  assert.equal(draftRequests().length, 3);
+
+  const card2 = {
+    cardId: 'qcard_draft_serial_2',
+    title: '新卡片',
+    questions: [{ id: 'q1', prompt: '说明', type: 'text' }],
+  };
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: { card: card2, submission: null } },
+  });
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: draftRequests()[2].id,
+    result: { structuredContent: { ok: true, saved: true } },
+  });
+  await flush();
+  assert.equal(draftRequests().length, 3, 'switching cards must cancel pending dirty flush from previous card');
+});

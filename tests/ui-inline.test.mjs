@@ -502,3 +502,72 @@ test('inline card supports Ctrl+C for checkbox-only selection and returns focus 
   assert.strictEqual(env.sandbox.document.activeElement, listEl);
   assert.equal(listEl.querySelector('.row.selected')?.dataset.path, 'D:\\proj\\item-0.ts');
 });
+
+test('inline card filter input ignores Escape while IME is composing and clears on normal Escape', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const items = Array.from({ length: 10 }, (_, i) => ({
+    name: `doc-${i}.md`,
+    path: `D:\\docs\\doc-${i}.md`,
+    relativePath: `doc-${i}.md`,
+    exists: true,
+    isDirectory: false,
+    size: 64,
+    ext: '.md',
+    fileUri: `file:///D:/docs/doc-${i}.md`,
+  }));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: { title: 'IME筛选', sourceDir: 'D:\\docs', maxVisible: 10, items } },
+  });
+
+  const filterInput = env.elements.get('filter-input');
+  const clearFilterBtn = env.elements.get('btn-clear-filter');
+  filterInput.value = 'doc-3';
+  filterInput.dispatch('input');
+  assert.equal(clearFilterBtn.style.display, 'block');
+  assert.equal(env.elements.get('list').querySelectorAll('.row').length, 1);
+
+  let composingPrevented = false;
+  env.emitWindowEvent('keydown', {
+    key: 'Escape',
+    isComposing: true,
+    target: filterInput,
+    preventDefault() { composingPrevented = true; },
+  });
+  assert.equal(composingPrevented, false);
+  assert.equal(filterInput.value, 'doc-3');
+  assert.equal(clearFilterBtn.style.display, 'block');
+  assert.equal(env.elements.get('list').querySelectorAll('.row').length, 1);
+
+  let legacyImePrevented = false;
+  env.emitWindowEvent('keydown', {
+    key: 'Escape',
+    keyCode: 229,
+    target: filterInput,
+    preventDefault() { legacyImePrevented = true; },
+  });
+  assert.equal(legacyImePrevented, false);
+  assert.equal(filterInput.value, 'doc-3');
+  assert.equal(clearFilterBtn.style.display, 'block');
+
+  let normalPrevented = false;
+  env.emitWindowEvent('keydown', {
+    key: 'Escape',
+    isComposing: false,
+    keyCode: 27,
+    target: filterInput,
+    preventDefault() { normalPrevented = true; },
+  });
+  assert.equal(normalPrevented, true);
+  assert.equal(filterInput.value, '');
+  assert.equal(clearFilterBtn.style.display, 'none');
+  assert.equal(env.elements.get('list').querySelectorAll('.row').length, 10);
+});

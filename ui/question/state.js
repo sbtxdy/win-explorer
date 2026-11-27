@@ -38,6 +38,8 @@ const state = {
 };
 
 let draftSaveTimer = null;
+let draftSaveInFlight = false;
+let draftSaveDirty = false;
 let lightboxReqSeq = 0;
 let lightboxStatusTimer = null;
 
@@ -226,9 +228,21 @@ function initDraftsForCard(card, { useRecommended = true } = {}) {
   state.invalidQuestionIds.clear();
 }
 
+function canSaveDraft(targetCard = state.card) {
+  return Boolean(
+    !state.disposed &&
+    targetCard &&
+    state.card === targetCard &&
+    !state.submission &&
+    !state.isEditingResubmit &&
+    !state.submitting
+  );
+}
+
 function cancelDraftSave() {
   clearTimeout(draftSaveTimer);
   draftSaveTimer = null;
+  draftSaveDirty = false;
 }
 
 function collectDraftPayload({ includeCustomOpen = false } = {}) {
@@ -255,25 +269,43 @@ function collectDraftPayload({ includeCustomOpen = false } = {}) {
   };
 }
 
+function flushDraftSave(targetCard) {
+  if (!canSaveDraft(targetCard)) {
+    draftSaveDirty = false;
+    return;
+  }
+  if (draftSaveInFlight) {
+    draftSaveDirty = true;
+    return;
+  }
+  draftSaveDirty = false;
+  draftSaveInFlight = true;
+  const { answers, extraFiles } = collectDraftPayload({ includeCustomOpen: true });
+  rpc.callServerTool('save_question_draft', {
+    cardId: targetCard.cardId,
+    answers,
+    extraFiles,
+    cardSnapshot: targetCard,
+  })
+    .catch(() => {
+      // Non-fatal background draft save error.
+    })
+    .finally(() => {
+      draftSaveInFlight = false;
+      if (draftSaveDirty && !draftSaveTimer && canSaveDraft()) {
+        flushDraftSave(state.card);
+      }
+    });
+}
+
 function scheduleDraftSave() {
   state.hasUserEdited = true;
   cancelDraftSave();
-  if (state.disposed || !state.card || state.submission || state.isEditingResubmit) return;
+  if (!canSaveDraft()) return;
   const targetCard = state.card;
   draftSaveTimer = setTimeout(() => {
     draftSaveTimer = null;
-    if (state.disposed || state.card !== targetCard || state.submission || state.isEditingResubmit || state.submitting) {
-      return;
-    }
-    const { answers, extraFiles } = collectDraftPayload({ includeCustomOpen: true });
-    rpc.callServerTool('save_question_draft', {
-      cardId: targetCard.cardId,
-      answers,
-      extraFiles,
-      cardSnapshot: targetCard,
-    }).catch(() => {
-      // Non-fatal background draft save error.
-    });
+    flushDraftSave(targetCard);
   }, 500);
 }
 

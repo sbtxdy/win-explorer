@@ -59,9 +59,24 @@ export function validateWindowsEntryName(rawName) {
   return { ok: true, name };
 }
 
+function hasPrefetchedMeta(meta, requireFull = false) {
+  if (
+    !meta ||
+    typeof meta !== 'object' ||
+    typeof meta.exists !== 'boolean' ||
+    typeof meta.isDirectory !== 'boolean' ||
+    typeof meta.isBrokenLink !== 'boolean' ||
+    typeof meta.size !== 'number'
+  ) {
+    return false;
+  }
+  if (!requireFull) return true;
+  return typeof meta.path === 'string' && typeof meta.name === 'string' && typeof meta.ext === 'string';
+}
+
 export async function readImagePreviewDataUrl(
   targetPath,
-  { maxDim = 256, shell = null, knownDrives = [], isRemote = null, remoteTimeoutMs = 0 } = {}
+  { maxDim = 256, shell = null, knownDrives = [], isRemote = null, remoteTimeoutMs = 0, prefetchedMeta = null } = {}
 ) {
   const ext = path.extname(targetPath).toLowerCase();
   const mime = getImageMimeType(ext);
@@ -70,7 +85,9 @@ export async function readImagePreviewDataUrl(
   }
   const remote = typeof isRemote === 'boolean' ? isRemote : isRemoteOrNetworkPath(targetPath, knownDrives);
   const timeoutMs = remote && remoteTimeoutMs > 0 ? remoteTimeoutMs : 0;
-  const meta = await inspectFilePathAsync(targetPath, { timeoutMs });
+  const meta = hasPrefetchedMeta(prefetchedMeta)
+    ? prefetchedMeta
+    : await inspectFilePathAsync(targetPath, { timeoutMs });
   if (!meta.exists) {
     return { ok: false, error: '图片文件不存在或无法读取' };
   }
@@ -174,11 +191,19 @@ function decodeUtf16BomText(slice) {
 
 export async function readQuickLookPreview(
   targetPath,
-  { shell = null, maxBytes = MAX_TEXT_PREVIEW_BYTES, knownDrives = [], remoteTimeoutMs = REMOTE_ACTION_TIMEOUT_MS } = {}
+  {
+    shell = null,
+    maxBytes = MAX_TEXT_PREVIEW_BYTES,
+    knownDrives = [],
+    remoteTimeoutMs = REMOTE_ACTION_TIMEOUT_MS,
+    prefetchedMeta = null,
+  } = {}
 ) {
   const timeoutMs = getRemoteProbeTimeoutMs(targetPath, knownDrives, remoteTimeoutMs);
   const remote = isRemoteOrNetworkPath(targetPath, knownDrives);
-  const meta = await inspectFilePathAsync(targetPath, { timeoutMs });
+  const meta = hasPrefetchedMeta(prefetchedMeta, true)
+    ? prefetchedMeta
+    : await inspectFilePathAsync(targetPath, { timeoutMs });
   if (!meta.exists) {
     return { ok: false, error: `文件或目录不存在：${targetPath}` };
   }
@@ -219,6 +244,7 @@ export async function readQuickLookPreview(
       knownDrives,
       isRemote: remote,
       remoteTimeoutMs,
+      prefetchedMeta: meta,
     });
     if (img.ok) {
       return {

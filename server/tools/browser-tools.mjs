@@ -379,12 +379,14 @@ async function handlePreviewFileContent(args, { shell }) {
     shell,
     knownDrives,
     remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+    includeMeta: true,
   });
   if (!check.ok) return check.error;
   const res = await readQuickLookPreview(check.targetPath, {
     shell,
     knownDrives,
     remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+    prefetchedMeta: check.meta,
   });
   if (!res.ok) return errorResult(res.error);
   return {

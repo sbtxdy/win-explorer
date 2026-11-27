@@ -64,7 +64,7 @@ export function errorResult(text) {
 export async function requireExistingPath(
   rawPath,
   notFoundPrefix = '文件或目录不存在',
-  { shell = null, knownDrives = null, remoteTimeoutMs = REMOTE_ACTION_TIMEOUT_MS } = {}
+  { shell = null, knownDrives = null, remoteTimeoutMs = REMOTE_ACTION_TIMEOUT_MS, includeMeta = false } = {}
 ) {
   const drives = Array.isArray(knownDrives)
     ? knownDrives
@@ -72,6 +72,7 @@ export async function requireExistingPath(
   const info = await resolvePathWithRemoteTimeout(rawPath, {
     knownDrives: drives,
     remoteTimeoutMs,
+    includeMeta,
   });
   if (!info.path || !info.exists) {
     return {
@@ -79,7 +80,12 @@ export async function requireExistingPath(
       error: errorResult(`${notFoundPrefix}：${rawPath || '(空路径)'}`),
     };
   }
-  return { ok: true, targetPath: info.path, isDirectory: info.isDirectory };
+  return {
+    ok: true,
+    targetPath: info.path,
+    isDirectory: info.isDirectory,
+    ...(info.meta ? { meta: info.meta } : {}),
+  };
 }
 
 export async function resolveBatchExistingPaths(

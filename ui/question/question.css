@@ -257,7 +257,7 @@
   border-left: 2.5px solid var(--text-danger);
 }
 
-.q-item.invalid .q-textarea {
+.q-item.invalid .q-input-box {
   border-color: var(--text-danger);
 }
 

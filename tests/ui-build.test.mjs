@@ -338,4 +338,6 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.equal(browserCss.includes('.root-chip:disabled'), false);
   assert.equal(browserCss.includes(':not(:disabled):not(.invalid)'), false);
   assert.equal(/\.quick-look-dialog\s*\{[^}]*max-height:/.test(browserCss), false);
+  assert.match(questionCss, /\.q-item\.invalid\s+\.q-input-box\s*\{[^}]*border-color:\s*var\(--text-danger\)/);
+  assert.equal(questionCss.includes('.q-item.invalid .q-textarea'), false);
 });
