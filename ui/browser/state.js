@@ -9,7 +9,7 @@ const {
   announceAria,
   isFocusLost,
   focusIfAvailable,
-  getIcon,
+  getIconName,
   setEmptyMessage,
 } = window.WinExplorerUtils;
 const {

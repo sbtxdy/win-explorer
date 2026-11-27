@@ -865,7 +865,7 @@ test('browser supports horizontal wheel scroll on roots/breadcrumbs, syncs tabpa
   await flush();
   assert.equal(env.elements.get('toast').textContent, '目录不存在或暂不可访问，无法收藏');
   assert.equal(env.elements.get('toast').classList.contains('error'), true);
-  assert.equal(env.elements.get('btn-pin').textContent, '☆');
+  assert.equal(env.elements.get('btn-pin').dataset.icon, 'star-outline');
   assert.equal(env.elements.get('btn-pin').getAttribute('aria-pressed'), 'false');
 
   // Switching to artifacts updates list-container aria-labelledby
@@ -1904,7 +1904,7 @@ test('browser pin mutations merge partial state without clobbering prefs or inli
   });
   await flush();
   assert.equal(chkHidden.checked, true, 'pin mutation must not clobber in-flight showHidden pref');
-  assert.equal(btnPin.textContent, '★');
+  assert.equal(btnPin.dataset.icon, 'star');
   assert.equal(btnPin.getAttribute('aria-pressed'), 'true');
   assert.strictEqual(
     listEl.querySelector('.inline-rename-input'),
@@ -1943,7 +1943,8 @@ test('browser pin mutations merge partial state without clobbering prefs or inli
     },
   });
   await flush();
-  assert.equal(btnPin.textContent, '☆');
+  assert.equal(btnPin.dataset.icon, 'star-outline');
+  assert.equal(btnPin.getAttribute('aria-pressed'), 'false');
 
   // Clear invalid pins while focused inside open prefs drawer -> focus moves to btn-clean-cache.
   btnPrefs.click();

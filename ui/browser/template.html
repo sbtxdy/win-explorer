@@ -18,10 +18,10 @@
         <button class="tab-btn" id="tab-artifacts" type="button" role="tab" aria-selected="false">最近产出</button>
       </div>
       <div class="header-actions">
-        <button class="pill-btn" id="btn-new-folder" type="button" title="在当前目录新建文件夹">＋ 新建文件夹</button>
-        <button class="pill-btn primary" id="btn-open-current" type="button" title="在资源管理器中打开当前目录">打开当前目录</button>
-        <button class="icon-btn" id="btn-refresh" type="button" title="刷新列表 (F5)" aria-label="刷新列表">↻</button>
-        <button class="icon-btn" id="btn-prefs" type="button" title="偏好设置" aria-label="偏好设置" aria-expanded="false" aria-controls="prefs-bar">⚙</button>
+        <button class="pill-btn" id="btn-new-folder" type="button" data-icon-start="plus" title="在当前目录新建文件夹">新建文件夹</button>
+        <button class="pill-btn primary" id="btn-open-current" type="button" data-icon-start="folder" title="在资源管理器中打开当前目录">打开当前目录</button>
+        <button class="icon-btn ui-icon" id="btn-refresh" type="button" data-icon="refresh" title="刷新列表 (F5)" aria-label="刷新列表"></button>
+        <button class="icon-btn ui-icon" id="btn-prefs" type="button" data-icon="settings" title="偏好设置" aria-label="偏好设置" aria-expanded="false" aria-controls="prefs-bar"></button>
       </div>
     </div>
 
@@ -66,18 +66,18 @@
 
     <div class="toolbar">
       <div class="path-row" id="path-row">
-        <button class="icon-btn" id="btn-back" type="button" title="后退 (Alt+←)" aria-label="后退" disabled>←</button>
-        <button class="icon-btn" id="btn-forward" type="button" title="前进 (Alt+→)" aria-label="前进" disabled>→</button>
-        <button class="icon-btn" id="btn-up" type="button" title="返回上级目录 (Alt+↑)" aria-label="返回上级目录">↑</button>
+        <button class="icon-btn ui-icon" id="btn-back" type="button" data-icon="arrow-l" title="后退 (Alt+←)" aria-label="后退" disabled></button>
+        <button class="icon-btn ui-icon" id="btn-forward" type="button" data-icon="arrow-r" title="前进 (Alt+→)" aria-label="前进" disabled></button>
+        <button class="icon-btn ui-icon" id="btn-up" type="button" data-icon="arrow-u" title="返回上级目录 (Alt+↑)" aria-label="返回上级目录"></button>
         <div class="breadcrumbs" id="breadcrumbs" title="点击面包屑跳转，点击右侧编辑完整路径"></div>
         <input class="path-input" id="path-input" type="text" style="display:none;" aria-label="输入目录路径" placeholder="输入路径后回车，例如 C:\Projects\demo 或 ~/.gemini" />
-        <button class="icon-btn" id="btn-edit-path" type="button" title="手动输入路径 (Ctrl+L)" aria-label="手动输入路径">✎</button>
-        <button class="icon-btn" id="btn-pin" type="button" title="收藏/取消收藏当前目录" aria-label="收藏当前目录" aria-pressed="false">☆</button>
+        <button class="icon-btn ui-icon" id="btn-edit-path" type="button" data-icon="edit" title="手动输入路径 (Ctrl+L)" aria-label="手动输入路径"></button>
+        <button class="icon-btn ui-icon" id="btn-pin" type="button" data-icon="star-outline" title="收藏/取消收藏当前目录" aria-label="收藏当前目录" aria-pressed="false"></button>
       </div>
       <div class="filter-row">
         <div class="search-wrap">
           <input class="search-input" id="search-input" type="text" aria-label="按名称过滤文件" placeholder="按名称过滤..." />
-          <button class="clear-search" id="btn-clear-search" type="button" style="display:none;" aria-label="清除过滤">✕</button>
+          <button class="clear-search ui-icon" id="btn-clear-search" type="button" style="display:none;" data-icon="close" aria-label="清除过滤"></button>
         </div>
         <button class="pill-btn toggle-btn" id="btn-recursive" type="button" aria-pressed="false" title="搜索时向下递归扫描最多 4 层子目录（2 秒超时保护）">含子目录</button>
         <select class="select-sort" id="sel-sort" title="排序方式" aria-label="排序方式">
@@ -105,10 +105,10 @@
     <div class="batch-bar" id="batch-bar" role="toolbar" focusgroup="toolbar wrap" aria-label="批量文件操作" aria-controls="list-container" style="display:none;">
       <span class="batch-count" id="batch-count">已选 0 项</span>
       <div class="batch-actions" role="group" aria-label="已选操作">
-        <button class="pill-btn primary" id="btn-batch-attach" type="button">引用到对话</button>
-        <button class="pill-btn" id="btn-batch-copy-files" type="button">复制文件</button>
-        <button class="pill-btn" id="btn-batch-copy-paths" type="button">复制路径</button>
-        <button class="pill-btn danger-btn" id="btn-batch-trash" type="button">移入回收站</button>
+        <button class="pill-btn primary" id="btn-batch-attach" type="button" data-icon-start="quote">引用到对话</button>
+        <button class="pill-btn" id="btn-batch-copy-files" type="button" data-icon-start="copy">复制文件</button>
+        <button class="pill-btn" id="btn-batch-copy-paths" type="button" data-icon-start="link">复制路径</button>
+        <button class="pill-btn danger-btn" id="btn-batch-trash" type="button" data-icon-start="trash">移入回收站</button>
       </div>
       <span class="batch-sep" role="separator" aria-orientation="vertical"></span>
       <div class="batch-actions" role="group" aria-label="选择控制">
@@ -130,10 +130,10 @@
     <div class="ql-meta" id="ql-meta"></div>
     <div class="ql-foot">
       <div class="ql-foot-actions">
-        <button class="pill-btn" id="btn-ql-aux" type="button" style="display:none;">侧栏预览</button>
-        <button class="pill-btn primary" id="btn-ql-reveal" type="button">定位</button>
-        <button class="pill-btn" id="btn-ql-open" type="button">默认打开</button>
-        <button class="pill-btn" id="btn-ql-copy" type="button">复制路径</button>
+        <button class="pill-btn" id="btn-ql-aux" type="button" data-icon-start="eye" style="display:none;">侧栏预览</button>
+        <button class="pill-btn primary" id="btn-ql-reveal" type="button" data-icon-start="locate">定位</button>
+        <button class="pill-btn" id="btn-ql-open" type="button" data-icon-start="external">默认打开</button>
+        <button class="pill-btn" id="btn-ql-copy" type="button" data-icon-start="copy">复制路径</button>
       </div>
     </div>
   </dialog>

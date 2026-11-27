@@ -60,8 +60,27 @@ test('dist HTML artifacts match ui/ sources, carry generated banner and synced v
     assert.ok(html.includes('@media (prefers-reduced-motion: reduce)'));
     assert.ok(html.includes('@media (forced-colors: active)'));
     assert.ok(html.includes('role="status" aria-live="polite"'));
+    assert.ok(html.includes('@property --icon-start'));
+    assert.ok(html.includes('@property --icon-end'));
+    assert.ok(html.includes('@container style(--icon-start)'));
+    assert.ok(html.includes('forced-color-adjust: none;'));
     assert.equal(html.includes('::-webkit-scrollbar'), false);
     assert.equal(html.includes('--scrollbar-thumb-hover'), false);
+  }
+
+  const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
+  for (const rel of [
+    'ui/inline/template.html',
+    'ui/inline/render.js',
+    'ui/question/template.html',
+    'ui/question/render.js',
+    'ui/browser/template.html',
+    'ui/browser/render.js',
+    'ui/shared/context-menu.js',
+    'ui/shared/item-ui.js',
+  ]) {
+    const src = fs.readFileSync(path.join(PLUGIN_ROOT, rel), 'utf8');
+    assert.equal(emojiRe.test(src), false, `${rel} should use monochrome CSS SVG icons instead of emojis`);
   }
 });
 
@@ -303,8 +322,10 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.equal(questionCss.includes('.img-lightbox[open]'), false);
   assert.equal(browserCss.includes('.quick-look-dialog[open]'), false);
   assert.equal(browserCss.includes('.action-dialog[open]'), false);
-  assert.match(questionCss, /\.qcard\.receipt-warning\s*\{[^}]*border-left-color:\s*var\(--text-warning\)/);
-  assert.match(questionCss, /\.qcard\.receipt-failed\s*\{[^}]*border-left-color:\s*var\(--text-danger\)/);
+  assert.equal(/\.qcard\s*\{[^}]*border-left:\s*3px/.test(questionCss), false);
+  assert.match(questionCss, /\.qcard\.settled\s*\{[^}]*border-top-color:\s*var\(--text-success\)/);
+  assert.match(questionCss, /\.qcard\.receipt-warning\s*\{[^}]*border-top-color:\s*var\(--text-warning\)/);
+  assert.match(questionCss, /\.qcard\.receipt-failed\s*\{[^}]*border-top-color:\s*var\(--text-danger\)/);
   assert.match(questionCss, /\.q-empty\.q-notice\.danger\s*\{[^}]*background:\s*var\(--bg-danger\)/);
   assert.match(browserCss, /@container\s+browser-app\s*\(max-width:\s*540px\)[\s\S]*\.batch-sep\s*\{[^}]*opacity:\s*0/);
   assert.match(themeCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*outline-color:\s*Highlight/);

@@ -133,6 +133,21 @@ function getIcon(item) {
   return '📄';
 }
 
+function getIconName(item) {
+  if (item && item.isDirectory) return 'folder';
+  const ext = ((item && item.ext) || '').toLowerCase();
+  if (['.md', '.mdx', '.txt', '.rtf'].includes(ext)) return 'doc';
+  if (IMAGE_EXTS.has(ext)) return 'image';
+  if (['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.go', '.rs', '.java', '.c', '.cpp', '.cs', '.ps1', '.bat', '.cmd', '.sh'].includes(ext)) return 'code';
+  if (['.json', '.yaml', '.yml', '.toml', '.xml', '.env', '.ini'].includes(ext)) return 'config';
+  if (['.pdf'].includes(ext)) return 'pdf';
+  if (['.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.csv'].includes(ext)) return 'sheet';
+  if (['.zip', '.7z', '.rar', '.tar', '.gz', '.exe', '.msi'].includes(ext)) return 'archive';
+  if (['.mp4', '.mov', '.mkv', '.webm', '.mp3', '.wav', '.flac'].includes(ext)) return 'media';
+  if (['.html', '.css', '.scss'].includes(ext)) return 'web';
+  return 'file';
+}
+
 function flashRow(rowEl) {
   if (!rowEl) return;
   rowEl.classList.remove('flash');
@@ -440,6 +455,7 @@ window.WinExplorerUtils = {
   isFocusLost,
   focusIfAvailable,
   getIcon,
+  getIconName,
   setEmptyMessage,
   createStatusNotifier,
 };

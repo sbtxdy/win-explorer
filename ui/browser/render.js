@@ -11,18 +11,21 @@ function openBrowserItemMenu(item, rowEl, clientX, clientY, options) {
     if (caps && caps.updateModelContext) {
       entries.push({
         label: `引用已选 ${selected.length} 项到当前对话`,
+        icon: 'quote',
         action: () => actions.attachManyToContext(selected, '文件浏览器'),
       });
     }
     if (existing.length > 0) {
       entries.push({
         label: `复制已选 ${existing.length} 个文件本体`,
+        icon: 'copy',
         hint: '可 Ctrl+V 发送',
         action: () => actions.copyFiles(existing.map((it) => it.path)),
       });
     }
     entries.push({
       label: `复制已选 ${selected.length} 条完整路径`,
+      icon: 'link',
       hint: 'Ctrl+C',
       action: () => actions.copyText(selected.map((it) => it.path).join('\n'), `已复制 ${selected.length} 条完整路径`),
     });
@@ -30,6 +33,7 @@ function openBrowserItemMenu(item, rowEl, clientX, clientY, options) {
       entries.push({ type: 'sep' });
       entries.push({
         label: `将已选 ${selected.length} 项移入回收站`,
+        icon: 'trash',
         hint: 'Delete',
         tone: 'danger',
         action: () => openTrashConfirmDialog(selected),
@@ -72,12 +76,14 @@ function openRootContextMenu(root, chipEl, clientX, clientY) {
   if (isInvalid) {
     entries.push({
       label: '移除此失效收藏',
+      icon: 'trash',
       tone: 'danger',
       action: () => unpinExplicitPath(root.path),
     });
     entries.push({ type: 'sep' });
     entries.push({
       label: '复制完整路径',
+      icon: 'copy',
       action: () => actions.copyText(root.path, '已复制完整路径'),
     });
     ctxMenu.open(clientX, clientY, compactMenuSeparators(entries));
@@ -87,20 +93,22 @@ function openRootContextMenu(root, chipEl, clientX, clientY) {
   entries.push({
     type: 'bar',
     items: [
-      { label: '进入', title: '在浏览器中打开此目录', tone: 'explorer', action: () => loadDirectory(root.path) },
-      { label: '打开', title: '在资源管理器中打开', action: () => actions.openFolder(root.path, chipEl) },
-      { label: '终端', title: '在此处打开终端', action: () => actions.openTerminal(root.path, chipEl) },
+      { label: '进入', icon: 'folder', title: '在浏览器中打开此目录', tone: 'explorer', action: () => loadDirectory(root.path) },
+      { label: '打开', icon: 'external', title: '在资源管理器中打开', action: () => actions.openFolder(root.path, chipEl) },
+      { label: '终端', icon: 'terminal', title: '在此处打开终端', action: () => actions.openTerminal(root.path, chipEl) },
     ],
   });
   entries.push({ type: 'sep' });
   entries.push({
     label: '复制完整路径',
+    icon: 'copy',
     action: () => actions.copyText(root.path, '已复制完整路径'),
   });
   if (root.category !== 'artifacts' || isPinned) {
     entries.push({ type: 'sep' });
     entries.push({
       label: isPinned ? '取消收藏此目录' : '收藏到快捷栏',
+      icon: isPinned ? 'star-outline' : 'star',
       action: () => (isPinned ? unpinExplicitPath(root.path) : togglePinPath(root.path)),
     });
   }
@@ -162,6 +170,9 @@ function renderRoots({ restoreChipFocus = false } = {}) {
     if (isInvalid) {
       btn.setAttribute('aria-disabled', 'true');
     }
+    if (root.category === 'pinned') {
+      btn.dataset.iconStart = 'star';
+    }
     btn.title = isInvalid
       ? `${root.path} · 已失效（右键移除或在偏好设置中清理）`
       : `${root.path}\n左键进入 · 右键管理收藏/打开终端`;
@@ -202,7 +213,8 @@ function renderRoots({ restoreChipFocus = false } = {}) {
 function syncPinButton() {
   const isPinned = Array.isArray(state.prefs.pinnedPaths)
     && state.prefs.pinnedPaths.some((p) => samePath(p, state.currentPath));
-  el.btnPin.textContent = isPinned ? '★' : '☆';
+  el.btnPin.textContent = '';
+  el.btnPin.dataset.icon = isPinned ? 'star' : 'star-outline';
   el.btnPin.classList.toggle('active', isPinned);
   el.btnPin.setAttribute('aria-pressed', String(isPinned));
   el.btnPin.setAttribute('aria-label', isPinned ? '取消收藏当前目录' : '收藏当前目录');
@@ -361,9 +373,9 @@ function createBrowserRow(item, isDirMode) {
   row.title = `${item.path}\n右键打开快捷菜单 · Space 快速预览`;
 
   const icon = document.createElement('div');
-  icon.className = 'file-icon';
+  icon.className = 'file-icon ui-icon';
+  icon.dataset.icon = getIconName(item);
   icon.setAttribute('aria-hidden', 'true');
-  icon.textContent = getIcon(item);
   row.appendChild(icon);
 
   const main = document.createElement('div');
@@ -523,7 +535,7 @@ function renderList() {
     const msg = state.query
       ? `没有匹配 “${state.query}” 的文件`
       : isDirMode
-        ? '当前目录为空（或文件被隐藏，可在右上角 ⚙ 开启显示隐藏文件）'
+        ? '当前目录为空（或文件被隐藏，可在右上角偏好设置开启显示隐藏文件）'
         : '暂未发现 Antigravity 产物文件';
     setEmptyMessage(container, msg, 'empty-state');
     return;

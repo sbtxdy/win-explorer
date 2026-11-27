@@ -41,34 +41,35 @@ function buildItemContextMenu({
   const quickActions = [];
   if (item.isDirectory) {
     if (exists && typeof onEnterDir === 'function') {
-      quickActions.push({ label: '进入', title: '进入目录 (Enter)', tone: 'explorer', action: () => onEnterDir(item) });
+      quickActions.push({ label: '进入', title: '进入目录 (Enter)', icon: 'folder', tone: 'explorer', action: () => onEnterDir(item) });
     }
     if (exists) {
       quickActions.push({
         label: '打开',
         title: '在资源管理器中打开',
+        icon: 'folder',
         tone: typeof onEnterDir === 'function' ? '' : 'explorer',
         action: () => actions.openFolder(item.path, rowEl),
       });
-      quickActions.push({ label: '定位', title: '打开存放位置', action: () => actions.reveal(item.path, rowEl) });
-      quickActions.push({ label: '终端', title: '在此处打开终端', action: () => actions.openTerminal(item.path, rowEl) });
+      quickActions.push({ label: '定位', title: '打开存放位置', icon: 'locate', action: () => actions.reveal(item.path, rowEl) });
+      quickActions.push({ label: '终端', title: '在此处打开终端', icon: 'terminal', action: () => actions.openTerminal(item.path, rowEl) });
     } else if (item.parentDir && item.parentExists !== false) {
-      entries.push({ label: '打开上级目录', action: () => actions.openFolder(item.parentDir, rowEl) });
+      entries.push({ label: '打开上级目录', icon: 'folder-up', action: () => actions.openFolder(item.parentDir, rowEl) });
     }
   } else {
     if (exists) {
-      quickActions.push({ label: '定位', title: '打开存放位置', tone: 'explorer', action: () => actions.reveal(item.path, rowEl) });
+      quickActions.push({ label: '定位', title: '打开存放位置', icon: 'locate', tone: 'explorer', action: () => actions.reveal(item.path, rowEl) });
     } else if (item.parentDir && item.parentExists !== false) {
-      entries.push({ label: '打开上级目录', action: () => actions.openFolder(item.parentDir, rowEl) });
+      entries.push({ label: '打开上级目录', icon: 'folder-up', action: () => actions.openFolder(item.parentDir, rowEl) });
     }
     if (exists && !broken && canPreview && item.fileUri) {
-      quickActions.push({ label: '预览', title: '在反重力侧栏预览', tone: 'preview', action: () => actions.previewInAuxPane(item, rowEl) });
+      quickActions.push({ label: '预览', title: '在反重力侧栏预览', icon: 'eye', tone: 'preview', action: () => actions.previewInAuxPane(item, rowEl) });
     } else if (exists && !broken && typeof onQuickLook === 'function') {
-      quickActions.push({ label: '预览', title: '快速预览 (Space)', tone: 'preview', action: () => onQuickLook(item, rowEl) });
+      quickActions.push({ label: '预览', title: '快速预览 (Space)', icon: 'eye', tone: 'preview', action: () => onQuickLook(item, rowEl) });
     }
     if (exists && !broken) {
-      quickActions.push({ label: '打开', title: '用默认程序打开', action: () => actions.openDefault(item.path) });
-      quickActions.push({ label: '终端', title: '在此处打开终端', action: () => actions.openTerminal(item.path, rowEl) });
+      quickActions.push({ label: '打开', title: '用默认程序打开', icon: 'external', action: () => actions.openDefault(item.path) });
+      quickActions.push({ label: '终端', title: '在此处打开终端', icon: 'terminal', action: () => actions.openTerminal(item.path, rowEl) });
     }
   }
 
@@ -76,13 +77,14 @@ function buildItemContextMenu({
     entries.push({ type: 'bar', items: quickActions });
     entries.push({ type: 'sep' });
   } else if (quickActions.length === 1) {
-    entries.push({ label: quickActions[0].title || quickActions[0].label, action: quickActions[0].action });
+    entries.push({ label: quickActions[0].title || quickActions[0].label, icon: quickActions[0].icon, action: quickActions[0].action });
     entries.push({ type: 'sep' });
   }
 
   if (exists && !broken && typeof onQuickLook === 'function' && (item.isDirectory || (canPreview && item.fileUri))) {
     entries.push({
       label: item.isDirectory ? '查看属性' : '快速预览',
+      icon: 'eye',
       hint: 'Space',
       action: () => onQuickLook(item, rowEl),
     });
@@ -91,26 +93,30 @@ function buildItemContextMenu({
 
   entries.push({
     label: '复制完整路径',
+    icon: 'copy',
     hint: copyHint,
     action: () => actions.copyText(item.path, '已复制完整路径'),
   });
   if (item.location) {
     entries.push({
       label: '复制路径（含行号）',
+      icon: 'copy',
       hint: item.location,
       action: () => actions.copyText(formatItemRef(item), '已复制路径（含行号）'),
     });
   }
   if (showRelative) {
-    entries.push({ label: '复制相对路径', action: () => actions.copyText(relPath, '已复制相对路径') });
+    entries.push({ label: '复制相对路径', icon: 'copy', action: () => actions.copyText(relPath, '已复制相对路径') });
   }
   entries.push({
     label: '复制 Markdown 链接',
+    icon: 'link',
     action: () => actions.copyText(formatMarkdownLink(item), '已复制 Markdown 链接'),
   });
   if (exists && !broken) {
     entries.push({
       label: item.isDirectory ? '复制文件夹' : '复制文件',
+      icon: 'copy',
       hint: '可 Ctrl+V 发送',
       action: () => actions.copyFile(item, rowEl),
     });
@@ -121,6 +127,7 @@ function buildItemContextMenu({
     if (typeof onRename === 'function') {
       entries.push({
         label: '重命名',
+        icon: 'edit',
         hint: 'F2',
         action: () => onRename(item, rowEl),
       });
@@ -128,6 +135,7 @@ function buildItemContextMenu({
     if (typeof onTrash === 'function') {
       entries.push({
         label: '移入回收站',
+        icon: 'trash',
         hint: 'Delete',
         tone: 'danger',
         action: () => onTrash(item, rowEl),
@@ -139,6 +147,7 @@ function buildItemContextMenu({
     entries.push({ type: 'sep' });
     entries.push({
       label: isPinned ? '取消收藏此目录' : '收藏到快捷栏',
+      icon: isPinned ? 'star-outline' : 'star',
       action: () => onTogglePin(item.path),
     });
   }
@@ -152,12 +161,14 @@ function buildItemContextMenu({
     if (canAttach) {
       entries.push({
         label: '引用到当前对话',
+        icon: 'quote',
         action: () => actions.attachToContext(item, rowEl, sourceLabel),
       });
     }
     if (showNewChat) {
       entries.push({
         label: item.isDirectory ? '新开对话分析此目录' : '新开对话分析此文件',
+        icon: 'chat',
         hint: '后台会话',
         action: () => actions.startNewConversation(item, rowEl, sourceLabel),
       });

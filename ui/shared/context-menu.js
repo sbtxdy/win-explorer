@@ -90,7 +90,18 @@ function createContextMenu({
           btn.className = 'ctx-bar-btn ctx-menuitem' + (act.tone ? ` ${act.tone}` : '');
           btn.setAttribute('role', 'menuitem');
           btn.setAttribute('tabindex', '-1');
-          btn.textContent = act.label;
+          if (act.icon) {
+            const ico = document.createElement('span');
+            ico.className = 'ui-icon ctx-bar-ico';
+            ico.dataset.icon = act.icon;
+            ico.setAttribute('aria-hidden', 'true');
+            btn.appendChild(ico);
+            const lbl = document.createElement('span');
+            lbl.textContent = act.label;
+            btn.appendChild(lbl);
+          } else {
+            btn.textContent = act.label;
+          }
           if (act.title) btn.title = act.title;
           btn.addEventListener('click', (e) => {
             e.stopPropagation();
@@ -109,9 +120,19 @@ function createContextMenu({
       btn.setAttribute('role', 'menuitem');
       btn.setAttribute('tabindex', '-1');
 
+      const main = document.createElement('span');
+      main.className = 'ctx-item-main';
+      if (entry.icon) {
+        const ico = document.createElement('span');
+        ico.className = 'ui-icon ctx-item-ico';
+        ico.dataset.icon = entry.icon;
+        ico.setAttribute('aria-hidden', 'true');
+        main.appendChild(ico);
+      }
       const lbl = document.createElement('span');
       lbl.textContent = entry.label;
-      btn.appendChild(lbl);
+      main.appendChild(lbl);
+      btn.appendChild(main);
 
       if (entry.hint) {
         const hint = document.createElement('span');

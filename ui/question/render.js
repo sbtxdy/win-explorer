@@ -19,9 +19,9 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
     thumbImg.dataset.pathKey = normalizeUiPath(fileItem.path);
     thumbImg.style.display = 'none';
     const fallbackIcon = document.createElement('span');
-    fallbackIcon.className = 'file-chip-thumb-icon';
+    fallbackIcon.className = 'ui-icon file-chip-thumb-icon';
+    fallbackIcon.dataset.icon = getIconName(fileItem);
     fallbackIcon.setAttribute('aria-hidden', 'true');
-    fallbackIcon.textContent = getIcon(fileItem);
     thumbBtn.appendChild(fallbackIcon);
     thumbBtn.appendChild(thumbImg);
     thumbBtn.addEventListener('click', (e) => {
@@ -32,8 +32,9 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
     ensureImageThumb(fileItem, thumbImg);
   } else {
     const icon = document.createElement('span');
+    icon.className = 'ui-icon file-chip-ico';
+    icon.dataset.icon = getIconName(fileItem);
     icon.setAttribute('aria-hidden', 'true');
-    icon.textContent = getIcon(fileItem);
     chip.appendChild(icon);
   }
 
@@ -93,8 +94,8 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
   if (removable && typeof onRemove === 'function') {
     const btnRm = document.createElement('button');
     btnRm.type = 'button';
-    btnRm.className = 'file-chip-btn remove';
-    btnRm.textContent = '×';
+    btnRm.className = 'file-chip-btn remove ui-icon';
+    btnRm.dataset.icon = 'close';
     btnRm.title = '移除此附件';
     const targetName = fileItem.relativePath || fileItem.name;
     btnRm.setAttribute('aria-label', targetName ? `移除附件 ${targetName}` : '移除此附件');
@@ -210,7 +211,8 @@ function renderInputBox({ questionId, label, value, placeholder, files, onInput 
   btnPaste.className = 'mini-btn q-paste-btn';
   btnPaste.dataset.qid = questionId;
   btnPaste.dataset.btnKind = 'paste';
-  btnPaste.textContent = '📎 粘贴剪贴板文件/截图';
+  btnPaste.dataset.iconStart = 'clip';
+  btnPaste.textContent = '粘贴剪贴板文件/截图';
   btnPaste.disabled = locked;
   btnPaste.addEventListener('click', () => pasteClipboardFiles({ questionId, textareaEl: ta, parseTextPaths: true }));
   btnGroup.appendChild(btnPaste);
@@ -220,7 +222,8 @@ function renderInputBox({ questionId, label, value, placeholder, files, onInput 
   btnPick.className = 'mini-btn q-paste-btn q-pick-btn';
   btnPick.dataset.qid = questionId;
   btnPick.dataset.btnKind = 'pick';
-  btnPick.textContent = '📂 选择本地文件';
+  btnPick.dataset.iconStart = 'folder';
+  btnPick.textContent = '选择本地文件';
   btnPick.disabled = locked;
   btnPick.addEventListener('click', () => pickLocalFilesForTarget({ questionId }));
   btnGroup.appendChild(btnPick);
@@ -239,8 +242,9 @@ function applyQuestionInvalidState(block, isInvalid) {
     if (!errEl) {
       errEl = document.createElement('div');
       errEl.className = 'q-error-msg';
+      errEl.dataset.iconStart = 'warn';
       if (errId) errEl.id = errId;
-      errEl.textContent = '⚠ 此题为必填项，请先选择或填写回答';
+      errEl.textContent = '此题为必填项，请先选择或填写回答';
       block.appendChild(errEl);
     }
   } else if (errEl) {
@@ -354,7 +358,6 @@ function renderQuestionBlock(q, index) {
     const ind = document.createElement('span');
     ind.className = 'q-opt-indicator';
     ind.setAttribute('aria-hidden', 'true');
-    ind.textContent = isSel ? '✓' : '';
     btn.appendChild(ind);
 
     const body = document.createElement('div');
@@ -415,7 +418,6 @@ function renderQuestionBlock(q, index) {
     const ind = document.createElement('span');
     ind.className = 'q-opt-indicator';
     ind.setAttribute('aria-hidden', 'true');
-    ind.textContent = customSelected ? '✓' : '';
     btnOther.appendChild(ind);
 
     const body = document.createElement('div');
@@ -516,7 +518,8 @@ function renderSettledReceipt() {
     extraRow.className = 'q-receipt-row';
     const lbl = document.createElement('div');
     lbl.className = 'q-receipt-q';
-    lbl.textContent = '📎 附带参考文件';
+    lbl.dataset.iconStart = 'clip';
+    lbl.textContent = '附带参考文件';
     extraRow.appendChild(lbl);
     const chips = document.createElement('div');
     chips.className = 'file-chip-list';
@@ -561,7 +564,7 @@ function render() {
   const sent = channel === 'message';
   const showUnsaved = Boolean(state.unsavedReceipt && !state.submitting);
   const receiptLabels = {
-    message: '✓ 已发送', context: '已附到输入框 · 待发送', clipboard: '已复制 · 待粘贴发送',
+    message: '已发送', context: '已附到输入框 · 待发送', clipboard: '已复制 · 待粘贴发送',
     failed: '未发送', pending: '发送结果待确认',
   };
   let cardClass = 'qcard';
@@ -626,12 +629,13 @@ function render() {
     if (showUnsaved || needsUnconfirmedNotice || channel === 'failed') {
       const notice = document.createElement('div');
       notice.className = channel === 'failed' ? 'q-empty q-notice danger' : 'q-empty q-notice';
+      notice.dataset.iconStart = 'warn';
       if (showUnsaved) {
-        notice.textContent = '⚠ 投递结果尚未保存。点击「重试保存回执」可保存这次结果。';
+        notice.textContent = '投递结果尚未保存。点击「重试保存回执」可保存这次结果。';
       } else if (needsUnconfirmedNotice) {
-        notice.textContent = '⚠ 宿主未确认是否收到消息。重试发送前请先查看对话记录。';
+        notice.textContent = '宿主未确认是否收到消息。重试发送前请先查看对话记录。';
       } else {
-        notice.textContent = '⚠ 未能自动投递回答。可点击上方「重试发送」重试，或点击「复制回答」手动发送。';
+        notice.textContent = '未能自动投递回答。可点击上方「重试发送」重试，或点击「复制回答」手动发送。';
       }
       elBody.appendChild(notice);
     }

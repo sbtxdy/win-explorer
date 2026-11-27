@@ -19,10 +19,10 @@
         <span class="q-count" id="q-count" style="display:none;"></span>
       </div>
       <div class="q-header-actions" id="q-header-actions" style="display:none;">
-        <button class="hdr-btn" id="btn-cancel-edit" type="button" style="display:none;" title="放弃修改并恢复原回答">取消修改</button>
-        <button class="hdr-btn" id="btn-edit-answer" type="button" style="display:none;" title="基于已填内容修改并重新提交">修改重填</button>
-        <button class="hdr-btn" id="btn-retry-delivery" type="button" style="display:none;">重试发送</button>
-        <button class="hdr-btn" id="btn-copy-answer" type="button" style="display:none;">复制回答</button>
+        <button class="hdr-btn" id="btn-cancel-edit" type="button" data-icon-start="close" style="display:none;" title="放弃修改并恢复原回答">取消修改</button>
+        <button class="hdr-btn" id="btn-edit-answer" type="button" data-icon-start="edit" style="display:none;" title="基于已填内容修改并重新提交">修改重填</button>
+        <button class="hdr-btn subtle-fill" id="btn-retry-delivery" type="button" data-icon-start="refresh" style="display:none;">重试发送</button>
+        <button class="hdr-btn" id="btn-copy-answer" type="button" data-icon-start="copy" style="display:none;">复制回答</button>
       </div>
     </div>
 
@@ -44,8 +44,8 @@
 
     <div class="q-footer" id="q-footer" style="display:none;">
       <div class="q-footer-left">
-        <button class="q-btn subtle" id="btn-paste-global" type="button" title="从剪贴板附加已复制的本地文件或截图（也可直接按 Ctrl+V）">📎 粘贴文件</button>
-        <button class="q-btn subtle" id="btn-pick-global" type="button" title="打开系统文件选择器多选本地文件">📂 选择文件</button>
+        <button class="q-btn subtle" id="btn-paste-global" type="button" data-icon-start="clip" title="从剪贴板附加已复制的本地文件或截图（也可直接按 Ctrl+V）">粘贴文件</button>
+        <button class="q-btn subtle" id="btn-pick-global" type="button" data-icon-start="folder" title="打开系统文件选择器多选本地文件">选择文件</button>
         <span class="q-footer-hint">支持 Ctrl+V 粘贴文件/截图 · Ctrl+Enter 提交</span>
       </div>
       <div class="q-footer-actions">
@@ -72,8 +72,8 @@
     <div class="img-lightbox-foot">
       <div class="img-lightbox-status" id="img-lightbox-status" role="status" aria-live="polite" aria-atomic="true"></div>
       <div class="img-lightbox-actions">
-        <button class="hdr-btn" id="btn-lightbox-reveal" type="button">定位文件</button>
-        <button class="hdr-btn" id="btn-lightbox-open" type="button">默认程序打开</button>
+        <button class="hdr-btn" id="btn-lightbox-reveal" type="button" data-icon-start="locate">定位文件</button>
+        <button class="hdr-btn subtle-fill" id="btn-lightbox-open" type="button" data-icon-start="external">默认程序打开</button>
       </div>
     </div>
   </dialog>

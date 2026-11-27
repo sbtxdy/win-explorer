@@ -2,7 +2,7 @@ const {
   normalizeUiPath,
   samePath,
   formatSize,
-  getIcon,
+  getIconName,
   isImageFile,
   openModalDialog,
   closeModalDialog,

@@ -30,19 +30,35 @@ function renderStatusFilters(showFilter) {
       const label = item.status?.label;
       if (label) {
         taggedCount += 1;
-        counts.set(label, (counts.get(label) || 0) + 1);
+        const entry = counts.get(label);
+        if (entry) {
+          entry.count += 1;
+        } else {
+          counts.set(label, { count: 1, key: item.status?.key || 'custom' });
+        }
       }
     }
   }
   const visible = counts.size > 1 || (counts.size === 1 && taggedCount < state.items.length);
   elStatusFilters.style.display = visible ? 'flex' : 'none';
+  elStatusFilters.classList.toggle('visible', visible);
   if (!visible) return;
 
-  const appendChip = (text, pressed, { isAll = false, label = '' }, onClick) => {
+  const appendChip = (text, pressed, { isAll = false, label = '', statusKey = '' }, onClick) => {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'filter-chip';
-    button.textContent = text;
+    if (!isAll && statusKey) {
+      const dot = document.createElement('span');
+      dot.className = `status-dot ${statusKey}`;
+      dot.setAttribute('aria-hidden', 'true');
+      button.appendChild(dot);
+      const labelEl = document.createElement('span');
+      labelEl.textContent = text;
+      button.appendChild(labelEl);
+    } else {
+      button.textContent = text;
+    }
     button.dataset.filterAll = String(isAll);
     if (!isAll) button.dataset.filterLabel = label;
     button.setAttribute('aria-pressed', String(pressed));
@@ -57,11 +73,16 @@ function renderStatusFilters(showFilter) {
     render();
   });
   let restoredChip = focusedFilter?.isAll ? allChip : null;
-  for (const [label, count] of counts) {
-    const chip = appendChip(`${label} (${count})`, state.statusFilter === label, { label }, () => {
-      state.statusFilter = state.statusFilter === label ? null : label;
-      render();
-    });
+  for (const [label, { count, key }] of counts) {
+    const chip = appendChip(
+      `${label} (${count})`,
+      state.statusFilter === label,
+      { label, statusKey: key },
+      () => {
+        state.statusFilter = state.statusFilter === label ? null : label;
+        render();
+      }
+    );
     if (focusedFilter && !focusedFilter.isAll && focusedFilter.label === label) {
       restoredChip = chip;
     }
@@ -84,8 +105,8 @@ function renderCollapseBar(hasOverflow, totalAll, limit) {
   elCollapseBar.className = 'collapse-bar show';
   elCollapseBar.setAttribute('aria-expanded', String(!state.collapsed));
   elCollapseBar.textContent = state.collapsed
-    ? `展开其余 ${hiddenCount} 个文件（共 ${totalAll} 个） ▾`
-    : `收起列表（仅显示前 ${limit} 个） ▴`;
+    ? `展开其余 ${hiddenCount} 个文件（共 ${totalAll} 个）`
+    : `收起列表（仅显示前 ${limit} 个）`;
 }
 
 function createInlineRow(item) {
@@ -93,11 +114,13 @@ function createInlineRow(item) {
   const broken = Boolean(item.isBrokenLink);
   const canOpenParent = !exists && item.parentDir && item.parentExists !== false;
   const isChecked = state.checkedPaths.has(normalizeUiPath(item.path));
+  const isDeleted = item.status?.key === 'deleted' || !exists;
   const row = document.createElement('div');
   row.className =
     'row' +
     (samePath(state.selectedPath, item.path) ? ' selected' : '') +
-    (isChecked ? ' checked' : '');
+    (isChecked ? ' checked' : '') +
+    (isDeleted ? ' is-deleted' : '');
   row.dataset.path = item.path;
   const mtimeFull = exists && item.mtimeMs ? `\n修改时间：${formatFullTime(item.mtimeMs)}` : '';
   const sizeLine = !item.isDirectory && exists && !broken ? ` · ${formatSize(item.size)}` : '';
@@ -126,9 +149,9 @@ function createInlineRow(item) {
   row.appendChild(check);
 
   const icon = document.createElement('div');
-  icon.className = 'icon';
+  icon.className = 'icon ui-icon';
+  icon.dataset.icon = getIconName(item);
   icon.setAttribute('aria-hidden', 'true');
-  icon.textContent = getIcon(item);
   row.appendChild(icon);
 
   const main = document.createElement('div');
@@ -160,8 +183,27 @@ function createInlineRow(item) {
   sub.className = 'sub';
   const displayPath = item.subLabel || item.relativePath || item.path;
   const reference = item.location ? `${displayPath}:${item.location}` : displayPath;
-  sub.textContent = item.note ? `${item.note} · ${reference}` : reference;
-  sub.title = sub.textContent;
+  if (item.note) {
+    const noteEl = document.createElement('span');
+    noteEl.className = 'sub-note';
+    noteEl.textContent = item.note;
+    const sepEl = document.createElement('span');
+    sepEl.className = 'sub-sep';
+    sepEl.textContent = ' · ';
+    const pathEl = document.createElement('span');
+    pathEl.className = 'sub-path';
+    pathEl.textContent = reference;
+    sub.appendChild(noteEl);
+    sub.appendChild(sepEl);
+    sub.appendChild(pathEl);
+    sub.title = `${item.note} · ${reference}`;
+  } else {
+    const pathEl = document.createElement('span');
+    pathEl.className = 'sub-path';
+    pathEl.textContent = reference;
+    sub.appendChild(pathEl);
+    sub.title = reference;
+  }
   main.appendChild(sub);
   row.appendChild(main);
 
@@ -311,6 +353,7 @@ function render() {
   elBtnDir.title = state.sourceDir || '';
   elBtnDir.style.display = state.sourceDir ? 'inline-block' : 'none';
   elFilterBar.style.display = showFilter ? 'flex' : 'none';
+  elFilterBar.classList.toggle('visible', showFilter);
 
   renderStatusFilters(showStatusFilter);
 

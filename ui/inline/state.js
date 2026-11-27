@@ -5,7 +5,7 @@ const {
   formatTime,
   formatFullTime,
   formatItemRef,
-  getIcon,
+  getIconName,
   isFocusLost,
   focusIfAvailable,
   setEmptyMessage,
