@@ -619,3 +619,76 @@ test('inline card Shift+F10 scrolls offscreen row into view and clamps negative 
     assert.equal(sep.getAttribute('role'), 'separator');
   }
 });
+
+test('inline card keeps filter bar visible after refresh shrinks items to <=8 with active filter query', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const makeItems = (count) =>
+    Array.from({ length: count }, (_, i) => ({
+      name: `item-${i + 1}.js`,
+      path: `D:\\proj\\item-${i + 1}.js`,
+      relativePath: `item-${i + 1}.js`,
+      exists: true,
+      size: 100,
+      ext: '.js',
+    }));
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        title: '目录：proj',
+        sourceMode: 'directory',
+        sourceDir: 'D:\\proj',
+        sourceDirectory: 'D:\\proj',
+        maxVisible: 10,
+        items: makeItems(10),
+      },
+    },
+  });
+
+  // With 10 items expanded, apply a filter query that will match 0 items after refresh shrinks to 3.
+  const filterBar = env.elements.get('filter-bar');
+  const filterInput = env.elements.get('filter-input');
+  const clearFilterBtn = env.elements.get('btn-clear-filter');
+  assert.equal(filterBar.style.display, 'flex');
+
+  filterInput.value = 'item-10';
+  filterInput.dispatch('input');
+  assert.equal(env.elements.get('list').querySelectorAll('.row').length, 1);
+
+  // Refresh directory -> shrinks from 10 items to 3 items.
+  env.elements.get('btn-refresh').click();
+  const refreshReq = env.posted.find((m) => m.params?.name === 'refresh_inline_files');
+  assert.ok(refreshReq);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: refreshReq.id,
+    result: {
+      structuredContent: {
+        mode: 'directory',
+        items: makeItems(3),
+      },
+    },
+  });
+  await flush();
+
+  assert.equal(filterBar.style.display, 'flex', 'filter bar must stay visible while filterQuery is active');
+  assert.equal(filterBar.classList.contains('visible'), true);
+  assert.equal(env.elements.get('list').querySelectorAll('.row').length, 0);
+
+  // Clearing filter via clear button restores all 3 items, hides filter bar, and recovers focus.
+  clearFilterBtn.focus();
+  clearFilterBtn.click();
+  assert.equal(filterBar.style.display, 'none');
+  assert.equal(filterBar.classList.contains('visible'), false);
+  assert.equal(env.elements.get('list').querySelectorAll('.row').length, 3);
+  assert.strictEqual(env.sandbox.document.activeElement, env.elements.get('btn-refresh'));
+});

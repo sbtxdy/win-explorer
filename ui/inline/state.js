@@ -208,7 +208,7 @@ function computeViewState() {
     state.collapsed = false;
   }
   const filtered = getFilteredItems();
-  const showFilter = !state.collapsed && totalAll > 8;
+  const showFilter = !state.collapsed && (totalAll > 8 || Boolean(state.filterQuery));
   const showStatusFilter = !state.collapsed;
   const visibleItems = hasOverflow && state.collapsed ? filtered.slice(0, limit) : filtered;
   return { totalAll, limit, hasOverflow, filtered, showFilter, showStatusFilter, visibleItems };

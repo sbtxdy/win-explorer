@@ -348,7 +348,12 @@ function syncTerminalPrefControls() {
   el.selTerminalApp.value = term;
   el.selWtMode.value = state.prefs.wtMode || 'new_tab';
   const showWtMode = term === 'auto' || term === 'wt';
-  el.wrapWtMode.style.display = showWtMode ? 'inline-flex' : 'none';
+  const nextDisplay = showWtMode ? 'inline-flex' : 'none';
+  const changed = el.wrapWtMode.style.display !== nextDisplay;
+  el.wrapWtMode.style.display = nextDisplay;
+  if (changed && el.prefsBar.classList.contains('open')) {
+    reportBrowserSize();
+  }
 }
 
 function pushHistory(dirPath) {

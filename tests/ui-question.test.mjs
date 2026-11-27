@@ -2130,3 +2130,65 @@ test('question card serializes and coalesces in-flight draft saves and cancels q
   await flush();
   assert.equal(draftRequests().length, 3, 'switching cards must cancel pending dirty flush from previous card');
 });
+
+test('question bootstrap recovery avoids duplicate get_question_state RPC and restores saved draft', async () => {
+  const target = getTarget('question');
+  const env = createPageSandbox(target, { loadScripts: false });
+  const timers = [];
+  env.sandbox.setTimeout = (fn, ms) => {
+    const id = timers.length + 1;
+    timers.push({ id, fn, ms, cleared: false });
+    return id;
+  };
+  env.sandbox.clearTimeout = (id) => {
+    const t = timers.find((item) => item.id === id);
+    if (t) t.cleared = true;
+  };
+  for (const relPath of target.sharedScripts) env.loadScript(relPath);
+  env.loadScriptsTogether(target.pageScripts);
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { message: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const cardInput = {
+    cardId: 'qcard_recover_once',
+    title: '恢复去重测试',
+    questions: [{ id: 'q1', prompt: '请输入说明', type: 'text' }],
+  };
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-input',
+    params: { arguments: cardInput },
+  });
+
+  const recoveryTimer = timers.find((item) => !item.cleared && item.ms === 2500);
+  assert.ok(recoveryTimer, 'expected 2500ms bootstrap recovery timer');
+  recoveryTimer.cleared = true;
+  recoveryTimer.fn();
+  await flush();
+
+  const stateReqs = () => env.posted.filter((m) => m.params?.name === 'get_question_state');
+  assert.equal(stateReqs().length, 1);
+  assert.deepEqual(stateReqs()[0].params.arguments.cardInput, cardInput);
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: stateReqs()[0].id,
+    result: {
+      structuredContent: {
+        card: cardInput,
+        submission: null,
+        draft: { answers: { q1: { text: '已恢复草稿内容' } } },
+      },
+    },
+  });
+  await flush();
+
+  assert.equal(stateReqs().length, 1, 'bootstrap recovery must not trigger a second get_question_state RPC');
+  assert.equal(env.elements.get('q-body').querySelector('.q-textarea').value, '已恢复草稿内容');
+  assert.match(env.elements.get('status-bar').textContent, /已恢复上次未提交的草稿/);
+});

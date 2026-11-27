@@ -24,6 +24,7 @@ const WIN_ILLEGAL_CHARS = /[<>:"/\\|?*\x00-\x1f]/;
 const MAX_TEXT_PREVIEW_BYTES = 128 * 1024;
 const MAX_DIRECT_IMAGE_BYTES = 2 * 1024 * 1024;
 const MAX_DIRECT_THUMB_BYTES = 200 * 1024;
+const MAX_GDI_THUMB_BYTES = 32 * 1024 * 1024;
 
 export function isImageExt(ext) {
   return IMAGE_MIME_MAP.has(String(ext || '').toLowerCase());
@@ -50,7 +51,7 @@ export function validateWindowsEntryName(rawName) {
   if (WIN_ILLEGAL_CHARS.test(name)) {
     return { ok: false, error: '名称不能包含 < > : " / \\ | ? * 或控制字符' };
   }
-  if (name.endsWith('.') || name.endsWith(' ')) {
+  if (name.endsWith('.')) {
     return { ok: false, error: '名称不能以句点或空格结尾' };
   }
   if (WIN_RESERVED_NAMES.test(name)) {
@@ -98,7 +99,12 @@ export async function readImagePreviewDataUrl(
   const isThumbRequest = clampedMaxDim <= 320;
   const directLimit = isThumbRequest ? MAX_DIRECT_THUMB_BYTES : MAX_DIRECT_IMAGE_BYTES;
   const preferResize = ext === '.bmp' || meta.size > directLimit;
-  const canUseGdiThumb = !remote && ext !== '.svg' && ext !== '.gif' && ext !== '.webp';
+  const canUseGdiThumb =
+    !remote &&
+    meta.size <= MAX_GDI_THUMB_BYTES &&
+    ext !== '.svg' &&
+    ext !== '.gif' &&
+    ext !== '.webp';
 
   if (preferResize && canUseGdiThumb && shell && typeof shell.makeImageThumb === 'function') {
     try {

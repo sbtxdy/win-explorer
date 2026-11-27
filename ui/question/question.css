@@ -420,7 +420,6 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  color: #ffffff;
   background: transparent;
   transition: border-color 0.12s ease, background 0.12s ease;
 }
@@ -852,7 +851,6 @@
   .q-opt.selected .q-opt-indicator {
     border-color: Highlight;
     background: Highlight;
-    color: HighlightText;
   }
 
   .q-opt.selected .q-opt-indicator::after {

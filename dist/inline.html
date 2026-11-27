@@ -19,6 +19,7 @@
 
 :root {
   color-scheme: light dark;
+  accent-color: var(--bg-primary-solid);
   --bg-primary: var(--color-background-primary, light-dark(#fcfcfd, #16181d));
   --bg-secondary: var(--color-background-secondary, light-dark(#f4f5f8, #1e2128));
   --bg-tertiary: var(--color-background-tertiary, light-dark(#e9ecf2, #272b35));
@@ -885,7 +886,6 @@ dialog.win-modal::backdrop {
   margin: 0;
   flex-shrink: 0;
   cursor: pointer;
-  accent-color: var(--bg-primary-solid);
   opacity: 0.85;
   transition: opacity 0.12s ease;
 }
@@ -2742,7 +2742,7 @@ function computeViewState() {
     state.collapsed = false;
   }
   const filtered = getFilteredItems();
-  const showFilter = !state.collapsed && totalAll > 8;
+  const showFilter = !state.collapsed && (totalAll > 8 || Boolean(state.filterQuery));
   const showStatusFilter = !state.collapsed;
   const visibleItems = hasOverflow && state.collapsed ? filtered.slice(0, limit) : filtered;
   return { totalAll, limit, hasOverflow, filtered, showFilter, showStatusFilter, visibleItems };
@@ -3162,8 +3162,14 @@ function render() {
       : '重新检查文件是否存在、大小和修改时间';
   elBtnDir.title = state.sourceDir || '';
   elBtnDir.style.display = state.sourceDir ? 'inline-block' : 'none';
+  const focusInFilterBar = Boolean(
+    document.activeElement && elFilterBar.contains(document.activeElement)
+  );
   elFilterBar.style.display = showFilter ? 'flex' : 'none';
   elFilterBar.classList.toggle('visible', showFilter);
+  if (!showFilter && focusInFilterBar) {
+    focusIfAvailable(elBtnRefresh) || focusIfAvailable(elBtnCopyAll);
+  }
 
   renderStatusFilters(showStatusFilter);
 
@@ -3262,11 +3268,16 @@ elFilterInput.addEventListener('input', () => {
 });
 
 elClearFilter.addEventListener('click', () => {
+  const wasFocused = document.activeElement === elClearFilter;
   state.filterQuery = '';
   elFilterInput.value = '';
   elClearFilter.style.display = 'none';
   render();
-  elFilterInput.focus();
+  if (elFilterBar.style.display !== 'none') {
+    elFilterInput.focus();
+  } else if (wasFocused && isFocusLost()) {
+    focusIfAvailable(elBtnRefresh) || focusIfAvailable(elBtnCopyAll);
+  }
 });
 
 window.addEventListener('keydown', (e) => {

@@ -2221,3 +2221,90 @@ test('browser Shift+F10 scrolls offscreen selected row into view and clamps nega
   assert.equal(menuEl.classList.contains('open'), true);
   assert.ok(parseInt(menuEl.style.top, 10) >= 6, `menu top must be clamped >= 6px, got ${menuEl.style.top}`);
 });
+
+test('browser reports iframe size changes when batch-bar or wrap-wt-mode visibility toggles', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const appEl = env.elements.get('app');
+  const listEl = env.elements.get('list-container');
+  const batchBar = env.elements.get('batch-bar');
+  const prefsBar = env.elements.get('prefs-bar');
+  const wrapWtMode = env.elements.get('wrap-wt-mode');
+
+  Object.defineProperty(appEl, 'clientHeight', { get: () => 520, configurable: true });
+  Object.defineProperty(listEl, 'scrollHeight', { get: () => 200, configurable: true });
+  Object.defineProperty(listEl, 'clientHeight', {
+    get: () => {
+      let h = 200;
+      if (batchBar.style.display === 'flex') h -= 58;
+      if (prefsBar.classList.contains('open')) {
+        h -= wrapWtMode.style.display === 'none' ? 52 : 80;
+      }
+      return h;
+    },
+    configurable: true,
+  });
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        mode: 'directory',
+        listing: {
+          currentPath: 'D:\\repo',
+          parentPath: 'D:\\',
+          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+          entries: [
+            { name: 'a.md', path: 'D:\\repo\\a.md', isDirectory: false, size: 10, mtimeMs: 1000, ext: '.md' },
+            { name: 'b.md', path: 'D:\\repo\\b.md', isDirectory: false, size: 20, mtimeMs: 1000, ext: '.md' },
+          ],
+          totalCount: 2,
+          truncated: false,
+        },
+        roots: [],
+        prefs: {
+          showHidden: false,
+          folderDoubleClick: 'enter',
+          pinnedPaths: [],
+          sortBy: 'name',
+          sortDir: 'asc',
+          terminalApp: 'auto',
+          wtMode: 'new_tab',
+        },
+      },
+    },
+  });
+  await flush();
+
+  const sizeEvents = () => env.posted.filter((m) => m.method === 'ui/notifications/size-changed');
+  const baseHeight = sizeEvents().at(-1).params.height;
+  assert.equal(baseHeight, 524);
+
+  // Multi-select 2nd row shows batch-bar and grows reported height by 58px.
+  const rows = listEl.querySelectorAll('.file-row');
+  rows[0].dispatch('click');
+  rows[1].dispatch('click', { ctrlKey: true });
+  assert.equal(batchBar.style.display, 'flex');
+  assert.equal(sizeEvents().at(-1).params.height, 582);
+
+  // Clearing selection hides batch-bar and restores height.
+  env.elements.get('btn-batch-clear').click();
+  assert.equal(batchBar.style.display, 'none');
+  assert.equal(sizeEvents().at(-1).params.height, 524);
+
+  // Opening prefs and switching terminalApp to pwsh hides wrap-wt-mode and reports updated height.
+  env.elements.get('btn-prefs').click();
+  assert.equal(sizeEvents().at(-1).params.height, 604);
+  const selTerm = env.elements.get('sel-terminal-app');
+  selTerm.value = 'pwsh';
+  selTerm.dispatch('change');
+  assert.equal(wrapWtMode.style.display, 'none');
+  assert.equal(sizeEvents().at(-1).params.height, 576);
+});

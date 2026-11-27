@@ -354,3 +354,30 @@ test('readEntryMetadata bounds stalled symlink target stat and remote directory/
   lateReject(new Error('late smb failure'));
   await new Promise((r) => setTimeout(r, 10));
 });
+
+test('resolvePathAsync literalOnly prevents stripping #L/:line suffixes onto sibling entries', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-literal-only-'));
+  try {
+    const sibling = path.join(tmpDir, 'spec');
+    fs.writeFileSync(sibling, 'real sibling', 'utf8');
+    const missingRef = `${sibling}#L1`;
+
+    const strippedRes = await resolvePathAsync(missingRef);
+    assert.equal(strippedRes.exists, true);
+    assert.equal(samePath(strippedRes.path, sibling), true);
+    assert.equal(strippedRes.location, 'L1');
+
+    const literalRes = await resolvePathAsync(missingRef, null, { literalOnly: true });
+    assert.equal(literalRes.exists, false);
+    assert.equal(samePath(literalRes.path, missingRef), true);
+    assert.equal(literalRes.location, null);
+
+    fs.writeFileSync(missingRef, 'literal file', 'utf8');
+    const existingLiteral = await resolvePathAsync(missingRef, null, { literalOnly: true });
+    assert.equal(existingLiteral.exists, true);
+    assert.equal(samePath(existingLiteral.path, missingRef), true);
+    assert.equal(existingLiteral.location, null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

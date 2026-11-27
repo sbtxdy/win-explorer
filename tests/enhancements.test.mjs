@@ -1237,3 +1237,56 @@ test('preview_file_content, get_image_preview, and pick_local_files reuse prefet
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('destructive app-only tools use literalOnly resolution and oversized local images skip STA GDI+ thumb', async () => {
+  const tmpDir = makeTempDir();
+  try {
+    const h = createMockHarness(tmpDir);
+    const siblingFile = path.join(tmpDir, 'spec');
+    const siblingDir = path.join(tmpDir, 'folder');
+    fs.writeFileSync(siblingFile, 'keep me', 'utf8');
+    fs.mkdirSync(siblingDir);
+
+    // 1) Missing #L1 paths must never fall back to stripping suffix onto existing siblings.
+    const createRes = await h.handle('create_directory', {
+      parentDir: `${siblingDir}#L1`,
+      name: 'should-not-create',
+    });
+    assert.equal(createRes.isError, true);
+    assert.equal(fs.existsSync(path.join(siblingDir, 'should-not-create')), false);
+
+    const renameRes = await h.handle('rename_entry', {
+      path: `${siblingFile}#L1`,
+      newName: 'hijacked',
+    });
+    assert.equal(renameRes.isError, true);
+    assert.equal(fs.existsSync(siblingFile), true);
+    assert.equal(fs.existsSync(path.join(tmpDir, 'hijacked')), false);
+
+    const trashRes = await h.handle('trash_entries', {
+      paths: [`${siblingFile}#L1`],
+    });
+    assert.equal(trashRes.isError, true);
+    assert.equal(h.calls.filter((c) => c[0] === 'move_to_recycle_bin').length, 0);
+    assert.equal(fs.existsSync(siblingFile), true);
+
+    // 2) Local image exceeding MAX_GDI_THUMB_BYTES (32MB) must skip STA makeImageThumb and return size error.
+    const giantPng = path.join(tmpDir, 'giant.png');
+    fs.writeFileSync(giantPng, ONE_PX_PNG);
+    const giantRes = await readImagePreviewDataUrl(giantPng, {
+      maxDim: 256,
+      shell: h.shell,
+      prefetchedMeta: {
+        exists: true,
+        isDirectory: false,
+        isBrokenLink: false,
+        size: 33 * 1024 * 1024,
+      },
+    });
+    assert.equal(giantRes.ok, false);
+    assert.match(giantRes.error, /图片体积过大/);
+    assert.equal(h.calls.filter((c) => c[0] === 'make_image_thumb').length, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

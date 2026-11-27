@@ -10,6 +10,7 @@
 
 :root {
   color-scheme: light dark;
+  accent-color: var(--bg-primary-solid);
   --bg-primary: var(--color-background-primary, light-dark(#fcfcfd, #16181d));
   --bg-secondary: var(--color-background-secondary, light-dark(#f4f5f8, #1e2128));
   --bg-tertiary: var(--color-background-tertiary, light-dark(#e9ecf2, #272b35));

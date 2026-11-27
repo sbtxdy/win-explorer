@@ -13,20 +13,14 @@ const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '..');
 
 function parseCliArgs(argv) {
-  let pluginName = '';
   let skipBuild = false;
   let runTests = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--skip-build') skipBuild = true;
     else if (arg === '--test') runTests = true;
-    else if (arg.startsWith('--plugin-name=')) pluginName = arg.slice('--plugin-name='.length).trim();
-    else if (arg === '--plugin-name' && argv[i + 1]) {
-      pluginName = argv[i + 1].trim();
-      i += 1;
-    }
   }
-  return { pluginName, skipBuild, runTests };
+  return { skipBuild, runTests };
 }
 
 const sharingErrors = new Set(['EPERM', 'EACCES', 'EBUSY']);
@@ -175,14 +169,13 @@ async function refreshAntigravityMcp(pluginName) {
 }
 
 export async function deployPlugin({
-  pluginName = '',
   skipBuild = false,
   runTests = false,
   skipPs = null,
   destDirOverride = null,
 } = {}) {
   const pluginMeta = JSON.parse(fs.readFileSync(path.join(ROOT, 'plugin.json'), 'utf8'));
-  const resolvedName = pluginName || pluginMeta.name || 'win-explorer';
+  const resolvedName = pluginMeta.name || 'win-explorer';
   const version = getSyncedVersion();
 
   if (!skipBuild) {

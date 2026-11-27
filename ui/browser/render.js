@@ -293,6 +293,7 @@ function syncBatchToolbarTabindex() {
 function renderBatchBar() {
   const selected = getSelectedItems();
   const show = selected.length >= 2;
+  const wasVisible = el.batchBar.style.display === 'flex';
   const activeEl = document.activeElement;
   const focusInBatchBar = Boolean(
     activeEl && (el.batchBar.contains(activeEl) || getAllBatchButtons().includes(activeEl))
@@ -302,15 +303,25 @@ function renderBatchBar() {
     if (focusInBatchBar && typeof el.listContainer.focus === 'function') {
       el.listContainer.focus({ preventScroll: true });
     }
+    if (wasVisible) reportBrowserSize();
     return;
   }
   const caps = rpc.getHostCapabilities();
   const existing = selected.filter((it) => it.exists !== false && !it.isBrokenLink);
   el.batchCount.textContent = `已选 ${selected.length} 项`;
-  el.btnBatchAttach.style.display = Boolean(caps && caps.updateModelContext) ? 'inline-flex' : 'none';
-  el.btnBatchCopyFiles.style.display = existing.length > 0 ? 'inline-flex' : 'none';
-  el.btnBatchTrash.style.display = state.mode === 'directory' ? 'inline-flex' : 'none';
+  const nextAttach = Boolean(caps && caps.updateModelContext) ? 'inline-flex' : 'none';
+  const nextCopyFiles = existing.length > 0 ? 'inline-flex' : 'none';
+  const nextTrash = state.mode === 'directory' ? 'inline-flex' : 'none';
+  const layoutChanged =
+    !wasVisible ||
+    el.btnBatchAttach.style.display !== nextAttach ||
+    el.btnBatchCopyFiles.style.display !== nextCopyFiles ||
+    el.btnBatchTrash.style.display !== nextTrash;
+  el.btnBatchAttach.style.display = nextAttach;
+  el.btnBatchCopyFiles.style.display = nextCopyFiles;
+  el.btnBatchTrash.style.display = nextTrash;
   syncBatchToolbarTabindex();
+  if (layoutChanged) reportBrowserSize();
 }
 
 function renderQuickLookBody(preview) {

@@ -579,6 +579,24 @@ function Format-RecycleFailureMessage([string]$reason, [string]$itemPath, [int]$
     return "Failed to move to Recycle Bin ($movedPrefix$reason): $itemPath"
 }
 
+function Get-ReqPathList($req, [string]$target, [string]$actionName) {
+    $rawList = New-Object 'System.Collections.Generic.List[string]'
+    if ($null -ne $req.paths) {
+        foreach ($p in @($req.paths)) {
+            if ($null -ne $p -and -not [string]::IsNullOrWhiteSpace([string]$p)) {
+                $rawList.Add([string]$p)
+            }
+        }
+    }
+    if ($rawList.Count -eq 0 -and -not [string]::IsNullOrWhiteSpace($target)) {
+        $rawList.Add($target)
+    }
+    if ($rawList.Count -eq 0) {
+        throw "No paths provided for $actionName"
+    }
+    return ,$rawList.ToArray()
+}
+
 function Write-B64Response($obj) {
     $json = $obj | ConvertTo-Json -Compress -Depth 6
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
@@ -735,20 +753,7 @@ while ($true) {
         }
 
         if ($action -eq 'recycle_items') {
-            $rawList = @()
-            if ($null -ne $req.paths) {
-                foreach ($p in @($req.paths)) {
-                    if ($null -ne $p -and -not [string]::IsNullOrWhiteSpace([string]$p)) {
-                        $rawList += [string]$p
-                    }
-                }
-            }
-            if ($rawList.Count -eq 0 -and -not [string]::IsNullOrWhiteSpace($target)) {
-                $rawList += $target
-            }
-            if ($rawList.Count -eq 0) {
-                throw 'No paths provided for recycle_items'
-            }
+            $rawList = Get-ReqPathList $req $target 'recycle_items'
             $validated = New-Object 'System.Collections.Generic.List[string]'
             foreach ($itemPath in $rawList) {
                 $trimmed = $itemPath.Trim()
@@ -799,20 +804,7 @@ while ($true) {
         }
 
         if ($action -eq 'copy_file') {
-            $rawList = @()
-            if ($null -ne $req.paths) {
-                foreach ($p in @($req.paths)) {
-                    if ($null -ne $p -and -not [string]::IsNullOrWhiteSpace([string]$p)) {
-                        $rawList += [string]$p
-                    }
-                }
-            }
-            if ($rawList.Count -eq 0 -and -not [string]::IsNullOrWhiteSpace($target)) {
-                $rawList += $target
-            }
-            if ($rawList.Count -eq 0) {
-                throw 'No paths provided for copy_file'
-            }
+            $rawList = Get-ReqPathList $req $target 'copy_file'
             $col = New-Object System.Collections.Specialized.StringCollection
             $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
             $skipped = 0

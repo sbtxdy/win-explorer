@@ -352,8 +352,14 @@ function render() {
       : '重新检查文件是否存在、大小和修改时间';
   elBtnDir.title = state.sourceDir || '';
   elBtnDir.style.display = state.sourceDir ? 'inline-block' : 'none';
+  const focusInFilterBar = Boolean(
+    document.activeElement && elFilterBar.contains(document.activeElement)
+  );
   elFilterBar.style.display = showFilter ? 'flex' : 'none';
   elFilterBar.classList.toggle('visible', showFilter);
+  if (!showFilter && focusInFilterBar) {
+    focusIfAvailable(elBtnRefresh) || focusIfAvailable(elBtnCopyAll);
+  }
 
   renderStatusFilters(showStatusFilter);
 

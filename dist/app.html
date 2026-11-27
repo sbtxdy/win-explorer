@@ -19,6 +19,7 @@
 
 :root {
   color-scheme: light dark;
+  accent-color: var(--bg-primary-solid);
   --bg-primary: var(--color-background-primary, light-dark(#fcfcfd, #16181d));
   --bg-secondary: var(--color-background-secondary, light-dark(#f4f5f8, #1e2128));
   --bg-tertiary: var(--color-background-tertiary, light-dark(#e9ecf2, #272b35));
@@ -3588,7 +3589,12 @@ function syncTerminalPrefControls() {
   el.selTerminalApp.value = term;
   el.selWtMode.value = state.prefs.wtMode || 'new_tab';
   const showWtMode = term === 'auto' || term === 'wt';
-  el.wrapWtMode.style.display = showWtMode ? 'inline-flex' : 'none';
+  const nextDisplay = showWtMode ? 'inline-flex' : 'none';
+  const changed = el.wrapWtMode.style.display !== nextDisplay;
+  el.wrapWtMode.style.display = nextDisplay;
+  if (changed && el.prefsBar.classList.contains('open')) {
+    reportBrowserSize();
+  }
 }
 
 function pushHistory(dirPath) {
@@ -4449,6 +4455,7 @@ function syncBatchToolbarTabindex() {
 function renderBatchBar() {
   const selected = getSelectedItems();
   const show = selected.length >= 2;
+  const wasVisible = el.batchBar.style.display === 'flex';
   const activeEl = document.activeElement;
   const focusInBatchBar = Boolean(
     activeEl && (el.batchBar.contains(activeEl) || getAllBatchButtons().includes(activeEl))
@@ -4458,15 +4465,25 @@ function renderBatchBar() {
     if (focusInBatchBar && typeof el.listContainer.focus === 'function') {
       el.listContainer.focus({ preventScroll: true });
     }
+    if (wasVisible) reportBrowserSize();
     return;
   }
   const caps = rpc.getHostCapabilities();
   const existing = selected.filter((it) => it.exists !== false && !it.isBrokenLink);
   el.batchCount.textContent = `已选 ${selected.length} 项`;
-  el.btnBatchAttach.style.display = Boolean(caps && caps.updateModelContext) ? 'inline-flex' : 'none';
-  el.btnBatchCopyFiles.style.display = existing.length > 0 ? 'inline-flex' : 'none';
-  el.btnBatchTrash.style.display = state.mode === 'directory' ? 'inline-flex' : 'none';
+  const nextAttach = Boolean(caps && caps.updateModelContext) ? 'inline-flex' : 'none';
+  const nextCopyFiles = existing.length > 0 ? 'inline-flex' : 'none';
+  const nextTrash = state.mode === 'directory' ? 'inline-flex' : 'none';
+  const layoutChanged =
+    !wasVisible ||
+    el.btnBatchAttach.style.display !== nextAttach ||
+    el.btnBatchCopyFiles.style.display !== nextCopyFiles ||
+    el.btnBatchTrash.style.display !== nextTrash;
+  el.btnBatchAttach.style.display = nextAttach;
+  el.btnBatchCopyFiles.style.display = nextCopyFiles;
+  el.btnBatchTrash.style.display = nextTrash;
   syncBatchToolbarTabindex();
+  if (layoutChanged) reportBrowserSize();
 }
 
 function renderQuickLookBody(preview) {

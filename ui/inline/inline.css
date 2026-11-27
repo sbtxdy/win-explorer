@@ -317,7 +317,6 @@
   margin: 0;
   flex-shrink: 0;
   cursor: pointer;
-  accent-color: var(--bg-primary-solid);
   opacity: 0.85;
   transition: opacity 0.12s ease;
 }

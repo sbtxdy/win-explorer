@@ -132,7 +132,7 @@ export async function buildInlineItems(
       }
       if (!isRemoteOrNetworkPath(sourceDir, knownDrives)) {
         try {
-          await stateStore?.recordRecentDir(sourceDir);
+          await stateStore?.recordRecentDir(sourceDir, { verified: true });
         } catch (err) {
           process.stderr.write(`[win-explorer:inline] Failed to record recent dir: ${err.message}\n`);
         }
@@ -207,7 +207,6 @@ export async function collectInlineArtifactItems({ forceRefresh = false, limit =
       size: item.size,
       mtimeMs: item.mtimeMs,
       ext: item.ext,
-      subLabel: item.relativePath,
       status: null,
       note: null,
     })),

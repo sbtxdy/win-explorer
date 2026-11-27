@@ -238,13 +238,13 @@ function buildResolvedMeta(targetPath, metadata) {
 export async function resolvePathAsync(
   inputPath,
   baseDir = null,
-  { allowMissing = false, timeoutMs = 0, includeMeta = false } = {}
+  { allowMissing = false, timeoutMs = 0, includeMeta = false, literalOnly = false } = {}
 ) {
   const parsed = parsePathReferenceLexical(inputPath, baseDir);
   if (!parsed.literal) {
     return { path: '', location: null, exists: false, isDirectory: false, timedOut: false };
   }
-  if (!parsed.stripped) {
+  if (literalOnly || !parsed.stripped) {
     const probe = await probePathAsync(parsed.literal, timeoutMs);
     return {
       path: parsed.literal,

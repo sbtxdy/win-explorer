@@ -252,6 +252,7 @@ async function handleCreateDirectory(args, { shell, remoteTimeoutMs = REMOTE_ACT
     shell,
     knownDrives: initialDrives,
     remoteTimeoutMs,
+    literalOnly: true,
   });
   if (!check.ok) return check.error;
   if (!check.isDirectory) {
@@ -295,6 +296,7 @@ async function handleRenameEntry(args, { shell, remoteTimeoutMs = REMOTE_ACTION_
     shell,
     knownDrives: initialDrives,
     remoteTimeoutMs,
+    literalOnly: true,
   });
   if (!check.ok) return check.error;
   if (isFsRoot(check.targetPath)) {
@@ -371,7 +373,7 @@ async function handleTrashEntries(args, { shell }) {
       return errorResult(blocked);
     }
   }
-  const check = await resolveBatchExistingPaths(args, { shell, knownDrives });
+  const check = await resolveBatchExistingPaths(args, { shell, knownDrives, literalOnly: true });
   if (!check.ok) return check.error;
   for (const p of check.paths) {
     if (isFsRoot(p)) {

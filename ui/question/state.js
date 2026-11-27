@@ -171,7 +171,7 @@ const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
     const res = await rpc.callServerTool('get_question_state', { cardInput, cardId: cardInput.cardId });
     if (isCurrent() && res?.structuredContent?.card) {
       state.receivedInitial = true;
-      applyPayload(res.structuredContent);
+      applyPayload(res.structuredContent, { skipHydrate: true });
     }
   } catch (err) {
     if (isCurrent()) {
@@ -506,7 +506,7 @@ function hydratePersistedState(cardId) {
     });
 }
 
-function applyPayload(sc) {
+function applyPayload(sc, { skipHydrate = false } = {}) {
   if (!sc || typeof sc !== 'object' || !sc.card) return;
   cancelDraftSave();
   state.unsavedReceipt = null;
@@ -517,13 +517,17 @@ function applyPayload(sc) {
   state.savedSubmission = null;
   state.isEditingResubmit = false;
   seedThumbCache(sc.card.files);
+  let restoredDraft = false;
   if (!state.submission && sc.draft) {
-    restoreDraftsFromDraft(sc.card, sc.draft);
+    restoredDraft = restoreDraftsFromDraft(sc.card, sc.draft);
   } else {
     initDraftsForCard(sc.card);
   }
   render();
-  if (!state.submission) {
+  if (skipHydrate && restoredDraft) {
+    showStatus('已恢复上次未提交的草稿');
+  }
+  if (!state.submission && !skipHydrate) {
     hydratePersistedState(sc.card.cardId);
   }
 }

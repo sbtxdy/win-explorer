@@ -57,11 +57,16 @@ elFilterInput.addEventListener('input', () => {
 });
 
 elClearFilter.addEventListener('click', () => {
+  const wasFocused = document.activeElement === elClearFilter;
   state.filterQuery = '';
   elFilterInput.value = '';
   elClearFilter.style.display = 'none';
   render();
-  elFilterInput.focus();
+  if (elFilterBar.style.display !== 'none') {
+    elFilterInput.focus();
+  } else if (wasFocused && isFocusLost()) {
+    focusIfAvailable(elBtnRefresh) || focusIfAvailable(elBtnCopyAll);
+  }
 });
 
 window.addEventListener('keydown', (e) => {

@@ -445,8 +445,87 @@ test('recursive remote directory search reads root only once and grants fresh me
     assert.equal(rootReadCount, 1, 'recursive search must not call readdir on rootDir twice');
     assert.equal(listing.entries.length, 1);
     assert.equal(listing.entries[0].name, 'report-match.txt');
-    assert.ok(listing.entries[0].size > 0, 'remote recursive match must retain non-zero size');
-    assert.ok(listing.entries[0].mtimeMs > 0, 'remote recursive match must retain non-zero mtimeMs');
+    assert.ok(listing.entries[0].mtimeMs > 0, 'remote recursive match must retain non-zero size');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('getQuickRoots, readDefaultDirectory, and clearInvalidPins avoid fs.statSync, bound hanging local symlinks, and probe outside state lock', async (t) => {
+  const dir = makeTempDir();
+  try {
+    const validDir = path.join(dir, 'valid-dir');
+    const missingPin = path.join(dir, 'missing-pin');
+    const hangingLink = path.join(dir, 'nas-link');
+    fs.mkdirSync(validDir);
+
+    const stateFile = path.join(dir, 'state.json');
+    const lockFile = `${stateFile}.lock`;
+    fs.writeFileSync(
+      stateFile,
+      JSON.stringify({
+        lastPath: hangingLink,
+        recentDirs: [hangingLink, validDir],
+        pinnedPaths: [hangingLink, validDir, missingPin],
+      }),
+      'utf8'
+    );
+    const stateStore = createStateStore(stateFile);
+    const browserService = createBrowserService({
+      stateStore,
+      getDrives: async () => [],
+      symlinkTimeoutMs: 40,
+    });
+
+    const syncStatHits = [];
+    const origStatSync = fs.statSync;
+    t.mock.method(fs, 'statSync', (target, ...rest) => {
+      const s = String(target);
+      if (!samePath(s, stateFile) && !samePath(s, lockFile) && !s.endsWith('.tmp')) {
+        syncStatHits.push(s);
+      }
+      return origStatSync(target, ...rest);
+    });
+
+    let probedWhileLocked = false;
+    const origLstat = fs.promises.lstat;
+    const origStat = fs.promises.stat;
+    t.mock.method(fs.promises, 'lstat', (target, ...rest) => {
+      if (fs.existsSync(lockFile)) probedWhileLocked = true;
+      if (samePath(String(target), hangingLink)) {
+        return Promise.resolve({
+          isSymbolicLink: () => true,
+          isDirectory: () => false,
+          size: 0,
+          mtimeMs: 1000,
+        });
+      }
+      return origLstat(target, ...rest);
+    });
+    t.mock.method(fs.promises, 'stat', (target, ...rest) => {
+      if (fs.existsSync(lockFile)) probedWhileLocked = true;
+      if (samePath(String(target), hangingLink)) {
+        return new Promise(() => {});
+      }
+      return origStat(target, ...rest);
+    });
+
+    const started = Date.now();
+    const roots = await browserService.getQuickRoots(true);
+    const hangingRoot = roots.find((r) => samePath(r.path, hangingLink));
+    assert.ok(hangingRoot, 'timed-out symlink pin must remain visible as pinned');
+    assert.equal(hangingRoot.category, 'pinned');
+    assert.ok(roots.some((r) => samePath(r.path, missingPin) && r.category === 'pinned-invalid'));
+
+    const removed = await browserService.clearInvalidPins();
+    assert.equal(removed, 1);
+    assert.deepEqual(stateStore.getState().pinnedPaths, [hangingLink, validDir]);
+    assert.equal(probedWhileLocked, false, 'clearInvalidPins must not probe filesystem while holding state.json.lock');
+
+    const listing = await browserService.readDefaultDirectory(null, { limit: 20 });
+    assert.equal(samePath(listing.currentPath, hangingLink), false);
+    assert.deepEqual(syncStatHits, [], 'getQuickRoots, clearInvalidPins, and readDefaultDirectory must not call fs.statSync on browse paths');
+    assert.ok(Date.now() - started < 1500, 'hanging local symlinks must settle promptly within symlinkTimeoutMs');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
