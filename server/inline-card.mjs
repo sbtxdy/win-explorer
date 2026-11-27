@@ -7,7 +7,7 @@ import {
   readDirectoryEntries,
   resolveBaseDirAsync,
   resolveExplicitPath,
-  resolvePathWithRemoteTimeout,
+  resolveUniquePathEntries,
 } from './fs-browse.mjs';
 import {
   computeCommonDir,
@@ -15,8 +15,6 @@ import {
   inspectFilePathAsync,
   mapWithConcurrency,
   normalizePathValue,
-  parsePathReferenceLexical,
-  pathKey,
 } from './paths.mjs';
 
 const STATUS_BADGE_MAP = {
@@ -94,55 +92,13 @@ export async function buildInlineItems(
     : 5;
 
   if (richEntries.length > 0 || (hasExplicitList && !hasDirectory)) {
-    const resolvedEntries = [];
-    const seen = new Set();
-    const rawLimit = Math.min(richEntries.length, 2000);
-    let cursor = 0;
-
-    while (cursor < rawLimit && resolvedEntries.length < 200) {
-      const batch = [];
-      const batchLexicalKeys = new Set();
-      while (cursor < rawLimit && batch.length < 16) {
-        const entry = richEntries[cursor++];
-        const lexical = parsePathReferenceLexical(entry.path, explicitBaseDir);
-        if (!lexical.literal) continue;
-        if (!lexical.stripped) {
-          const key = pathKey(lexical.literal);
-          if (seen.has(key) || batchLexicalKeys.has(key)) continue;
-          batchLexicalKeys.add(key);
-          batch.push({ entry, literal: lexical.literal, needsProbe: false });
-        } else {
-          batch.push({ entry, literal: lexical.literal, needsProbe: true });
-        }
-      }
-      if (batch.length === 0) break;
-      const probed = await Promise.all(
-        batch.map((item) => {
-          if (!item.needsProbe) {
-            return Promise.resolve({ path: item.literal, location: null, timedOut: false });
-          }
-          return resolvePathWithRemoteTimeout(item.entry.path, {
-            baseDir: explicitBaseDir,
-            allowMissing: true,
-            knownDrives,
-            remoteTimeoutMs,
-          });
-        })
-      );
-      for (let i = 0; i < batch.length && resolvedEntries.length < 200; i += 1) {
-        const info = probed[i];
-        if (!info.path) continue;
-        const key = pathKey(info.path);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        resolvedEntries.push({
-          entry: batch[i].entry,
-          resolved: info.path,
-          location: info.location,
-          timedOut: Boolean(info.timedOut),
-        });
-      }
-    }
+    const { entries: resolvedEntries } = await resolveUniquePathEntries(richEntries, {
+      baseDir: explicitBaseDir,
+      maxLen: 200,
+      rawCap: 2000,
+      knownDrives,
+      remoteTimeoutMs,
+    });
 
     const items = await mapWithConcurrency(
       resolvedEntries,

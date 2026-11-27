@@ -11,6 +11,7 @@ import {
   normalizeQuestionCardInput,
   prunePastedImages,
   resolveFileList,
+  resolveFileListWithMeta,
   validateAndNormalizeAnswers,
 } from '../server/questions.mjs';
 import { samePath } from '../server/paths.mjs';
@@ -345,6 +346,33 @@ test('resolveFileList lexically deduplicates and stops probing once maxLen uniqu
       'paths beyond maxLen must never be probed'
     );
     assert.equal(probedPaths.length, 3, 'duplicate paths must not be probed twice');
+
+    probedPaths.length = 0;
+    const withMeta = await resolveFileListWithMeta(
+      [...rawList, 'Z:\\unreachable\\overflow-1.txt'],
+      {
+        maxLen: 3,
+        knownDrives: drives,
+        remoteTimeoutMs: 1000,
+        literalOnly: true,
+      }
+    );
+    assert.equal(withMeta.items.length, 3);
+    assert.equal(withMeta.truncated, true);
+    assert.equal(withMeta.omittedCount, 3, 'duplicate overflow paths should be lexically deduplicated');
+    assert.equal(
+      probedPaths.some((p) => p.toUpperCase().startsWith('Z:')),
+      false,
+      'overflow count must stay strictly lexical without probing remote paths'
+    );
+
+    const exactFit = await resolveFileListWithMeta(
+      [localPaths[0], localPaths[0].toUpperCase(), localPaths[1], localPaths[2]],
+      { maxLen: 3, literalOnly: true }
+    );
+    assert.equal(exactFit.items.length, 3);
+    assert.equal(exactFit.truncated, false);
+    assert.equal(exactFit.omittedCount, 0);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

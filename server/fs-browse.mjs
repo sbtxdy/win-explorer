@@ -81,6 +81,99 @@ export async function resolveBaseDirAsync(baseDir, { knownDrives = [], remoteTim
   return resolvePathWithRemoteTimeout(baseDir, { knownDrives, remoteTimeoutMs });
 }
 
+export async function resolveUniquePathEntries(
+  entries,
+  {
+    baseDir = null,
+    maxLen = 200,
+    rawCap = Math.max(maxLen * 50, 2000),
+    batchSize = 16,
+    knownDrives = [],
+    remoteTimeoutMs = 0,
+    literalOnly = false,
+    getRawPath = (entry) => (typeof entry === 'string' ? entry : entry?.path || ''),
+  } = {}
+) {
+  if (!Array.isArray(entries) || entries.length === 0 || maxLen <= 0) {
+    return { entries: [], truncated: false, omittedCount: 0 };
+  }
+
+  const resolvedEntries = [];
+  const seen = new Set();
+  const rawLimit = Math.min(entries.length, rawCap);
+  let cursor = 0;
+
+  while (cursor < rawLimit && resolvedEntries.length < maxLen) {
+    const remaining = maxLen - resolvedEntries.length;
+    const batchCap = Math.min(batchSize, remaining);
+    const batch = [];
+    const batchLexicalKeys = new Set();
+    while (cursor < rawLimit && batch.length < batchCap) {
+      const entry = entries[cursor++];
+      const rawPath = getRawPath(entry);
+      const lexical = parsePathReferenceLexical(rawPath, baseDir);
+      if (!lexical.literal) continue;
+      const needsProbe = !literalOnly && Boolean(lexical.stripped);
+      if (!needsProbe) {
+        const key = pathKey(lexical.literal);
+        if (seen.has(key) || batchLexicalKeys.has(key)) continue;
+        batchLexicalKeys.add(key);
+        batch.push({ entry, rawPath, literal: lexical.literal, needsProbe: false });
+      } else {
+        batch.push({ entry, rawPath, literal: lexical.literal, needsProbe: true });
+      }
+    }
+    if (batch.length === 0) break;
+
+    const probed = await Promise.all(
+      batch.map((item) => {
+        if (!item.needsProbe) {
+          return Promise.resolve({ path: item.literal, location: null, timedOut: false });
+        }
+        return resolvePathWithRemoteTimeout(item.rawPath, {
+          baseDir,
+          allowMissing: true,
+          knownDrives,
+          remoteTimeoutMs,
+        });
+      })
+    );
+
+    for (let i = 0; i < batch.length && resolvedEntries.length < maxLen; i += 1) {
+      const info = probed[i];
+      if (!info?.path) continue;
+      const key = pathKey(info.path);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      resolvedEntries.push({
+        entry: batch[i].entry,
+        resolved: info.path,
+        location: info.location || null,
+        timedOut: Boolean(info.timedOut),
+      });
+    }
+  }
+
+  let omittedCount = 0;
+  let truncated = entries.length > rawLimit;
+  if (resolvedEntries.length >= maxLen && cursor < rawLimit) {
+    const overflowSeen = new Set(seen);
+    while (cursor < rawLimit) {
+      const entry = entries[cursor++];
+      const lexical = parsePathReferenceLexical(getRawPath(entry), baseDir);
+      if (!lexical.literal) continue;
+      const candidatePath = !literalOnly && lexical.stripped ? lexical.stripped : lexical.literal;
+      const key = pathKey(candidatePath);
+      if (overflowSeen.has(key)) continue;
+      overflowSeen.add(key);
+      omittedCount += 1;
+    }
+    if (omittedCount > 0) truncated = true;
+  }
+
+  return { entries: resolvedEntries, truncated, omittedCount };
+}
+
 function isInvalidPin(targetPath, drives) {
   if (isRemoteOrNetworkPath(targetPath, drives)) return false;
   try {

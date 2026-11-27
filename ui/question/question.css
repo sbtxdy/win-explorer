@@ -658,22 +658,26 @@
 .img-lightbox-foot {
   flex-shrink: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
   padding: 7px 12px;
   background: var(--bg-secondary);
   border-top: 1px solid var(--border-secondary);
 }
 
 .img-lightbox-status {
-  flex: 1 1 auto;
+  flex: 1 1 180px;
   min-width: 0;
   font-size: 11.5px;
+  line-height: 1.35;
   color: var(--text-info);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+
+.img-lightbox-status:empty {
+  display: none;
 }
 
 .img-lightbox-status.error {

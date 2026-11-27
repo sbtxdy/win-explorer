@@ -61,6 +61,7 @@ const state = {
 
 let listReqSeq = 0;
 let quickLookReqSeq = 0;
+let actionDialogReqSeq = 0;
 let cacheStatsPending = false;
 let toastTimer = null;
 let searchTimer = null;
@@ -344,7 +345,7 @@ function pushHistory(dirPath) {
 
 function clearSearchState() {
   cancelSearchTimer();
-  if (!state.query) return;
+  if (!state.query && !el.searchInput.value) return;
   state.query = '';
   el.searchInput.value = '';
   el.btnClearSearch.style.display = 'none';
@@ -691,6 +692,7 @@ function openQuickLook(item) {
 function openNewFolderDialog() {
   if (state.mode !== 'directory' || !state.currentPath) return;
   ctxMenu.close();
+  actionDialogReqSeq += 1;
   state.pendingDialogAction = { type: 'new_folder', parentDir: state.currentPath };
   el.actionDialogTitle.textContent = '新建文件夹';
   el.actionDialogDesc.textContent = `在当前目录创建子文件夹：${state.currentPath}`;
@@ -699,6 +701,7 @@ function openNewFolderDialog() {
   setActionDialogError('');
   el.actionDialogList.style.display = 'none';
   el.actionDialogList.replaceChildren();
+  el.btnActionConfirm.disabled = false;
   el.btnActionConfirm.textContent = '创建';
   el.btnActionConfirm.className = 'pill-btn primary';
   openModalDialog(el.actionDialog);
@@ -710,6 +713,7 @@ function openTrashConfirmDialog(items) {
   const targets = (Array.isArray(items) ? items : [items]).filter((it) => it && it.path);
   if (!targets.length) return;
   ctxMenu.close();
+  actionDialogReqSeq += 1;
   state.pendingDialogAction = { type: 'trash', items: targets };
   el.actionDialogTitle.textContent = '移入回收站';
   el.actionDialogDesc.textContent = targets.length === 1
@@ -733,6 +737,7 @@ function openTrashConfirmDialog(items) {
   } else {
     el.actionDialogList.style.display = 'none';
   }
+  el.btnActionConfirm.disabled = false;
   el.btnActionConfirm.textContent = '移入回收站';
   el.btnActionConfirm.className = 'pill-btn danger-btn';
   openModalDialog(el.actionDialog);

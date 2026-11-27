@@ -65,6 +65,7 @@ async function submitActionDialog() {
   if (el.btnActionConfirm.disabled) return;
   const pending = state.pendingDialogAction;
   if (!pending) return;
+  const seq = actionDialogReqSeq;
   if (pending.type === 'new_folder') {
     const name = el.actionDialogInput.value.trim();
     if (!name) {
@@ -79,31 +80,48 @@ async function submitActionDialog() {
         parentDir: pending.parentDir,
         name,
       });
-      closeModalDialog(el.actionDialog);
+      const isCurrent = seq === actionDialogReqSeq;
+      if (isCurrent) {
+        el.btnActionConfirm.disabled = false;
+        closeModalDialog(el.actionDialog);
+      }
       showToast(`已新建文件夹：${name}`);
-      await loadDirectory(state.currentPath, {
-        recordHistory: false,
-        preserveQuery: true,
-        highlightPath: res?.structuredContent?.path || null,
-      });
+      if (state.mode === 'directory' && samePath(state.currentPath, pending.parentDir)) {
+        await loadDirectory(state.currentPath, {
+          recordHistory: false,
+          preserveQuery: true,
+          highlightPath: res?.structuredContent?.path || null,
+        });
+      }
     } catch (err) {
-      setActionDialogError(err?.message || '新建文件夹失败');
-      el.actionDialogInput.focus();
+      if (seq === actionDialogReqSeq) {
+        setActionDialogError(err?.message || '新建文件夹失败');
+        el.actionDialogInput.focus();
+      } else {
+        showToast(`新建文件夹失败：${err?.message || '未知错误'}`, true);
+      }
     } finally {
-      el.btnActionConfirm.disabled = false;
+      if (seq === actionDialogReqSeq) {
+        el.btnActionConfirm.disabled = false;
+      }
     }
     return;
   }
 
   if (pending.type === 'trash') {
     const paths = pending.items.map((it) => it.path);
+    const sourceDir = state.currentPath;
     el.btnActionConfirm.disabled = true;
     try {
       const res = await rpc.callServerTool('trash_entries', { paths });
-      closeModalDialog(el.actionDialog);
-      clearSelection();
-      if (typeof el.listContainer.focus === 'function') {
-        el.listContainer.focus({ preventScroll: true });
+      const isCurrent = seq === actionDialogReqSeq;
+      if (isCurrent) {
+        el.btnActionConfirm.disabled = false;
+        closeModalDialog(el.actionDialog);
+        clearSelection();
+        if (typeof el.listContainer.focus === 'function') {
+          el.listContainer.focus({ preventScroll: true });
+        }
       }
       const sc = res?.structuredContent || {};
       const count = typeof sc.count === 'number' ? sc.count : paths.length;
@@ -114,23 +132,35 @@ async function submitActionDialog() {
       } else {
         showToast((count > 1 ? `已将 ${count} 项移入回收站` : '已移入回收站') + skipNote);
       }
-      await loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
+      if (isCurrent || (state.mode === 'directory' && samePath(state.currentPath, sourceDir))) {
+        await loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
+      }
     } catch (err) {
-      closeModalDialog(el.actionDialog);
+      const isCurrent = seq === actionDialogReqSeq;
+      if (isCurrent) {
+        el.btnActionConfirm.disabled = false;
+        closeModalDialog(el.actionDialog);
+      }
       showToast(`移入回收站失败：${err.message}`, true);
-      await loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
-      const activeEl = document.activeElement;
-      if (
-        isFocusLost(activeEl) ||
-        activeEl === el.btnActionConfirm ||
-        activeEl === el.btnActionCancel ||
-        activeEl === el.actionDialogInput ||
-        el.actionDialog.contains(activeEl)
-      ) {
-        focusIfAvailable(el.listContainer);
+      if (isCurrent || (state.mode === 'directory' && samePath(state.currentPath, sourceDir))) {
+        await loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
+      }
+      if (isCurrent && !el.actionDialog.open) {
+        const activeEl = document.activeElement;
+        if (
+          isFocusLost(activeEl) ||
+          activeEl === el.btnActionConfirm ||
+          activeEl === el.btnActionCancel ||
+          activeEl === el.actionDialogInput ||
+          el.actionDialog.contains(activeEl)
+        ) {
+          focusIfAvailable(el.listContainer);
+        }
       }
     } finally {
-      el.btnActionConfirm.disabled = false;
+      if (seq === actionDialogReqSeq) {
+        el.btnActionConfirm.disabled = false;
+      }
     }
   }
 }
@@ -354,6 +384,20 @@ function bindToolbarEvents() {
     }, 160);
   });
 
+  el.searchInput.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Escape' && (state.query || el.searchInput.value)) {
+      e.preventDefault();
+      e.stopPropagation();
+      clearSearchState();
+      if (state.mode === 'directory') {
+        loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
+      } else {
+        loadArtifacts();
+      }
+    }
+  });
+
   el.btnClearSearch.addEventListener('click', () => {
     clearSearchState();
     el.searchInput.focus();
@@ -438,7 +482,9 @@ function bindToolbarEvents() {
     }
   });
   el.actionDialog.addEventListener('close', () => {
+    actionDialogReqSeq += 1;
     state.pendingDialogAction = null;
+    el.btnActionConfirm.disabled = false;
     setActionDialogError('');
   });
 

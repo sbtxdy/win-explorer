@@ -1675,7 +1675,7 @@ test('question lightbox closes ctxMenu, shows in-dialog action feedback + ariaNo
   });
   await flush();
   assert.equal(outerStatus.classList.contains('show'), false);
-  assert.equal(lightboxStatus.classList.contains('show'), true);
+  assert.equal(lightboxStatus.classList.contains('show'), false);
   assert.equal(lightboxStatus.classList.contains('error'), true);
   assert.match(lightboxStatus.textContent, /定位失败：文件已移动/);
   assert.equal(ariaNotes.at(-1)?.priority, 'high');
@@ -1689,13 +1689,14 @@ test('question lightbox closes ctxMenu, shows in-dialog action feedback + ariaNo
   });
   await flush();
   assert.equal(outerStatus.classList.contains('show'), false);
+  assert.equal(lightboxStatus.classList.contains('show'), false);
   assert.equal(lightboxStatus.classList.contains('error'), false);
   assert.match(lightboxStatus.textContent, /已用默认程序打开：shot\.png/);
   assert.equal(ariaNotes.at(-1)?.priority, 'normal');
 
   env.elements.get('btn-lightbox-close').click();
   assert.equal(lightboxStatus.textContent, '');
-  assert.equal(lightboxStatus.classList.contains('show'), false);
+  assert.equal(lightboxStatus.classList.contains('error'), false);
 
   // 3) Submitting via Ctrl+Enter when delivery fails routes focus to #btn-retry-delivery (while document has focus).
   const ta = env.elements.get('q-body').querySelector('.q-textarea');
@@ -1836,4 +1837,127 @@ test('question lightbox closes ctxMenu, shows in-dialog action feedback + ariaNo
   await flush();
   await acknowledgeCommit(env, { q1: { text: '测试回答', files: [] } }, '【回答】\n1. 补充说明\n   → 测试回答');
   assert.strictEqual(env.sandbox.document.activeElement, env.sandbox.document.body);
+});
+
+test('question card surfaces server truncation and omitted counts for clipboard and file picker attachments', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { message: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const card = {
+    cardId: 'qcard_attach_truncation',
+    title: '附件截断反馈回归',
+    questions: [{ id: 'q1', prompt: '补充说明', type: 'text' }],
+  };
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: { card, submission: null } },
+  });
+
+  const makeItems = (prefix, count) =>
+    Array.from({ length: count }, (_, i) => ({
+      name: `${prefix}${i + 1}.txt`,
+      path: `D:\\files\\${prefix}${i + 1}.txt`,
+      exists: true,
+      isDirectory: false,
+      ext: '.txt',
+    }));
+
+  const statusBar = env.elements.get('status-bar');
+
+  // 1) Clipboard paste into empty card with 15 items + omittedCount=5 reports exact ignored count.
+  env.elements.get('btn-paste-global').click();
+  const clipReq1 = env.posted.filter((m) => m.params?.name === 'read_clipboard_files').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: clipReq1.id,
+    result: {
+      structuredContent: {
+        kind: 'files',
+        items: makeItems('clip', 15),
+        truncated: true,
+        omittedCount: 5,
+      },
+    },
+  });
+  await flush();
+  assert.match(statusBar.textContent, /已附加 15 个参考文件（附带上限 15 个，已忽略 5 个）/);
+  assert.equal(statusBar.classList.contains('error'), false);
+
+  // 2) Per-question picker returning 15 items + omittedCount=5 merges local per-question drop (5) + server omitted (5) = 10.
+  const perQPick = env.elements.get('q-body').querySelector('.q-pick-btn');
+  perQPick.click();
+  const pickReq1 = env.posted.filter((m) => m.params?.name === 'pick_local_files').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: pickReq1.id,
+    result: {
+      structuredContent: {
+        cancelled: false,
+        items: makeItems('qfile', 15),
+        truncated: true,
+        omittedCount: 5,
+      },
+    },
+  });
+  await flush();
+  assert.match(statusBar.textContent, /已附加 10 个文件到当前问题（单题上限 10 个，已忽略 10 个）/);
+  assert.equal(statusBar.classList.contains('error'), false);
+
+  // 3) Source-truncated clipboard paste (>100 CF_HDROP items) reports "已忽略至少 ..." when slots remain.
+  // Clear card extraFiles by loading a fresh card payload.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: { card: { ...card, cardId: 'qcard_attach_truncation_2' }, submission: null } },
+  });
+  env.elements.get('btn-paste-global').click();
+  const clipReq2 = env.posted.filter((m) => m.params?.name === 'read_clipboard_files').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: clipReq2.id,
+    result: {
+      structuredContent: {
+        kind: 'files',
+        items: makeItems('bulk', 15),
+        truncated: true,
+        omittedCount: 85,
+        truncatedBySource: true,
+      },
+    },
+  });
+  await flush();
+  assert.match(statusBar.textContent, /已附加 15 个参考文件（附带上限 15 个，已忽略至少 85 个）/);
+
+  // 4) Non-full list where all returned items are duplicates but server omitted extra items notes per-import cap.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: { card: { ...card, cardId: 'qcard_attach_truncation_3' }, submission: null } },
+  });
+  const seedThree = makeItems('dup', 3);
+  env.elements.get('btn-paste-global').click();
+  const clipSeed = env.posted.filter((m) => m.params?.name === 'read_clipboard_files').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: clipSeed.id,
+    result: { structuredContent: { kind: 'files', items: seedThree, truncated: false } },
+  });
+  await flush();
+
+  env.elements.get('btn-pick-global').click();
+  const pickDup = env.posted.filter((m) => m.params?.name === 'pick_local_files').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: pickDup.id,
+    result: { structuredContent: { cancelled: false, items: seedThree, truncated: true, omittedCount: 2 } },
+  });
+  await flush();
+  assert.match(statusBar.textContent, /所选文件已在附带列表中（单次导入上限 15 个，已忽略 2 个）/);
+  assert.equal(statusBar.classList.contains('error'), true);
 });

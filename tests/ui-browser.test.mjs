@@ -1329,3 +1329,161 @@ test('browser action dialog shows inline validation errors, Quick Look promotes 
   assert.equal(ctxMenuEl.classList.contains('open'), false);
   env.elements.get('btn-action-cancel').click();
 });
+
+test('browser action dialog guards async close/reopen races and search-input Escape clears filter with IME guard', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const entries = [
+    { name: 'a.txt', path: 'D:\\repo\\a.txt', isDirectory: false, size: 10, mtimeMs: 100, ext: '.txt' },
+    { name: 'b.txt', path: 'D:\\repo\\b.txt', isDirectory: false, size: 20, mtimeMs: 200, ext: '.txt' },
+  ];
+  const makeListingPayload = (list = entries) => ({
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: list,
+      totalCount: list.length,
+      truncated: false,
+    },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: makeListingPayload() },
+  });
+
+  const actionDialog = env.elements.get('action-dialog');
+  const confirmBtn = env.elements.get('btn-action-confirm');
+  const cancelBtn = env.elements.get('btn-action-cancel');
+  const inputEl = env.elements.get('action-dialog-input');
+  const errEl = env.elements.get('action-dialog-error');
+  const toastEl = env.elements.get('toast');
+
+  // 1) Reopening action dialog while post-create loadDirectory is still in flight must NOT leave confirm disabled,
+  //    and finishing the stale loadDirectory must NOT unlock an actively submitting second dialog.
+  env.elements.get('btn-new-folder').click();
+  inputEl.value = 'folder-1';
+  confirmBtn.click();
+  assert.equal(confirmBtn.disabled, true);
+  const mkdirReq1 = env.posted.filter((m) => m.params?.name === 'create_directory').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: mkdirReq1.id,
+    result: { structuredContent: { ok: true, path: 'D:\\repo\\folder-1' } },
+  });
+  await flush();
+  assert.equal(actionDialog.open, false);
+  assert.equal(confirmBtn.disabled, false);
+
+  const slowListReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  assert.ok(slowListReq);
+
+  // Immediately reopen new folder dialog before slowListReq completes.
+  env.elements.get('btn-new-folder').click();
+  assert.equal(actionDialog.open, true);
+  assert.equal(confirmBtn.disabled, false);
+  inputEl.value = 'folder-2';
+  confirmBtn.click();
+  assert.equal(confirmBtn.disabled, true);
+  const mkdirReq2 = env.posted.filter((m) => m.params?.name === 'create_directory').at(-1);
+  assert.notEqual(mkdirReq2.id, mkdirReq1.id);
+
+  // Stale loadDirectory finishes while mkdirReq2 is still in flight -> confirm button must stay disabled.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: slowListReq.id,
+    result: { structuredContent: makeListingPayload() },
+  });
+  await flush();
+  assert.equal(confirmBtn.disabled, true, 'stale loadDirectory must not unlock an active second submission');
+
+  // 2) Cancel mkdirReq2 while in flight and immediately open Trash dialog -> stale mkdir failure must NOT close
+  //    the Trash dialog, write into #action-dialog-error, or steal focus to hidden #action-dialog-input.
+  cancelBtn.click();
+  assert.equal(actionDialog.open, false);
+  assert.equal(confirmBtn.disabled, false);
+
+  const rows = env.elements.get('list-container').querySelectorAll('.file-row');
+  rows[0].dispatch('click');
+  env.elements.get('btn-batch-trash').click();
+  assert.equal(actionDialog.open, true);
+  assert.equal(inputEl.style.display, 'none');
+  assert.strictEqual(env.sandbox.document.activeElement, cancelBtn);
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: mkdirReq2.id,
+    result: { isError: true, content: [{ type: 'text', text: '磁盘已满' }] },
+  });
+  await flush();
+  assert.equal(actionDialog.open, true, 'stale create_directory error must not close the new Trash dialog');
+  assert.equal(errEl.style.display, 'none', 'stale create_directory error must not pollute the new Trash dialog');
+  assert.notStrictEqual(env.sandbox.document.activeElement, inputEl, 'hidden input must not steal focus');
+  assert.match(toastEl.textContent, /新建文件夹失败：磁盘已满/);
+
+  // 3) Submit Trash, cancel mid-flight, select b.txt and open a New Folder dialog -> stale trash_entries success
+  //    must NOT close the New Folder dialog or wipe the user's new selection on b.txt.
+  confirmBtn.click();
+  const trashReq = env.posted.filter((m) => m.params?.name === 'trash_entries').at(-1);
+  cancelBtn.click();
+  rows[1].dispatch('click');
+  env.elements.get('btn-new-folder').click();
+  assert.equal(actionDialog.open, true);
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: trashReq.id,
+    result: { structuredContent: { ok: true, count: 1, skipped: 0, paths: ['D:\\repo\\a.txt'] } },
+  });
+  await flush();
+  assert.equal(actionDialog.open, true, 'stale trash_entries completion must not close the reopened New Folder dialog');
+  const postTrashListReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: postTrashListReq.id,
+    result: { structuredContent: makeListingPayload([entries[1]]) },
+  });
+  await flush();
+  const remainingRows = env.elements.get('list-container').querySelectorAll('.file-row');
+  assert.equal(remainingRows.length, 1);
+  assert.equal(remainingRows[0].classList.contains('selected'), true, 'new selection on b.txt must survive stale trash completion');
+  cancelBtn.click();
+
+  // 4) #search-input Escape clears filter with IME guard and triggers reload in directory & artifacts modes.
+  const searchInput = env.elements.get('search-input');
+  const clearSearchBtn = env.elements.get('btn-clear-search');
+  const listCallsBefore = env.posted.filter((m) => m.params?.name === 'list_directory').length;
+
+  // Empty search input Escape does nothing.
+  searchInput.dispatch('keydown', { key: 'Escape' });
+  assert.equal(env.posted.filter((m) => m.params?.name === 'list_directory').length, listCallsBefore);
+
+  searchInput.value = 'notes';
+  searchInput.dispatch('input');
+  assert.equal(clearSearchBtn.style.display, 'block');
+
+  // IME composing Escape must NOT clear search query.
+  searchInput.dispatch('keydown', { key: 'Escape', isComposing: true });
+  assert.equal(searchInput.value, 'notes');
+  searchInput.dispatch('keydown', { key: 'Escape', keyCode: 229 });
+  assert.equal(searchInput.value, 'notes');
+  assert.equal(env.posted.filter((m) => m.params?.name === 'list_directory').length, listCallsBefore);
+
+  // Normal Escape clears query, hides clear button, and reloads directory with empty query.
+  searchInput.dispatch('keydown', { key: 'Escape' });
+  assert.equal(searchInput.value, '');
+  assert.equal(clearSearchBtn.style.display, 'none');
+  const listAfterEsc = env.posted.filter((m) => m.params?.name === 'list_directory');
+  assert.equal(listAfterEsc.length, listCallsBefore + 1);
+  assert.equal(listAfterEsc.at(-1).params.arguments.query, '');
+});

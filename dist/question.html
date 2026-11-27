@@ -1007,22 +1007,26 @@ dialog.win-modal::backdrop {
 .img-lightbox-foot {
   flex-shrink: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
   padding: 7px 12px;
   background: var(--bg-secondary);
   border-top: 1px solid var(--border-secondary);
 }
 
 .img-lightbox-status {
-  flex: 1 1 auto;
+  flex: 1 1 180px;
   min-width: 0;
   font-size: 11.5px;
+  line-height: 1.35;
   color: var(--text-info);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+
+.img-lightbox-status:empty {
+  display: none;
 }
 
 .img-lightbox-status.error {
@@ -2575,7 +2579,7 @@ function clearLightboxStatus() {
 function showLightboxStatus(text, isError = false) {
   elLightboxStatus.textContent = text;
   elLightboxStatus.title = text;
-  elLightboxStatus.className = isError ? 'img-lightbox-status show error' : 'img-lightbox-status show';
+  elLightboxStatus.className = isError ? 'img-lightbox-status error' : 'img-lightbox-status';
   if (typeof document.ariaNotify === 'function') {
     try {
       document.ariaNotify(text, { priority: isError ? 'high' : 'normal' });
@@ -3097,8 +3101,31 @@ function restoreQuestionFocus(snapshot) {
   focusIfAvailable(target);
 }
 
-function applyAttachedItems(items, { questionId = null, sourceKind = 'files' } = {}) {
+function applyAttachedItems(
+  items,
+  {
+    questionId = null,
+    sourceKind = 'files',
+    serverTruncated = false,
+    serverOmitted = 0,
+    truncatedBySource = false,
+  } = {}
+) {
   seedThumbCache(items);
+  const extraOmitted = Number.isInteger(serverOmitted) && serverOmitted > 0 ? serverOmitted : 0;
+  const hasUnknownMore = Boolean(truncatedBySource || (serverTruncated && extraOmitted === 0));
+  const buildIgnoredSuffix = (limitLabel, maxCount, dropped, limitReached) => {
+    const totalDropped = dropped + extraOmitted;
+    if (totalDropped === 0 && !hasUnknownMore) return { totalDropped: 0, note: '' };
+    const ignoredText = hasUnknownMore
+      ? (totalDropped > 0 ? `已忽略至少 ${totalDropped} 个` : '已忽略部分文件')
+      : `已忽略 ${totalDropped} 个`;
+    const scopeText = limitReached
+      ? `${limitLabel} ${maxCount} 个`
+      : `单次导入上限 ${getAttachmentLimit(false)} 个`;
+    return { totalDropped, note: `（${scopeText}，${ignoredText}）` };
+  };
+
   if (questionId && state.drafts[questionId]) {
     const draft = state.drafts[questionId];
     const q = (state.card.questions || []).find((it) => it.id === questionId);
@@ -3115,15 +3142,17 @@ function applyAttachedItems(items, { questionId = null, sourceKind = 'files' } =
     render();
     const nextTa = elBody.querySelector(`[data-qid="${questionId}"] .q-textarea`);
     if (nextTa) nextTa.focus({ preventScroll: true });
-    const capNote = dropped > 0 ? `（单题上限 ${maxCount} 个，已忽略 ${dropped} 个）` : '';
+    const limitReached = draft.files.length >= maxCount;
+    const { totalDropped, note: capNote } = buildIgnoredSuffix('单题上限', maxCount, dropped, limitReached);
+    const hasOverflow = totalDropped > 0 || hasUnknownMore;
     const label = sourceKind === 'image'
       ? (added > 0 ? `已粘贴截图并附带：${items[0].name}${capNote}` : `已达单题附件上限（${maxCount} 个）`)
       : added > 0
         ? `已附加 ${added} 个文件到当前问题${capNote}`
-        : dropped > 0
-          ? `已达单题附件上限（${maxCount} 个）`
+        : hasOverflow
+          ? (limitReached ? `已达单题附件上限（${maxCount} 个）` : `所选文件已在附件列表中${capNote}`)
           : '所选文件已在附件列表中';
-    showStatus(label, added === 0 && dropped > 0);
+    showStatus(label, added === 0 && hasOverflow);
     return;
   }
 
@@ -3131,16 +3160,18 @@ function applyAttachedItems(items, { questionId = null, sourceKind = 'files' } =
   const { added, dropped } = mergeFileList(state.extraFiles, items, maxCount);
   if (added > 0) scheduleDraftSave();
   render();
-  const capNote = dropped > 0 ? `（附带上限 ${maxCount} 个，已忽略 ${dropped} 个）` : '';
+  const limitReached = state.extraFiles.length >= maxCount;
+  const { totalDropped, note: capNote } = buildIgnoredSuffix('附带上限', maxCount, dropped, limitReached);
+  const hasOverflow = totalDropped > 0 || hasUnknownMore;
   const kindNoun = sourceKind === 'text_paths' ? '本地路径' : '参考文件';
   const label = sourceKind === 'image'
     ? (added > 0 ? `已粘贴截图并附带：${items[0].name}${capNote}` : `已达附带文件上限（${maxCount} 个）`)
     : added > 0
       ? `已附加 ${added} 个${kindNoun}${capNote}`
-      : dropped > 0
-        ? `已达附带文件上限（${maxCount} 个）`
+      : hasOverflow
+        ? (limitReached ? `已达附带文件上限（${maxCount} 个）` : `所选文件已在附带列表中${capNote}`)
         : '所选文件已在附带列表中';
-  showStatus(label, added === 0 && dropped > 0);
+  showStatus(label, added === 0 && hasOverflow);
 }
 
 async function pickLocalFilesForTarget({ questionId = null } = {}) {
@@ -3164,7 +3195,13 @@ async function pickLocalFilesForTarget({ questionId = null } = {}) {
     const sc = (res && res.structuredContent) || {};
     const items = Array.isArray(sc.items) ? sc.items : [];
     if (!sc.cancelled && items.length > 0) {
-      applyAttachedItems(items, { questionId, sourceKind: 'picker' });
+      applyAttachedItems(items, {
+        questionId,
+        sourceKind: 'picker',
+        serverTruncated: Boolean(sc.truncated),
+        serverOmitted: sc.omittedCount,
+        truncatedBySource: Boolean(sc.truncatedBySource),
+      });
       statusHandled = true;
     }
   } catch (err) {
@@ -3237,7 +3274,13 @@ async function pasteClipboardFiles({
     const items = Array.isArray(sc.items) ? sc.items : [];
 
     if (items.length > 0) {
-      applyAttachedItems(items, { questionId, sourceKind: sc.kind || 'files' });
+      applyAttachedItems(items, {
+        questionId,
+        sourceKind: sc.kind || 'files',
+        serverTruncated: Boolean(sc.truncated),
+        serverOmitted: sc.omittedCount,
+        truncatedBySource: Boolean(sc.truncatedBySource),
+      });
       return;
     }
 

@@ -252,7 +252,10 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.match(questionCss, /\.q-btn\s*\{[^}]*white-space:\s*nowrap/);
   assert.match(questionCss, /\.q-btn\s*\{[^}]*flex-shrink:\s*0/);
   assert.equal(/\.q-paste-btn\s*\{/.test(questionCss), false);
+  assert.match(questionCss, /\.img-lightbox-foot\s*\{[^}]*flex-wrap:\s*wrap/);
   assert.match(questionCss, /\.img-lightbox-status\s*\{/);
+  assert.match(questionCss, /\.img-lightbox-status:empty\s*\{[^}]*display:\s*none/);
+  assert.equal(/\.img-lightbox-status\s*\{[^}]*white-space:\s*nowrap/.test(questionCss), false);
   assert.match(questionCss, /\.img-lightbox-status\.error\s*\{/);
   assert.match(questionCss, /\.q-btn\.primary\s*\{[^}]*background:\s*var\(--bg-primary-solid\)/);
   assert.match(questionCss, /\.q-opt\.selected\s+\.q-opt-indicator\s*\{[^}]*background:\s*var\(--bg-primary-solid\)/);

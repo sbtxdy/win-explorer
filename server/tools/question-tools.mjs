@@ -8,7 +8,7 @@ import {
   normalizeDraftInput,
   normalizeQuestionCardInput,
   prunePastedImages,
-  resolveFileList,
+  resolveFileListWithMeta,
   validateAndNormalizeAnswers,
 } from '../questions.mjs';
 import {
@@ -221,14 +221,19 @@ async function handleReadClipboardFiles(args, { shell, questionStore, pastedImag
   let kind = raw.kind || 'empty';
   const rawPaths = Array.isArray(raw.paths) ? raw.paths : [];
   let items = [];
+  let listTruncated = false;
+  let omittedCount = 0;
   if (rawPaths.length > 0) {
     const knownDrives = kind !== 'image' ? await resolveDrivesForPaths(rawPaths, shell) : [];
-    items = await resolveFileList(rawPaths, {
+    const resolved = await resolveFileListWithMeta(rawPaths, {
       maxLen: MAX_CARD_ATTACHMENTS,
       knownDrives,
       remoteTimeoutMs: kind === 'image' ? 0 : REMOTE_PROBE_TIMEOUT_MS,
       literalOnly: true,
     });
+    items = resolved.items;
+    listTruncated = resolved.truncated;
+    omittedCount = resolved.omittedCount;
   }
 
   if (args && args.parseTextPaths && items.length === 0 && kind === 'text' && raw.text) {
@@ -237,10 +242,13 @@ async function handleReadClipboardFiles(args, { shell, questionStore, pastedImag
       const knownDrives = await resolveKnownDrives(shell);
       const textPaths = await extractExistingTextPaths(candidateTargets, knownDrives);
       if (textPaths.length > 0) {
-        items = await resolveFileList(textPaths, {
+        const resolved = await resolveFileListWithMeta(textPaths, {
           maxLen: MAX_CARD_ATTACHMENTS,
           literalOnly: true,
         });
+        items = resolved.items;
+        listTruncated = resolved.truncated;
+        omittedCount = resolved.omittedCount;
         if (items.length > 0) {
           kind = 'text_paths';
         }
@@ -267,13 +275,18 @@ async function handleReadClipboardFiles(args, { shell, questionStore, pastedImag
     prunePastedImages(pastedImagesDir, { keepPaths });
   }
 
+  const sourceTruncated = Boolean(raw.truncated);
+  const truncated = sourceTruncated || listTruncated;
+
   return {
     content: [{ type: 'text', text: items.length > 0 ? `读取到 ${items.length} 个剪贴板文件` : '剪贴板中无文件' }],
     structuredContent: {
       kind,
       items,
       text: raw.text || '',
-      truncated: Boolean(raw.truncated),
+      truncated,
+      ...(omittedCount > 0 ? { omittedCount } : {}),
+      ...(sourceTruncated && items.length > 0 ? { truncatedBySource: true } : {}),
     },
   };
 }
@@ -355,7 +368,7 @@ async function handlePickLocalFiles(args, { shell } = {}) {
     };
   }
   const knownDrives = await resolveDrivesForPaths(rawPaths, shell);
-  const items = await resolveFileList(rawPaths, {
+  const { items, truncated, omittedCount } = await resolveFileListWithMeta(rawPaths, {
     maxLen: MAX_CARD_ATTACHMENTS,
     knownDrives,
     remoteTimeoutMs: REMOTE_PROBE_TIMEOUT_MS,
@@ -385,6 +398,8 @@ async function handlePickLocalFiles(args, { shell } = {}) {
     structuredContent: {
       cancelled: false,
       items,
+      truncated,
+      ...(omittedCount > 0 ? { omittedCount } : {}),
     },
   };
 }

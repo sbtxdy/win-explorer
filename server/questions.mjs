@@ -4,7 +4,7 @@ import path from 'node:path';
 import {
   getRemoteProbeTimeoutMs,
   resolveBaseDirAsync,
-  resolvePathWithRemoteTimeout,
+  resolveUniquePathEntries,
 } from './fs-browse.mjs';
 import { createJsonStore } from './json-store.mjs';
 import {
@@ -13,7 +13,6 @@ import {
   inspectFilePathAsync,
   isDirectoryPath,
   mapWithConcurrency,
-  parsePathReferenceLexical,
   pathKey,
 } from './paths.mjs';
 
@@ -50,11 +49,13 @@ function nextUniqueKey(prefix, startIdx, usedSet) {
   return `${prefix}${num}`;
 }
 
-export async function resolveFileList(
+export async function resolveFileListWithMeta(
   rawList,
   { baseDir = null, maxLen = MAX_REF_FILES, knownDrives = [], remoteTimeoutMs = 0, literalOnly = false } = {}
 ) {
-  if (!Array.isArray(rawList) || rawList.length === 0 || maxLen <= 0) return [];
+  if (!Array.isArray(rawList) || rawList.length === 0 || maxLen <= 0) {
+    return { items: [], truncated: false, omittedCount: 0 };
+  }
   const baseInfo = await resolveBaseDirAsync(baseDir, { knownDrives, remoteTimeoutMs });
   const explicitBase = baseInfo?.path || null;
 
@@ -65,68 +66,25 @@ export async function resolveFileList(
     if (typeof rawPath !== 'string' || !rawPath.trim()) continue;
     candidates.push({ rawPath, note });
   }
-  if (candidates.length === 0) return [];
-
-  const resolvedEntries = [];
-  const seen = new Set();
-  const rawLimit = Math.min(candidates.length, Math.max(maxLen * 50, 2000));
-  let cursor = 0;
-
-  while (cursor < rawLimit && resolvedEntries.length < maxLen) {
-    const remaining = maxLen - resolvedEntries.length;
-    const batchCap = Math.min(16, remaining);
-    const batch = [];
-    const batchLexicalKeys = new Set();
-    while (cursor < rawLimit && batch.length < batchCap) {
-      const candidate = candidates[cursor++];
-      const lexical = parsePathReferenceLexical(candidate.rawPath, explicitBase);
-      if (!lexical.literal) continue;
-      const needsProbe = !literalOnly && Boolean(lexical.stripped);
-      if (!needsProbe) {
-        const key = pathKey(lexical.literal);
-        if (seen.has(key) || batchLexicalKeys.has(key)) continue;
-        batchLexicalKeys.add(key);
-        batch.push({ candidate, literal: lexical.literal, needsProbe: false });
-      } else {
-        batch.push({ candidate, literal: lexical.literal, needsProbe: true });
-      }
-    }
-    if (batch.length === 0) break;
-
-    const probed = await Promise.all(
-      batch.map((item) => {
-        if (!item.needsProbe) {
-          return Promise.resolve({ path: item.literal, timedOut: false });
-        }
-        return resolvePathWithRemoteTimeout(item.candidate.rawPath, {
-          baseDir: explicitBase,
-          allowMissing: true,
-          knownDrives,
-          remoteTimeoutMs,
-        });
-      })
-    );
-
-    for (let i = 0; i < batch.length && resolvedEntries.length < maxLen; i += 1) {
-      const info = probed[i];
-      if (!info?.path) continue;
-      const key = pathKey(info.path);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      resolvedEntries.push({
-        resolved: info.path,
-        note: batch[i].candidate.note,
-        timedOut: Boolean(info.timedOut),
-      });
-    }
+  if (candidates.length === 0) {
+    return { items: [], truncated: false, omittedCount: 0 };
   }
 
-  const out = await mapWithConcurrency(resolvedEntries, 16, async ({ resolved, note, timedOut }) => {
+  const { entries: resolvedEntries, truncated, omittedCount } = await resolveUniquePathEntries(candidates, {
+    baseDir: explicitBase,
+    maxLen,
+    knownDrives,
+    remoteTimeoutMs,
+    literalOnly,
+    getRawPath: (candidate) => candidate.rawPath,
+  });
+
+  const out = await mapWithConcurrency(resolvedEntries, 16, async ({ entry, resolved, timedOut }) => {
     const timeoutMs = getRemoteProbeTimeoutMs(resolved, knownDrives, remoteTimeoutMs);
     const meta = await inspectFilePathAsync(resolved, { timeoutMs, timedOut });
     return {
       ...meta,
-      note: clipText(note, 120) || null,
+      note: clipText(entry.note, 120) || null,
     };
   });
 
@@ -141,7 +99,12 @@ export async function resolveFileList(
       if (rel) item.relativePath = rel;
     }
   }
-  return out;
+  return { items: out, truncated, omittedCount };
+}
+
+export async function resolveFileList(rawList, options = {}) {
+  const { items } = await resolveFileListWithMeta(rawList, options);
+  return items;
 }
 
 function normalizeOptions(rawOptions, qPath, issues) {

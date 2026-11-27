@@ -20,6 +20,7 @@ function createHarness(tmpDir) {
   const calls = [];
   let driveRefreshCalls = 0;
   let clipboardMock = { kind: 'empty', paths: [], text: '', truncated: false };
+  let pickFilesMock = { cancelled: true, paths: [] };
   let drivesMock = [];
   let cachedDrivesMock = [];
   let shellDriveQueries = 0;
@@ -59,6 +60,7 @@ function createHarness(tmpDir) {
       return { engine: 'mock' };
     },
     readFilesFromSystemClipboard: async () => clipboardMock,
+    pickLocalFiles: async () => pickFilesMock,
     getDrives: async () => {
       shellDriveQueries += 1;
       return drivesMock;
@@ -77,6 +79,9 @@ function createHarness(tmpDir) {
     calls,
     setClipboardMock: (val) => {
       clipboardMock = val;
+    },
+    setPickFilesMock: (val) => {
+      pickFilesMock = val;
     },
     setDrivesMock: (drives, cached = []) => {
       drivesMock = drives;
@@ -592,6 +597,48 @@ test('CF_HDROP clipboard files and all path-probing tools stay async and bound o
       'all remaining browser/action/directory tools must bound hanging offline remote probes well below 15s RPC timeout'
     );
     assert.deepEqual(remoteSyncHits, []);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('read_clipboard_files and pick_local_files report truncation metadata when exceeding attachment limit', async () => {
+  const tmpDir = makeTempDir();
+  try {
+    const h = createHarness(tmpDir);
+    const files = [];
+    for (let i = 0; i < 20; i += 1) {
+      const p = path.join(tmpDir, `item-${i}.txt`);
+      fs.writeFileSync(p, `item-${i}`, 'utf8');
+      files.push(p);
+    }
+
+    h.setClipboardMock({ kind: 'files', paths: files, text: '', truncated: false });
+    const clipRes = await h.handle('read_clipboard_files', {});
+    assert.equal(clipRes.structuredContent.items.length, 15);
+    assert.equal(clipRes.structuredContent.truncated, true);
+    assert.equal(clipRes.structuredContent.omittedCount, 5);
+    assert.equal(clipRes.structuredContent.truncatedBySource, undefined);
+
+    h.setClipboardMock({ kind: 'files', paths: files, text: '', truncated: true });
+    const clipBulkRes = await h.handle('read_clipboard_files', {});
+    assert.equal(clipBulkRes.structuredContent.items.length, 15);
+    assert.equal(clipBulkRes.structuredContent.truncated, true);
+    assert.equal(clipBulkRes.structuredContent.omittedCount, 5);
+    assert.equal(clipBulkRes.structuredContent.truncatedBySource, true);
+
+    h.setPickFilesMock({ cancelled: false, paths: files });
+    const pickRes = await h.handle('pick_local_files', { multiple: true });
+    assert.equal(pickRes.structuredContent.items.length, 15);
+    assert.equal(pickRes.structuredContent.truncated, true);
+    assert.equal(pickRes.structuredContent.omittedCount, 5);
+
+    const exactUnique = [...files.slice(0, 15), files[0].toUpperCase(), files[1].toUpperCase(), files[2].toUpperCase()];
+    h.setPickFilesMock({ cancelled: false, paths: exactUnique });
+    const pickExactRes = await h.handle('pick_local_files', { multiple: true });
+    assert.equal(pickExactRes.structuredContent.items.length, 15);
+    assert.equal(pickExactRes.structuredContent.truncated, false);
+    assert.equal(pickExactRes.structuredContent.omittedCount, undefined);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
