@@ -587,12 +587,11 @@ html, body {
 .row-actions {
   position: absolute;
   right: 8px;
-  top: 50%;
-  transform: translateY(-50%);
+  inset-block: 0;
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 2px 2px 22px;
+  padding: 0 2px 0 22px;
   border-radius: var(--radius-btn);
   background: linear-gradient(to right, transparent, var(--row-action-bg) 18px);
   opacity: 0;
@@ -688,7 +687,7 @@ html, body {
 @container browser-app (min-width: 660px) {
   .row-actions {
     position: static;
-    transform: none;
+    inset-block: auto;
     min-width: 176px;
     justify-content: flex-end;
     padding: 0;
@@ -1031,12 +1030,14 @@ html, body {
   }
 
   .row-actions {
+    inset-block: 2px;
     background: Canvas;
     padding-left: 6px;
   }
 
   @container browser-app (min-width: 660px) {
     .row-actions {
+      inset-block: auto;
       background: transparent;
       padding-left: 0;
     }

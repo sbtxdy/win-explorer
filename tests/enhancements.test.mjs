@@ -1091,6 +1091,40 @@ test('P1-4: Quick Look decodes UTF-16LE/BE BOM text files while rejecting UTF-32
   }
 });
 
+test('readQuickLookPreview decodes GBK/GB18030 text and handles truncated UTF-8 multi-byte boundaries', async () => {
+  const tmpDir = makeTempDir();
+  try {
+    const gbkPath = path.join(tmpDir, 'report.csv');
+    // GBK bytes for "中文,123\r\n测试"
+    const gbkBytes = Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0x2c, 0x31, 0x32, 0x33, 0x0d, 0x0a, 0xb2, 0xe2, 0xca, 0xd4]);
+    fs.writeFileSync(gbkPath, gbkBytes);
+
+    const gbkRes = await readQuickLookPreview(gbkPath);
+    assert.equal(gbkRes.ok, true);
+    assert.equal(gbkRes.preview.kind, 'text');
+    assert.equal(gbkRes.preview.text, '中文,123\r\n测试');
+    assert.equal(gbkRes.preview.lineCount, 2);
+    assert.equal(gbkRes.preview.truncated, false);
+
+    const gbkTruncRes = await readQuickLookPreview(gbkPath, { maxBytes: 3 });
+    assert.equal(gbkTruncRes.ok, true);
+    assert.equal(gbkTruncRes.preview.kind, 'text');
+    assert.equal(gbkTruncRes.preview.text, '中');
+    assert.equal(gbkTruncRes.preview.truncated, true);
+
+    const utf8Path = path.join(tmpDir, 'utf8-cn.txt');
+    fs.writeFileSync(utf8Path, '中文内容', 'utf8');
+    // 5 bytes cuts right inside the second 3-byte UTF-8 character ("文"); must stay UTF-8 instead of falling back to GB18030.
+    const utf8TruncRes = await readQuickLookPreview(utf8Path, { maxBytes: 5 });
+    assert.equal(utf8TruncRes.ok, true);
+    assert.equal(utf8TruncRes.preview.kind, 'text');
+    assert.equal(utf8TruncRes.preview.text, '中');
+    assert.equal(utf8TruncRes.preview.truncated, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('create_directory and rename_entry bound stalled remote/network existence probes and write I/O', async (t) => {
   const tmpDir = makeTempDir();
   try {

@@ -218,8 +218,17 @@ function renderInputBox({ questionId, label, value, placeholder, files, onInput 
   ta.setAttribute('aria-label', label || '回答输入');
   ta.addEventListener('input', () => onInput(ta.value));
   ta.addEventListener('paste', (e) => {
+    if (state.submission || state.submitting || !state.card) return;
     const text = e.clipboardData?.getData('text/plain') || '';
-    if (!shouldInterceptPasteEvent(e) && !looksLikeLocalPathText(text)) return;
+    const hasAttachmentPayload = shouldInterceptPasteEvent(e);
+    if (!hasAttachmentPayload && !looksLikeLocalPathText(text)) return;
+    const busyNotice = getBusyAttachNotice();
+    if (busyNotice) {
+      if (text && !hasAttachmentPayload) return;
+      e.preventDefault();
+      showStatus(busyNotice, false, { persist: Boolean(state.picking) });
+      return;
+    }
     e.preventDefault();
     pasteClipboardFiles({ questionId, textareaEl: ta, parseTextPaths: true, fallbackText: text });
   });

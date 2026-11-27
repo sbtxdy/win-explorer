@@ -828,3 +828,86 @@ test('inline card renders directory size placeholder, restores row-action focus 
   );
   assert.strictEqual(env.sandbox.document.activeElement, nextPreviewBtn);
 });
+
+test('inline card Shift+F10/ContextMenu targets focused row and formatMarkdownLink escapes parentheses', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  const copied = [];
+  env.sandbox.navigator.clipboard = {
+    async writeText(text) {
+      copied.push(text);
+    },
+  };
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { openFile: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const items = [
+    {
+      name: 'report (1).pdf',
+      path: 'C:\\Program Files (x86)\\report (1).pdf',
+      exists: true,
+      isDirectory: false,
+      size: 512,
+      ext: '.pdf',
+      fileUri: 'file:///C:/Program%20Files%20(x86)/report%20(1).pdf',
+    },
+    {
+      name: 'second.txt',
+      path: 'D:\\repo\\second.txt',
+      exists: true,
+      isDirectory: false,
+      size: 64,
+      ext: '.txt',
+      fileUri: 'file:///D:/repo/second.txt',
+    },
+  ];
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: { title: '焦点菜单与链接转义', maxVisible: 5, items } },
+  });
+
+  const rows = env.elements.get('list').querySelectorAll('.row');
+  const check2 = rows[1].querySelector('.row-check');
+  assert.ok(check2);
+  check2.focus();
+
+  // 1) Shift+F10 on focused row checkbox works even when no row is selected.
+  env.emitWindowEvent('keydown', { key: 'F10', shiftKey: true, target: check2, preventDefault() {} });
+  const ctxMenu = env.elements.get('ctx-menu');
+  assert.equal(ctxMenu.classList.contains('open'), true);
+  const copyPathBtn = Array.from(ctxMenu.querySelectorAll('.ctx-menuitem')).find((b) =>
+    b.textContent.includes('复制完整路径')
+  );
+  assert.ok(copyPathBtn);
+  copyPathBtn.click();
+  await flush();
+  assert.equal(copied.at(-1), 'D:\\repo\\second.txt');
+
+  // 2) Even when row 0 is selected, ContextMenu on row 1's checkbox targets row 1 rather than row 0.
+  rows[0].dispatch('click');
+  check2.focus();
+  env.emitWindowEvent('keydown', { key: 'ContextMenu', target: check2, preventDefault() {} });
+  assert.equal(ctxMenu.classList.contains('open'), true);
+  const copyPathBtn2 = Array.from(ctxMenu.querySelectorAll('.ctx-menuitem')).find((b) =>
+    b.textContent.includes('复制完整路径')
+  );
+  copyPathBtn2.click();
+  await flush();
+  assert.equal(copied.at(-1), 'D:\\repo\\second.txt');
+
+  // 3) Markdown link formatter escapes parentheses in both fileUri and fallback path modes.
+  const { formatMarkdownLink } = env.sandbox.window.WinExplorerUtils;
+  assert.equal(
+    formatMarkdownLink({ ...items[0], location: 'L10' }),
+    '[report (1).pdf](file:///C:/Program%20Files%20%28x86%29/report%20%281%29.pdf#L10)'
+  );
+  assert.equal(
+    formatMarkdownLink({ name: 'a [1].md', path: 'C:\\dir (a)\\a [1].md' }),
+    '[a \\[1\\].md](file:///C:/dir%20%28a%29/a%20%5B1%5D.md)'
+  );
+});

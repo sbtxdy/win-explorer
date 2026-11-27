@@ -622,6 +622,31 @@ function handleGlobalKeydown(e) {
     return;
   }
 
+  if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
+    const targetEl = e.target && typeof e.target.closest === 'function' ? e.target : document.activeElement;
+    const focusedRow = targetEl && typeof targetEl.closest === 'function' ? targetEl.closest('.file-row') : null;
+    const focusedItem =
+      focusedRow && el.listContainer.contains(focusedRow)
+        ? items.find((it) => samePath(it.path, focusedRow.dataset?.path))
+        : null;
+    const menuItem = focusedItem || (curIdx >= 0 ? items[curIdx] : null);
+    const menuRow = focusedItem
+      ? focusedRow
+      : curIdx >= 0
+        ? Array.from(el.listContainer.querySelectorAll('.file-row')).find((r) => samePath(r.dataset.path, menuItem.path)) ||
+          el.listContainer.querySelector('.file-row.selected')
+        : null;
+    if (menuItem && menuRow) {
+      e.preventDefault();
+      if (typeof menuRow.scrollIntoView === 'function') {
+        menuRow.scrollIntoView({ block: 'nearest' });
+      }
+      const r = menuRow.getBoundingClientRect();
+      openBrowserItemMenu(menuItem, menuRow, r.left + 48, r.bottom - 4, { focusFirst: true });
+    }
+    return;
+  }
+
   if (curIdx < 0) return;
   const selectedItem = items[curIdx];
   const selectedRow =
@@ -680,17 +705,6 @@ function handleGlobalKeydown(e) {
       }
     }
     return;
-  }
-
-  if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
-    e.preventDefault();
-    if (selectedRow) {
-      if (typeof selectedRow.scrollIntoView === 'function') {
-        selectedRow.scrollIntoView({ block: 'nearest' });
-      }
-      const r = selectedRow.getBoundingClientRect();
-      openBrowserItemMenu(selectedItem, selectedRow, r.left + 48, r.bottom - 4, { focusFirst: true });
-    }
   }
 }
 

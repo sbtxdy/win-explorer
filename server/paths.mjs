@@ -60,11 +60,34 @@ export function parseArgs(argv) {
   return { dataDir };
 }
 
+const WIN32_MAX_PATH = 260;
+
 export function normalizePathValue(p) {
   if (!p) return '';
-  let resolved = path.win32.resolve(p);
+  let input = String(p);
+  const extUncMatch = /^(?:\\\\|\/\/)\?[\\/]UNC[\\/](.+)$/i.exec(input);
+  if (extUncMatch) {
+    const uncCandidate = `\\\\${extUncMatch[1].replace(/^[\\/]+/, '').replace(/\//g, '\\')}`;
+    const resolvedUnc = path.win32.resolve(uncCandidate);
+    if (resolvedUnc.length < WIN32_MAX_PATH) {
+      input = resolvedUnc;
+    }
+  } else {
+    const extDriveMatch = /^(?:\\\\|\/\/)\?[\\/]([a-zA-Z]:(?:[\\/].*)?)$/.exec(input);
+    if (extDriveMatch) {
+      const drivePart = extDriveMatch[1].replace(/\//g, '\\');
+      const driveRooted = /^[a-zA-Z]:$/.test(drivePart) ? `${drivePart}\\` : drivePart;
+      const resolvedDrive = path.win32.resolve(driveRooted);
+      if (resolvedDrive.length < WIN32_MAX_PATH) {
+        input = resolvedDrive;
+      }
+    }
+  }
+  let resolved = path.win32.resolve(input);
   if (/^[a-z]:/.test(resolved)) {
     resolved = resolved[0].toUpperCase() + resolved.slice(1);
+  } else if (/^\\\\\?\\[a-z]:/.test(resolved)) {
+    resolved = `\\\\?\\${resolved[4].toUpperCase()}${resolved.slice(5)}`;
   }
   if (resolved.length > 3 && resolved.endsWith('\\')) {
     resolved = resolved.replace(/\\+$/, '');
@@ -129,6 +152,20 @@ function unquotePath(inputPath) {
   return trimmed;
 }
 
+function safeDecodeUriComponent(str) {
+  try {
+    return decodeURIComponent(str);
+  } catch {
+    return str.replace(/(?:%[0-9a-fA-F]{2})+/g, (seq) => {
+      try {
+        return decodeURIComponent(seq);
+      } catch {
+        return seq;
+      }
+    });
+  }
+}
+
 function resolveLiteralPath(trimmed, baseDir) {
   if (!trimmed) return '';
   if (/^file:\/\//i.test(trimmed)) {
@@ -137,13 +174,18 @@ function resolveLiteralPath(trimmed, baseDir) {
       trimmed = fileURLToPath(normalizedUrl);
     } catch {
       try {
-        let pathname = decodeURIComponent(new URL(normalizedUrl).pathname);
-        if (/^\/[a-zA-Z]:/.test(pathname)) {
-          pathname = pathname.slice(1);
+        const parsedUrl = new URL(normalizedUrl);
+        let pathname = safeDecodeUriComponent(parsedUrl.pathname);
+        if (parsedUrl.hostname && parsedUrl.hostname.toLowerCase() !== 'localhost') {
+          trimmed = `\\\\${parsedUrl.hostname}${pathname.replace(/\//g, '\\')}`;
+        } else {
+          if (/^\/+[a-zA-Z]:/.test(pathname)) {
+            pathname = pathname.replace(/^\/+/, '');
+          }
+          trimmed = pathname;
         }
-        trimmed = pathname;
       } catch {
-        trimmed = trimmed.slice('file://'.length);
+        trimmed = trimmed.slice('file://'.length).replace(/^\/+(?=[a-zA-Z]:)/, '');
       }
     }
   }

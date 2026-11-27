@@ -58,8 +58,9 @@ function formatMarkdownLink(item) {
     const encoded = slashed.split('/').map((seg, idx) => (idx === 0 && /^[a-zA-Z]:$/.test(seg) ? seg : encodeURIComponent(seg))).join('/');
     uri = encoded.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`;
   }
+  const safeUri = String(uri).replace(/\(/g, '%28').replace(/\)/g, '%29');
   const suffix = item.location ? `#${item.location}` : '';
-  return `[${safeName}](${uri}${suffix})`;
+  return `[${safeName}](${safeUri}${suffix})`;
 }
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.svg']);

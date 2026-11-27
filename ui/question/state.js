@@ -612,6 +612,12 @@ function shouldInterceptPasteEvent(e) {
   return hasFiles || hasFileType || !plainText;
 }
 
+function getBusyAttachNotice() {
+  if (state.picking) return '正在等待系统文件选择窗口，完成后可继续粘贴文件';
+  if (state.pasting) return '正在读取剪贴板，请稍候再试';
+  return '';
+}
+
 function captureQuestionFocus() {
   const activeEl = document.activeElement;
   if (isFocusLost(activeEl)) {

@@ -1,7 +1,12 @@
 import fs from 'node:fs';
 import { win32 as path } from 'node:path';
 import { readQuickLookPreview, validateWindowsEntryName } from '../file-preview.mjs';
-import { getRemoteProbeTimeoutMs, isRemoteOrNetworkPath, resolvePathWithRemoteTimeout } from '../fs-browse.mjs';
+import {
+  findDriveByPath,
+  getRemoteProbeTimeoutMs,
+  isRemoteOrNetworkPath,
+  resolvePathWithRemoteTimeout,
+} from '../fs-browse.mjs';
 import {
   APP_URI,
   TIMEOUT_SENTINEL,
@@ -355,12 +360,7 @@ function getUnsupportedRecycleReason(targetPath, knownDrives = []) {
   if (isRemoteOrNetworkPath(targetPath, knownDrives)) {
     return `网络路径不支持安全移入回收站（为防止永久删除已拦截）：${targetPath}`;
   }
-  const match = typeof targetPath === 'string' ? targetPath.trim().match(/^([a-zA-Z]):/) : null;
-  if (!match || !Array.isArray(knownDrives) || knownDrives.length === 0) return null;
-  const letter = match[1].toUpperCase();
-  const matched = knownDrives.find(
-    (drv) => drv && String(drv.letter || '').toUpperCase() === letter
-  );
+  const matched = findDriveByPath(targetPath, knownDrives);
   if (matched && matched.driveType && matched.driveType !== 'fixed') {
     return `非本地固定磁盘不支持安全移入回收站（为防止永久删除已拦截）：${targetPath}`;
   }

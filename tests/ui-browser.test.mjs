@@ -2713,3 +2713,68 @@ test('browser card uses 25s trash timeout, restores cache/row-action focus, anno
   }
   assert.strictEqual(env.sandbox.document.activeElement, btnCleanCache);
 });
+
+test('browser card Shift+F10/ContextMenu targets focused file row even without selection', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const copied = [];
+  env.sandbox.navigator.clipboard = {
+    async writeText(text) {
+      copied.push(text);
+    },
+  };
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { openFile: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const entries = [
+    { name: 'first.txt', path: 'D:\\demo\\first.txt', isDirectory: false, size: 12, mtimeMs: 1700000000000, ext: '.txt', fileUri: 'file:///D:/demo/first.txt' },
+    { name: 'second.txt', path: 'D:\\demo\\second.txt', isDirectory: false, size: 24, mtimeMs: 1700000000000, ext: '.txt', fileUri: 'file:///D:/demo/second.txt' },
+  ];
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        mode: 'directory',
+        prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [], sortBy: 'name', sortDir: 'asc' },
+        roots: [{ name: 'D:', path: 'D:\\', category: 'drive', isPinned: false }],
+        listing: {
+          currentPath: 'D:\\demo',
+          parentPath: 'D:\\',
+          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'demo', path: 'D:\\demo' }],
+          entries,
+          totalCount: 2,
+          filteredCount: 2,
+        },
+      },
+    },
+  });
+
+  const rows = env.elements.get('list-container').querySelectorAll('.file-row');
+  assert.equal(rows.length, 2);
+  const firstRowBtn = rows[0].querySelector('.row-actions button');
+  const secondRowBtn = rows[1].querySelector('.row-actions button');
+  assert.ok(firstRowBtn && secondRowBtn);
+
+  // 1) With no row selected, Shift+F10 on focused row-action button opens menu for row 0.
+  firstRowBtn.focus();
+  env.emitWindowEvent('keydown', { key: 'F10', shiftKey: true, target: firstRowBtn, preventDefault() {} });
+  const ctxMenu = env.elements.get('ctx-menu');
+  assert.equal(ctxMenu.classList.contains('open'), true);
+  Array.from(ctxMenu.querySelectorAll('.ctx-menuitem')).find((b) => b.textContent.includes('复制完整路径')).click();
+  await flush();
+  assert.equal(copied.at(-1), 'D:\\demo\\first.txt');
+
+  // 2) With row 0 selected, ContextMenu on focused row 1 button opens menu for row 1.
+  rows[0].dispatch('click');
+  secondRowBtn.focus();
+  env.emitWindowEvent('keydown', { key: 'ContextMenu', target: secondRowBtn, preventDefault() {} });
+  assert.equal(ctxMenu.classList.contains('open'), true);
+  Array.from(ctxMenu.querySelectorAll('.ctx-menuitem')).find((b) => b.textContent.includes('复制完整路径')).click();
+  await flush();
+  assert.equal(copied.at(-1), 'D:\\demo\\second.txt');
+});

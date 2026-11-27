@@ -6,6 +6,7 @@ import path from 'node:path';
 import { collectRecentArtifacts } from '../server/artifacts.mjs';
 import {
   createBrowserService,
+  findDriveByPath,
   getDefaultPathCandidatesAsync,
   isRemoteOrNetworkPath,
   readDefaultDirectory,
@@ -639,4 +640,35 @@ test('buildInlineItems reuses probed metadata for #L references without redundan
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('findDriveByPath, isRemoteOrNetworkPath, and resolveDrivesForPaths handle Windows extended paths accurately', async () => {
+  const drives = [
+    { letter: 'C', path: 'C:\\', driveType: 'fixed' },
+    { letter: 'E', path: 'E:\\', driveType: 'removable' },
+    { letter: 'Z', path: 'Z:\\', driveType: 'network' },
+  ];
+  assert.equal(findDriveByPath('\\\\?\\c:\\work\\doc.txt', drives)?.driveType, 'fixed');
+  assert.equal(findDriveByPath('\\\\?\\e:\\usb\\doc.txt', drives)?.driveType, 'removable');
+  assert.equal(findDriveByPath('\\\\?\\UNC\\srv\\share\\doc.txt', drives), null);
+
+  assert.equal(isRemoteOrNetworkPath('\\\\?\\C:\\work\\doc.txt', drives), false);
+  assert.equal(isRemoteOrNetworkPath(`\\\\?\\C:\\${'a'.repeat(260)}`, drives), false);
+  assert.equal(isRemoteOrNetworkPath('\\\\?\\Z:\\mapped\\doc.txt', drives), true);
+  assert.equal(isRemoteOrNetworkPath('\\\\?\\UNC\\srv\\share\\doc.txt', drives), true);
+
+  let driveCalls = 0;
+  const fakeShell = {
+    async getDrives() {
+      driveCalls += 1;
+      return drives;
+    },
+  };
+  const resolvedForExtDrive = await resolveDrivesForPaths(['\\\\?\\Z:\\mapped\\secret.txt'], fakeShell);
+  assert.equal(resolvedForExtDrive.length, 3);
+  assert.equal(driveCalls, 1);
+
+  const resolvedForExtUnc = await resolveDrivesForPaths(['\\\\?\\UNC\\srv\\share\\a.txt'], fakeShell);
+  assert.equal(resolvedForExtUnc.length, 0);
+  assert.equal(driveCalls, 1);
 });

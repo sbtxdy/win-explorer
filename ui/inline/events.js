@@ -152,6 +152,26 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
+  if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
+    const focusTarget = target && typeof target.closest === 'function' ? target : document.activeElement;
+    const focusedRow = focusTarget && typeof focusTarget.closest === 'function' ? focusTarget.closest('.row') : null;
+    const focusedItem =
+      focusedRow && elList.contains(focusedRow)
+        ? visibleItems.find((it) => samePath(it.path, focusedRow.dataset?.path))
+        : null;
+    const menuItem = focusedItem || (curIdx >= 0 ? visibleItems[curIdx] : null);
+    const menuRow = focusedItem ? focusedRow : (curIdx >= 0 ? elList.querySelector('.row.selected') : null);
+    if (menuItem && menuRow) {
+      e.preventDefault();
+      if (typeof menuRow.scrollIntoView === 'function') {
+        menuRow.scrollIntoView({ block: 'nearest' });
+      }
+      const r = menuRow.getBoundingClientRect();
+      openItemMenu(menuItem, menuRow, r.left + 48, r.bottom - 4, { focusFirst: true });
+    }
+    return;
+  }
+
   if (curIdx < 0) return;
   const selectedItem = visibleItems[curIdx];
   const selectedRow = elList.querySelector('.row.selected');
@@ -192,17 +212,6 @@ window.addEventListener('keydown', (e) => {
     toggleCheckedPath(selectedItem.path);
     render();
     return;
-  }
-
-  if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
-    e.preventDefault();
-    if (selectedRow) {
-      if (typeof selectedRow.scrollIntoView === 'function') {
-        selectedRow.scrollIntoView({ block: 'nearest' });
-      }
-      const r = selectedRow.getBoundingClientRect();
-      openItemMenu(selectedItem, selectedRow, r.left + 48, r.bottom - 4, { focusFirst: true });
-    }
   }
 });
 

@@ -57,6 +57,21 @@ async function resolveUserFolderAsync(
   return null;
 }
 
+function extractDriveLetter(targetPath) {
+  if (!targetPath || typeof targetPath !== 'string') return null;
+  const trimmed = targetPath.trim();
+  const match = trimmed.match(/^(?:(?:\\\\|\/\/)\?[\\/])?([a-zA-Z]):/);
+  return match ? match[1].toUpperCase() : null;
+}
+
+export function findDriveByPath(targetPath, knownDrives = []) {
+  const letter = extractDriveLetter(targetPath);
+  if (!letter || !Array.isArray(knownDrives) || knownDrives.length === 0) return null;
+  return (
+    knownDrives.find((drv) => drv && String(drv.letter || '').toUpperCase() === letter) || null
+  );
+}
+
 export function isRemoteOrNetworkPath(
   targetPath,
   knownDrives = [],
@@ -64,14 +79,12 @@ export function isRemoteOrNetworkPath(
 ) {
   if (!targetPath || typeof targetPath !== 'string') return false;
   const trimmed = targetPath.trim();
-  if (trimmed.startsWith('\\\\') || trimmed.startsWith('//')) return true;
-  const match = trimmed.match(/^([a-zA-Z]):/);
-  if (!match) return false;
+  const letter = extractDriveLetter(trimmed);
+  if (!letter) {
+    return trimmed.startsWith('\\\\') || trimmed.startsWith('//');
+  }
   if (!Array.isArray(knownDrives) || knownDrives.length === 0) return Boolean(partial);
-  const letter = match[1].toUpperCase();
-  const matched = knownDrives.find(
-    (drv) => drv && String(drv.letter || '').toUpperCase() === letter
-  );
+  const matched = findDriveByPath(trimmed, knownDrives);
   if (matched) return matched.driveType === 'network';
   return Boolean(partial);
 }

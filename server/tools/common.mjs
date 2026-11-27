@@ -15,7 +15,9 @@ function mayResolveToDrivePath(entries) {
     const p = typeof raw === 'string' ? raw : raw && typeof raw === 'object' ? raw.path : '';
     if (typeof p !== 'string') return false;
     const t = p.trim().replace(/^["']|["']$/g, '').trim();
-    return Boolean(t) && !t.startsWith('\\\\') && !t.startsWith('//');
+    if (!t) return false;
+    if (/^(?:\\\\|\/\/)\?[\\/][a-zA-Z]:/.test(t)) return true;
+    return !t.startsWith('\\\\') && !t.startsWith('//');
   });
 }
 

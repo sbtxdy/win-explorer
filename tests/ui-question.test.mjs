@@ -2390,3 +2390,116 @@ test('question card opens file-chip context menu via Shift+F10/ContextMenu and s
   assert.ok(ta);
   assert.strictEqual(env.sandbox.document.activeElement, ta);
 });
+
+test('question card keeps native text paste and notifies on attachment paste while picking or pasting', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { openFile: {}, message: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const card = {
+    cardId: 'qcard_busy_paste',
+    title: '并发粘贴保护',
+    questions: [{ id: 'q1', prompt: '补充说明', type: 'text' }],
+  };
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: { card, submission: null } },
+  });
+
+  const ta = env.elements.get('q-body').querySelector('.q-textarea');
+  const pickBtn = Array.from(env.elements.get('q-body').querySelectorAll('.q-pick-btn'))[0];
+  assert.ok(ta && pickBtn);
+
+  // Start file picker so state.picking === true.
+  pickBtn.click();
+  const pickReq = env.posted.filter((m) => m.params?.name === 'pick_local_files').at(-1);
+  assert.ok(pickReq);
+
+  const countClipCalls = () => env.posted.filter((m) => m.params?.name === 'read_clipboard_files').length;
+
+  // 1) Pure path text paste into textarea while picking must NOT call preventDefault.
+  let textPrevented = false;
+  ta.dispatch('paste', {
+    target: ta,
+    clipboardData: { files: [], types: ['text/plain'], getData: (t) => (t === 'text/plain' ? 'D:\\work\\notes.md' : '') },
+    preventDefault() {
+      textPrevented = true;
+    },
+  });
+  assert.equal(textPrevented, false, 'plain text paste in textarea must pass through natively while picking');
+  assert.equal(countClipCalls(), 0);
+
+  // 2) File/image paste into textarea while picking prevents default and informs user.
+  let filePrevented = false;
+  ta.dispatch('paste', {
+    target: ta,
+    clipboardData: { files: [{ name: 'shot.png' }], types: ['Files'], getData: () => '' },
+    preventDefault() {
+      filePrevented = true;
+    },
+  });
+  assert.equal(filePrevented, true);
+  assert.equal(countClipCalls(), 0);
+  assert.match(env.elements.get('status-bar').textContent, /正在等待系统文件选择窗口/);
+
+  // 3) Document-level paste outside textarea while picking also notifies instead of silently swallowing.
+  let docPrevented = false;
+  env.emitDocumentEvent('paste', {
+    target: env.elements.get('card'),
+    clipboardData: { files: [{ name: 'shot.png' }], types: ['Files'], getData: () => '' },
+    preventDefault() {
+      docPrevented = true;
+    },
+  });
+  assert.equal(docPrevented, true);
+  assert.equal(countClipCalls(), 0);
+  assert.match(env.elements.get('status-bar').textContent, /正在等待系统文件选择窗口/);
+
+  // Resolve file picker (cancelled) -> busy state and persisted status clear.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: pickReq.id,
+    result: { structuredContent: { cancelled: true, items: [] } },
+  });
+  await flush();
+  assert.equal(env.elements.get('status-bar').textContent, '');
+
+  // 4) While clipboard read is in-flight (state.pasting === true), path text passes through and file paste shows busy notice.
+  env.elements.get('btn-paste-global').click();
+  const clipReq = env.posted.filter((m) => m.params?.name === 'read_clipboard_files').at(-1);
+  assert.ok(clipReq);
+
+  let textDuringPastePrevented = false;
+  ta.dispatch('paste', {
+    target: ta,
+    clipboardData: { files: [], types: ['text/plain'], getData: (t) => (t === 'text/plain' ? 'D:\\work\\a.txt' : '') },
+    preventDefault() {
+      textDuringPastePrevented = true;
+    },
+  });
+  assert.equal(textDuringPastePrevented, false);
+
+  let fileDuringPastePrevented = false;
+  ta.dispatch('paste', {
+    target: ta,
+    clipboardData: { files: [{ name: 'img.png' }], types: ['Files'], getData: () => '' },
+    preventDefault() {
+      fileDuringPastePrevented = true;
+    },
+  });
+  assert.equal(fileDuringPastePrevented, true);
+  assert.match(env.elements.get('status-bar').textContent, /正在读取剪贴板/);
+  assert.equal(countClipCalls(), 1);
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: clipReq.id,
+    result: { structuredContent: { kind: 'empty', items: [] } },
+  });
+  await flush();
+});

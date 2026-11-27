@@ -381,3 +381,25 @@ test('resolvePathAsync literalOnly prevents stripping #L/:line suffixes onto sib
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('normalizePathValue and resolvePathAsync handle Windows extended paths and unencoded percent in file URIs', async () => {
+  assert.equal(normalizePathValue('\\\\?\\c:\\'), 'C:\\');
+  assert.equal(normalizePathValue('\\\\?\\c:\\work\\demo\\'), 'C:\\work\\demo');
+  assert.equal(normalizePathValue('\\\\?\\UNC\\fileserver\\share\\docs\\'), '\\\\fileserver\\share\\docs');
+  assert.equal(normalizePathValue('\\\\?\\Volume{1234-5678}\\sub'), '\\\\?\\Volume{1234-5678}\\sub');
+  const longSuffix = 'a'.repeat(260);
+  assert.equal(normalizePathValue(`\\\\?\\c:\\${longSuffix}\\`), `\\\\?\\C:\\${longSuffix}`);
+
+  assert.equal((await resolvePathAsync('\\\\?\\d:\\work\\file.txt')).path, 'D:\\work\\file.txt');
+  assert.equal((await resolvePathAsync('file:///D:/work/100%_report.txt')).path, 'D:\\work\\100%_report.txt');
+  assert.equal((await resolvePathAsync('file:///D:/work/my%20100%_report.txt')).path, 'D:\\work\\my 100%_report.txt');
+  assert.equal(
+    (await resolvePathAsync('file://fileserver/share/100%_report.txt')).path,
+    '\\\\fileserver\\share\\100%_report.txt'
+  );
+  const pctWithLine = await resolvePathAsync('file:///D:/work/100%_report.txt#L10-L20', null, { allowMissing: true });
+  assert.deepEqual({ path: pctWithLine.path, location: pctWithLine.location }, {
+    path: 'D:\\work\\100%_report.txt',
+    location: 'L10-L20',
+  });
+});

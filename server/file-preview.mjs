@@ -195,6 +195,40 @@ function decodeUtf16BomText(slice) {
   return { isBinary: false, text };
 }
 
+const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+
+function trimIncompleteTrailingUtf8(slice) {
+  const len = slice.length;
+  if (len === 0) return slice;
+  let i = len - 1;
+  const minLead = Math.max(0, len - 4);
+  while (i >= minLead && (slice[i] & 0xc0) === 0x80) {
+    i -= 1;
+  }
+  if (i < minLead) return slice;
+  const lead = slice[i];
+  let expected = 1;
+  if ((lead & 0xe0) === 0xc0) expected = 2;
+  else if ((lead & 0xf0) === 0xe0) expected = 3;
+  else if ((lead & 0xf8) === 0xf0) expected = 4;
+  else return slice;
+  return len - i < expected ? slice.subarray(0, i) : slice;
+}
+
+function decodeTextPreviewBuffer(slice, truncated = false) {
+  if (!slice.length) return '';
+  const utf8Slice = truncated ? trimIncompleteTrailingUtf8(slice) : slice;
+  try {
+    return UTF8_FATAL_DECODER.decode(utf8Slice);
+  } catch {
+    try {
+      return new TextDecoder('gb18030').decode(slice, { stream: Boolean(truncated) });
+    } catch {
+      return slice.toString('utf8');
+    }
+  }
+}
+
 export async function readQuickLookPreview(
   targetPath,
   {
@@ -328,8 +362,8 @@ export async function readQuickLookPreview(
         },
       };
     }
-    const text = utf16 ? utf16.text : slice.toString('utf8');
     const truncated = meta.size > bytesRead;
+    const text = utf16 ? utf16.text : decodeTextPreviewBuffer(slice, truncated);
     const lineCount = text ? text.split(/\r?\n/).length : 0;
     return {
       ok: true,

@@ -369,6 +369,12 @@ document.addEventListener('paste', (e) => {
   const cd = e && e.clipboardData;
   const plainText = cd && typeof cd.getData === 'function' ? cd.getData('text/plain') : '';
   if (!shouldInterceptPasteEvent(e) && !looksLikeLocalPathText(plainText)) return;
+  const busyNotice = getBusyAttachNotice();
+  if (busyNotice) {
+    e.preventDefault();
+    showStatus(busyNotice, false, { persist: Boolean(state.picking) });
+    return;
+  }
   e.preventDefault();
   pasteClipboardFiles({ questionId: null, parseTextPaths: true });
 });
