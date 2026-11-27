@@ -92,6 +92,19 @@ test('deployPlugin and diffRuntimeSync install runtime entries cleanly into isol
     const drifted = diffRuntimeSync(PLUGIN_ROOT, tmpDest);
     assert.equal(drifted.inSync, false);
     assert.ok(drifted.modified.includes('README.md'));
+
+    // Junction / symlink destination must be flagged as non-synced instead of silently passing.
+    const tmpLinkParent = fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-junction-'));
+    try {
+      const junctionPath = path.join(tmpLinkParent, 'linked-plugin');
+      fs.symlinkSync(tmpDest, junctionPath, process.platform === 'win32' ? 'junction' : 'dir');
+      const linkedReport = diffRuntimeSync(PLUGIN_ROOT, junctionPath);
+      assert.equal(linkedReport.installed, true);
+      assert.equal(linkedReport.isSymlink, true);
+      assert.equal(linkedReport.inSync, false);
+    } finally {
+      fs.rmSync(tmpLinkParent, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(tmpDest, { recursive: true, force: true });
   }

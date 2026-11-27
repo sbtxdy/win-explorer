@@ -366,18 +366,25 @@ function pathMetadata(stat, targetStat, fallback = null) {
   };
 }
 
-export async function readEntryMetadata(
+export async function probeEntryMetadata(
   fullPath,
   dirent = null,
   { symlinkTimeoutMs = SYMLINK_TARGET_TIMEOUT_MS, ioTimeoutMs = 0 } = {}
 ) {
+  if (!fullPath) {
+    return { metadata: pathMetadata(null, null, dirent), timedOut: false, errorCode: null };
+  }
   let stat;
   let target;
+  let timedOut = false;
+  let errorCode = null;
   try {
     const lstatRes = ioTimeoutMs > 0
       ? await withTimeout(fs.promises.lstat(fullPath), ioTimeoutMs, TIMEOUT_SENTINEL)
       : await fs.promises.lstat(fullPath);
-    if (lstatRes !== TIMEOUT_SENTINEL) {
+    if (lstatRes === TIMEOUT_SENTINEL) {
+      timedOut = true;
+    } else {
       stat = lstatRes;
       if (stat.isSymbolicLink()) {
         const targetTimeout = ioTimeoutMs > 0 && symlinkTimeoutMs > 0
@@ -388,15 +395,29 @@ export async function readEntryMetadata(
           targetTimeout,
           TIMEOUT_SENTINEL
         );
-        if (targetRes !== TIMEOUT_SENTINEL) {
+        if (targetRes === TIMEOUT_SENTINEL) {
+          timedOut = true;
+        } else {
           target = targetRes;
         }
       }
     }
-  } catch {
-    // Missing file, broken link, or keep directory entry fallback if the file disappears.
+  } catch (err) {
+    errorCode = err?.code || null;
   }
-  return pathMetadata(stat, target, dirent);
+  return {
+    metadata: pathMetadata(stat, target, dirent),
+    timedOut,
+    errorCode,
+  };
+}
+
+export async function readEntryMetadata(
+  fullPath,
+  dirent = null,
+  options = {}
+) {
+  return (await probeEntryMetadata(fullPath, dirent, options)).metadata;
 }
 
 function formatFileMeta(resolved, metadata, parentDir, parentExists) {

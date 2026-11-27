@@ -2451,3 +2451,129 @@ test('browser preserves error toast class during exit, sets breadcrumb semantics
   assert.equal(artRows.length, 1);
   assert.equal(artRows[0].querySelector('.file-sub').textContent, 'orphan.md');
 });
+
+test('browser auto-resize converges without 5px oscillation, clamps off-viewport ctx-menu with pointer/kb focus sync, and guards stale directory reloads', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: {
+      hostCapabilities: { message: {}, updateModelContext: {} },
+      hostContext: { theme: 'light', containerDimensions: { maxHeight: 800 } },
+    },
+  });
+  await flush();
+
+  const appEl = env.elements.get('app');
+  const listEl = env.elements.get('list-container');
+  const chromeH = 180;
+  const contentSpan = 480; // 10 rows spanning 480px; real padding 6+14=20, last row marginBottom=1 -> scrollHeight=501.
+  let iframeH = 460;
+
+  env.sandbox.window.getComputedStyle = (node) => {
+    if (node === listEl) return { paddingTop: '6px', paddingBottom: '14px' };
+    return { marginBottom: '1px' };
+  };
+  Object.defineProperty(appEl, 'clientHeight', { get: () => iframeH, configurable: true });
+  Object.defineProperty(listEl, 'clientHeight', { get: () => iframeH - chromeH, configurable: true });
+  Object.defineProperty(listEl, 'scrollHeight', {
+    get: () => Math.max(iframeH - chromeH, contentSpan + 21),
+    configurable: true,
+  });
+
+  const entries = Array.from({ length: 10 }, (_, i) => ({
+    name: `f${i}.txt`,
+    path: `D:\\repo\\f${i}.txt`,
+    isDirectory: false,
+    size: 10,
+    mtimeMs: 1000,
+    ext: '.txt',
+  }));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        mode: 'directory',
+        listing: {
+          currentPath: 'D:\\repo',
+          parentPath: 'D:\\',
+          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+          entries,
+          totalCount: 10,
+          truncated: false,
+        },
+        roots: [],
+        prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+      },
+    },
+  });
+  await flush();
+
+  const rows = listEl.querySelectorAll('.file-row');
+  rows[0].offsetTop = 6;
+  rows[0].offsetHeight = 47;
+  rows[9].offsetTop = 6 + contentSpan - 47;
+  rows[9].offsetHeight = 47;
+
+  // Simulate auto-resizing iframe host feeding reported height back:
+  // initial tool-result overflows (iframeH=460) and reports chromeH + contentSpan + 21 + 4 = 685.
+  // Once host resizes iframe to 685 (non-overflowing), subsequent ResizeObserver/host-context ticks must emit ZERO oscillation!
+  const sizeEvents = () => env.posted.filter((m) => m.method === 'ui/notifications/size-changed');
+  const expectedH = chromeH + contentSpan + 21 + 4;
+  assert.equal(sizeEvents().at(-1).params.height, expectedH);
+  const settledCount = sizeEvents().length;
+  for (let i = 0; i < 6; i += 1) {
+    iframeH = sizeEvents().at(-1).params.height;
+    env.emitWindowMessage({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/host-context-changed',
+      params: { containerDimensions: { maxHeight: 800 } },
+    });
+  }
+  const extraEmitted = sizeEvents().slice(settledCount);
+  assert.equal(
+    extraEmitted.length,
+    0,
+    `expected zero oscillation after reaching non-overflow height ${expectedH}, got ${extraEmitted.map((e) => e.params.height).join(',')}`
+  );
+
+  // Context menu clamps top when clientY exceeds viewport and syncs pointermove vs keyboard focus.
+  const ctxMenu = env.elements.get('ctx-menu');
+  env.sandbox.window.innerHeight = 300;
+  ctxMenu.getBoundingClientRect = () => ({ width: 220, height: 180, left: 0, top: 0, right: 220, bottom: 180 });
+  rows[0].dispatch('contextmenu', { clientX: 20, clientY: 900 });
+  assert.equal(ctxMenu.classList.contains('open'), true);
+  assert.ok(parseInt(ctxMenu.style.top, 10) <= 300 - 180 - 6, `ctxMenu top must clamp inside viewport, got ${ctxMenu.style.top}`);
+
+  env.emitWindowEvent('keydown', { key: 'ArrowDown', preventDefault() {} });
+  assert.equal(ctxMenu.classList.contains('kb-focus'), true);
+  const menuItems = ctxMenu.querySelectorAll('.ctx-menuitem');
+  assert.equal(menuItems[0].classList.contains('active'), true);
+  ctxMenu.dispatch('pointermove', { target: menuItems[2] });
+  assert.equal(ctxMenu.classList.contains('kb-focus'), false);
+  assert.equal(menuItems[2].classList.contains('active'), true);
+  assert.equal(menuItems[0].classList.contains('active'), false);
+  ctxMenu.dispatch('keydown', { key: 'Escape' });
+  env.emitWindowEvent('keydown', { key: 'Escape', preventDefault() {} });
+
+  // Stale directory reload guard: switching to artifacts while trash_entries is in-flight must not call list_directory.
+  rows[0].dispatch('click');
+  env.elements.get('btn-batch-trash').click();
+  env.elements.get('btn-action-confirm').click();
+  const trashReq = env.posted.filter((m) => m.params?.name === 'trash_entries').at(-1);
+  assert.ok(trashReq);
+  const listCallsBefore = env.posted.filter((m) => m.params?.name === 'list_directory').length;
+  env.elements.get('tab-artifacts').click();
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: trashReq.id,
+    result: { structuredContent: { count: 1, skipped: 0 } },
+  });
+  await flush();
+  assert.equal(
+    env.posted.filter((m) => m.params?.name === 'list_directory').length,
+    listCallsBefore,
+    'trash completion after leaving directory view must not reload old directory'
+  );
+});

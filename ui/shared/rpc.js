@@ -78,8 +78,12 @@ function createBridge(options = {}) {
     1,
     Number.isInteger(maxConcurrentToolCalls) ? maxConcurrentToolCalls : 4
   );
+  const maxLowInFlight = maxInFlight > 1 ? Math.min(2, maxInFlight - 1) : 1;
   let inFlightToolCalls = 0;
-  const toolCallQueue = [];
+  let inFlightLowCalls = 0;
+  const highToolQueue = [];
+  const normalToolQueue = [];
+  const lowToolQueue = [];
 
   function postToHost(payload) {
     window.parent.postMessage(payload, '*');
@@ -111,10 +115,21 @@ function createBridge(options = {}) {
     });
   }
 
+  function popNextToolCall() {
+    if (highToolQueue.length > 0) return highToolQueue.shift();
+    if (normalToolQueue.length > 0) return normalToolQueue.shift();
+    if (lowToolQueue.length > 0 && inFlightLowCalls < maxLowInFlight) {
+      return lowToolQueue.shift();
+    }
+    return null;
+  }
+
   function drainToolCallQueue() {
-    while (!disposed && inFlightToolCalls < maxInFlight && toolCallQueue.length > 0) {
-      const next = toolCallQueue.shift();
+    while (!disposed && inFlightToolCalls < maxInFlight) {
+      const next = popNextToolCall();
+      if (!next) break;
       inFlightToolCalls += 1;
+      if (next.isLow) inFlightLowCalls += 1;
       sendRequest('tools/call', { name: next.name, arguments: next.args }, next.options)
         .then((res) => {
           const errMsg = getToolResultError(res);
@@ -126,6 +141,7 @@ function createBridge(options = {}) {
         }, next.reject)
         .finally(() => {
           inFlightToolCalls -= 1;
+          if (next.isLow) inFlightLowCalls -= 1;
           drainToolCallQueue();
         });
     }
@@ -133,8 +149,12 @@ function createBridge(options = {}) {
 
   function callServerTool(name, args, callOptions = {}) {
     if (disposed) return Promise.reject(teardownError());
+    const opts = callOptions || {};
+    const priority = opts.priority === 'high' || opts.priority === 'low' ? opts.priority : 'normal';
+    const isLow = priority === 'low';
+    const targetQueue = priority === 'high' ? highToolQueue : isLow ? lowToolQueue : normalToolQueue;
     return new Promise((resolve, reject) => {
-      toolCallQueue.push({ name, args: args || {}, options: callOptions || {}, resolve, reject });
+      targetQueue.push({ name, args: args || {}, options: opts, isLow, resolve, reject });
       drainToolCallQueue();
     });
   }
@@ -216,7 +236,9 @@ function createBridge(options = {}) {
         disposed = true;
         connected = false;
         const error = teardownError();
-        for (const entry of toolCallQueue.splice(0)) entry.reject(error);
+        for (const queue of [highToolQueue, normalToolQueue, lowToolQueue]) {
+          for (const entry of queue.splice(0)) entry.reject(error);
+        }
         for (const entry of pending.values()) entry.reject(error);
         pending.clear();
         window.removeEventListener('message', handleMessage);
@@ -352,13 +374,11 @@ function createBridge(options = {}) {
     connect,
     sendRequest,
     callServerTool,
-    reportSize,
     createSizeReporter,
     createBootstrapRecovery,
     onTeardown,
     isConnected: () => connected,
     getHostCapabilities: () => hostCapabilities,
-    getHostContext: () => hostContext,
     getMaxInlineHeight,
     hasConversationSurface,
     canPreview,

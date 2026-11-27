@@ -47,6 +47,8 @@ test('dist HTML artifacts match ui/ sources, carry generated banner and synced v
   assert.equal(appHtml.includes('min-height: 460px;'), false);
   assert.ok(appHtml.includes('id="list-container" role="tabpanel" aria-labelledby="tab-dir"'));
   assert.equal(appHtml.includes('aria-label="文件列表"'), false);
+  assert.equal(inlineHtml.includes('sub-note'), false);
+  assert.equal(inlineHtml.includes('sub-sep'), false);
   assert.equal(questionHtml.includes('has-thumb'), false);
   assert.ok(questionHtml.includes('id="img-lightbox-status"'));
   assert.ok(questionHtml.includes('id="q-header-actions" style="display:none;"'));
@@ -280,11 +282,22 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.match(questionCss, /\.q-btn\s*\{[^}]*white-space:\s*nowrap/);
   assert.match(questionCss, /\.q-btn\s*\{[^}]*flex-shrink:\s*0/);
   assert.equal(/\.q-paste-btn\s*\{/.test(questionCss), false);
-  assert.match(questionCss, /\.img-lightbox-foot\s*\{[^}]*flex-wrap:\s*wrap/);
+  assert.match(themeCss, /\.win-modal-foot\s*\{[^}]*flex-wrap:\s*wrap/);
+  assert.match(themeCss, /\.win-modal-head\s*\{[^}]*background:\s*var\(--bg-secondary\)/);
+  assert.match(themeCss, /\.win-modal-body\s*\{[^}]*min-height:\s*0/);
+  assert.match(themeCss, /\.search-field\s*\{/);
+  assert.match(themeCss, /\.ctx-menu:focus:not\(:focus-visible\)\s*\{[^}]*outline:\s*none/);
+  assert.match(themeCss, /\.ctx-menu\.kb-focus\s+\.ctx-item\.active,[\s\S]*outline:\s*2px\s+solid\s+var\(--ring-primary\)/);
+  assert.match(themeCss, /@media\s*\(prefers-contrast:\s*more\)/);
+  assert.equal(/\.status-bar\s*\{[^}]*display:\s*none/.test(themeCss), false);
   assert.match(questionCss, /\.img-lightbox-status\s*\{/);
-  assert.match(questionCss, /\.img-lightbox-status:empty\s*\{[^}]*display:\s*none/);
+  assert.match(questionCss, /\.img-lightbox-status:empty\s*\{[^}]*height:\s*0/);
+  assert.equal(/\.img-lightbox-status:empty\s*\{[^}]*display:\s*none/.test(questionCss), false);
   assert.equal(/\.img-lightbox-status\s*\{[^}]*white-space:\s*nowrap/.test(questionCss), false);
   assert.match(questionCss, /\.img-lightbox-status\.error\s*\{/);
+  assert.equal(questionCss.includes('style*="display:none"'), false);
+  assert.match(questionCss, /\.q-header:has\(\+\s*\.q-subtitle:not\(\.is-hidden\)\)/);
+  assert.match(questionCss, /\.q-header:has\(\.q-header-actions\.is-hidden\)\s+\.q-count/);
   assert.match(questionCss, /\.q-btn\.primary\s*\{[^}]*background:\s*var\(--bg-primary-solid\)/);
   assert.match(questionCss, /\.q-opt\.selected\s+\.q-opt-indicator\s*\{[^}]*background:\s*var\(--bg-primary-solid\)/);
   assert.match(questionCss, /\.file-chip-btn\s*\{[^}]*flex-shrink:\s*0/);
@@ -298,21 +311,24 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.match(browserCss, /\.icon-btn:disabled,\s*\.pill-btn:disabled\s*\{[^}]*cursor:\s*not-allowed/);
   assert.match(browserCss, /\.root-badge\s*\{[^}]*color:\s*var\(--text-tertiary\)/);
   assert.equal(/\.root-badge\s*\{[^}]*opacity:/.test(browserCss), false);
+  assert.equal(/\.root-chip\.invalid\s*\{[^}]*opacity:\s*0\.6/.test(browserCss), false);
   assert.match(browserCss, /\.root-chip\.active\s+\.root-badge\s*\{[^}]*color:\s*inherit/);
+  assert.match(browserCss, /\.prefs-bar\.open\s*\{[^}]*max-height:[^}]*overflow-y:\s*auto/);
   assert.match(browserCss, /\.path-input\s*\{[^}]*min-width:\s*0/);
   assert.match(browserCss, /\.search-wrap\s*\{[^}]*min-width:\s*0/);
   assert.match(themeCss, /dialog\.win-modal:modal\s*\{[^}]*overscroll-behavior:\s*contain/);
   assert.equal(themeCss.includes('backdrop-filter:'), false);
   assert.match(questionCss, /\.q-opt-indicator\s*\{[^}]*border:\s*1\.5px\s+solid\s+var\(--text-tertiary\)/);
-  assert.match(questionCss, /\.img-lightbox-body\s*\{[^}]*min-height:\s*0/);
   assert.equal(questionCss.includes('min-height: 180px;'), false);
-  assert.match(browserCss, /\.ql-body\s*\{[^}]*min-height:\s*0/);
   assert.equal(browserCss.includes('min-height: 140px;'), false);
   assert.match(inlineCss, /@container\s+inline-card\s*\(max-width:\s*420px\)/);
-  assert.match(inlineCss, /\.hdr-btn-scope\s*\{[^}]*display:\s*none/);
+  assert.match(inlineCss, /\.hdr-btn-scope\s*\{[^}]*clip-path:\s*inset\(50%\)/);
+  assert.equal(/\.hdr-btn-scope\s*\{[^}]*display:\s*none/.test(inlineCss), false);
+  assert.match(inlineCss, /\.actions\s*\{[^}]*visibility:\s*hidden/);
   assert.match(browserCss, /\.toast\.error\s*\{[^}]*background:\s*var\(--bg-danger-solid\)/);
   assert.match(browserCss, /container-type:\s*inline-size/);
   assert.match(browserCss, /\.row-actions\s+\.secondary-action/);
+  assert.match(browserCss, /\.row-actions\s*\{[^}]*visibility:\s*hidden/);
   assert.match(browserCss, /\.file-row:focus-within\s+\.row-actions/);
   assert.match(browserCss, /pointer-events:\s*none/);
   assert.equal(browserCss.includes('transition: all'), false);
@@ -388,10 +404,12 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.match(inlineCss, /\.status-filters\s*\{[^}]*max-width:\s*100%/);
   assert.equal(/\.status-filters\s*\{[^}]*flex-shrink:\s*0/.test(inlineCss), false);
   assert.equal(/\.row-check\s*\{[^}]*opacity:\s*0\.3\b/.test(inlineCss), false);
-  assert.match(inlineCss, /\.row:hover\s*\{[^}]*color-mix\(in oklab,/);
+  assert.match(themeCss, /--row-bg-hover:\s*color-mix\(in oklab,/);
+  assert.match(themeCss, /--row-bg-selected:\s*color-mix\(in oklab,/);
+  assert.match(inlineCss, /\.row:hover\s*\{[^}]*var\(--row-bg-hover\)/);
   assert.equal(inlineCss.includes('.row.checked .actions'), false);
-  assert.match(browserCss, /\.file-row:hover\s*\{[^}]*color-mix\(in oklab,/);
-  assert.match(browserCss, /\.file-row\.selected\s*\{[^}]*color-mix\(in oklab,/);
+  assert.match(browserCss, /\.file-row:hover\s*\{[^}]*var\(--row-bg-hover\)/);
+  assert.match(browserCss, /\.file-row\.selected\s*\{[^}]*var\(--row-bg-selected\)/);
   assert.match(browserCss, /\.list-container:not\(:has\(\.file-row\.selected\s*~\s*\.file-row\.selected\)\)\s+\.file-row\.selected\s+\.row-actions/);
   assert.match(
     browserCss,
@@ -399,9 +417,14 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   );
   assert.equal(browserCss.includes('.pill-btn:not(.primary):not(.danger-btn)'), false);
   assert.match(browserCss, /\.roots-bar\s*\{[^}]*scrollbar-width:\s*thin/);
+  assert.match(browserCss, /\.breadcrumbs\s*\{[^}]*scrollbar-width:\s*thin/);
   assert.match(
     browserCss,
     /@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{\s*\.roots-bar\s*\{[^}]*scrollbar-width:\s*none[^}]*animation-timeline:\s*scroll\(self inline\)/
+  );
+  assert.match(
+    browserCss,
+    /@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{\s*\.breadcrumbs\s*\{[^}]*scrollbar-width:\s*none[^}]*animation-timeline:\s*scroll\(self inline\)/
   );
   assert.match(browserCss, /@container\s+browser-app\s*\(max-width:\s*420px\)[\s\S]*\.batch-bar\s+\.pill-btn\s*\{[^}]*min-block-size:\s*24px[^}]*--icon-start:\s*initial/);
   assert.match(themeCss, /\.ctx-menu\s*\{[^}]*max-width:\s*min\(276px,\s*calc\(100vw - 12px\)\)/);

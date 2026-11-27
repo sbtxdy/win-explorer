@@ -30,7 +30,11 @@ function hashFile(filePath) {
 function collectFiles(rootDir, entries) {
   const map = new Map();
   const walk = (absPath, relPrefix) => {
-    const stat = fs.statSync(absPath);
+    const stat = fs.lstatSync(absPath);
+    if (stat.isSymbolicLink()) {
+      map.set(relPrefix, '__symlink__');
+      return;
+    }
     if (stat.isDirectory()) {
       for (const dirent of fs.readdirSync(absPath, { withFileTypes: true })) {
         const childRel = relPrefix ? `${relPrefix}/${dirent.name}` : dirent.name;
@@ -45,7 +49,7 @@ function collectFiles(rootDir, entries) {
 
   for (const rel of entries) {
     const abs = path.join(rootDir, rel);
-    if (fs.existsSync(abs)) {
+    if (fs.lstatSync(abs, { throwIfNoEntry: false })) {
       walk(abs, rel);
     }
   }
@@ -58,11 +62,24 @@ export function diffRuntimeSync(sourceRoot = ROOT, destDir = null) {
   const targetDir = destDir || path.join(os.homedir(), '.gemini', 'config', 'plugins', pluginName);
 
   const srcFiles = collectFiles(sourceRoot, RUNTIME_ENTRIES);
-  if (!fs.existsSync(targetDir)) {
+  const targetStat = fs.lstatSync(targetDir, { throwIfNoEntry: false });
+  if (!targetStat) {
     return {
       installed: false,
+      isSymlink: false,
       targetDir,
       missing: [...srcFiles.keys()],
+      modified: [],
+      extra: [],
+      inSync: false,
+    };
+  }
+  if (targetStat.isSymbolicLink() || !targetStat.isDirectory()) {
+    return {
+      installed: true,
+      isSymlink: targetStat.isSymbolicLink(),
+      targetDir,
+      missing: [],
       modified: [],
       extra: [],
       inSync: false,
@@ -84,6 +101,7 @@ export function diffRuntimeSync(sourceRoot = ROOT, destDir = null) {
 
   return {
     installed: true,
+    isSymlink: false,
     targetDir,
     missing,
     modified,
@@ -101,6 +119,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   process.stdout.write(`[OK] Version synced (v${version}) and dist/ matches ui/\n`);
   if (!report.installed) {
     process.stdout.write(`[WARN] Plugin not installed at ${report.targetDir}\n`);
+    if (strict) process.exit(1);
+  } else if (report.isSymlink) {
+    process.stdout.write(`[DRIFT] Installed plugin path is a symlink/junction (expected real directory): ${report.targetDir}\n`);
     if (strict) process.exit(1);
   } else if (report.inSync) {
     process.stdout.write(`[OK] Installed plugin matches workspace (${report.targetDir})\n`);

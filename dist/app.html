@@ -47,6 +47,8 @@
   --surface-highlight: inset 0 1px 0 var(--surface-highlight-color);
   --surface-hover: color-mix(in oklab, var(--text-primary) 5.5%, transparent);
   --surface-selected: color-mix(in oklab, var(--ring-primary) 12%, transparent);
+  --row-bg-hover: color-mix(in oklab, var(--bg-primary) 94.5%, var(--text-primary) 5.5%);
+  --row-bg-selected: color-mix(in oklab, var(--bg-primary) 87%, var(--ring-primary) 13%);
   --kbd-bg: light-dark(rgba(15, 23, 42, 0.06), rgba(255, 255, 255, 0.07));
   --input-bg: var(--color-background-primary, light-dark(#ffffff, #121419));
   --dot-added: light-dark(#16a34a, #34d399);
@@ -330,6 +332,81 @@ html, body {
   flex-shrink: 0;
 }
 
+/* Shared Search Field Primitive */
+.search-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.search-field::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 13px;
+  height: 13px;
+  background-color: var(--text-tertiary);
+  mask: var(--icon-search) no-repeat center / contain;
+  pointer-events: none;
+  forced-color-adjust: none;
+}
+
+.search-field:focus-within::before {
+  background-color: var(--text-secondary);
+}
+
+.search-field-input {
+  width: 100%;
+  height: 28px;
+  padding: 0 26px 0 26px;
+  border-radius: var(--radius-btn);
+  border: 1px solid var(--border-primary);
+  background: var(--input-bg);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.search-field-input::placeholder {
+  color: var(--text-tertiary);
+}
+
+.search-field-input:focus {
+  border-color: var(--ring-primary);
+}
+
+.search-field-input:focus-visible {
+  outline: 2px solid var(--ring-primary);
+  outline-offset: -1px;
+}
+
+.search-field-clear {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  font-size: 12px;
+  --icon-style-size: 12px;
+  --icon-style-voffset: 0em;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+
+.search-field-clear:hover {
+  color: var(--text-primary);
+  background: var(--surface-hover);
+}
+
 /* Custom Right-Click Context Menu */
 .ctx-menu {
   position: fixed;
@@ -345,6 +422,9 @@ html, body {
   border: 1px solid var(--border-menu);
   box-shadow: var(--shadow-menu), var(--surface-highlight);
   user-select: none;
+}
+
+.ctx-menu:focus:not(:focus-visible) {
   outline: none;
 }
 
@@ -479,6 +559,16 @@ html, body {
   background: var(--bg-danger);
 }
 
+.ctx-menu.kb-focus .ctx-item.active,
+.ctx-menu.kb-focus .ctx-bar-btn.active {
+  outline: 2px solid var(--ring-primary);
+  outline-offset: -2px;
+}
+
+.ctx-menu.kb-focus .ctx-item.danger.active {
+  outline-color: var(--text-danger);
+}
+
 .ctx-item-hint {
   font-family: var(--font-mono-ui);
   font-size: 10.5px;
@@ -528,27 +618,94 @@ dialog.win-modal::backdrop {
   overscroll-behavior: contain;
 }
 
-.status-bar {
-  display: none;
+.win-modal-head {
   flex-shrink: 0;
-  padding: 6px 14px;
-  font-size: 11.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--bg-secondary);
+  box-shadow: var(--surface-highlight);
+  border-bottom: 1px solid var(--border-secondary);
+}
+
+.win-modal-head-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.win-modal-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.win-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.win-modal-foot {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 10px;
+  padding: 8px 14px;
+  background: var(--bg-secondary);
   border-top: 1px solid var(--border-secondary);
+}
+
+.status-bar {
+  flex-shrink: 0;
+  height: 0;
+  padding: 0 14px;
+  overflow: hidden;
+  opacity: 0;
+  font-size: 11.5px;
+  border-top: 0 solid var(--border-secondary);
   background: var(--bg-secondary);
   color: var(--text-info);
+  pointer-events: none;
 }
 
 .status-bar.show {
-  display: block;
+  height: auto;
+  padding: 6px 14px;
+  overflow: visible;
+  opacity: 1;
+  border-top-width: 1px;
+  pointer-events: auto;
 }
 
 .status-bar.error {
   color: var(--text-danger);
 }
 
+@media (prefers-contrast: more) {
+  :root {
+    --border-primary: light-dark(rgba(15, 23, 42, 0.36), rgba(255, 255, 255, 0.34));
+    --border-secondary: light-dark(rgba(15, 23, 42, 0.24), rgba(255, 255, 255, 0.24));
+    --border-menu: light-dark(rgba(15, 23, 42, 0.42), rgba(255, 255, 255, 0.40));
+    --text-tertiary: light-dark(#3f4654, #b6bfd2);
+  }
+}
+
 @media (forced-colors: active) {
   :where(button, a, input, select, textarea, [tabindex]):focus-visible {
     outline-color: Highlight;
+  }
+
+  .search-field::before {
+    background-color: CanvasText;
   }
 
   .hdr-btn:hover:not(:disabled),
@@ -811,7 +968,9 @@ html, body {
 }
 
 .root-chip.invalid {
-  opacity: 0.6;
+  color: var(--text-tertiary);
+  text-decoration: line-through;
+  text-decoration-color: var(--text-danger);
   cursor: default;
 }
 
@@ -858,6 +1017,8 @@ html, body {
 
 .prefs-bar.open {
   display: flex;
+  max-height: min(136px, 30vh);
+  overflow-y: auto;
 }
 
 .prefs-label {
@@ -902,13 +1063,14 @@ html, body {
   border-radius: var(--radius-btn);
   border: 1px solid var(--border-primary);
   background: var(--input-bg);
-  scrollbar-width: none;
+  scrollbar-width: thin;
   --fade-size: 20px;
   scroll-padding-inline: var(--fade-size);
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .breadcrumbs {
+    scrollbar-width: none;
     mask:
       linear-gradient(black, black) no-clip subtract,
       linear-gradient(to right, black, transparent) 2px 1px / var(--fade-start) calc(100% - 2px) no-repeat no-clip,
@@ -968,8 +1130,7 @@ html, body {
   font-family: var(--font-mono-ui);
 }
 
-.path-input:focus-visible,
-.search-input:focus-visible {
+.path-input:focus-visible {
   outline: 2px solid var(--ring-primary);
   outline-offset: -1px;
 }
@@ -981,72 +1142,8 @@ html, body {
 }
 
 .search-wrap {
-  position: relative;
   flex: 1;
   min-width: 0;
-  display: flex;
-  align-items: center;
-}
-
-.search-wrap::before {
-  content: "";
-  position: absolute;
-  left: 8px;
-  width: 13px;
-  height: 13px;
-  background-color: var(--text-tertiary);
-  mask: var(--icon-search) no-repeat center / contain;
-  pointer-events: none;
-  forced-color-adjust: none;
-}
-
-.search-wrap:focus-within::before {
-  background-color: var(--text-secondary);
-}
-
-.search-input {
-  width: 100%;
-  height: 28px;
-  padding: 0 26px 0 26px;
-  border-radius: var(--radius-btn);
-  border: 1px solid var(--border-primary);
-  background: var(--input-bg);
-  color: var(--text-primary);
-  font-family: inherit;
-  font-size: 12px;
-  transition: border-color 0.12s ease;
-}
-
-.search-input::placeholder {
-  color: var(--text-tertiary);
-}
-
-.search-input:focus {
-  border-color: var(--ring-primary);
-}
-
-.clear-search {
-  position: absolute;
-  right: 4px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 20px;
-  height: 20px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-tertiary);
-  cursor: pointer;
-  font-size: 12px;
-  padding: 0;
-  --icon-style-size: 12px;
-  --icon-style-voffset: 0px;
-  transition: color 0.12s ease, background 0.12s ease;
-}
-
-.clear-search:hover {
-  color: var(--text-primary);
-  background: var(--surface-hover);
 }
 
 .select-sort {
@@ -1122,12 +1219,12 @@ html, body {
 }
 
 .file-row:hover {
-  --row-action-bg: color-mix(in oklab, var(--bg-primary) 94.5%, var(--text-primary) 5.5%);
+  --row-action-bg: var(--row-bg-hover);
   background: var(--row-action-bg);
 }
 
 .file-row.selected {
-  --row-action-bg: color-mix(in oklab, var(--bg-primary) 87%, var(--ring-primary) 13%);
+  --row-action-bg: var(--row-bg-selected);
   background: var(--row-action-bg);
 }
 
@@ -1225,6 +1322,7 @@ html, body {
   border-radius: var(--radius-btn);
   background: linear-gradient(to right, transparent, var(--row-action-bg) 18px);
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
   transition: opacity 0.1s ease;
   flex-shrink: 0;
@@ -1234,6 +1332,7 @@ html, body {
 .list-container:not(:has(.file-row.selected ~ .file-row.selected)) .file-row.selected .row-actions,
 .file-row:focus-within .row-actions {
   opacity: 1;
+  visibility: visible;
   pointer-events: auto;
 }
 
@@ -1259,6 +1358,11 @@ html, body {
 
   .roots-bar {
     padding: 5px 10px;
+  }
+
+  .prefs-bar {
+    gap: 6px 10px;
+    padding: 6px 10px;
   }
 
   .header-actions {
@@ -1444,38 +1548,7 @@ html, body {
   width: min(680px, calc(100vw - 24px));
 }
 
-.ql-head {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 14px;
-  background: var(--bg-secondary);
-  box-shadow: var(--surface-highlight);
-  border-bottom: 1px solid var(--border-secondary);
-}
-
-.ql-head-main {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.ql-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .ql-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: auto;
   background: var(--bg-primary);
 }
 
@@ -1534,15 +1607,7 @@ html, body {
 }
 
 .ql-foot {
-  flex-shrink: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
   gap: 8px;
-  padding: 8px 14px;
-  background: var(--bg-secondary);
-  border-top: 1px solid var(--border-secondary);
 }
 
 .ql-foot-actions {
@@ -1558,20 +1623,7 @@ html, body {
   width: min(400px, calc(100vw - 24px));
 }
 
-.action-dialog-head {
-  flex-shrink: 0;
-  padding: 10px 14px;
-  font-size: 13px;
-  font-weight: 600;
-  background: var(--bg-secondary);
-  box-shadow: var(--surface-highlight);
-  border-bottom: 1px solid var(--border-secondary);
-}
-
 .action-dialog-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: auto;
   padding: 14px;
   display: flex;
   flex-direction: column;
@@ -1618,13 +1670,7 @@ html, body {
 }
 
 .action-dialog-foot {
-  flex-shrink: 0;
-  display: flex;
-  justify-content: flex-end;
   gap: 6px;
-  padding: 8px 14px;
-  background: var(--bg-secondary);
-  border-top: 1px solid var(--border-secondary);
   --pill-bg: var(--bg-primary);
 }
 
@@ -1706,10 +1752,6 @@ html, body {
   .file-row.selected {
     outline: 2px solid Highlight;
     outline-offset: -2px;
-  }
-
-  .search-wrap::before {
-    background-color: CanvasText;
   }
 
   .row-actions {
@@ -1799,9 +1841,9 @@ html, body {
         <button class="icon-btn ui-icon" id="btn-pin" type="button" data-icon="star-outline" title="收藏/取消收藏当前目录" aria-label="收藏当前目录" aria-pressed="false"></button>
       </div>
       <div class="filter-row">
-        <div class="search-wrap">
-          <input class="search-input" id="search-input" type="text" aria-label="按名称过滤文件" placeholder="按名称过滤..." />
-          <button class="clear-search ui-icon" id="btn-clear-search" type="button" style="display:none;" data-icon="close" aria-label="清除过滤"></button>
+        <div class="search-wrap search-field">
+          <input class="search-input search-field-input" id="search-input" type="text" aria-label="按名称过滤文件" placeholder="按名称过滤..." />
+          <button class="clear-search search-field-clear ui-icon" id="btn-clear-search" type="button" style="display:none;" data-icon="close" aria-label="清除过滤"></button>
         </div>
         <button class="pill-btn toggle-btn" id="btn-recursive" type="button" aria-pressed="false" title="搜索时向下递归扫描最多 4 层子目录（2 秒超时保护）">含子目录</button>
         <select class="select-sort" id="sel-sort" title="排序方式" aria-label="排序方式">
@@ -1843,16 +1885,16 @@ html, body {
   </div>
 
   <dialog class="win-modal quick-look-dialog" id="quick-look-dialog" closedby="any" aria-labelledby="ql-title">
-    <div class="ql-head">
-      <div class="ql-head-main">
-        <span class="ql-title" id="ql-title">快速预览</span>
+    <div class="ql-head win-modal-head">
+      <div class="ql-head-main win-modal-head-main">
+        <span class="ql-title win-modal-title" id="ql-title">快速预览</span>
         <span class="tag-pill" id="ql-badge" style="display:none;"></span>
       </div>
       <button class="pill-btn" id="btn-ql-close" type="button" aria-label="关闭快速预览">关闭</button>
     </div>
-    <div class="ql-body" id="ql-body"></div>
+    <div class="ql-body win-modal-body" id="ql-body"></div>
     <div class="ql-meta" id="ql-meta"></div>
-    <div class="ql-foot">
+    <div class="ql-foot win-modal-foot">
       <div class="ql-foot-actions">
         <button class="pill-btn" id="btn-ql-aux" type="button" data-icon-start="eye" style="display:none;">侧栏预览</button>
         <button class="pill-btn primary" id="btn-ql-reveal" type="button" data-icon-start="locate">定位</button>
@@ -1863,16 +1905,16 @@ html, body {
   </dialog>
 
   <dialog class="win-modal action-dialog" id="action-dialog" closedby="any" aria-labelledby="action-dialog-title">
-    <div class="action-dialog-head">
-      <span class="action-dialog-title" id="action-dialog-title">操作确认</span>
+    <div class="action-dialog-head win-modal-head">
+      <span class="action-dialog-title win-modal-title" id="action-dialog-title">操作确认</span>
     </div>
-    <div class="action-dialog-body">
+    <div class="action-dialog-body win-modal-body">
       <p class="action-dialog-desc" id="action-dialog-desc"></p>
       <input class="action-dialog-input" id="action-dialog-input" type="text" style="display:none;" aria-label="文件夹名称" />
       <div class="action-dialog-error" id="action-dialog-error" role="alert" style="display:none;"></div>
       <ul class="action-dialog-list" id="action-dialog-list" style="display:none;"></ul>
     </div>
-    <div class="action-dialog-foot">
+    <div class="action-dialog-foot win-modal-foot">
       <button class="pill-btn" id="btn-action-cancel" type="button">取消</button>
       <button class="pill-btn primary" id="btn-action-confirm" type="button">确认</button>
     </div>
@@ -1964,8 +2006,12 @@ function createBridge(options = {}) {
     1,
     Number.isInteger(maxConcurrentToolCalls) ? maxConcurrentToolCalls : 4
   );
+  const maxLowInFlight = maxInFlight > 1 ? Math.min(2, maxInFlight - 1) : 1;
   let inFlightToolCalls = 0;
-  const toolCallQueue = [];
+  let inFlightLowCalls = 0;
+  const highToolQueue = [];
+  const normalToolQueue = [];
+  const lowToolQueue = [];
 
   function postToHost(payload) {
     window.parent.postMessage(payload, '*');
@@ -1997,10 +2043,21 @@ function createBridge(options = {}) {
     });
   }
 
+  function popNextToolCall() {
+    if (highToolQueue.length > 0) return highToolQueue.shift();
+    if (normalToolQueue.length > 0) return normalToolQueue.shift();
+    if (lowToolQueue.length > 0 && inFlightLowCalls < maxLowInFlight) {
+      return lowToolQueue.shift();
+    }
+    return null;
+  }
+
   function drainToolCallQueue() {
-    while (!disposed && inFlightToolCalls < maxInFlight && toolCallQueue.length > 0) {
-      const next = toolCallQueue.shift();
+    while (!disposed && inFlightToolCalls < maxInFlight) {
+      const next = popNextToolCall();
+      if (!next) break;
       inFlightToolCalls += 1;
+      if (next.isLow) inFlightLowCalls += 1;
       sendRequest('tools/call', { name: next.name, arguments: next.args }, next.options)
         .then((res) => {
           const errMsg = getToolResultError(res);
@@ -2012,6 +2069,7 @@ function createBridge(options = {}) {
         }, next.reject)
         .finally(() => {
           inFlightToolCalls -= 1;
+          if (next.isLow) inFlightLowCalls -= 1;
           drainToolCallQueue();
         });
     }
@@ -2019,8 +2077,12 @@ function createBridge(options = {}) {
 
   function callServerTool(name, args, callOptions = {}) {
     if (disposed) return Promise.reject(teardownError());
+    const opts = callOptions || {};
+    const priority = opts.priority === 'high' || opts.priority === 'low' ? opts.priority : 'normal';
+    const isLow = priority === 'low';
+    const targetQueue = priority === 'high' ? highToolQueue : isLow ? lowToolQueue : normalToolQueue;
     return new Promise((resolve, reject) => {
-      toolCallQueue.push({ name, args: args || {}, options: callOptions || {}, resolve, reject });
+      targetQueue.push({ name, args: args || {}, options: opts, isLow, resolve, reject });
       drainToolCallQueue();
     });
   }
@@ -2102,7 +2164,9 @@ function createBridge(options = {}) {
         disposed = true;
         connected = false;
         const error = teardownError();
-        for (const entry of toolCallQueue.splice(0)) entry.reject(error);
+        for (const queue of [highToolQueue, normalToolQueue, lowToolQueue]) {
+          for (const entry of queue.splice(0)) entry.reject(error);
+        }
         for (const entry of pending.values()) entry.reject(error);
         pending.clear();
         window.removeEventListener('message', handleMessage);
@@ -2238,13 +2302,11 @@ function createBridge(options = {}) {
     connect,
     sendRequest,
     callServerTool,
-    reportSize,
     createSizeReporter,
     createBootstrapRecovery,
     onTeardown,
     isConnected: () => connected,
     getHostCapabilities: () => hostCapabilities,
-    getHostContext: () => hostContext,
     getMaxInlineHeight,
     hasConversationSurface,
     canPreview,
@@ -2417,6 +2479,7 @@ function createStatusNotifier(statusEl, { durationMs = 2800, onToggle = null } =
       timer = setTimeout(() => {
         timer = null;
         statusEl.className = 'status-bar';
+        statusEl.textContent = '';
         if (onToggle) onToggle();
       }, durationMs);
     }
@@ -2424,8 +2487,9 @@ function createStatusNotifier(statusEl, { durationMs = 2800, onToggle = null } =
   showStatus.clear = () => {
     clearTimeout(timer);
     timer = null;
-    if (statusEl.className !== 'status-bar') {
+    if (statusEl.className !== 'status-bar' || statusEl.textContent) {
       statusEl.className = 'status-bar';
+      statusEl.textContent = '';
       if (onToggle) onToggle();
     }
   };
@@ -2739,6 +2803,7 @@ function createContextMenu({
     menuOpen = false;
     menuFocusIdx = -1;
     menuEl.classList.remove('open');
+    menuEl.classList.remove('kb-focus');
     menuEl.removeAttribute('aria-activedescendant');
     menuEl.style.left = '';
     menuEl.style.top = '';
@@ -2753,17 +2818,18 @@ function createContextMenu({
     closeMenu(true);
   }
 
-  function updateFocus(nextIdx) {
+  function updateFocus(nextIdx, { keyboard = true, scroll = true } = {}) {
     const btns = Array.from(menuEl.querySelectorAll('.ctx-menuitem'));
     if (!btns.length) return;
     const clamped = ((nextIdx % btns.length) + btns.length) % btns.length;
     menuFocusIdx = clamped;
+    menuEl.classList.toggle('kb-focus', Boolean(keyboard));
     btns.forEach((b, i) => b.classList.toggle('active', i === clamped));
     const activeBtn = btns[clamped];
     if (activeBtn.id) {
       menuEl.setAttribute('aria-activedescendant', activeBtn.id);
     }
-    if (typeof activeBtn.scrollIntoView === 'function') {
+    if (scroll && typeof activeBtn.scrollIntoView === 'function') {
       activeBtn.scrollIntoView({ block: 'nearest' });
     }
   }
@@ -2899,6 +2965,7 @@ function createContextMenu({
         top = Math.max(6, viewH - menuH - 6);
       }
     }
+    top = Math.min(top, Math.max(6, viewH - menuH - 6));
     if (viewH > initialViewH) {
       top = Math.min(top, Math.max(6, initialViewH - 60));
     }
@@ -2910,7 +2977,9 @@ function createContextMenu({
     menuEl.style.visibility = 'visible';
     menuEl.focus({ preventScroll: true });
     if (focusFirst) {
-      updateFocus(0);
+      updateFocus(0, { keyboard: true });
+    } else {
+      menuEl.classList.remove('kb-focus');
     }
   }
 
@@ -2953,6 +3022,17 @@ function createContextMenu({
     }
     return true;
   }
+
+  menuEl.addEventListener('pointermove', (e) => {
+    if (!menuOpen) return;
+    const btn = e.target && typeof e.target.closest === 'function' ? e.target.closest('.ctx-menuitem') : null;
+    if (!btn || !menuEl.contains(btn)) return;
+    const btns = Array.from(menuEl.querySelectorAll('.ctx-menuitem'));
+    const idx = btns.indexOf(btn);
+    if (idx >= 0 && (idx !== menuFocusIdx || menuEl.classList.contains('kb-focus'))) {
+      updateFocus(idx, { keyboard: false, scroll: false });
+    }
+  });
 
   document.addEventListener('click', (e) => {
     if (menuOpen && !menuEl.contains(e.target)) {
@@ -3562,7 +3642,23 @@ function measureListContentHeight() {
     typeof last.offsetHeight === 'number' &&
     last.offsetHeight > 0
   ) {
-    return Math.max(0, last.offsetTop + last.offsetHeight - first.offsetTop + 16);
+    let padY = 20;
+    let lastMarginBottom = 1;
+    if (typeof window.getComputedStyle === 'function') {
+      const listStyle = window.getComputedStyle(list);
+      const pt = parseFloat(listStyle?.paddingTop);
+      const pb = parseFloat(listStyle?.paddingBottom);
+      if (Number.isFinite(pt) && Number.isFinite(pb)) {
+        padY = pt + pb;
+      }
+      const lastStyle = window.getComputedStyle(last);
+      const mb = parseFloat(lastStyle?.marginBottom);
+      if (Number.isFinite(mb)) {
+        lastMarginBottom = mb;
+      }
+    }
+    const span = Math.max(0, last.offsetTop + last.offsetHeight - first.offsetTop);
+    return Math.ceil(span + padY + lastMarginBottom);
   }
   return list.scrollHeight;
 }
@@ -4895,7 +4991,7 @@ async function submitActionDialog() {
         closeModalDialog(el.actionDialog);
       }
       showToast(`已新建文件夹：${name}`);
-      if (state.mode === 'directory' && samePath(state.currentPath, pending.parentDir)) {
+      if (isStillInDirectoryView(pending.parentDir)) {
         await loadDirectory(state.currentPath, {
           recordHistory: false,
           preserveQuery: true,
@@ -4941,7 +5037,7 @@ async function submitActionDialog() {
       } else {
         showToast((count > 1 ? `已将 ${count} 项移入回收站` : '已移入回收站') + skipNote);
       }
-      if (isCurrent || (state.mode === 'directory' && samePath(state.currentPath, sourceDir))) {
+      if (isStillInDirectoryView(sourceDir)) {
         await loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
       }
     } catch (err) {
@@ -4951,7 +5047,7 @@ async function submitActionDialog() {
         closeModalDialog(el.actionDialog);
       }
       showToast(`移入回收站失败：${err.message}`, true);
-      if (isCurrent || (state.mode === 'directory' && samePath(state.currentPath, sourceDir))) {
+      if (isStillInDirectoryView(sourceDir)) {
         await loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
       }
       if (isCurrent && !el.actionDialog.open) {

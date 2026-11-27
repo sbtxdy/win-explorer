@@ -38,6 +38,8 @@
   --surface-highlight: inset 0 1px 0 var(--surface-highlight-color);
   --surface-hover: color-mix(in oklab, var(--text-primary) 5.5%, transparent);
   --surface-selected: color-mix(in oklab, var(--ring-primary) 12%, transparent);
+  --row-bg-hover: color-mix(in oklab, var(--bg-primary) 94.5%, var(--text-primary) 5.5%);
+  --row-bg-selected: color-mix(in oklab, var(--bg-primary) 87%, var(--ring-primary) 13%);
   --kbd-bg: light-dark(rgba(15, 23, 42, 0.06), rgba(255, 255, 255, 0.07));
   --input-bg: var(--color-background-primary, light-dark(#ffffff, #121419));
   --dot-added: light-dark(#16a34a, #34d399);
@@ -321,6 +323,81 @@ html, body {
   flex-shrink: 0;
 }
 
+/* Shared Search Field Primitive */
+.search-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.search-field::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 13px;
+  height: 13px;
+  background-color: var(--text-tertiary);
+  mask: var(--icon-search) no-repeat center / contain;
+  pointer-events: none;
+  forced-color-adjust: none;
+}
+
+.search-field:focus-within::before {
+  background-color: var(--text-secondary);
+}
+
+.search-field-input {
+  width: 100%;
+  height: 28px;
+  padding: 0 26px 0 26px;
+  border-radius: var(--radius-btn);
+  border: 1px solid var(--border-primary);
+  background: var(--input-bg);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.search-field-input::placeholder {
+  color: var(--text-tertiary);
+}
+
+.search-field-input:focus {
+  border-color: var(--ring-primary);
+}
+
+.search-field-input:focus-visible {
+  outline: 2px solid var(--ring-primary);
+  outline-offset: -1px;
+}
+
+.search-field-clear {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  font-size: 12px;
+  --icon-style-size: 12px;
+  --icon-style-voffset: 0em;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+
+.search-field-clear:hover {
+  color: var(--text-primary);
+  background: var(--surface-hover);
+}
+
 /* Custom Right-Click Context Menu */
 .ctx-menu {
   position: fixed;
@@ -336,6 +413,9 @@ html, body {
   border: 1px solid var(--border-menu);
   box-shadow: var(--shadow-menu), var(--surface-highlight);
   user-select: none;
+}
+
+.ctx-menu:focus:not(:focus-visible) {
   outline: none;
 }
 
@@ -470,6 +550,16 @@ html, body {
   background: var(--bg-danger);
 }
 
+.ctx-menu.kb-focus .ctx-item.active,
+.ctx-menu.kb-focus .ctx-bar-btn.active {
+  outline: 2px solid var(--ring-primary);
+  outline-offset: -2px;
+}
+
+.ctx-menu.kb-focus .ctx-item.danger.active {
+  outline-color: var(--text-danger);
+}
+
 .ctx-item-hint {
   font-family: var(--font-mono-ui);
   font-size: 10.5px;
@@ -519,27 +609,94 @@ dialog.win-modal::backdrop {
   overscroll-behavior: contain;
 }
 
-.status-bar {
-  display: none;
+.win-modal-head {
   flex-shrink: 0;
-  padding: 6px 14px;
-  font-size: 11.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--bg-secondary);
+  box-shadow: var(--surface-highlight);
+  border-bottom: 1px solid var(--border-secondary);
+}
+
+.win-modal-head-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.win-modal-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.win-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.win-modal-foot {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 10px;
+  padding: 8px 14px;
+  background: var(--bg-secondary);
   border-top: 1px solid var(--border-secondary);
+}
+
+.status-bar {
+  flex-shrink: 0;
+  height: 0;
+  padding: 0 14px;
+  overflow: hidden;
+  opacity: 0;
+  font-size: 11.5px;
+  border-top: 0 solid var(--border-secondary);
   background: var(--bg-secondary);
   color: var(--text-info);
+  pointer-events: none;
 }
 
 .status-bar.show {
-  display: block;
+  height: auto;
+  padding: 6px 14px;
+  overflow: visible;
+  opacity: 1;
+  border-top-width: 1px;
+  pointer-events: auto;
 }
 
 .status-bar.error {
   color: var(--text-danger);
 }
 
+@media (prefers-contrast: more) {
+  :root {
+    --border-primary: light-dark(rgba(15, 23, 42, 0.36), rgba(255, 255, 255, 0.34));
+    --border-secondary: light-dark(rgba(15, 23, 42, 0.24), rgba(255, 255, 255, 0.24));
+    --border-menu: light-dark(rgba(15, 23, 42, 0.42), rgba(255, 255, 255, 0.40));
+    --text-tertiary: light-dark(#3f4654, #b6bfd2);
+  }
+}
+
 @media (forced-colors: active) {
   :where(button, a, input, select, textarea, [tabindex]):focus-visible {
     outline-color: Highlight;
+  }
+
+  .search-field::before {
+    background-color: CanvasText;
   }
 
   .hdr-btn:hover:not(:disabled),

@@ -47,6 +47,8 @@
   --surface-highlight: inset 0 1px 0 var(--surface-highlight-color);
   --surface-hover: color-mix(in oklab, var(--text-primary) 5.5%, transparent);
   --surface-selected: color-mix(in oklab, var(--ring-primary) 12%, transparent);
+  --row-bg-hover: color-mix(in oklab, var(--bg-primary) 94.5%, var(--text-primary) 5.5%);
+  --row-bg-selected: color-mix(in oklab, var(--bg-primary) 87%, var(--ring-primary) 13%);
   --kbd-bg: light-dark(rgba(15, 23, 42, 0.06), rgba(255, 255, 255, 0.07));
   --input-bg: var(--color-background-primary, light-dark(#ffffff, #121419));
   --dot-added: light-dark(#16a34a, #34d399);
@@ -330,6 +332,81 @@ html, body {
   flex-shrink: 0;
 }
 
+/* Shared Search Field Primitive */
+.search-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.search-field::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 13px;
+  height: 13px;
+  background-color: var(--text-tertiary);
+  mask: var(--icon-search) no-repeat center / contain;
+  pointer-events: none;
+  forced-color-adjust: none;
+}
+
+.search-field:focus-within::before {
+  background-color: var(--text-secondary);
+}
+
+.search-field-input {
+  width: 100%;
+  height: 28px;
+  padding: 0 26px 0 26px;
+  border-radius: var(--radius-btn);
+  border: 1px solid var(--border-primary);
+  background: var(--input-bg);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.search-field-input::placeholder {
+  color: var(--text-tertiary);
+}
+
+.search-field-input:focus {
+  border-color: var(--ring-primary);
+}
+
+.search-field-input:focus-visible {
+  outline: 2px solid var(--ring-primary);
+  outline-offset: -1px;
+}
+
+.search-field-clear {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  font-size: 12px;
+  --icon-style-size: 12px;
+  --icon-style-voffset: 0em;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+
+.search-field-clear:hover {
+  color: var(--text-primary);
+  background: var(--surface-hover);
+}
+
 /* Custom Right-Click Context Menu */
 .ctx-menu {
   position: fixed;
@@ -345,6 +422,9 @@ html, body {
   border: 1px solid var(--border-menu);
   box-shadow: var(--shadow-menu), var(--surface-highlight);
   user-select: none;
+}
+
+.ctx-menu:focus:not(:focus-visible) {
   outline: none;
 }
 
@@ -479,6 +559,16 @@ html, body {
   background: var(--bg-danger);
 }
 
+.ctx-menu.kb-focus .ctx-item.active,
+.ctx-menu.kb-focus .ctx-bar-btn.active {
+  outline: 2px solid var(--ring-primary);
+  outline-offset: -2px;
+}
+
+.ctx-menu.kb-focus .ctx-item.danger.active {
+  outline-color: var(--text-danger);
+}
+
 .ctx-item-hint {
   font-family: var(--font-mono-ui);
   font-size: 10.5px;
@@ -528,27 +618,94 @@ dialog.win-modal::backdrop {
   overscroll-behavior: contain;
 }
 
-.status-bar {
-  display: none;
+.win-modal-head {
   flex-shrink: 0;
-  padding: 6px 14px;
-  font-size: 11.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--bg-secondary);
+  box-shadow: var(--surface-highlight);
+  border-bottom: 1px solid var(--border-secondary);
+}
+
+.win-modal-head-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.win-modal-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.win-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.win-modal-foot {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 10px;
+  padding: 8px 14px;
+  background: var(--bg-secondary);
   border-top: 1px solid var(--border-secondary);
+}
+
+.status-bar {
+  flex-shrink: 0;
+  height: 0;
+  padding: 0 14px;
+  overflow: hidden;
+  opacity: 0;
+  font-size: 11.5px;
+  border-top: 0 solid var(--border-secondary);
   background: var(--bg-secondary);
   color: var(--text-info);
+  pointer-events: none;
 }
 
 .status-bar.show {
-  display: block;
+  height: auto;
+  padding: 6px 14px;
+  overflow: visible;
+  opacity: 1;
+  border-top-width: 1px;
+  pointer-events: auto;
 }
 
 .status-bar.error {
   color: var(--text-danger);
 }
 
+@media (prefers-contrast: more) {
+  :root {
+    --border-primary: light-dark(rgba(15, 23, 42, 0.36), rgba(255, 255, 255, 0.34));
+    --border-secondary: light-dark(rgba(15, 23, 42, 0.24), rgba(255, 255, 255, 0.24));
+    --border-menu: light-dark(rgba(15, 23, 42, 0.42), rgba(255, 255, 255, 0.40));
+    --text-tertiary: light-dark(#3f4654, #b6bfd2);
+  }
+}
+
 @media (forced-colors: active) {
   :where(button, a, input, select, textarea, [tabindex]):focus-visible {
     outline-color: Highlight;
+  }
+
+  .search-field::before {
+    background-color: CanvasText;
   }
 
   .hdr-btn:hover:not(:disabled),
@@ -615,7 +772,7 @@ dialog.win-modal::backdrop {
   border-bottom: 1px solid var(--border-secondary);
 }
 
-.q-header:has(+ .q-subtitle:not([style*="display:none"]):not([style*="display: none"])) {
+.q-header:has(+ .q-subtitle:not(.is-hidden)) {
   padding-bottom: 5px;
   border-bottom: none;
 }
@@ -688,7 +845,7 @@ dialog.win-modal::backdrop {
   flex-shrink: 0;
 }
 
-.q-header:has(.q-header-actions[style*="display:none"], .q-header-actions[style*="display: none"]) .q-count {
+.q-header:has(.q-header-actions.is-hidden) .q-count {
   margin-left: auto;
 }
 
@@ -1358,31 +1515,16 @@ dialog.win-modal::backdrop {
 }
 
 .img-lightbox-head {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   gap: 10px;
-  padding: 10px 14px;
-  background: var(--bg-primary);
-  border-bottom: 1px solid var(--border-secondary);
 }
 
 .img-lightbox-head-main {
-  display: flex;
   align-items: baseline;
   gap: 8px;
-  min-width: 0;
 }
 
 .img-lightbox-title {
-  font-weight: 600;
-  font-size: 13px;
   letter-spacing: -0.01em;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .img-lightbox-meta {
@@ -1394,15 +1536,12 @@ dialog.win-modal::backdrop {
 }
 
 .img-lightbox-body {
-  flex: 1 1 auto;
-  min-height: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   padding: 14px;
-  overflow: auto;
-  background: var(--bg-secondary);
+  background: var(--bg-primary);
 }
 
 .img-lightbox-img {
@@ -1425,15 +1564,8 @@ dialog.win-modal::backdrop {
 }
 
 .img-lightbox-foot {
-  flex-shrink: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
   justify-content: space-between;
-  gap: 6px 10px;
   padding: 9px 14px;
-  background: var(--bg-primary);
-  border-top: 1px solid var(--border-secondary);
 }
 
 .img-lightbox-status {
@@ -1446,7 +1578,9 @@ dialog.win-modal::backdrop {
 }
 
 .img-lightbox-status:empty {
-  display: none;
+  flex: 0 0 0;
+  height: 0;
+  overflow: hidden;
 }
 
 .img-lightbox-status.error {
@@ -1499,7 +1633,7 @@ dialog.win-modal::backdrop {
         <span class="q-title" id="q-title">正在加载提问卡片...</span>
         <span class="q-count" id="q-count" style="display:none;"></span>
       </div>
-      <div class="q-header-actions" id="q-header-actions" style="display:none;">
+      <div class="q-header-actions is-hidden" id="q-header-actions" style="display:none;">
         <button class="hdr-btn" id="btn-cancel-edit" type="button" data-icon-start="close" style="display:none;" title="放弃修改并恢复原回答">取消修改</button>
         <button class="hdr-btn" id="btn-edit-answer" type="button" data-icon-start="edit" style="display:none;" title="基于已填内容修改并重新提交">修改重填</button>
         <button class="hdr-btn subtle-fill" id="btn-retry-delivery" type="button" data-icon-start="refresh" style="display:none;">重试发送</button>
@@ -1507,7 +1641,7 @@ dialog.win-modal::backdrop {
       </div>
     </div>
 
-    <div class="q-subtitle" id="q-subtitle" style="display:none;"></div>
+    <div class="q-subtitle is-hidden" id="q-subtitle" style="display:none;"></div>
 
     <div class="ref-files-bar" id="ref-files-bar" style="display:none;">
       <div class="ref-files-label">关联参考文件</div>
@@ -1539,18 +1673,18 @@ dialog.win-modal::backdrop {
   </div>
 
   <dialog class="win-modal img-lightbox" id="img-lightbox" closedby="any" aria-labelledby="img-lightbox-title">
-    <div class="img-lightbox-head">
-      <div class="img-lightbox-head-main">
-        <span class="img-lightbox-title" id="img-lightbox-title">图片预览</span>
+    <div class="img-lightbox-head win-modal-head">
+      <div class="img-lightbox-head-main win-modal-head-main">
+        <span class="img-lightbox-title win-modal-title" id="img-lightbox-title">图片预览</span>
         <span class="img-lightbox-meta" id="img-lightbox-meta"></span>
       </div>
       <button class="hdr-btn" id="btn-lightbox-close" type="button" aria-label="关闭图片预览">关闭</button>
     </div>
-    <div class="img-lightbox-body">
+    <div class="img-lightbox-body win-modal-body">
       <img class="img-lightbox-img" id="img-lightbox-img" alt="" />
       <div class="img-lightbox-loading" id="img-lightbox-loading" style="display:none;">正在加载高清预览...</div>
     </div>
-    <div class="img-lightbox-foot">
+    <div class="img-lightbox-foot win-modal-foot">
       <div class="img-lightbox-status" id="img-lightbox-status" role="status" aria-live="polite" aria-atomic="true"></div>
       <div class="img-lightbox-actions">
         <button class="hdr-btn" id="btn-lightbox-reveal" type="button" data-icon-start="locate">定位文件</button>
@@ -1644,8 +1778,12 @@ function createBridge(options = {}) {
     1,
     Number.isInteger(maxConcurrentToolCalls) ? maxConcurrentToolCalls : 4
   );
+  const maxLowInFlight = maxInFlight > 1 ? Math.min(2, maxInFlight - 1) : 1;
   let inFlightToolCalls = 0;
-  const toolCallQueue = [];
+  let inFlightLowCalls = 0;
+  const highToolQueue = [];
+  const normalToolQueue = [];
+  const lowToolQueue = [];
 
   function postToHost(payload) {
     window.parent.postMessage(payload, '*');
@@ -1677,10 +1815,21 @@ function createBridge(options = {}) {
     });
   }
 
+  function popNextToolCall() {
+    if (highToolQueue.length > 0) return highToolQueue.shift();
+    if (normalToolQueue.length > 0) return normalToolQueue.shift();
+    if (lowToolQueue.length > 0 && inFlightLowCalls < maxLowInFlight) {
+      return lowToolQueue.shift();
+    }
+    return null;
+  }
+
   function drainToolCallQueue() {
-    while (!disposed && inFlightToolCalls < maxInFlight && toolCallQueue.length > 0) {
-      const next = toolCallQueue.shift();
+    while (!disposed && inFlightToolCalls < maxInFlight) {
+      const next = popNextToolCall();
+      if (!next) break;
       inFlightToolCalls += 1;
+      if (next.isLow) inFlightLowCalls += 1;
       sendRequest('tools/call', { name: next.name, arguments: next.args }, next.options)
         .then((res) => {
           const errMsg = getToolResultError(res);
@@ -1692,6 +1841,7 @@ function createBridge(options = {}) {
         }, next.reject)
         .finally(() => {
           inFlightToolCalls -= 1;
+          if (next.isLow) inFlightLowCalls -= 1;
           drainToolCallQueue();
         });
     }
@@ -1699,8 +1849,12 @@ function createBridge(options = {}) {
 
   function callServerTool(name, args, callOptions = {}) {
     if (disposed) return Promise.reject(teardownError());
+    const opts = callOptions || {};
+    const priority = opts.priority === 'high' || opts.priority === 'low' ? opts.priority : 'normal';
+    const isLow = priority === 'low';
+    const targetQueue = priority === 'high' ? highToolQueue : isLow ? lowToolQueue : normalToolQueue;
     return new Promise((resolve, reject) => {
-      toolCallQueue.push({ name, args: args || {}, options: callOptions || {}, resolve, reject });
+      targetQueue.push({ name, args: args || {}, options: opts, isLow, resolve, reject });
       drainToolCallQueue();
     });
   }
@@ -1782,7 +1936,9 @@ function createBridge(options = {}) {
         disposed = true;
         connected = false;
         const error = teardownError();
-        for (const entry of toolCallQueue.splice(0)) entry.reject(error);
+        for (const queue of [highToolQueue, normalToolQueue, lowToolQueue]) {
+          for (const entry of queue.splice(0)) entry.reject(error);
+        }
         for (const entry of pending.values()) entry.reject(error);
         pending.clear();
         window.removeEventListener('message', handleMessage);
@@ -1918,13 +2074,11 @@ function createBridge(options = {}) {
     connect,
     sendRequest,
     callServerTool,
-    reportSize,
     createSizeReporter,
     createBootstrapRecovery,
     onTeardown,
     isConnected: () => connected,
     getHostCapabilities: () => hostCapabilities,
-    getHostContext: () => hostContext,
     getMaxInlineHeight,
     hasConversationSurface,
     canPreview,
@@ -2097,6 +2251,7 @@ function createStatusNotifier(statusEl, { durationMs = 2800, onToggle = null } =
       timer = setTimeout(() => {
         timer = null;
         statusEl.className = 'status-bar';
+        statusEl.textContent = '';
         if (onToggle) onToggle();
       }, durationMs);
     }
@@ -2104,8 +2259,9 @@ function createStatusNotifier(statusEl, { durationMs = 2800, onToggle = null } =
   showStatus.clear = () => {
     clearTimeout(timer);
     timer = null;
-    if (statusEl.className !== 'status-bar') {
+    if (statusEl.className !== 'status-bar' || statusEl.textContent) {
       statusEl.className = 'status-bar';
+      statusEl.textContent = '';
       if (onToggle) onToggle();
     }
   };
@@ -2419,6 +2575,7 @@ function createContextMenu({
     menuOpen = false;
     menuFocusIdx = -1;
     menuEl.classList.remove('open');
+    menuEl.classList.remove('kb-focus');
     menuEl.removeAttribute('aria-activedescendant');
     menuEl.style.left = '';
     menuEl.style.top = '';
@@ -2433,17 +2590,18 @@ function createContextMenu({
     closeMenu(true);
   }
 
-  function updateFocus(nextIdx) {
+  function updateFocus(nextIdx, { keyboard = true, scroll = true } = {}) {
     const btns = Array.from(menuEl.querySelectorAll('.ctx-menuitem'));
     if (!btns.length) return;
     const clamped = ((nextIdx % btns.length) + btns.length) % btns.length;
     menuFocusIdx = clamped;
+    menuEl.classList.toggle('kb-focus', Boolean(keyboard));
     btns.forEach((b, i) => b.classList.toggle('active', i === clamped));
     const activeBtn = btns[clamped];
     if (activeBtn.id) {
       menuEl.setAttribute('aria-activedescendant', activeBtn.id);
     }
-    if (typeof activeBtn.scrollIntoView === 'function') {
+    if (scroll && typeof activeBtn.scrollIntoView === 'function') {
       activeBtn.scrollIntoView({ block: 'nearest' });
     }
   }
@@ -2579,6 +2737,7 @@ function createContextMenu({
         top = Math.max(6, viewH - menuH - 6);
       }
     }
+    top = Math.min(top, Math.max(6, viewH - menuH - 6));
     if (viewH > initialViewH) {
       top = Math.min(top, Math.max(6, initialViewH - 60));
     }
@@ -2590,7 +2749,9 @@ function createContextMenu({
     menuEl.style.visibility = 'visible';
     menuEl.focus({ preventScroll: true });
     if (focusFirst) {
-      updateFocus(0);
+      updateFocus(0, { keyboard: true });
+    } else {
+      menuEl.classList.remove('kb-focus');
     }
   }
 
@@ -2633,6 +2794,17 @@ function createContextMenu({
     }
     return true;
   }
+
+  menuEl.addEventListener('pointermove', (e) => {
+    if (!menuOpen) return;
+    const btn = e.target && typeof e.target.closest === 'function' ? e.target.closest('.ctx-menuitem') : null;
+    if (!btn || !menuEl.contains(btn)) return;
+    const btns = Array.from(menuEl.querySelectorAll('.ctx-menuitem'));
+    const idx = btns.indexOf(btn);
+    if (idx >= 0 && (idx !== menuFocusIdx || menuEl.classList.contains('kb-focus'))) {
+      updateFocus(idx, { keyboard: false, scroll: false });
+    }
+  });
 
   document.addEventListener('click', (e) => {
     if (menuOpen && !menuEl.contains(e.target)) {
@@ -2993,6 +3165,8 @@ const state = {
   renderedRefCardId: null,
   renderedRefFiles: null,
   renderedRefCanPreview: null,
+  renderedEditCardId: null,
+  renderedExtraKey: null,
 };
 
 let draftSaveTimer = null;
@@ -3049,10 +3223,12 @@ function clearLightboxStatus() {
 }
 
 function showLightboxStatus(text, isError = false) {
+  const hasAriaNotify = typeof document.ariaNotify === 'function';
+  elLightboxStatus.setAttribute('aria-live', hasAriaNotify ? 'off' : 'polite');
   elLightboxStatus.textContent = text;
   elLightboxStatus.title = text;
   elLightboxStatus.className = isError ? 'img-lightbox-status error' : 'img-lightbox-status';
-  announceAria(text, isError);
+  if (hasAriaNotify) announceAria(text, isError);
   clearTimeout(lightboxStatusTimer);
   lightboxStatusTimer = setTimeout(clearLightboxStatus, 3200);
 }
@@ -3085,6 +3261,7 @@ const rpc = window.WinExplorerRpc.createBridge({
         if (!elTitle.textContent || elTitle.textContent === '正在加载提问卡片...') {
           elTitle.textContent = '提问卡片加载失败';
         }
+        state.renderedEditCardId = null;
         setEmptyMessage(elBody, `加载失败：${errMsg}`, 'q-empty');
         reportSize();
       } else {
@@ -3102,6 +3279,7 @@ const rpc = window.WinExplorerRpc.createBridge({
     recovery.cancel();
     if (!state.receivedInitial) {
       state.receivedInitial = true;
+      state.renderedEditCardId = null;
       setEmptyMessage(elBody, '提问卡片已取消', 'q-empty');
       reportSize();
     }
@@ -3121,18 +3299,20 @@ const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
   if (state.receivedInitial) return;
   const cardInput = state.lastToolInputArgs;
   if (!cardInput) {
+    state.renderedEditCardId = null;
     setEmptyMessage(elBody, '正在等待宿主提供问题内容…', 'q-empty');
     reportSize();
     return;
   }
   try {
-    const res = await rpc.callServerTool('get_question_state', { cardInput, cardId: cardInput.cardId });
+    const res = await rpc.callServerTool('get_question_state', { cardInput, cardId: cardInput.cardId }, { priority: 'high' });
     if (isCurrent() && res?.structuredContent?.card) {
       state.receivedInitial = true;
       applyPayload(res.structuredContent, { skipHydrate: true });
     }
   } catch (err) {
     if (isCurrent()) {
+      state.renderedEditCardId = null;
       setEmptyMessage(elBody, err.message, 'q-empty');
       reportSize();
     }
@@ -3290,7 +3470,7 @@ function ensureImageThumb(fileItem, imgEl) {
   if (cached === 'pending' || cached === 'failed') return;
   if (fileItem.exists === false || fileItem.isBrokenLink || !isImageFile(fileItem)) return;
   state.thumbCache.set(key, 'pending');
-  rpc.callServerTool('get_image_preview', { path: fileItem.path, maxDim: 160 })
+  rpc.callServerTool('get_image_preview', { path: fileItem.path, maxDim: 160 }, { priority: 'low' })
     .then((res) => {
       if (state.disposed) return;
       const dataUrl = res?.structuredContent?.dataUrl;
@@ -3348,7 +3528,7 @@ function openImageLightbox(fileItem) {
   };
 
   const seq = ++lightboxReqSeq;
-  rpc.callServerTool('get_image_preview', { path: fileItem.path, maxDim: 1440 })
+  rpc.callServerTool('get_image_preview', { path: fileItem.path, maxDim: 1440 }, { priority: 'high' })
     .then((res) => {
       if (state.disposed || seq !== lightboxReqSeq || state.lightboxItem !== fileItem) return;
       const sc = res?.structuredContent;
@@ -3441,7 +3621,7 @@ function restoreDraftsFromSubmission(card, submission) {
 
 function hydratePersistedState(cardId) {
   if (!cardId) return;
-  rpc.callServerTool('get_question_state', { cardId })
+  rpc.callServerTool('get_question_state', { cardId }, { priority: 'high' })
     .then((res) => {
       const sc = res && res.structuredContent;
       if (!sc || !state.card || state.card.cardId !== cardId || state.isEditingResubmit || state.submitting || state.submission) {
@@ -3470,6 +3650,8 @@ function applyPayload(sc, { skipHydrate = false } = {}) {
   state.unsavedReceipt = null;
   state.hasUserEdited = false;
   state.invalidQuestionIds.clear();
+  state.renderedEditCardId = null;
+  state.renderedExtraKey = null;
   state.card = sc.card;
   state.submission = sc.submission || null;
   state.savedSubmission = null;
@@ -3481,12 +3663,12 @@ function applyPayload(sc, { skipHydrate = false } = {}) {
   } else {
     initDraftsForCard(sc.card);
   }
+  if (!state.submission && !skipHydrate) {
+    hydratePersistedState(sc.card.cardId);
+  }
   render();
   if (skipHydrate && restoredDraft) {
     showStatus('已恢复上次未提交的草稿');
-  }
-  if (!state.submission && !skipHydrate) {
-    hydratePersistedState(sc.card.cardId);
   }
 }
 
@@ -3630,8 +3812,15 @@ function applyAttachedItems(
   }
   render();
   if (isQuestion) {
-    const nextTa = elBody.querySelector(`[data-qid="${questionId}"] .q-textarea`);
-    if (nextTa) nextTa.focus({ preventScroll: true });
+    const activeEl = document.activeElement;
+    const inSameQuestion =
+      activeEl &&
+      typeof activeEl.closest === 'function' &&
+      activeEl.closest('.q-item')?.dataset?.qid === questionId;
+    if (isFocusLost(activeEl) || inSameQuestion) {
+      const nextTa = elBody.querySelector(`[data-qid="${questionId}"] .q-textarea`);
+      if (nextTa && activeEl !== nextTa) nextTa.focus({ preventScroll: true });
+    }
   }
 
   const extraOmitted = Number.isInteger(serverOmitted) && serverOmitted > 0 ? serverOmitted : 0;
@@ -3959,6 +4148,46 @@ function focusAfterChipRemove({ questionId = null, removedIdx = 0 } = {}) {
   focusIfAvailable(target);
 }
 
+function buildFileListKey(files, canPreview) {
+  if (!Array.isArray(files) || files.length === 0) return '';
+  return `${canPreview ? '1' : '0'}|${files
+    .map((f) => `${normalizeUiPath(f?.path || '')}:${f?.exists === false ? '0' : '1'}:${f?.isBrokenLink ? '1' : '0'}:${f?.fileUri || ''}:${f?.note || ''}`)
+    .join('\n')}`;
+}
+
+function syncQuestionChips(box, questionId, files, canPreview) {
+  const chipList = box?.querySelector('.file-chip-list');
+  if (!chipList) return;
+  const nextKey = buildFileListKey(files, canPreview);
+  if (chipList.dataset.filesKey === nextKey) return;
+  chipList.dataset.filesKey = nextKey;
+  if (!nextKey) {
+    chipList.replaceChildren();
+    chipList.style.display = 'none';
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  for (const f of files) {
+    frag.appendChild(
+      createFileChip(f, {
+        removable: true,
+        onRemove: (target) => {
+          const draft = state.drafts[questionId];
+          if (!draft) return;
+          const removedIdx = draft.files.findIndex((it) => samePath(it.path, target.path));
+          if (removedIdx < 0) return;
+          draft.files = draft.files.filter((_, idx) => idx !== removedIdx);
+          scheduleDraftSave();
+          render();
+          focusAfterChipRemove({ questionId, removedIdx });
+        },
+      })
+    );
+  }
+  chipList.replaceChildren(frag);
+  chipList.style.display = 'flex';
+}
+
 function renderInputBox({ questionId, label, value, placeholder, files, onInput }) {
   const box = document.createElement('div');
   box.className = 'q-input-box';
@@ -3978,28 +4207,12 @@ function renderInputBox({ questionId, label, value, placeholder, files, onInput 
   });
   box.appendChild(ta);
 
-  if (Array.isArray(files) && files.length > 0) {
-    const chipList = document.createElement('div');
-    chipList.className = 'file-chip-list';
-    for (const f of files) {
-      chipList.appendChild(
-        createFileChip(f, {
-          removable: true,
-          onRemove: (target) => {
-            const draft = state.drafts[questionId];
-            if (!draft) return;
-            const removedIdx = draft.files.findIndex((it) => samePath(it.path, target.path));
-            if (removedIdx < 0) return;
-            draft.files = draft.files.filter((_, idx) => idx !== removedIdx);
-            scheduleDraftSave();
-            render();
-            focusAfterChipRemove({ questionId, removedIdx });
-          },
-        })
-      );
-    }
-    box.appendChild(chipList);
-  }
+  const chipList = document.createElement('div');
+  chipList.className = 'file-chip-list';
+  chipList.style.display = 'none';
+  chipList.dataset.filesKey = '';
+  box.appendChild(chipList);
+  syncQuestionChips(box, questionId, files, rpc.canPreview());
 
   const bar = document.createElement('div');
   bar.className = 'q-input-toolbar';
@@ -4132,7 +4345,9 @@ function renderQuestionBlock(q, index) {
       placeholder: q.placeholder || '输入你的回答，或直接 Ctrl+V 粘贴本地文件 / 截图...',
       files: draft.files,
       onInput: (val) => {
-        draft.text = val;
+        const curDraft = state.drafts[q.id];
+        if (!curDraft) return;
+        curDraft.text = val;
         clearQuestionInvalid(q.id, { syncDom: true });
         scheduleDraftSave();
       },
@@ -4190,17 +4405,20 @@ function renderQuestionBlock(q, index) {
 
     btn.appendChild(body);
     btn.addEventListener('click', () => {
+      const curDraft = state.drafts[q.id];
+      if (!curDraft) return;
+      const selectedNow = curDraft.selected.includes(opt.value);
       if (q.type === 'single') {
-        if (q.optional && isSel) {
-          draft.selected = [];
+        if (q.optional && selectedNow) {
+          curDraft.selected = [];
         } else {
-          draft.selected = [opt.value];
-          draft.customOpen = false;
+          curDraft.selected = [opt.value];
+          curDraft.customOpen = false;
         }
-      } else if (isSel) {
-        draft.selected = draft.selected.filter((v) => v !== opt.value);
+      } else if (selectedNow) {
+        curDraft.selected = curDraft.selected.filter((v) => v !== opt.value);
       } else {
-        draft.selected = [...draft.selected, opt.value];
+        curDraft.selected = [...curDraft.selected, opt.value];
       }
       state.invalidQuestionIds.delete(q.id);
       scheduleDraftSave();
@@ -4236,17 +4454,21 @@ function renderQuestionBlock(q, index) {
     btnOther.appendChild(body);
 
     btnOther.addEventListener('click', () => {
+      const curDraft = state.drafts[q.id];
+      if (!curDraft) return;
       if (q.type === 'single') {
-        draft.selected = [];
-        draft.customOpen = !q.optional || !draft.customOpen;
+        curDraft.selected = [];
+        curDraft.customOpen = !q.optional || !curDraft.customOpen;
       } else {
-        draft.customOpen = !draft.customOpen;
+        curDraft.customOpen = !curDraft.customOpen;
       }
       state.invalidQuestionIds.delete(q.id);
       scheduleDraftSave();
       render();
-      const targetTa = elBody.querySelector(`[data-qid="${q.id}"] .q-textarea`);
-      if (targetTa) targetTa.focus();
+      if (curDraft.customOpen) {
+        const targetTa = elBody.querySelector(`[data-qid="${q.id}"] .q-textarea`);
+        if (targetTa) targetTa.focus();
+      }
     });
     optsWrap.appendChild(btnOther);
 
@@ -4258,7 +4480,9 @@ function renderQuestionBlock(q, index) {
         placeholder: q.placeholder || '写下你的想法，或直接 Ctrl+V 粘贴本地文件 / 截图...',
         files: draft.files,
         onInput: (val) => {
-          draft.custom = val;
+          const curDraft = state.drafts[q.id];
+          if (!curDraft) return;
+          curDraft.custom = val;
           clearQuestionInvalid(q.id, { syncDom: true });
           scheduleDraftSave();
         },
@@ -4270,6 +4494,86 @@ function renderQuestionBlock(q, index) {
   block.appendChild(optsWrap);
   applyQuestionInvalidState(block, state.invalidQuestionIds.has(q.id));
   return block;
+}
+
+function patchQuestionBlock(block, q, canPreview) {
+  const draft = state.drafts[q.id];
+  if (!draft) return false;
+  let textareaChanged = false;
+  if (q.type === 'text') {
+    const box = block.querySelector('.q-input-box');
+    const ta = box?.querySelector('.q-textarea');
+    const nextVal = draft.text || '';
+    if (ta && ta.value !== nextVal) {
+      ta.value = nextVal;
+    }
+    if (box) syncQuestionChips(box, q.id, draft.files, canPreview);
+    applyQuestionInvalidState(block, state.invalidQuestionIds.has(q.id));
+    return false;
+  }
+
+  const optsWrap = block.querySelector('.q-options');
+  if (!optsWrap) return false;
+  for (const btn of optsWrap.querySelectorAll('.q-opt')) {
+    if (btn.dataset?.optKind === 'preset') {
+      const isSel = draft.selected.includes(btn.dataset.opt);
+      btn.classList.toggle('selected', isSel);
+      btn.setAttribute('aria-pressed', String(isSel));
+    } else if (btn.dataset?.optKind === 'custom') {
+      const customSel = Boolean(draft.customOpen);
+      btn.classList.toggle('selected', customSel);
+      btn.setAttribute('aria-pressed', String(customSel));
+    }
+  }
+
+  if (q.allowCustom !== false) {
+    const existingBox = optsWrap.querySelector('.q-input-box');
+    if (draft.customOpen) {
+      if (existingBox) {
+        const ta = existingBox.querySelector('.q-textarea');
+        const nextVal = draft.custom || '';
+        if (ta && ta.value !== nextVal) {
+          ta.value = nextVal;
+        }
+        syncQuestionChips(existingBox, q.id, draft.files, canPreview);
+      } else {
+        const { box } = renderInputBox({
+          questionId: q.id,
+          label: `${q.prompt}（其他补充说明）`,
+          value: draft.custom,
+          placeholder: q.placeholder || '写下你的想法，或直接 Ctrl+V 粘贴本地文件 / 截图...',
+          files: draft.files,
+          onInput: (val) => {
+            const curDraft = state.drafts[q.id];
+            if (!curDraft) return;
+            curDraft.custom = val;
+            clearQuestionInvalid(q.id, { syncDom: true });
+            scheduleDraftSave();
+          },
+        });
+        optsWrap.appendChild(box);
+        textareaChanged = true;
+      }
+    } else if (existingBox) {
+      existingBox.remove();
+      textareaChanged = true;
+    }
+  }
+
+  applyQuestionInvalidState(block, state.invalidQuestionIds.has(q.id));
+  return textareaChanged;
+}
+
+function canPatchEditBody() {
+  if (!state.card || state.submission) return false;
+  if (state.renderedEditCardId !== state.card.cardId) return false;
+  const questions = state.card.questions || [];
+  const blocks = elBody.querySelectorAll('.q-item');
+  if (blocks.length !== questions.length) return false;
+  for (let i = 0; i < questions.length; i += 1) {
+    if (blocks[i].dataset?.qid !== questions[i].id) return false;
+  }
+  return true;
 }
 
 function renderSettledReceipt() {
@@ -4355,8 +4659,9 @@ function syncTextareaResizeObserver() {
 
 function render() {
   ctxMenu.close();
-  if (textareaResizeObserver) textareaResizeObserver.disconnect();
   if (!state.card) {
+    if (textareaResizeObserver) textareaResizeObserver.disconnect();
+    state.renderedEditCardId = null;
     reportSize();
     return;
   }
@@ -4385,6 +4690,7 @@ function render() {
     ? receiptLabels[channel] || '旧版回执 · 发送未核实'
     : (state.isEditingResubmit ? '修改中' : '提问');
   const showCancelEdit = !settled && state.isEditingResubmit && Boolean(state.savedSubmission);
+  const showHeaderActions = settled || showCancelEdit;
   elBtnRetry.style.display = settled && (!sent || showUnsaved) ? 'inline-block' : 'none';
   elBtnRetry.textContent = showUnsaved ? '重试保存回执' : '重试发送';
   elTitle.textContent = state.card.title || '方案确认';
@@ -4393,15 +4699,17 @@ function render() {
   elBtnCancelEdit.style.display = showCancelEdit ? 'inline-block' : 'none';
   elBtnEditAnswer.style.display = settled ? 'inline-block' : 'none';
   elBtnCopyAnswer.style.display = settled ? 'inline-block' : 'none';
-  elHeaderActions.style.display = settled || showCancelEdit ? 'flex' : 'none';
-  syncActionControls();
+  elHeaderActions.style.display = showHeaderActions ? 'flex' : 'none';
+  elHeaderActions.classList.toggle('is-hidden', !showHeaderActions);
 
-  if (state.card.subtitle && !settled) {
+  const showSubtitle = Boolean(state.card.subtitle && !settled);
+  if (showSubtitle) {
     elSubtitle.textContent = state.card.subtitle;
     elSubtitle.style.display = 'block';
   } else {
     elSubtitle.style.display = 'none';
   }
+  elSubtitle.classList.toggle('is-hidden', !showSubtitle);
 
   const refFiles = Array.isArray(state.card.files) ? state.card.files : [];
   const refCanPreview = rpc.canPreview();
@@ -4426,6 +4734,9 @@ function render() {
   }
 
   if (settled) {
+    if (textareaResizeObserver) textareaResizeObserver.disconnect();
+    state.renderedEditCardId = null;
+    state.renderedExtraKey = null;
     elBody.replaceChildren();
     const needsUnconfirmedNotice =
       Boolean(state.submission.messageUnconfirmed) || channel === 'pending' || channel === 'send';
@@ -4446,99 +4757,117 @@ function render() {
     elExtraBar.style.display = 'none';
     elFooter.style.display = 'none';
   } else {
-    const activeEl = document.activeElement;
-    let focusRestore = null;
-    if (activeEl && elBody.contains(activeEl)) {
-      if (activeEl.classList.contains('q-opt') && activeEl.dataset?.qid && activeEl.dataset?.optKind) {
-        focusRestore = {
-          kind: 'opt',
-          qid: activeEl.dataset.qid,
-          optKind: activeEl.dataset.optKind,
-          opt: activeEl.dataset.opt,
-        };
-      } else if (activeEl.classList.contains('q-textarea') && activeEl.dataset?.qid) {
-        focusRestore = {
-          kind: 'textarea',
-          qid: activeEl.dataset.qid,
-          start: typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null,
-          end: typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null,
-          direction: activeEl.selectionDirection || 'none',
-        };
-      } else if (activeEl.classList.contains('q-paste-btn') && activeEl.dataset?.qid) {
-        focusRestore = {
-          kind: 'paste',
-          qid: activeEl.dataset.qid,
-          btnKind: activeEl.dataset.btnKind || 'paste',
-        };
+    if (canPatchEditBody()) {
+      const blocks = elBody.querySelectorAll('.q-item');
+      let textareaChanged = false;
+      (state.card.questions || []).forEach((q, idx) => {
+        if (patchQuestionBlock(blocks[idx], q, refCanPreview)) {
+          textareaChanged = true;
+        }
+      });
+      if (textareaChanged) {
+        syncTextareaResizeObserver();
       }
-    }
-
-    const frag = document.createDocumentFragment();
-    (state.card.questions || []).forEach((q, idx) => {
-      frag.appendChild(renderQuestionBlock(q, idx));
-    });
-    elBody.replaceChildren(frag);
-    elBody.scrollTop = prevScrollTop;
-    syncTextareaResizeObserver();
-
-    if (focusRestore) {
-      let nextFocus = null;
-      if (focusRestore.kind === 'opt') {
-        nextFocus = Array.from(elBody.querySelectorAll('.q-opt')).find(
-          (b) =>
-            b.dataset?.qid === focusRestore.qid &&
-            b.dataset?.optKind === focusRestore.optKind &&
-            (focusRestore.optKind === 'custom' || b.dataset?.opt === focusRestore.opt)
-        );
-      } else if (focusRestore.kind === 'textarea') {
-        nextFocus = Array.from(elBody.querySelectorAll('.q-textarea')).find(
-          (t) => t.dataset?.qid === focusRestore.qid
-        );
-      } else if (focusRestore.kind === 'paste') {
-        nextFocus = Array.from(elBody.querySelectorAll('.q-paste-btn')).find(
-          (b) =>
-            b.dataset?.qid === focusRestore.qid &&
-            (b.dataset?.btnKind || 'paste') === focusRestore.btnKind
-        );
+    } else {
+      const activeEl = document.activeElement;
+      let focusRestore = null;
+      if (activeEl && elBody.contains(activeEl)) {
+        if (activeEl.classList.contains('q-opt') && activeEl.dataset?.qid && activeEl.dataset?.optKind) {
+          focusRestore = {
+            kind: 'opt',
+            qid: activeEl.dataset.qid,
+            optKind: activeEl.dataset.optKind,
+            opt: activeEl.dataset.opt,
+          };
+        } else if (activeEl.classList.contains('q-textarea') && activeEl.dataset?.qid) {
+          focusRestore = {
+            kind: 'textarea',
+            qid: activeEl.dataset.qid,
+            start: typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null,
+            end: typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null,
+            direction: activeEl.selectionDirection || 'none',
+          };
+        } else if (activeEl.classList.contains('q-paste-btn') && activeEl.dataset?.qid) {
+          focusRestore = {
+            kind: 'paste',
+            qid: activeEl.dataset.qid,
+            btnKind: activeEl.dataset.btnKind || 'paste',
+          };
+        }
       }
-      if (nextFocus && typeof nextFocus.focus === 'function') {
-        nextFocus.focus({ preventScroll: true });
-        if (
-          focusRestore.kind === 'textarea' &&
-          focusRestore.start !== null &&
-          focusRestore.end !== null &&
-          typeof nextFocus.setSelectionRange === 'function'
-        ) {
-          try {
-            nextFocus.setSelectionRange(focusRestore.start, focusRestore.end, focusRestore.direction);
-          } catch {
-            // Ignore if selection cannot be restored.
+
+      const frag = document.createDocumentFragment();
+      (state.card.questions || []).forEach((q, idx) => {
+        frag.appendChild(renderQuestionBlock(q, idx));
+      });
+      elBody.replaceChildren(frag);
+      state.renderedEditCardId = state.card.cardId;
+      elBody.scrollTop = prevScrollTop;
+      syncTextareaResizeObserver();
+
+      if (focusRestore) {
+        let nextFocus = null;
+        if (focusRestore.kind === 'opt') {
+          nextFocus = Array.from(elBody.querySelectorAll('.q-opt')).find(
+            (b) =>
+              b.dataset?.qid === focusRestore.qid &&
+              b.dataset?.optKind === focusRestore.optKind &&
+              (focusRestore.optKind === 'custom' || b.dataset?.opt === focusRestore.opt)
+          );
+        } else if (focusRestore.kind === 'textarea') {
+          nextFocus = Array.from(elBody.querySelectorAll('.q-textarea')).find(
+            (t) => t.dataset?.qid === focusRestore.qid
+          );
+        } else if (focusRestore.kind === 'paste') {
+          nextFocus = Array.from(elBody.querySelectorAll('.q-paste-btn')).find(
+            (b) =>
+              b.dataset?.qid === focusRestore.qid &&
+              (b.dataset?.btnKind || 'paste') === focusRestore.btnKind
+          );
+        }
+        if (nextFocus && typeof nextFocus.focus === 'function') {
+          nextFocus.focus({ preventScroll: true });
+          if (
+            focusRestore.kind === 'textarea' &&
+            focusRestore.start !== null &&
+            focusRestore.end !== null &&
+            typeof nextFocus.setSelectionRange === 'function'
+          ) {
+            try {
+              nextFocus.setSelectionRange(focusRestore.start, focusRestore.end, focusRestore.direction);
+            } catch {
+              // Ignore if selection cannot be restored.
+            }
           }
         }
       }
     }
 
-    if (state.extraFiles.length > 0) {
-      elExtraList.replaceChildren();
-      for (const f of state.extraFiles) {
-        elExtraList.appendChild(
-          createFileChip(f, {
-            removable: true,
-            onRemove: (target) => {
-              const removedIdx = state.extraFiles.findIndex((it) => samePath(it.path, target.path));
-              if (removedIdx < 0) return;
-              state.extraFiles = state.extraFiles.filter((_, idx) => idx !== removedIdx);
-              scheduleDraftSave();
-              render();
-              focusAfterChipRemove({ removedIdx });
-            },
-          })
-        );
+    const extraKey = buildFileListKey(state.extraFiles, refCanPreview);
+    if (state.renderedExtraKey !== extraKey) {
+      state.renderedExtraKey = extraKey;
+      if (state.extraFiles.length > 0) {
+        elExtraList.replaceChildren();
+        for (const f of state.extraFiles) {
+          elExtraList.appendChild(
+            createFileChip(f, {
+              removable: true,
+              onRemove: (target) => {
+                const removedIdx = state.extraFiles.findIndex((it) => samePath(it.path, target.path));
+                if (removedIdx < 0) return;
+                state.extraFiles = state.extraFiles.filter((_, idx) => idx !== removedIdx);
+                scheduleDraftSave();
+                render();
+                focusAfterChipRemove({ removedIdx });
+              },
+            })
+          );
+        }
+        elExtraBar.style.display = 'flex';
+      } else {
+        elExtraList.replaceChildren();
+        elExtraBar.style.display = 'none';
       }
-      elExtraBar.style.display = 'flex';
-    } else {
-      elExtraList.replaceChildren();
-      elExtraBar.style.display = 'none';
     }
 
     const caps = rpc.getHostCapabilities();
@@ -4546,6 +4875,7 @@ function render() {
     elFooter.style.display = 'flex';
   }
 
+  syncActionControls();
   reportSize();
 }
 

@@ -9,12 +9,13 @@ import { getCachedWindowsDrives } from '../shell.mjs';
 
 export { REMOTE_ACTION_TIMEOUT_MS, REMOTE_FALLBACK_TIMEOUT_MS, REMOTE_PROBE_TIMEOUT_MS };
 
-function hasDriveLetterPath(entries) {
+function mayResolveToDrivePath(entries) {
   if (!Array.isArray(entries)) return false;
   return entries.some((raw) => {
     const p = typeof raw === 'string' ? raw : raw && typeof raw === 'object' ? raw.path : '';
     if (typeof p !== 'string') return false;
-    return /^(?:["']?)(?:[a-zA-Z]:|file:\/\/\/[a-zA-Z]:|\/[a-zA-Z](?:\/|$))/i.test(p.trim());
+    const t = p.trim().replace(/^["']|["']$/g, '').trim();
+    return Boolean(t) && !t.startsWith('\\\\') && !t.startsWith('//');
   });
 }
 
@@ -39,7 +40,7 @@ export async function resolveKnownDrives(shell) {
 }
 
 export async function resolveDrivesForPaths(entries, shell) {
-  return hasDriveLetterPath(entries) ? resolveKnownDrives(shell) : [];
+  return mayResolveToDrivePath(entries) ? resolveKnownDrives(shell) : [];
 }
 
 export function serializePrefs(appState) {

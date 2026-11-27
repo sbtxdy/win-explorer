@@ -75,15 +75,16 @@ export async function resolveFileListWithMeta(
     maxLen,
     knownDrives,
     remoteTimeoutMs,
+    includeMeta: true,
     literalOnly,
     getRawPath: (candidate) => candidate.rawPath,
   });
 
-  const out = await mapWithConcurrency(resolvedEntries, 16, async ({ entry, resolved, timedOut }) => {
+  const out = await mapWithConcurrency(resolvedEntries, 16, async ({ entry, resolved, timedOut, meta }) => {
     const timeoutMs = getRemoteProbeTimeoutMs(resolved, knownDrives, remoteTimeoutMs);
-    const meta = await inspectFilePathAsync(resolved, { timeoutMs, timedOut });
+    const resolvedMeta = meta || (await inspectFilePathAsync(resolved, { timeoutMs, timedOut }));
     return {
-      ...meta,
+      ...resolvedMeta,
       note: clipText(entry.note, 120) || null,
     };
   });

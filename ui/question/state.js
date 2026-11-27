@@ -35,6 +35,8 @@ const state = {
   renderedRefCardId: null,
   renderedRefFiles: null,
   renderedRefCanPreview: null,
+  renderedEditCardId: null,
+  renderedExtraKey: null,
 };
 
 let draftSaveTimer = null;
@@ -91,10 +93,12 @@ function clearLightboxStatus() {
 }
 
 function showLightboxStatus(text, isError = false) {
+  const hasAriaNotify = typeof document.ariaNotify === 'function';
+  elLightboxStatus.setAttribute('aria-live', hasAriaNotify ? 'off' : 'polite');
   elLightboxStatus.textContent = text;
   elLightboxStatus.title = text;
   elLightboxStatus.className = isError ? 'img-lightbox-status error' : 'img-lightbox-status';
-  announceAria(text, isError);
+  if (hasAriaNotify) announceAria(text, isError);
   clearTimeout(lightboxStatusTimer);
   lightboxStatusTimer = setTimeout(clearLightboxStatus, 3200);
 }
@@ -127,6 +131,7 @@ const rpc = window.WinExplorerRpc.createBridge({
         if (!elTitle.textContent || elTitle.textContent === '正在加载提问卡片...') {
           elTitle.textContent = '提问卡片加载失败';
         }
+        state.renderedEditCardId = null;
         setEmptyMessage(elBody, `加载失败：${errMsg}`, 'q-empty');
         reportSize();
       } else {
@@ -144,6 +149,7 @@ const rpc = window.WinExplorerRpc.createBridge({
     recovery.cancel();
     if (!state.receivedInitial) {
       state.receivedInitial = true;
+      state.renderedEditCardId = null;
       setEmptyMessage(elBody, '提问卡片已取消', 'q-empty');
       reportSize();
     }
@@ -163,18 +169,20 @@ const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
   if (state.receivedInitial) return;
   const cardInput = state.lastToolInputArgs;
   if (!cardInput) {
+    state.renderedEditCardId = null;
     setEmptyMessage(elBody, '正在等待宿主提供问题内容…', 'q-empty');
     reportSize();
     return;
   }
   try {
-    const res = await rpc.callServerTool('get_question_state', { cardInput, cardId: cardInput.cardId });
+    const res = await rpc.callServerTool('get_question_state', { cardInput, cardId: cardInput.cardId }, { priority: 'high' });
     if (isCurrent() && res?.structuredContent?.card) {
       state.receivedInitial = true;
       applyPayload(res.structuredContent, { skipHydrate: true });
     }
   } catch (err) {
     if (isCurrent()) {
+      state.renderedEditCardId = null;
       setEmptyMessage(elBody, err.message, 'q-empty');
       reportSize();
     }
@@ -332,7 +340,7 @@ function ensureImageThumb(fileItem, imgEl) {
   if (cached === 'pending' || cached === 'failed') return;
   if (fileItem.exists === false || fileItem.isBrokenLink || !isImageFile(fileItem)) return;
   state.thumbCache.set(key, 'pending');
-  rpc.callServerTool('get_image_preview', { path: fileItem.path, maxDim: 160 })
+  rpc.callServerTool('get_image_preview', { path: fileItem.path, maxDim: 160 }, { priority: 'low' })
     .then((res) => {
       if (state.disposed) return;
       const dataUrl = res?.structuredContent?.dataUrl;
@@ -390,7 +398,7 @@ function openImageLightbox(fileItem) {
   };
 
   const seq = ++lightboxReqSeq;
-  rpc.callServerTool('get_image_preview', { path: fileItem.path, maxDim: 1440 })
+  rpc.callServerTool('get_image_preview', { path: fileItem.path, maxDim: 1440 }, { priority: 'high' })
     .then((res) => {
       if (state.disposed || seq !== lightboxReqSeq || state.lightboxItem !== fileItem) return;
       const sc = res?.structuredContent;
@@ -483,7 +491,7 @@ function restoreDraftsFromSubmission(card, submission) {
 
 function hydratePersistedState(cardId) {
   if (!cardId) return;
-  rpc.callServerTool('get_question_state', { cardId })
+  rpc.callServerTool('get_question_state', { cardId }, { priority: 'high' })
     .then((res) => {
       const sc = res && res.structuredContent;
       if (!sc || !state.card || state.card.cardId !== cardId || state.isEditingResubmit || state.submitting || state.submission) {
@@ -512,6 +520,8 @@ function applyPayload(sc, { skipHydrate = false } = {}) {
   state.unsavedReceipt = null;
   state.hasUserEdited = false;
   state.invalidQuestionIds.clear();
+  state.renderedEditCardId = null;
+  state.renderedExtraKey = null;
   state.card = sc.card;
   state.submission = sc.submission || null;
   state.savedSubmission = null;
@@ -523,12 +533,12 @@ function applyPayload(sc, { skipHydrate = false } = {}) {
   } else {
     initDraftsForCard(sc.card);
   }
+  if (!state.submission && !skipHydrate) {
+    hydratePersistedState(sc.card.cardId);
+  }
   render();
   if (skipHydrate && restoredDraft) {
     showStatus('已恢复上次未提交的草稿');
-  }
-  if (!state.submission && !skipHydrate) {
-    hydratePersistedState(sc.card.cardId);
   }
 }
 
@@ -672,8 +682,15 @@ function applyAttachedItems(
   }
   render();
   if (isQuestion) {
-    const nextTa = elBody.querySelector(`[data-qid="${questionId}"] .q-textarea`);
-    if (nextTa) nextTa.focus({ preventScroll: true });
+    const activeEl = document.activeElement;
+    const inSameQuestion =
+      activeEl &&
+      typeof activeEl.closest === 'function' &&
+      activeEl.closest('.q-item')?.dataset?.qid === questionId;
+    if (isFocusLost(activeEl) || inSameQuestion) {
+      const nextTa = elBody.querySelector(`[data-qid="${questionId}"] .q-textarea`);
+      if (nextTa && activeEl !== nextTa) nextTa.focus({ preventScroll: true });
+    }
   }
 
   const extraOmitted = Number.isInteger(serverOmitted) && serverOmitted > 0 ? serverOmitted : 0;

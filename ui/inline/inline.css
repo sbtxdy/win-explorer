@@ -78,7 +78,12 @@
   }
 
   .hdr-btn-scope {
-    display: none;
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 }
 
@@ -143,12 +148,9 @@
 }
 
 .filter-bar {
-  position: relative;
-  display: flex;
   flex: 0 1 200px;
   min-width: 150px;
   margin-left: auto;
-  align-items: center;
   padding: 5px 0;
 }
 
@@ -158,66 +160,12 @@
 }
 
 .filter-bar::before {
-  content: "";
-  position: absolute;
   left: 9px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 13px;
-  height: 13px;
-  background-color: var(--text-tertiary);
-  mask: var(--icon-search) no-repeat center / contain;
-  pointer-events: none;
-  forced-color-adjust: none;
 }
 
 .filter-input {
-  width: 100%;
   height: 26px;
-  padding: 0 26px 0 28px;
-  border-radius: var(--radius-btn);
-  border: 1px solid var(--border-primary);
-  background: var(--input-bg);
-  color: var(--text-primary);
-  font-family: inherit;
-  font-size: 12px;
-  transition: border-color 0.12s ease, background 0.12s ease;
-}
-
-.filter-input::placeholder {
-  color: var(--text-tertiary);
-}
-
-.filter-input:focus {
-  border-color: var(--ring-primary);
-}
-
-.filter-input:focus-visible {
-  outline: 2px solid var(--ring-primary);
-  outline-offset: -1px;
-}
-
-.filter-clear {
-  position: absolute;
-  right: 4px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-tertiary);
-  cursor: pointer;
-  --icon-style-size: 12px;
-  --icon-style-voffset: 0em;
-  transition: color 0.12s ease, background 0.12s ease;
-}
-
-.filter-clear:hover {
-  color: var(--text-primary);
-  background: var(--surface-hover);
+  padding-left: 28px;
 }
 
 @container inline-card (max-width: 480px) {
@@ -297,13 +245,13 @@
 }
 
 .row:hover {
-  --row-bg: color-mix(in oklab, var(--bg-primary) 94.5%, var(--text-primary) 5.5%);
+  --row-bg: var(--row-bg-hover);
   background: var(--row-bg);
 }
 
 .row.selected,
 .row.checked {
-  --row-bg: color-mix(in oklab, var(--bg-primary) 87%, var(--ring-primary) 13%);
+  --row-bg: var(--row-bg-selected);
   background: var(--row-bg);
 }
 
@@ -478,6 +426,7 @@
   border-radius: var(--radius-btn);
   background: linear-gradient(to right, transparent, var(--row-bg) 18px);
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
   transition: opacity 0.12s ease;
   flex-shrink: 0;
@@ -487,6 +436,7 @@
 .list:not(:has(.row.checked)) .row.selected .actions,
 .row:focus-within .actions {
   opacity: 1;
+  visibility: visible;
   pointer-events: auto;
 }
 
@@ -520,10 +470,6 @@
 }
 
 @media (forced-colors: active) {
-  .filter-bar::before {
-    background-color: CanvasText;
-  }
-
   .status-dot,
   .status-badge::before {
     border: 1px solid CanvasText;

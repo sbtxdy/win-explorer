@@ -98,15 +98,16 @@ export async function buildInlineItems(
       rawCap: 2000,
       knownDrives,
       remoteTimeoutMs,
+      includeMeta: true,
     });
 
     const items = await mapWithConcurrency(
       resolvedEntries,
       16,
-      async ({ entry, resolved, location, timedOut }) => {
+      async ({ entry, resolved, location, timedOut, meta }) => {
         const timeoutMs = getRemoteProbeTimeoutMs(resolved, knownDrives, remoteTimeoutMs);
         return {
-          ...(await inspectFilePathAsync(resolved, { timeoutMs, timedOut })),
+          ...(meta || (await inspectFilePathAsync(resolved, { timeoutMs, timedOut }))),
           location: location || (entry.line ? `L${entry.line}` : null),
           status: entry.status,
           note: entry.note,

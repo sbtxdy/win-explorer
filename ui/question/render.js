@@ -159,6 +159,46 @@ function focusAfterChipRemove({ questionId = null, removedIdx = 0 } = {}) {
   focusIfAvailable(target);
 }
 
+function buildFileListKey(files, canPreview) {
+  if (!Array.isArray(files) || files.length === 0) return '';
+  return `${canPreview ? '1' : '0'}|${files
+    .map((f) => `${normalizeUiPath(f?.path || '')}:${f?.exists === false ? '0' : '1'}:${f?.isBrokenLink ? '1' : '0'}:${f?.fileUri || ''}:${f?.note || ''}`)
+    .join('\n')}`;
+}
+
+function syncQuestionChips(box, questionId, files, canPreview) {
+  const chipList = box?.querySelector('.file-chip-list');
+  if (!chipList) return;
+  const nextKey = buildFileListKey(files, canPreview);
+  if (chipList.dataset.filesKey === nextKey) return;
+  chipList.dataset.filesKey = nextKey;
+  if (!nextKey) {
+    chipList.replaceChildren();
+    chipList.style.display = 'none';
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  for (const f of files) {
+    frag.appendChild(
+      createFileChip(f, {
+        removable: true,
+        onRemove: (target) => {
+          const draft = state.drafts[questionId];
+          if (!draft) return;
+          const removedIdx = draft.files.findIndex((it) => samePath(it.path, target.path));
+          if (removedIdx < 0) return;
+          draft.files = draft.files.filter((_, idx) => idx !== removedIdx);
+          scheduleDraftSave();
+          render();
+          focusAfterChipRemove({ questionId, removedIdx });
+        },
+      })
+    );
+  }
+  chipList.replaceChildren(frag);
+  chipList.style.display = 'flex';
+}
+
 function renderInputBox({ questionId, label, value, placeholder, files, onInput }) {
   const box = document.createElement('div');
   box.className = 'q-input-box';
@@ -178,28 +218,12 @@ function renderInputBox({ questionId, label, value, placeholder, files, onInput 
   });
   box.appendChild(ta);
 
-  if (Array.isArray(files) && files.length > 0) {
-    const chipList = document.createElement('div');
-    chipList.className = 'file-chip-list';
-    for (const f of files) {
-      chipList.appendChild(
-        createFileChip(f, {
-          removable: true,
-          onRemove: (target) => {
-            const draft = state.drafts[questionId];
-            if (!draft) return;
-            const removedIdx = draft.files.findIndex((it) => samePath(it.path, target.path));
-            if (removedIdx < 0) return;
-            draft.files = draft.files.filter((_, idx) => idx !== removedIdx);
-            scheduleDraftSave();
-            render();
-            focusAfterChipRemove({ questionId, removedIdx });
-          },
-        })
-      );
-    }
-    box.appendChild(chipList);
-  }
+  const chipList = document.createElement('div');
+  chipList.className = 'file-chip-list';
+  chipList.style.display = 'none';
+  chipList.dataset.filesKey = '';
+  box.appendChild(chipList);
+  syncQuestionChips(box, questionId, files, rpc.canPreview());
 
   const bar = document.createElement('div');
   bar.className = 'q-input-toolbar';
@@ -332,7 +356,9 @@ function renderQuestionBlock(q, index) {
       placeholder: q.placeholder || '输入你的回答，或直接 Ctrl+V 粘贴本地文件 / 截图...',
       files: draft.files,
       onInput: (val) => {
-        draft.text = val;
+        const curDraft = state.drafts[q.id];
+        if (!curDraft) return;
+        curDraft.text = val;
         clearQuestionInvalid(q.id, { syncDom: true });
         scheduleDraftSave();
       },
@@ -390,17 +416,20 @@ function renderQuestionBlock(q, index) {
 
     btn.appendChild(body);
     btn.addEventListener('click', () => {
+      const curDraft = state.drafts[q.id];
+      if (!curDraft) return;
+      const selectedNow = curDraft.selected.includes(opt.value);
       if (q.type === 'single') {
-        if (q.optional && isSel) {
-          draft.selected = [];
+        if (q.optional && selectedNow) {
+          curDraft.selected = [];
         } else {
-          draft.selected = [opt.value];
-          draft.customOpen = false;
+          curDraft.selected = [opt.value];
+          curDraft.customOpen = false;
         }
-      } else if (isSel) {
-        draft.selected = draft.selected.filter((v) => v !== opt.value);
+      } else if (selectedNow) {
+        curDraft.selected = curDraft.selected.filter((v) => v !== opt.value);
       } else {
-        draft.selected = [...draft.selected, opt.value];
+        curDraft.selected = [...curDraft.selected, opt.value];
       }
       state.invalidQuestionIds.delete(q.id);
       scheduleDraftSave();
@@ -436,17 +465,21 @@ function renderQuestionBlock(q, index) {
     btnOther.appendChild(body);
 
     btnOther.addEventListener('click', () => {
+      const curDraft = state.drafts[q.id];
+      if (!curDraft) return;
       if (q.type === 'single') {
-        draft.selected = [];
-        draft.customOpen = !q.optional || !draft.customOpen;
+        curDraft.selected = [];
+        curDraft.customOpen = !q.optional || !curDraft.customOpen;
       } else {
-        draft.customOpen = !draft.customOpen;
+        curDraft.customOpen = !curDraft.customOpen;
       }
       state.invalidQuestionIds.delete(q.id);
       scheduleDraftSave();
       render();
-      const targetTa = elBody.querySelector(`[data-qid="${q.id}"] .q-textarea`);
-      if (targetTa) targetTa.focus();
+      if (curDraft.customOpen) {
+        const targetTa = elBody.querySelector(`[data-qid="${q.id}"] .q-textarea`);
+        if (targetTa) targetTa.focus();
+      }
     });
     optsWrap.appendChild(btnOther);
 
@@ -458,7 +491,9 @@ function renderQuestionBlock(q, index) {
         placeholder: q.placeholder || '写下你的想法，或直接 Ctrl+V 粘贴本地文件 / 截图...',
         files: draft.files,
         onInput: (val) => {
-          draft.custom = val;
+          const curDraft = state.drafts[q.id];
+          if (!curDraft) return;
+          curDraft.custom = val;
           clearQuestionInvalid(q.id, { syncDom: true });
           scheduleDraftSave();
         },
@@ -470,6 +505,86 @@ function renderQuestionBlock(q, index) {
   block.appendChild(optsWrap);
   applyQuestionInvalidState(block, state.invalidQuestionIds.has(q.id));
   return block;
+}
+
+function patchQuestionBlock(block, q, canPreview) {
+  const draft = state.drafts[q.id];
+  if (!draft) return false;
+  let textareaChanged = false;
+  if (q.type === 'text') {
+    const box = block.querySelector('.q-input-box');
+    const ta = box?.querySelector('.q-textarea');
+    const nextVal = draft.text || '';
+    if (ta && ta.value !== nextVal) {
+      ta.value = nextVal;
+    }
+    if (box) syncQuestionChips(box, q.id, draft.files, canPreview);
+    applyQuestionInvalidState(block, state.invalidQuestionIds.has(q.id));
+    return false;
+  }
+
+  const optsWrap = block.querySelector('.q-options');
+  if (!optsWrap) return false;
+  for (const btn of optsWrap.querySelectorAll('.q-opt')) {
+    if (btn.dataset?.optKind === 'preset') {
+      const isSel = draft.selected.includes(btn.dataset.opt);
+      btn.classList.toggle('selected', isSel);
+      btn.setAttribute('aria-pressed', String(isSel));
+    } else if (btn.dataset?.optKind === 'custom') {
+      const customSel = Boolean(draft.customOpen);
+      btn.classList.toggle('selected', customSel);
+      btn.setAttribute('aria-pressed', String(customSel));
+    }
+  }
+
+  if (q.allowCustom !== false) {
+    const existingBox = optsWrap.querySelector('.q-input-box');
+    if (draft.customOpen) {
+      if (existingBox) {
+        const ta = existingBox.querySelector('.q-textarea');
+        const nextVal = draft.custom || '';
+        if (ta && ta.value !== nextVal) {
+          ta.value = nextVal;
+        }
+        syncQuestionChips(existingBox, q.id, draft.files, canPreview);
+      } else {
+        const { box } = renderInputBox({
+          questionId: q.id,
+          label: `${q.prompt}（其他补充说明）`,
+          value: draft.custom,
+          placeholder: q.placeholder || '写下你的想法，或直接 Ctrl+V 粘贴本地文件 / 截图...',
+          files: draft.files,
+          onInput: (val) => {
+            const curDraft = state.drafts[q.id];
+            if (!curDraft) return;
+            curDraft.custom = val;
+            clearQuestionInvalid(q.id, { syncDom: true });
+            scheduleDraftSave();
+          },
+        });
+        optsWrap.appendChild(box);
+        textareaChanged = true;
+      }
+    } else if (existingBox) {
+      existingBox.remove();
+      textareaChanged = true;
+    }
+  }
+
+  applyQuestionInvalidState(block, state.invalidQuestionIds.has(q.id));
+  return textareaChanged;
+}
+
+function canPatchEditBody() {
+  if (!state.card || state.submission) return false;
+  if (state.renderedEditCardId !== state.card.cardId) return false;
+  const questions = state.card.questions || [];
+  const blocks = elBody.querySelectorAll('.q-item');
+  if (blocks.length !== questions.length) return false;
+  for (let i = 0; i < questions.length; i += 1) {
+    if (blocks[i].dataset?.qid !== questions[i].id) return false;
+  }
+  return true;
 }
 
 function renderSettledReceipt() {
@@ -555,8 +670,9 @@ function syncTextareaResizeObserver() {
 
 function render() {
   ctxMenu.close();
-  if (textareaResizeObserver) textareaResizeObserver.disconnect();
   if (!state.card) {
+    if (textareaResizeObserver) textareaResizeObserver.disconnect();
+    state.renderedEditCardId = null;
     reportSize();
     return;
   }
@@ -585,6 +701,7 @@ function render() {
     ? receiptLabels[channel] || '旧版回执 · 发送未核实'
     : (state.isEditingResubmit ? '修改中' : '提问');
   const showCancelEdit = !settled && state.isEditingResubmit && Boolean(state.savedSubmission);
+  const showHeaderActions = settled || showCancelEdit;
   elBtnRetry.style.display = settled && (!sent || showUnsaved) ? 'inline-block' : 'none';
   elBtnRetry.textContent = showUnsaved ? '重试保存回执' : '重试发送';
   elTitle.textContent = state.card.title || '方案确认';
@@ -593,15 +710,17 @@ function render() {
   elBtnCancelEdit.style.display = showCancelEdit ? 'inline-block' : 'none';
   elBtnEditAnswer.style.display = settled ? 'inline-block' : 'none';
   elBtnCopyAnswer.style.display = settled ? 'inline-block' : 'none';
-  elHeaderActions.style.display = settled || showCancelEdit ? 'flex' : 'none';
-  syncActionControls();
+  elHeaderActions.style.display = showHeaderActions ? 'flex' : 'none';
+  elHeaderActions.classList.toggle('is-hidden', !showHeaderActions);
 
-  if (state.card.subtitle && !settled) {
+  const showSubtitle = Boolean(state.card.subtitle && !settled);
+  if (showSubtitle) {
     elSubtitle.textContent = state.card.subtitle;
     elSubtitle.style.display = 'block';
   } else {
     elSubtitle.style.display = 'none';
   }
+  elSubtitle.classList.toggle('is-hidden', !showSubtitle);
 
   const refFiles = Array.isArray(state.card.files) ? state.card.files : [];
   const refCanPreview = rpc.canPreview();
@@ -626,6 +745,9 @@ function render() {
   }
 
   if (settled) {
+    if (textareaResizeObserver) textareaResizeObserver.disconnect();
+    state.renderedEditCardId = null;
+    state.renderedExtraKey = null;
     elBody.replaceChildren();
     const needsUnconfirmedNotice =
       Boolean(state.submission.messageUnconfirmed) || channel === 'pending' || channel === 'send';
@@ -646,99 +768,117 @@ function render() {
     elExtraBar.style.display = 'none';
     elFooter.style.display = 'none';
   } else {
-    const activeEl = document.activeElement;
-    let focusRestore = null;
-    if (activeEl && elBody.contains(activeEl)) {
-      if (activeEl.classList.contains('q-opt') && activeEl.dataset?.qid && activeEl.dataset?.optKind) {
-        focusRestore = {
-          kind: 'opt',
-          qid: activeEl.dataset.qid,
-          optKind: activeEl.dataset.optKind,
-          opt: activeEl.dataset.opt,
-        };
-      } else if (activeEl.classList.contains('q-textarea') && activeEl.dataset?.qid) {
-        focusRestore = {
-          kind: 'textarea',
-          qid: activeEl.dataset.qid,
-          start: typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null,
-          end: typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null,
-          direction: activeEl.selectionDirection || 'none',
-        };
-      } else if (activeEl.classList.contains('q-paste-btn') && activeEl.dataset?.qid) {
-        focusRestore = {
-          kind: 'paste',
-          qid: activeEl.dataset.qid,
-          btnKind: activeEl.dataset.btnKind || 'paste',
-        };
+    if (canPatchEditBody()) {
+      const blocks = elBody.querySelectorAll('.q-item');
+      let textareaChanged = false;
+      (state.card.questions || []).forEach((q, idx) => {
+        if (patchQuestionBlock(blocks[idx], q, refCanPreview)) {
+          textareaChanged = true;
+        }
+      });
+      if (textareaChanged) {
+        syncTextareaResizeObserver();
       }
-    }
-
-    const frag = document.createDocumentFragment();
-    (state.card.questions || []).forEach((q, idx) => {
-      frag.appendChild(renderQuestionBlock(q, idx));
-    });
-    elBody.replaceChildren(frag);
-    elBody.scrollTop = prevScrollTop;
-    syncTextareaResizeObserver();
-
-    if (focusRestore) {
-      let nextFocus = null;
-      if (focusRestore.kind === 'opt') {
-        nextFocus = Array.from(elBody.querySelectorAll('.q-opt')).find(
-          (b) =>
-            b.dataset?.qid === focusRestore.qid &&
-            b.dataset?.optKind === focusRestore.optKind &&
-            (focusRestore.optKind === 'custom' || b.dataset?.opt === focusRestore.opt)
-        );
-      } else if (focusRestore.kind === 'textarea') {
-        nextFocus = Array.from(elBody.querySelectorAll('.q-textarea')).find(
-          (t) => t.dataset?.qid === focusRestore.qid
-        );
-      } else if (focusRestore.kind === 'paste') {
-        nextFocus = Array.from(elBody.querySelectorAll('.q-paste-btn')).find(
-          (b) =>
-            b.dataset?.qid === focusRestore.qid &&
-            (b.dataset?.btnKind || 'paste') === focusRestore.btnKind
-        );
+    } else {
+      const activeEl = document.activeElement;
+      let focusRestore = null;
+      if (activeEl && elBody.contains(activeEl)) {
+        if (activeEl.classList.contains('q-opt') && activeEl.dataset?.qid && activeEl.dataset?.optKind) {
+          focusRestore = {
+            kind: 'opt',
+            qid: activeEl.dataset.qid,
+            optKind: activeEl.dataset.optKind,
+            opt: activeEl.dataset.opt,
+          };
+        } else if (activeEl.classList.contains('q-textarea') && activeEl.dataset?.qid) {
+          focusRestore = {
+            kind: 'textarea',
+            qid: activeEl.dataset.qid,
+            start: typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null,
+            end: typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null,
+            direction: activeEl.selectionDirection || 'none',
+          };
+        } else if (activeEl.classList.contains('q-paste-btn') && activeEl.dataset?.qid) {
+          focusRestore = {
+            kind: 'paste',
+            qid: activeEl.dataset.qid,
+            btnKind: activeEl.dataset.btnKind || 'paste',
+          };
+        }
       }
-      if (nextFocus && typeof nextFocus.focus === 'function') {
-        nextFocus.focus({ preventScroll: true });
-        if (
-          focusRestore.kind === 'textarea' &&
-          focusRestore.start !== null &&
-          focusRestore.end !== null &&
-          typeof nextFocus.setSelectionRange === 'function'
-        ) {
-          try {
-            nextFocus.setSelectionRange(focusRestore.start, focusRestore.end, focusRestore.direction);
-          } catch {
-            // Ignore if selection cannot be restored.
+
+      const frag = document.createDocumentFragment();
+      (state.card.questions || []).forEach((q, idx) => {
+        frag.appendChild(renderQuestionBlock(q, idx));
+      });
+      elBody.replaceChildren(frag);
+      state.renderedEditCardId = state.card.cardId;
+      elBody.scrollTop = prevScrollTop;
+      syncTextareaResizeObserver();
+
+      if (focusRestore) {
+        let nextFocus = null;
+        if (focusRestore.kind === 'opt') {
+          nextFocus = Array.from(elBody.querySelectorAll('.q-opt')).find(
+            (b) =>
+              b.dataset?.qid === focusRestore.qid &&
+              b.dataset?.optKind === focusRestore.optKind &&
+              (focusRestore.optKind === 'custom' || b.dataset?.opt === focusRestore.opt)
+          );
+        } else if (focusRestore.kind === 'textarea') {
+          nextFocus = Array.from(elBody.querySelectorAll('.q-textarea')).find(
+            (t) => t.dataset?.qid === focusRestore.qid
+          );
+        } else if (focusRestore.kind === 'paste') {
+          nextFocus = Array.from(elBody.querySelectorAll('.q-paste-btn')).find(
+            (b) =>
+              b.dataset?.qid === focusRestore.qid &&
+              (b.dataset?.btnKind || 'paste') === focusRestore.btnKind
+          );
+        }
+        if (nextFocus && typeof nextFocus.focus === 'function') {
+          nextFocus.focus({ preventScroll: true });
+          if (
+            focusRestore.kind === 'textarea' &&
+            focusRestore.start !== null &&
+            focusRestore.end !== null &&
+            typeof nextFocus.setSelectionRange === 'function'
+          ) {
+            try {
+              nextFocus.setSelectionRange(focusRestore.start, focusRestore.end, focusRestore.direction);
+            } catch {
+              // Ignore if selection cannot be restored.
+            }
           }
         }
       }
     }
 
-    if (state.extraFiles.length > 0) {
-      elExtraList.replaceChildren();
-      for (const f of state.extraFiles) {
-        elExtraList.appendChild(
-          createFileChip(f, {
-            removable: true,
-            onRemove: (target) => {
-              const removedIdx = state.extraFiles.findIndex((it) => samePath(it.path, target.path));
-              if (removedIdx < 0) return;
-              state.extraFiles = state.extraFiles.filter((_, idx) => idx !== removedIdx);
-              scheduleDraftSave();
-              render();
-              focusAfterChipRemove({ removedIdx });
-            },
-          })
-        );
+    const extraKey = buildFileListKey(state.extraFiles, refCanPreview);
+    if (state.renderedExtraKey !== extraKey) {
+      state.renderedExtraKey = extraKey;
+      if (state.extraFiles.length > 0) {
+        elExtraList.replaceChildren();
+        for (const f of state.extraFiles) {
+          elExtraList.appendChild(
+            createFileChip(f, {
+              removable: true,
+              onRemove: (target) => {
+                const removedIdx = state.extraFiles.findIndex((it) => samePath(it.path, target.path));
+                if (removedIdx < 0) return;
+                state.extraFiles = state.extraFiles.filter((_, idx) => idx !== removedIdx);
+                scheduleDraftSave();
+                render();
+                focusAfterChipRemove({ removedIdx });
+              },
+            })
+          );
+        }
+        elExtraBar.style.display = 'flex';
+      } else {
+        elExtraList.replaceChildren();
+        elExtraBar.style.display = 'none';
       }
-      elExtraBar.style.display = 'flex';
-    } else {
-      elExtraList.replaceChildren();
-      elExtraBar.style.display = 'none';
     }
 
     const caps = rpc.getHostCapabilities();
@@ -746,5 +886,6 @@ function render() {
     elFooter.style.display = 'flex';
   }
 
+  syncActionControls();
   reportSize();
 }

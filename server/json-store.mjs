@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -16,11 +17,11 @@ function isPidAlive(pid) {
 function inspectLockOwner(lockPath) {
   try {
     const content = fs.readFileSync(lockPath, 'utf8').trim();
-    const match = content.match(/^(\d+):(\d+)$/);
-    if (!match) return { valid: false, pid: 0, ts: 0 };
-    return { valid: true, pid: Number(match[1]), ts: Number(match[2]) };
+    const match = content.match(/^(\d+):(\d+)(?::([0-9a-f]+))?$/i);
+    if (!match) return { valid: false, pid: 0, token: '' };
+    return { valid: true, pid: Number(match[1]), token: content };
   } catch {
-    return { valid: false, pid: 0, ts: 0 };
+    return { valid: false, pid: 0, token: '' };
   }
 }
 
@@ -131,6 +132,71 @@ export function createJsonStore({
     }
   }
 
+  function tryReclaimStaleLock(lockPath, expectedToken) {
+    const reclaimPath = `${lockPath}.reclaim`;
+    let acquired = false;
+    try {
+      const fd = fs.openSync(reclaimPath, 'wx');
+      try {
+        fs.writeSync(fd, `${process.pid}:${Date.now()}`);
+      } finally {
+        fs.closeSync(fd);
+      }
+      acquired = true;
+    } catch (err) {
+      if (err?.code === 'EEXIST') {
+        try {
+          const rst = fs.statSync(reclaimPath);
+          const rOwner = inspectLockOwner(reclaimPath);
+          const rDead = rOwner.valid && rOwner.pid !== process.pid && !isPidAlive(rOwner.pid);
+          if (rDead || Date.now() - rst.mtimeMs > staleLockMs) {
+            try {
+              fs.unlinkSync(reclaimPath);
+            } catch {
+              // Another process already cleaned the stale reclaim lock.
+            }
+          }
+        } catch {
+          // Reclaim lock disappeared.
+        }
+      }
+      return false;
+    }
+
+    try {
+      let st;
+      try {
+        st = fs.statSync(lockPath);
+      } catch {
+        return true;
+      }
+      const owner = inspectLockOwner(lockPath);
+      if (expectedToken && owner.token !== expectedToken) return false;
+      const ownerDead = owner.valid && owner.pid !== process.pid && !isPidAlive(owner.pid);
+      if (!ownerDead && Date.now() - st.mtimeMs <= staleLockMs) return false;
+      const removedPath = `${lockPath}.stale.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
+      try {
+        fs.renameSync(lockPath, removedPath);
+        try {
+          fs.unlinkSync(removedPath);
+        } catch {
+          // Best-effort cleanup of renamed stale lock.
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    } finally {
+      if (acquired) {
+        try {
+          fs.unlinkSync(reclaimPath);
+        } catch {
+          // Ignore cleanup failure.
+        }
+      }
+    }
+  }
+
   function acquireFileLock() {
     if (!filePath) return null;
     const lockPath = `${filePath}.lock`;
@@ -146,13 +212,14 @@ export function createJsonStore({
     let lastErr = null;
     while (true) {
       try {
+        const token = `${process.pid}:${Date.now()}:${crypto.randomBytes(6).toString('hex')}`;
         const fd = fs.openSync(lockPath, 'wx');
         try {
-          fs.writeSync(fd, `${process.pid}:${Date.now()}`);
+          fs.writeSync(fd, token);
         } finally {
           fs.closeSync(fd);
         }
-        return lockPath;
+        return { lockPath, token };
       } catch (err) {
         lastErr = err;
         if (err.code === 'EEXIST') {
@@ -166,12 +233,9 @@ export function createJsonStore({
           const owner = inspectLockOwner(lockPath);
           const ownerDead = owner.valid && owner.pid !== process.pid && !isPidAlive(owner.pid);
           if (ownerDead || Date.now() - st.mtimeMs > staleLockMs) {
-            try {
-              fs.unlinkSync(lockPath);
-            } catch {
-              // Another process may have already removed the stale lock.
+            if (tryReclaimStaleLock(lockPath, owner.token)) {
+              continue;
             }
-            continue;
           }
         } else if (!TRANSIENT_FS_CODES.has(err.code)) {
           throw new Error(`[win-explorer:${logTag}] Failed to acquire lock for ${filePath}: ${err.message}`, {
@@ -189,10 +253,12 @@ export function createJsonStore({
     }
   }
 
-  function releaseFileLock(lockPath) {
-    if (!lockPath) return;
+  function releaseFileLock(lockHandle) {
+    if (!lockHandle || !lockHandle.lockPath) return;
     try {
-      fs.unlinkSync(lockPath);
+      const current = fs.readFileSync(lockHandle.lockPath, 'utf8').trim();
+      if (current !== lockHandle.token) return;
+      fs.unlinkSync(lockHandle.lockPath);
     } catch {
       // Ignore cleanup failure.
     }
@@ -242,7 +308,7 @@ export function createJsonStore({
   }
 
   function mutate(updater) {
-    const lockPath = acquireFileLock();
+    const lockHandle = acquireFileLock();
     try {
       sync({ strict: true });
       const draft = clone(data);
@@ -254,7 +320,7 @@ export function createJsonStore({
       version += 1;
       return { changed: true, data };
     } finally {
-      releaseFileLock(lockPath);
+      releaseFileLock(lockHandle);
     }
   }
 

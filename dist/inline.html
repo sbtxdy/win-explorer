@@ -47,6 +47,8 @@
   --surface-highlight: inset 0 1px 0 var(--surface-highlight-color);
   --surface-hover: color-mix(in oklab, var(--text-primary) 5.5%, transparent);
   --surface-selected: color-mix(in oklab, var(--ring-primary) 12%, transparent);
+  --row-bg-hover: color-mix(in oklab, var(--bg-primary) 94.5%, var(--text-primary) 5.5%);
+  --row-bg-selected: color-mix(in oklab, var(--bg-primary) 87%, var(--ring-primary) 13%);
   --kbd-bg: light-dark(rgba(15, 23, 42, 0.06), rgba(255, 255, 255, 0.07));
   --input-bg: var(--color-background-primary, light-dark(#ffffff, #121419));
   --dot-added: light-dark(#16a34a, #34d399);
@@ -330,6 +332,81 @@ html, body {
   flex-shrink: 0;
 }
 
+/* Shared Search Field Primitive */
+.search-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.search-field::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 13px;
+  height: 13px;
+  background-color: var(--text-tertiary);
+  mask: var(--icon-search) no-repeat center / contain;
+  pointer-events: none;
+  forced-color-adjust: none;
+}
+
+.search-field:focus-within::before {
+  background-color: var(--text-secondary);
+}
+
+.search-field-input {
+  width: 100%;
+  height: 28px;
+  padding: 0 26px 0 26px;
+  border-radius: var(--radius-btn);
+  border: 1px solid var(--border-primary);
+  background: var(--input-bg);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.search-field-input::placeholder {
+  color: var(--text-tertiary);
+}
+
+.search-field-input:focus {
+  border-color: var(--ring-primary);
+}
+
+.search-field-input:focus-visible {
+  outline: 2px solid var(--ring-primary);
+  outline-offset: -1px;
+}
+
+.search-field-clear {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  font-size: 12px;
+  --icon-style-size: 12px;
+  --icon-style-voffset: 0em;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+
+.search-field-clear:hover {
+  color: var(--text-primary);
+  background: var(--surface-hover);
+}
+
 /* Custom Right-Click Context Menu */
 .ctx-menu {
   position: fixed;
@@ -345,6 +422,9 @@ html, body {
   border: 1px solid var(--border-menu);
   box-shadow: var(--shadow-menu), var(--surface-highlight);
   user-select: none;
+}
+
+.ctx-menu:focus:not(:focus-visible) {
   outline: none;
 }
 
@@ -479,6 +559,16 @@ html, body {
   background: var(--bg-danger);
 }
 
+.ctx-menu.kb-focus .ctx-item.active,
+.ctx-menu.kb-focus .ctx-bar-btn.active {
+  outline: 2px solid var(--ring-primary);
+  outline-offset: -2px;
+}
+
+.ctx-menu.kb-focus .ctx-item.danger.active {
+  outline-color: var(--text-danger);
+}
+
 .ctx-item-hint {
   font-family: var(--font-mono-ui);
   font-size: 10.5px;
@@ -528,27 +618,94 @@ dialog.win-modal::backdrop {
   overscroll-behavior: contain;
 }
 
-.status-bar {
-  display: none;
+.win-modal-head {
   flex-shrink: 0;
-  padding: 6px 14px;
-  font-size: 11.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--bg-secondary);
+  box-shadow: var(--surface-highlight);
+  border-bottom: 1px solid var(--border-secondary);
+}
+
+.win-modal-head-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.win-modal-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.win-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.win-modal-foot {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 10px;
+  padding: 8px 14px;
+  background: var(--bg-secondary);
   border-top: 1px solid var(--border-secondary);
+}
+
+.status-bar {
+  flex-shrink: 0;
+  height: 0;
+  padding: 0 14px;
+  overflow: hidden;
+  opacity: 0;
+  font-size: 11.5px;
+  border-top: 0 solid var(--border-secondary);
   background: var(--bg-secondary);
   color: var(--text-info);
+  pointer-events: none;
 }
 
 .status-bar.show {
-  display: block;
+  height: auto;
+  padding: 6px 14px;
+  overflow: visible;
+  opacity: 1;
+  border-top-width: 1px;
+  pointer-events: auto;
 }
 
 .status-bar.error {
   color: var(--text-danger);
 }
 
+@media (prefers-contrast: more) {
+  :root {
+    --border-primary: light-dark(rgba(15, 23, 42, 0.36), rgba(255, 255, 255, 0.34));
+    --border-secondary: light-dark(rgba(15, 23, 42, 0.24), rgba(255, 255, 255, 0.24));
+    --border-menu: light-dark(rgba(15, 23, 42, 0.42), rgba(255, 255, 255, 0.40));
+    --text-tertiary: light-dark(#3f4654, #b6bfd2);
+  }
+}
+
 @media (forced-colors: active) {
   :where(button, a, input, select, textarea, [tabindex]):focus-visible {
     outline-color: Highlight;
+  }
+
+  .search-field::before {
+    background-color: CanvasText;
   }
 
   .hdr-btn:hover:not(:disabled),
@@ -653,7 +810,12 @@ dialog.win-modal::backdrop {
   }
 
   .hdr-btn-scope {
-    display: none;
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 }
 
@@ -718,12 +880,9 @@ dialog.win-modal::backdrop {
 }
 
 .filter-bar {
-  position: relative;
-  display: flex;
   flex: 0 1 200px;
   min-width: 150px;
   margin-left: auto;
-  align-items: center;
   padding: 5px 0;
 }
 
@@ -733,66 +892,12 @@ dialog.win-modal::backdrop {
 }
 
 .filter-bar::before {
-  content: "";
-  position: absolute;
   left: 9px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 13px;
-  height: 13px;
-  background-color: var(--text-tertiary);
-  mask: var(--icon-search) no-repeat center / contain;
-  pointer-events: none;
-  forced-color-adjust: none;
 }
 
 .filter-input {
-  width: 100%;
   height: 26px;
-  padding: 0 26px 0 28px;
-  border-radius: var(--radius-btn);
-  border: 1px solid var(--border-primary);
-  background: var(--input-bg);
-  color: var(--text-primary);
-  font-family: inherit;
-  font-size: 12px;
-  transition: border-color 0.12s ease, background 0.12s ease;
-}
-
-.filter-input::placeholder {
-  color: var(--text-tertiary);
-}
-
-.filter-input:focus {
-  border-color: var(--ring-primary);
-}
-
-.filter-input:focus-visible {
-  outline: 2px solid var(--ring-primary);
-  outline-offset: -1px;
-}
-
-.filter-clear {
-  position: absolute;
-  right: 4px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-tertiary);
-  cursor: pointer;
-  --icon-style-size: 12px;
-  --icon-style-voffset: 0em;
-  transition: color 0.12s ease, background 0.12s ease;
-}
-
-.filter-clear:hover {
-  color: var(--text-primary);
-  background: var(--surface-hover);
+  padding-left: 28px;
 }
 
 @container inline-card (max-width: 480px) {
@@ -872,13 +977,13 @@ dialog.win-modal::backdrop {
 }
 
 .row:hover {
-  --row-bg: color-mix(in oklab, var(--bg-primary) 94.5%, var(--text-primary) 5.5%);
+  --row-bg: var(--row-bg-hover);
   background: var(--row-bg);
 }
 
 .row.selected,
 .row.checked {
-  --row-bg: color-mix(in oklab, var(--bg-primary) 87%, var(--ring-primary) 13%);
+  --row-bg: var(--row-bg-selected);
   background: var(--row-bg);
 }
 
@@ -1053,6 +1158,7 @@ dialog.win-modal::backdrop {
   border-radius: var(--radius-btn);
   background: linear-gradient(to right, transparent, var(--row-bg) 18px);
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
   transition: opacity 0.12s ease;
   flex-shrink: 0;
@@ -1062,6 +1168,7 @@ dialog.win-modal::backdrop {
 .list:not(:has(.row.checked)) .row.selected .actions,
 .row:focus-within .actions {
   opacity: 1;
+  visibility: visible;
   pointer-events: auto;
 }
 
@@ -1095,10 +1202,6 @@ dialog.win-modal::backdrop {
 }
 
 @media (forced-colors: active) {
-  .filter-bar::before {
-    background-color: CanvasText;
-  }
-
   .status-dot,
   .status-badge::before {
     border: 1px solid CanvasText;
@@ -1136,9 +1239,9 @@ dialog.win-modal::backdrop {
     </div>
     <div class="subbar">
       <div class="status-filters" id="status-filters" style="display:none;" role="group" aria-label="按文件状态筛选"></div>
-      <div class="filter-bar" id="filter-bar" style="display:none;">
-        <input class="filter-input" id="filter-input" type="text" aria-label="筛选文件" placeholder="按文件名、路径或备注筛选..." />
-        <button class="filter-clear ui-icon" id="btn-clear-filter" type="button" style="display:none;" data-icon="close" aria-label="清除筛选"></button>
+      <div class="filter-bar search-field" id="filter-bar" style="display:none;">
+        <input class="filter-input search-field-input" id="filter-input" type="text" aria-label="筛选文件" placeholder="按文件名、路径或备注筛选..." />
+        <button class="filter-clear search-field-clear ui-icon" id="btn-clear-filter" type="button" style="display:none;" data-icon="close" aria-label="清除筛选"></button>
       </div>
     </div>
     <div class="list" id="list" tabindex="0">
@@ -1233,8 +1336,12 @@ function createBridge(options = {}) {
     1,
     Number.isInteger(maxConcurrentToolCalls) ? maxConcurrentToolCalls : 4
   );
+  const maxLowInFlight = maxInFlight > 1 ? Math.min(2, maxInFlight - 1) : 1;
   let inFlightToolCalls = 0;
-  const toolCallQueue = [];
+  let inFlightLowCalls = 0;
+  const highToolQueue = [];
+  const normalToolQueue = [];
+  const lowToolQueue = [];
 
   function postToHost(payload) {
     window.parent.postMessage(payload, '*');
@@ -1266,10 +1373,21 @@ function createBridge(options = {}) {
     });
   }
 
+  function popNextToolCall() {
+    if (highToolQueue.length > 0) return highToolQueue.shift();
+    if (normalToolQueue.length > 0) return normalToolQueue.shift();
+    if (lowToolQueue.length > 0 && inFlightLowCalls < maxLowInFlight) {
+      return lowToolQueue.shift();
+    }
+    return null;
+  }
+
   function drainToolCallQueue() {
-    while (!disposed && inFlightToolCalls < maxInFlight && toolCallQueue.length > 0) {
-      const next = toolCallQueue.shift();
+    while (!disposed && inFlightToolCalls < maxInFlight) {
+      const next = popNextToolCall();
+      if (!next) break;
       inFlightToolCalls += 1;
+      if (next.isLow) inFlightLowCalls += 1;
       sendRequest('tools/call', { name: next.name, arguments: next.args }, next.options)
         .then((res) => {
           const errMsg = getToolResultError(res);
@@ -1281,6 +1399,7 @@ function createBridge(options = {}) {
         }, next.reject)
         .finally(() => {
           inFlightToolCalls -= 1;
+          if (next.isLow) inFlightLowCalls -= 1;
           drainToolCallQueue();
         });
     }
@@ -1288,8 +1407,12 @@ function createBridge(options = {}) {
 
   function callServerTool(name, args, callOptions = {}) {
     if (disposed) return Promise.reject(teardownError());
+    const opts = callOptions || {};
+    const priority = opts.priority === 'high' || opts.priority === 'low' ? opts.priority : 'normal';
+    const isLow = priority === 'low';
+    const targetQueue = priority === 'high' ? highToolQueue : isLow ? lowToolQueue : normalToolQueue;
     return new Promise((resolve, reject) => {
-      toolCallQueue.push({ name, args: args || {}, options: callOptions || {}, resolve, reject });
+      targetQueue.push({ name, args: args || {}, options: opts, isLow, resolve, reject });
       drainToolCallQueue();
     });
   }
@@ -1371,7 +1494,9 @@ function createBridge(options = {}) {
         disposed = true;
         connected = false;
         const error = teardownError();
-        for (const entry of toolCallQueue.splice(0)) entry.reject(error);
+        for (const queue of [highToolQueue, normalToolQueue, lowToolQueue]) {
+          for (const entry of queue.splice(0)) entry.reject(error);
+        }
         for (const entry of pending.values()) entry.reject(error);
         pending.clear();
         window.removeEventListener('message', handleMessage);
@@ -1507,13 +1632,11 @@ function createBridge(options = {}) {
     connect,
     sendRequest,
     callServerTool,
-    reportSize,
     createSizeReporter,
     createBootstrapRecovery,
     onTeardown,
     isConnected: () => connected,
     getHostCapabilities: () => hostCapabilities,
-    getHostContext: () => hostContext,
     getMaxInlineHeight,
     hasConversationSurface,
     canPreview,
@@ -1686,6 +1809,7 @@ function createStatusNotifier(statusEl, { durationMs = 2800, onToggle = null } =
       timer = setTimeout(() => {
         timer = null;
         statusEl.className = 'status-bar';
+        statusEl.textContent = '';
         if (onToggle) onToggle();
       }, durationMs);
     }
@@ -1693,8 +1817,9 @@ function createStatusNotifier(statusEl, { durationMs = 2800, onToggle = null } =
   showStatus.clear = () => {
     clearTimeout(timer);
     timer = null;
-    if (statusEl.className !== 'status-bar') {
+    if (statusEl.className !== 'status-bar' || statusEl.textContent) {
       statusEl.className = 'status-bar';
+      statusEl.textContent = '';
       if (onToggle) onToggle();
     }
   };
@@ -2008,6 +2133,7 @@ function createContextMenu({
     menuOpen = false;
     menuFocusIdx = -1;
     menuEl.classList.remove('open');
+    menuEl.classList.remove('kb-focus');
     menuEl.removeAttribute('aria-activedescendant');
     menuEl.style.left = '';
     menuEl.style.top = '';
@@ -2022,17 +2148,18 @@ function createContextMenu({
     closeMenu(true);
   }
 
-  function updateFocus(nextIdx) {
+  function updateFocus(nextIdx, { keyboard = true, scroll = true } = {}) {
     const btns = Array.from(menuEl.querySelectorAll('.ctx-menuitem'));
     if (!btns.length) return;
     const clamped = ((nextIdx % btns.length) + btns.length) % btns.length;
     menuFocusIdx = clamped;
+    menuEl.classList.toggle('kb-focus', Boolean(keyboard));
     btns.forEach((b, i) => b.classList.toggle('active', i === clamped));
     const activeBtn = btns[clamped];
     if (activeBtn.id) {
       menuEl.setAttribute('aria-activedescendant', activeBtn.id);
     }
-    if (typeof activeBtn.scrollIntoView === 'function') {
+    if (scroll && typeof activeBtn.scrollIntoView === 'function') {
       activeBtn.scrollIntoView({ block: 'nearest' });
     }
   }
@@ -2168,6 +2295,7 @@ function createContextMenu({
         top = Math.max(6, viewH - menuH - 6);
       }
     }
+    top = Math.min(top, Math.max(6, viewH - menuH - 6));
     if (viewH > initialViewH) {
       top = Math.min(top, Math.max(6, initialViewH - 60));
     }
@@ -2179,7 +2307,9 @@ function createContextMenu({
     menuEl.style.visibility = 'visible';
     menuEl.focus({ preventScroll: true });
     if (focusFirst) {
-      updateFocus(0);
+      updateFocus(0, { keyboard: true });
+    } else {
+      menuEl.classList.remove('kb-focus');
     }
   }
 
@@ -2222,6 +2352,17 @@ function createContextMenu({
     }
     return true;
   }
+
+  menuEl.addEventListener('pointermove', (e) => {
+    if (!menuOpen) return;
+    const btn = e.target && typeof e.target.closest === 'function' ? e.target.closest('.ctx-menuitem') : null;
+    if (!btn || !menuEl.contains(btn)) return;
+    const btns = Array.from(menuEl.querySelectorAll('.ctx-menuitem'));
+    const idx = btns.indexOf(btn);
+    if (idx >= 0 && (idx !== menuFocusIdx || menuEl.classList.contains('kb-focus'))) {
+      updateFocus(idx, { keyboard: false, scroll: false });
+    }
+  });
 
   document.addEventListener('click', (e) => {
     if (menuOpen && !menuEl.contains(e.target)) {
@@ -2733,6 +2874,16 @@ function toggleCheckedPath(targetPath) {
   else state.checkedPaths.add(key);
 }
 
+function syncInlineRowActionTabIndex() {
+  const hasChecked = state.checkedPaths.size > 0;
+  for (const r of elList.querySelectorAll('.row')) {
+    const allowTab = !hasChecked && r.classList.contains('selected');
+    for (const btn of r.querySelectorAll('.actions button')) {
+      btn.tabIndex = allowTab ? 0 : -1;
+    }
+  }
+}
+
 function selectInlineRowByPath(targetPath, scrollIntoView = false) {
   state.selectedPath = targetPath;
   let matchedRow = null;
@@ -2741,6 +2892,7 @@ function selectInlineRowByPath(targetPath, scrollIntoView = false) {
     r.classList.toggle('selected', isMatch);
     if (isMatch) matchedRow = r;
   }
+  syncInlineRowActionTabIndex();
   if (scrollIntoView && matchedRow && typeof matchedRow.scrollIntoView === 'function') {
     matchedRow.scrollIntoView({ block: 'nearest' });
   }
@@ -3008,10 +3160,8 @@ function createInlineRow(item) {
   const reference = item.location ? `${displayPath}:${item.location}` : displayPath;
   if (item.note) {
     const noteEl = document.createElement('span');
-    noteEl.className = 'sub-note';
     noteEl.textContent = item.note;
     const sepEl = document.createElement('span');
-    sepEl.className = 'sub-sep';
     sepEl.textContent = ' · ';
     const pathEl = document.createElement('span');
     pathEl.className = 'sub-path';
@@ -3207,6 +3357,7 @@ function render() {
     frag.appendChild(createInlineRow(item));
   }
   elList.replaceChildren(frag);
+  syncInlineRowActionTabIndex();
   elList.scrollTop = prevScrollTop;
 
   if (focusCheckPath) {

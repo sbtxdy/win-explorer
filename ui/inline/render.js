@@ -185,10 +185,8 @@ function createInlineRow(item) {
   const reference = item.location ? `${displayPath}:${item.location}` : displayPath;
   if (item.note) {
     const noteEl = document.createElement('span');
-    noteEl.className = 'sub-note';
     noteEl.textContent = item.note;
     const sepEl = document.createElement('span');
-    sepEl.className = 'sub-sep';
     sepEl.textContent = ' · ';
     const pathEl = document.createElement('span');
     pathEl.className = 'sub-path';
@@ -384,6 +382,7 @@ function render() {
     frag.appendChild(createInlineRow(item));
   }
   elList.replaceChildren(frag);
+  syncInlineRowActionTabIndex();
   elList.scrollTop = prevScrollTop;
 
   if (focusCheckPath) {

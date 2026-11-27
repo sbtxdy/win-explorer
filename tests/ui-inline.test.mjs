@@ -692,3 +692,69 @@ test('inline card keeps filter bar visible after refresh shrinks items to <=8 wi
   assert.equal(env.elements.get('list').querySelectorAll('.row').length, 3);
   assert.strictEqual(env.sandbox.document.activeElement, env.elements.get('btn-refresh'));
 });
+
+test('inline card roves row action tabIndex only onto single selected row and clears status text on hide', async () => {
+  const target = getTarget('inline');
+  const env = createPageSandbox(target, { loadScripts: false });
+  const timers = [];
+  env.sandbox.setTimeout = (fn, ms) => {
+    timers.push({ fn, ms });
+    return timers.length;
+  };
+  for (const relPath of target.sharedScripts) env.loadScript(relPath);
+  env.loadScriptsTogether(target.pageScripts);
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        title: 'Tab 停靠点回归',
+        maxVisible: 5,
+        items: [
+          { name: 'a.js', path: 'D:\\repo\\a.js', exists: true, isDirectory: false, size: 10, ext: '.js', fileUri: 'file:///D:/repo/a.js' },
+          { name: 'b.js', path: 'D:\\repo\\b.js', exists: true, isDirectory: false, size: 12, ext: '.js', fileUri: 'file:///D:/repo/b.js' },
+        ],
+      },
+    },
+  });
+
+  const rows = env.elements.get('list').querySelectorAll('.row');
+  const btnTabs = (row) => Array.from(row.querySelectorAll('.actions button')).map((b) => b.tabIndex);
+  assert.equal(btnTabs(rows[0]).every((t) => t === -1), true);
+  assert.equal(btnTabs(rows[1]).every((t) => t === -1), true);
+
+  rows[1].dispatch('click');
+  assert.equal(btnTabs(rows[0]).every((t) => t === -1), true);
+  assert.equal(btnTabs(rows[1]).every((t) => t === 0), true);
+
+  const chk = rows[0].querySelector('.row-check');
+  chk.checked = true;
+  chk.dispatch('change');
+  const refreshedRows = env.elements.get('list').querySelectorAll('.row');
+  assert.equal(btnTabs(refreshedRows[0]).every((t) => t === -1), true);
+  assert.equal(btnTabs(refreshedRows[1]).every((t) => t === -1), true);
+
+  // Status bar clears textContent when auto-hiding so live region re-announces identical future messages.
+  env.elements.get('btn-copy-all').click();
+  const copyReq = env.posted.filter((m) => m.params?.name === 'copy_text_to_clipboard').at(-1);
+  if (copyReq) {
+    env.emitWindowMessage({ jsonrpc: '2.0', id: copyReq.id, result: { structuredContent: { ok: true } } });
+  }
+  await flush();
+  const statusEl = env.elements.get('status-bar');
+  assert.equal(statusEl.classList.contains('show'), true);
+  assert.ok(statusEl.textContent.length > 0);
+  const hideTimer = timers.filter((t) => t.ms === 2800).at(-1);
+  assert.ok(hideTimer);
+  hideTimer.fn();
+  assert.equal(statusEl.classList.contains('show'), false);
+  assert.equal(statusEl.textContent, '');
+});

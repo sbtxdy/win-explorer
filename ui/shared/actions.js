@@ -159,6 +159,7 @@ function createStatusNotifier(statusEl, { durationMs = 2800, onToggle = null } =
       timer = setTimeout(() => {
         timer = null;
         statusEl.className = 'status-bar';
+        statusEl.textContent = '';
         if (onToggle) onToggle();
       }, durationMs);
     }
@@ -166,8 +167,9 @@ function createStatusNotifier(statusEl, { durationMs = 2800, onToggle = null } =
   showStatus.clear = () => {
     clearTimeout(timer);
     timer = null;
-    if (statusEl.className !== 'status-bar') {
+    if (statusEl.className !== 'status-bar' || statusEl.textContent) {
       statusEl.className = 'status-bar';
+      statusEl.textContent = '';
       if (onToggle) onToggle();
     }
   };

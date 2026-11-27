@@ -14,6 +14,7 @@ import {
   normalizePathValue,
   parsePathReferenceLexical,
   pathKey,
+  probeEntryMetadata,
   readEntryMetadata,
   resolvePathAsync,
   samePath,
@@ -35,46 +36,6 @@ async function isLocalDirectorySafeAsync(
     ioTimeoutMs: symlinkTimeoutMs,
   });
   return meta.exists && meta.isDirectory;
-}
-
-async function probeLocalDirectoryAsync(
-  targetPath,
-  { symlinkTimeoutMs = SYMLINK_TARGET_TIMEOUT_MS } = {}
-) {
-  if (!targetPath) {
-    return { exists: false, isDirectory: false, timedOut: false, errorCode: null };
-  }
-  try {
-    const lstatRes = await withTimeout(fs.promises.lstat(targetPath), symlinkTimeoutMs, TIMEOUT_SENTINEL);
-    if (lstatRes === TIMEOUT_SENTINEL) {
-      return { exists: false, isDirectory: false, timedOut: true, errorCode: null };
-    }
-    if (!lstatRes.isSymbolicLink()) {
-      return {
-        exists: true,
-        isDirectory: lstatRes.isDirectory(),
-        timedOut: false,
-        errorCode: null,
-      };
-    }
-    const targetRes = await withTimeout(fs.promises.stat(targetPath), symlinkTimeoutMs, TIMEOUT_SENTINEL);
-    if (targetRes === TIMEOUT_SENTINEL) {
-      return { exists: true, isDirectory: false, timedOut: true, errorCode: null };
-    }
-    return {
-      exists: true,
-      isDirectory: targetRes.isDirectory(),
-      timedOut: false,
-      errorCode: null,
-    };
-  } catch (err) {
-    return {
-      exists: false,
-      isDirectory: false,
-      timedOut: false,
-      errorCode: err?.code || null,
-    };
-  }
 }
 
 async function resolveUserFolderAsync(
@@ -152,6 +113,7 @@ export async function resolveUniquePathEntries(
     batchSize = 16,
     knownDrives = [],
     remoteTimeoutMs = 0,
+    includeMeta = false,
     literalOnly = false,
     getRawPath = (entry) => (typeof entry === 'string' ? entry : entry?.path || ''),
   } = {}
@@ -190,13 +152,14 @@ export async function resolveUniquePathEntries(
     const probed = await Promise.all(
       batch.map((item) => {
         if (!item.needsProbe) {
-          return Promise.resolve({ path: item.literal, location: null, timedOut: false });
+          return Promise.resolve({ path: item.literal, location: null, timedOut: false, meta: null });
         }
         return resolvePathWithRemoteTimeout(item.rawPath, {
           baseDir,
           allowMissing: true,
           knownDrives,
           remoteTimeoutMs,
+          includeMeta,
         });
       })
     );
@@ -212,6 +175,7 @@ export async function resolveUniquePathEntries(
         resolved: info.path,
         location: info.location || null,
         timedOut: Boolean(info.timedOut),
+        meta: info.meta || null,
       });
     }
   }
@@ -242,14 +206,24 @@ async function probePinStatusAsync(
   { symlinkTimeoutMs = SYMLINK_TARGET_TIMEOUT_MS } = {}
 ) {
   if (isRemoteOrNetworkPath(targetPath, drives)) return 'valid';
-  const probe = await probeLocalDirectoryAsync(targetPath, { symlinkTimeoutMs });
+  const probe = await probeEntryMetadata(targetPath, null, {
+    symlinkTimeoutMs,
+    ioTimeoutMs: symlinkTimeoutMs,
+  });
   if (probe.timedOut) return 'valid';
-  if (probe.exists) return probe.isDirectory ? 'valid' : 'invalid';
+  if (probe.metadata.exists && !probe.errorCode) {
+    return probe.metadata.isDirectory ? 'valid' : 'invalid';
+  }
   if (probe.errorCode !== 'ENOENT' && probe.errorCode !== 'ENOTDIR') return 'unavailable';
   // Keep pins on a disconnected or unavailable drive for the next time it is mounted.
-  const rootProbe = await probeLocalDirectoryAsync(path.parse(targetPath).root, { symlinkTimeoutMs });
+  const rootProbe = await probeEntryMetadata(path.parse(targetPath).root, null, {
+    symlinkTimeoutMs,
+    ioTimeoutMs: symlinkTimeoutMs,
+  });
   if (rootProbe.timedOut) return 'unavailable';
-  return rootProbe.exists && rootProbe.isDirectory ? 'invalid' : 'unavailable';
+  return rootProbe.metadata.exists && !rootProbe.errorCode && rootProbe.metadata.isDirectory
+    ? 'invalid'
+    : 'unavailable';
 }
 
 export async function resolveExplicitPath(
@@ -382,10 +356,8 @@ async function collectRecursiveMatches(
     if (!dirents) {
       try {
         const remainingMs = Math.max(1, deadline - Date.now());
-        const readTimeout = ioTimeoutMs > 0 ? Math.min(ioTimeoutMs, remainingMs) : 0;
-        const res = readTimeout > 0
-          ? await withTimeout(fs.promises.readdir(dir, { withFileTypes: true }), readTimeout, TIMEOUT_SENTINEL)
-          : await fs.promises.readdir(dir, { withFileTypes: true });
+        const readTimeout = ioTimeoutMs > 0 ? Math.min(ioTimeoutMs, remainingMs) : remainingMs;
+        const res = await withTimeout(fs.promises.readdir(dir, { withFileTypes: true }), readTimeout, TIMEOUT_SENTINEL);
         if (res === TIMEOUT_SENTINEL) {
           timedOut = true;
           return;

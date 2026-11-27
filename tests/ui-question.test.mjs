@@ -212,14 +212,14 @@ test('question card supports optional single unselect, cancel-edit without losin
   bodyEl.querySelectorAll('.q-opt')[0].dispatch('click');
   assert.equal(bodyEl.querySelectorAll('.q-opt')[0].classList.contains('selected'), false);
 
-  // Paste text into freeText while triggering re-render mid-flight -> must update the LIVE textarea!
+  // Paste text into freeText while toggling another question mid-flight -> preserves textarea node and updates it!
   const oldTa = bodyEl.querySelector('.q-textarea');
   oldTa.dispatch('paste', { clipboardData: { getData: () => '', files: [], types: [] } });
   const clipReq1 = env.posted.filter((m) => m.method === 'tools/call' && m.params.name === 'read_clipboard_files').pop();
-  // Trigger a full re-render while clipboard call is in flight (detaches oldTa).
+  // Toggling another question patches in-place without detaching oldTa.
   bodyEl.querySelectorAll('.q-opt')[1].dispatch('click');
   bodyEl.querySelectorAll('.q-opt')[1].dispatch('click');
-  assert.equal(oldTa.isConnected, false);
+  assert.equal(oldTa.isConnected, true);
 
   env.emitWindowMessage({
     jsonrpc: '2.0',
@@ -228,6 +228,7 @@ test('question card supports optional single unselect, cancel-edit without losin
   });
   await flush();
   const liveTa = bodyEl.querySelector('.q-textarea');
+  assert.strictEqual(liveTa, oldTa);
   assert.equal(liveTa.isConnected, true);
   assert.equal(liveTa.value, '粘贴成功');
 
@@ -944,7 +945,7 @@ test('question card preserves keyboard focus across multi-select and optional Ot
   firstOptBefore.focus();
   firstOptBefore.click();
   const firstOptAfter = body.querySelectorAll('.q-opt')[0];
-  assert.notStrictEqual(firstOptAfter, firstOptBefore);
+  assert.strictEqual(firstOptAfter, firstOptBefore);
   assert.equal(firstOptAfter.getAttribute('aria-pressed'), 'true');
   assert.strictEqual(env.sandbox.document.activeElement, firstOptAfter);
 
@@ -2193,4 +2194,132 @@ test('question bootstrap recovery avoids duplicate get_question_state RPC and re
   assert.equal(stateReqs().length, 1, 'bootstrap recovery must not trigger a second get_question_state RPC');
   assert.equal(env.elements.get('q-body').querySelector('.q-textarea').value, '已恢复草稿内容');
   assert.match(env.elements.get('status-bar').textContent, /已恢复上次未提交的草稿/);
+});
+
+test('question card patches DOM in-place preserving textarea identity, avoids async focus steal, prioritizes state/lightbox over thumbnails, and avoids duplicate lightbox announcements', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  const ariaNotes = [];
+  env.sandbox.document.ariaNotify = (msg, opts) => ariaNotes.push({ msg, priority: opts?.priority });
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { message: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const refImages = Array.from({ length: 6 }, (_, i) => ({
+    name: `img-${i}.png`,
+    path: `D:\\imgs\\img-${i}.png`,
+    exists: true,
+    isDirectory: false,
+    ext: '.png',
+  }));
+  const card = {
+    cardId: 'qcard_patch_and_prio',
+    title: '局部补丁与优先级测试',
+    subtitle: '用于验证不销毁文本框且缩略图不阻塞核心交互',
+    files: refImages,
+    questions: [
+      { id: 'q1', prompt: '补充说明', type: 'text' },
+      {
+        id: 'q2',
+        prompt: '部署目标',
+        type: 'single',
+        options: [
+          { value: 'local', label: '本地' },
+          { value: 'staging', label: '预发' },
+        ],
+      },
+    ],
+  };
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: { card, submission: null } },
+  });
+
+  // 1) P1-2: get_question_state must be dispatched BEFORE thumbnail get_image_preview calls,
+  // and low-priority thumbnails must cap in-flight slots (<4) so lightbox / interactive calls aren't head-of-line blocked.
+  const toolCalls = env.posted.filter((m) => m.method === 'tools/call');
+  assert.equal(toolCalls[0].params.name, 'get_question_state', 'get_question_state must dispatch before thumbnails');
+  const initialThumbCalls = toolCalls.filter((m) => m.params.name === 'get_image_preview');
+  assert.equal(initialThumbCalls.length, 2, 'low-priority thumbnails must be capped to leave interactive slots free');
+
+  // Opening lightbox immediately dispatches high-res preview even while 2 thumbnails + get_question_state are in flight.
+  const firstChipThumb = env.elements.get('ref-files-list').querySelector('.file-chip-thumb-btn');
+  firstChipThumb.click();
+  const hiResReq = env.posted.filter((m) => m.params?.name === 'get_image_preview' && m.params?.arguments?.maxDim === 1440);
+  assert.equal(hiResReq.length, 1, 'high-priority lightbox preview must not be blocked behind queued thumbnails');
+
+  // Lightbox action status uses ariaNotify and sets aria-live="off" to prevent duplicate announcements.
+  env.elements.get('btn-lightbox-open').click();
+  const openReq = env.posted.filter((m) => m.params?.name === 'open_in_system').at(-1);
+  // Complete get_question_state so slot opens if needed.
+  env.emitWindowMessage({ jsonrpc: '2.0', id: toolCalls[0].id, result: { structuredContent: { submission: null } } });
+  await flush();
+  const openReqNow = openReq || env.posted.filter((m) => m.params?.name === 'open_in_system').at(-1);
+  env.emitWindowMessage({ jsonrpc: '2.0', id: openReqNow.id, result: { structuredContent: { ok: true, mode: 'default' } } });
+  await flush();
+  const lbStatus = env.elements.get('img-lightbox-status');
+  assert.equal(lbStatus.getAttribute('aria-live'), 'off');
+  assert.equal(ariaNotes.length, 1);
+  env.elements.get('btn-lightbox-close').click();
+
+  // Complete remaining hi-res preview so interactive slots stay completely clear.
+  env.emitWindowMessage({ jsonrpc: '2.0', id: hiResReq[0].id, result: { structuredContent: { dataUrl: 'data:image/png;base64,AA==' } } });
+  await flush();
+
+  // 2) P1-1: Clicking Q2 option patches DOM in-place without recreating Q1 textarea.
+  const body = env.elements.get('q-body');
+  const q1Ta = body.querySelector('[data-qid="q1"] .q-textarea');
+  q1Ta.value = '正在输入的草稿内容';
+  q1Ta.scrollTop = 90;
+  q1Ta.dispatch('input');
+
+  const q2Opts = body.querySelectorAll('[data-qid="q2"] .q-opt');
+  q2Opts[1].click();
+  assert.strictEqual(body.querySelector('[data-qid="q1"] .q-textarea'), q1Ta, 'clicking Q2 must preserve Q1 textarea DOM node');
+  assert.equal(q1Ta.scrollTop, 90);
+  assert.equal(q2Opts[1].classList.contains('selected'), true);
+  assert.equal(q2Opts[1].getAttribute('aria-pressed'), 'true');
+
+  // Re-clicking preset option works with live closure state (not stale initial closure).
+  q2Opts[0].click();
+  assert.equal(q2Opts[0].classList.contains('selected'), true);
+  assert.equal(q2Opts[1].classList.contains('selected'), false);
+
+  // 3) P1-1: Async pick_local_files for Q1 must NOT steal focus if user moved focus into Q2's custom textarea.
+  const q2CustomBtn = body.querySelector('[data-qid="q2"] .q-opt[data-opt-kind="custom"]');
+  q2CustomBtn.click();
+  const q2Ta = body.querySelector('[data-qid="q2"] .q-textarea');
+  assert.ok(q2Ta);
+
+  const q1PickBtn = body.querySelector('[data-qid="q1"] .q-pick-btn');
+  q1PickBtn.click();
+  const pickReq = env.posted.filter((m) => m.params?.name === 'pick_local_files').at(-1);
+  assert.ok(pickReq);
+
+  // User moves focus to Q2 textarea while Q1's picker is pending.
+  q2Ta.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, q2Ta);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: pickReq.id,
+    result: {
+      structuredContent: {
+        cancelled: false,
+        items: [{ name: 'spec.md', path: 'D:\\repo\\spec.md', exists: true, isDirectory: false, ext: '.md' }],
+      },
+    },
+  });
+  await flush();
+  assert.strictEqual(env.sandbox.document.activeElement, q2Ta, 'async Q1 attach must not steal focus from Q2 textarea');
+  assert.strictEqual(body.querySelector('[data-qid="q1"] .q-textarea'), q1Ta, 'attaching chip to Q1 must preserve Q1 textarea node');
+  assert.equal(body.querySelectorAll('[data-qid="q1"] .file-chip').length, 1);
+
+  // Header subtitle / actions toggle .is-hidden class cleanly without relying on inline style attribute selectors.
+  assert.equal(env.elements.get('q-subtitle').classList.contains('is-hidden'), false);
+  assert.equal(env.elements.get('q-header-actions').classList.contains('is-hidden'), true);
 });

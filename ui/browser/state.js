@@ -284,7 +284,23 @@ function measureListContentHeight() {
     typeof last.offsetHeight === 'number' &&
     last.offsetHeight > 0
   ) {
-    return Math.max(0, last.offsetTop + last.offsetHeight - first.offsetTop + 16);
+    let padY = 20;
+    let lastMarginBottom = 1;
+    if (typeof window.getComputedStyle === 'function') {
+      const listStyle = window.getComputedStyle(list);
+      const pt = parseFloat(listStyle?.paddingTop);
+      const pb = parseFloat(listStyle?.paddingBottom);
+      if (Number.isFinite(pt) && Number.isFinite(pb)) {
+        padY = pt + pb;
+      }
+      const lastStyle = window.getComputedStyle(last);
+      const mb = parseFloat(lastStyle?.marginBottom);
+      if (Number.isFinite(mb)) {
+        lastMarginBottom = mb;
+      }
+    }
+    const span = Math.max(0, last.offsetTop + last.offsetHeight - first.offsetTop);
+    return Math.ceil(span + padY + lastMarginBottom);
   }
   return list.scrollHeight;
 }

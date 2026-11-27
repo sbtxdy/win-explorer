@@ -16,6 +16,7 @@ import { buildInlineItems, normalizeStatusBadge } from '../server/inline-card.mj
 import { samePath } from '../server/paths.mjs';
 import { createStateStore } from '../server/state.mjs';
 import { handleUpdateBrowserPrefs } from '../server/tools/browser-tools.mjs';
+import { resolveDrivesForPaths } from '../server/tools/common.mjs';
 
 function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-browse-'));
@@ -566,6 +567,75 @@ test('readDefaultDirectory with requestedDirVerified skips re-probing target and
       []
     );
     assert.equal(samePath(fallbackListing.currentPath, fallbackDir), true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('resolveDrivesForPaths probes relative, tilde, and file://Z:/ paths while skipping empty/UNC inputs', async () => {
+  let driveCalls = 0;
+  const fakeShell = {
+    getCachedDrives: () => [],
+    getDrives: async () => {
+      driveCalls += 1;
+      return [{ letter: 'Z', path: 'Z:\\', driveType: 'network' }];
+    },
+  };
+
+  assert.deepEqual(await resolveDrivesForPaths([], fakeShell), []);
+  assert.deepEqual(await resolveDrivesForPaths(['\\\\nas\\share\\a.txt'], fakeShell), []);
+  assert.equal(driveCalls, 0);
+
+  for (const sample of ['relative/file.txt', '~/docs/a.md', 'file://Z:/share/a.txt']) {
+    const drives = await resolveDrivesForPaths([sample], fakeShell);
+    assert.equal(drives.length, 1, `expected mapped drive probe for ${sample}`);
+  }
+  assert.equal(driveCalls, 3);
+});
+
+test('buildInlineItems reuses probed metadata for #L references without redundant lstat and bounds local recursive readdir', async (t) => {
+  const dir = makeTempDir();
+  try {
+    const targetFile = path.join(dir, 'code.mjs');
+    fs.writeFileSync(targetFile, 'export const ok = true;\n', 'utf8');
+    const slowSub = path.join(dir, 'cloud-sub');
+    fs.mkdirSync(slowSub);
+
+    const lstatCounts = new Map();
+    const origLstat = fs.promises.lstat;
+    t.mock.method(fs.promises, 'lstat', (p, ...rest) => {
+      const key = String(p).toLowerCase();
+      lstatCounts.set(key, (lstatCounts.get(key) || 0) + 1);
+      return origLstat(p, ...rest);
+    });
+
+    const card = await buildInlineItems({ paths: [`${targetFile}#L1-L2`] });
+    assert.equal(card.items.length, 1);
+    assert.equal(card.items[0].location, 'L1-L2');
+    assert.equal(card.items[0].exists, true);
+    assert.equal(
+      lstatCounts.get(targetFile.toLowerCase()),
+      1,
+      'resolved #L file should reuse metadata instead of calling lstat twice'
+    );
+
+    const origReaddir = fs.promises.readdir;
+    t.mock.method(fs.promises, 'readdir', (p, ...rest) => {
+      if (samePath(String(p), slowSub)) {
+        return new Promise(() => {});
+      }
+      return origReaddir(p, ...rest);
+    });
+
+    const started = Date.now();
+    const listing = await readDirectoryEntries(dir, {
+      query: 'code',
+      recursive: true,
+      timeBudgetMs: 220,
+      remoteTimeoutMs: 0,
+    });
+    assert.equal(listing.searchTimedOut, true, 'local hanging cloud subdir must respect recursive timeBudgetMs');
+    assert.ok(Date.now() - started < 1500, 'local recursive search must not hang past timeBudgetMs');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

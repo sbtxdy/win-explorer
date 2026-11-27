@@ -31,6 +31,7 @@ function createContextMenu({
     menuOpen = false;
     menuFocusIdx = -1;
     menuEl.classList.remove('open');
+    menuEl.classList.remove('kb-focus');
     menuEl.removeAttribute('aria-activedescendant');
     menuEl.style.left = '';
     menuEl.style.top = '';
@@ -45,17 +46,18 @@ function createContextMenu({
     closeMenu(true);
   }
 
-  function updateFocus(nextIdx) {
+  function updateFocus(nextIdx, { keyboard = true, scroll = true } = {}) {
     const btns = Array.from(menuEl.querySelectorAll('.ctx-menuitem'));
     if (!btns.length) return;
     const clamped = ((nextIdx % btns.length) + btns.length) % btns.length;
     menuFocusIdx = clamped;
+    menuEl.classList.toggle('kb-focus', Boolean(keyboard));
     btns.forEach((b, i) => b.classList.toggle('active', i === clamped));
     const activeBtn = btns[clamped];
     if (activeBtn.id) {
       menuEl.setAttribute('aria-activedescendant', activeBtn.id);
     }
-    if (typeof activeBtn.scrollIntoView === 'function') {
+    if (scroll && typeof activeBtn.scrollIntoView === 'function') {
       activeBtn.scrollIntoView({ block: 'nearest' });
     }
   }
@@ -191,6 +193,7 @@ function createContextMenu({
         top = Math.max(6, viewH - menuH - 6);
       }
     }
+    top = Math.min(top, Math.max(6, viewH - menuH - 6));
     if (viewH > initialViewH) {
       top = Math.min(top, Math.max(6, initialViewH - 60));
     }
@@ -202,7 +205,9 @@ function createContextMenu({
     menuEl.style.visibility = 'visible';
     menuEl.focus({ preventScroll: true });
     if (focusFirst) {
-      updateFocus(0);
+      updateFocus(0, { keyboard: true });
+    } else {
+      menuEl.classList.remove('kb-focus');
     }
   }
 
@@ -245,6 +250,17 @@ function createContextMenu({
     }
     return true;
   }
+
+  menuEl.addEventListener('pointermove', (e) => {
+    if (!menuOpen) return;
+    const btn = e.target && typeof e.target.closest === 'function' ? e.target.closest('.ctx-menuitem') : null;
+    if (!btn || !menuEl.contains(btn)) return;
+    const btns = Array.from(menuEl.querySelectorAll('.ctx-menuitem'));
+    const idx = btns.indexOf(btn);
+    if (idx >= 0 && (idx !== menuFocusIdx || menuEl.classList.contains('kb-focus'))) {
+      updateFocus(idx, { keyboard: false, scroll: false });
+    }
+  });
 
   document.addEventListener('click', (e) => {
     if (menuOpen && !menuEl.contains(e.target)) {

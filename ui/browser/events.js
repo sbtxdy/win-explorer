@@ -86,7 +86,7 @@ async function submitActionDialog() {
         closeModalDialog(el.actionDialog);
       }
       showToast(`已新建文件夹：${name}`);
-      if (state.mode === 'directory' && samePath(state.currentPath, pending.parentDir)) {
+      if (isStillInDirectoryView(pending.parentDir)) {
         await loadDirectory(state.currentPath, {
           recordHistory: false,
           preserveQuery: true,
@@ -132,7 +132,7 @@ async function submitActionDialog() {
       } else {
         showToast((count > 1 ? `已将 ${count} 项移入回收站` : '已移入回收站') + skipNote);
       }
-      if (isCurrent || (state.mode === 'directory' && samePath(state.currentPath, sourceDir))) {
+      if (isStillInDirectoryView(sourceDir)) {
         await loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
       }
     } catch (err) {
@@ -142,7 +142,7 @@ async function submitActionDialog() {
         closeModalDialog(el.actionDialog);
       }
       showToast(`移入回收站失败：${err.message}`, true);
-      if (isCurrent || (state.mode === 'directory' && samePath(state.currentPath, sourceDir))) {
+      if (isStillInDirectoryView(sourceDir)) {
         await loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
       }
       if (isCurrent && !el.actionDialog.open) {

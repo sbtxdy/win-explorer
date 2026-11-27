@@ -34,6 +34,106 @@ test('win-shell-helper.ps1 is strictly pure ASCII for Windows PowerShell 5.1 loc
     true,
     'RecycleItem must enforce DRIVE_FIXED whitelist to avoid permanent deletion on removable/RAMDisk volumes'
   );
+  assert.equal(
+    ps1.includes('IFileOperationProgressSink') && ps1.includes('TSF_DELETE_RECYCLE_IF_POSSIBLE'),
+    true,
+    'RecycleItem must attach IFileOperationProgressSink checking TSF_DELETE_RECYCLE_IF_POSSIBLE fail-closed'
+  );
+  assert.equal(
+    ps1.includes('Focus-ExplorerFolderWithRetry'),
+    true,
+    'Explorer reveal/open must short-poll newly spawned Explorer windows for foreground focus'
+  );
+  assert.equal(
+    ps1.includes("Get-Command 'wt.exe' -CommandType Application"),
+    true,
+    'Start-WtInDir must constrain Get-Command to Application'
+  );
+});
+
+test('RecycleOnlyProgressSink aborts permanent deletion in live Win32 IFileOperation without deleting target file', { skip: SKIP_PS_SPAWN }, () => {
+  const ps1 = fs.readFileSync(path.join(PLUGIN_ROOT, 'server', 'win-shell-helper.ps1'), 'utf8');
+  const codeMatch = ps1.match(/\$code = @'\r?\n([\s\S]*?)\r?\n'@/);
+  assert.ok(codeMatch, 'C# interop block must exist in win-shell-helper.ps1');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-sink-'));
+  const victim = path.join(tmpDir, 'do-not-permanently-delete.txt');
+  fs.writeFileSync(victim, 'precious data', 'utf8');
+
+  try {
+    const probeScript = [
+      "$ErrorActionPreference = 'Stop'",
+      `$code = @'\n${codeMatch[1]}\n
+public static class PermanentDeleteProbe {
+    public static int[] RunWithoutAllowUndo(string targetPath, out bool aborted, out bool blocked) {
+        aborted = false;
+        blocked = false;
+        Guid clsid = new Guid("3ad05575-8857-4850-9277-11b85bdb8e09");
+        Guid iidItem = new Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe");
+        IFileOperation fileOp = null;
+        IShellItem item = null;
+        RecycleOnlyProgressSink sink = new RecycleOnlyProgressSink();
+        uint cookie = 0;
+        bool advised = false;
+        try {
+            fileOp = (IFileOperation)Activator.CreateInstance(Type.GetTypeFromCLSID(clsid, true));
+            uint flags = WinExplorerNative.FOF_SILENT | WinExplorerNative.FOF_NOCONFIRMATION | WinExplorerNative.FOF_NOERRORUI | WinExplorerNative.FOFX_EARLYFAILURE;
+            int setHr = fileOp.SetOperationFlags(flags);
+            int advHr = fileOp.Advise(sink, out cookie);
+            advised = advHr >= 0;
+            int itemHr = WinExplorerNative.SHCreateItemFromParsingName(targetPath, IntPtr.Zero, ref iidItem, out item);
+            int delHr = fileOp.DeleteItem(item, IntPtr.Zero);
+            int perfHr = fileOp.PerformOperations();
+            fileOp.GetAnyOperationsAborted(out aborted);
+            blocked = sink.PermanentDeleteBlocked;
+            return new int[] { setHr, advHr, itemHr, delHr, perfHr };
+        } finally {
+            if (advised && fileOp != null) { try { fileOp.Unadvise(cookie); } catch {} }
+            if (item != null && Marshal.IsComObject(item)) { try { Marshal.FinalReleaseComObject(item); } catch {} }
+            if (fileOp != null && Marshal.IsComObject(fileOp)) { try { Marshal.FinalReleaseComObject(fileOp); } catch {} }
+        }
+    }
+}
+'@`,
+      'Add-Type -TypeDefinition $code -Language CSharp',
+      '$unitSink = New-Object RecycleOnlyProgressSink',
+      '$hrAllowed = $unitSink.PreDeleteItem([RecycleOnlyProgressSink]::TSF_DELETE_RECYCLE_IF_POSSIBLE, [IntPtr]::Zero)',
+      '$blockedBefore = $unitSink.PermanentDeleteBlocked',
+      '$hrBlocked = $unitSink.PreDeleteItem(0, [IntPtr]::Zero)',
+      '$blockedAfter = $unitSink.PermanentDeleteBlocked',
+      '$aborted = $false',
+      '$liveBlocked = $false',
+      '$hrs = [PermanentDeleteProbe]::RunWithoutAllowUndo($env:VICTIM_PATH, [ref]$aborted, [ref]$liveBlocked)',
+      '@{ hrAllowed = $hrAllowed; blockedBefore = $blockedBefore; hrBlocked = $hrBlocked; blockedAfter = $blockedAfter; setHr = $hrs[0]; advHr = $hrs[1]; itemHr = $hrs[2]; delHr = $hrs[3]; perfHr = $hrs[4]; aborted = $aborted; liveBlocked = $liveBlocked } | ConvertTo-Json -Compress',
+    ].join('\n');
+
+    const res = spawnSync(
+      'powershell.exe',
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-Command', probeScript],
+      {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 20000,
+        env: { ...process.env, VICTIM_PATH: victim },
+      }
+    );
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    const parsed = JSON.parse(res.stdout.trim());
+    assert.equal(parsed.hrAllowed, 0);
+    assert.equal(parsed.blockedBefore, false);
+    assert.ok(parsed.hrBlocked < 0);
+    assert.equal(parsed.blockedAfter, true);
+    assert.equal(parsed.setHr, 0);
+    assert.equal(parsed.advHr, 0);
+    assert.equal(parsed.itemHr, 0);
+    assert.equal(parsed.delHr, 0);
+    assert.equal(parsed.liveBlocked, true, 'live IFileOperation must invoke PreDeleteItem and detect missing TSF_DELETE_RECYCLE_IF_POSSIBLE');
+    assert.ok(parsed.perfHr < 0 || parsed.aborted === true, 'live IFileOperation must abort when sink vetoes permanent delete');
+    assert.equal(fs.existsSync(victim), true, 'target file must remain intact on disk when permanent delete is blocked');
+    assert.equal(fs.readFileSync(victim, 'utf8'), 'precious data');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('Format-RecycleFailureMessage includes already-moved count only on partial batch failure', { skip: SKIP_PS_SPAWN }, () => {

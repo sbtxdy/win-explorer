@@ -186,6 +186,16 @@ function toggleCheckedPath(targetPath) {
   else state.checkedPaths.add(key);
 }
 
+function syncInlineRowActionTabIndex() {
+  const hasChecked = state.checkedPaths.size > 0;
+  for (const r of elList.querySelectorAll('.row')) {
+    const allowTab = !hasChecked && r.classList.contains('selected');
+    for (const btn of r.querySelectorAll('.actions button')) {
+      btn.tabIndex = allowTab ? 0 : -1;
+    }
+  }
+}
+
 function selectInlineRowByPath(targetPath, scrollIntoView = false) {
   state.selectedPath = targetPath;
   let matchedRow = null;
@@ -194,6 +204,7 @@ function selectInlineRowByPath(targetPath, scrollIntoView = false) {
     r.classList.toggle('selected', isMatch);
     if (isMatch) matchedRow = r;
   }
+  syncInlineRowActionTabIndex();
   if (scrollIntoView && matchedRow && typeof matchedRow.scrollIntoView === 'function') {
     matchedRow.scrollIntoView({ block: 'nearest' });
   }

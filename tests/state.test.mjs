@@ -112,3 +112,35 @@ test('version sees external deletion and failed writes leave the last committed 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('json-store reclaims legacy dead-PID lock cleanly and never deletes another holder live lock on release', () => {
+  const dir = makeTempDir();
+  try {
+    const file = path.join(dir, 'state.json');
+    const lockPath = `${file}.lock`;
+    // 1) Legacy pid:ts dead-PID lock format is still recognized and reclaimed atomically.
+    fs.writeFileSync(lockPath, '99999999:1700000000000', 'utf8');
+    const store = createStateStore(file);
+    store.mutate((draft) => {
+      draft.showHidden = true;
+    });
+    assert.equal(store.getState().showHidden, true);
+    assert.deepEqual(fs.readdirSync(dir), ['state.json']);
+
+    // 2) If another process reclaims and owns .lock while holder A is inside mutate(), A must not delete B's live lock.
+    const otherToken = `${process.pid}:${Date.now()}:deadbeef1234`;
+    store.mutate((draft) => {
+      assert.equal(fs.existsSync(lockPath), true);
+      const originalToken = fs.readFileSync(lockPath, 'utf8').trim();
+      assert.match(originalToken, /^\d+:\d+:[0-9a-f]{12}$/);
+      assert.notEqual(originalToken, otherToken);
+      fs.writeFileSync(lockPath, otherToken, 'utf8');
+      draft.showHidden = false;
+    });
+    assert.equal(fs.existsSync(lockPath), true, 'releaseFileLock must preserve another owner token');
+    assert.equal(fs.readFileSync(lockPath, 'utf8').trim(), otherToken);
+    fs.unlinkSync(lockPath);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

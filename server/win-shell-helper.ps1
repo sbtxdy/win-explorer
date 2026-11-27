@@ -26,10 +26,61 @@ public interface IShellItem {
 }
 
 [ComImport]
+[Guid("04b0f1a7-9490-44bc-96e1-4296a31252e2")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IFileOperationProgressSink {
+    [PreserveSig] int StartOperations();
+    [PreserveSig] int FinishOperations(int hrResult);
+    [PreserveSig] int PreRenameItem(uint dwFlags, IntPtr psiItem, IntPtr pszNewName);
+    [PreserveSig] int PostRenameItem(uint dwFlags, IntPtr psiItem, IntPtr pszNewName, int hrRename, IntPtr psiNewlyCreated);
+    [PreserveSig] int PreMoveItem(uint dwFlags, IntPtr psiItem, IntPtr psiDestinationFolder, IntPtr pszNewName);
+    [PreserveSig] int PostMoveItem(uint dwFlags, IntPtr psiItem, IntPtr psiDestinationFolder, IntPtr pszNewName, int hrMove, IntPtr psiNewlyCreated);
+    [PreserveSig] int PreCopyItem(uint dwFlags, IntPtr psiItem, IntPtr psiDestinationFolder, IntPtr pszNewName);
+    [PreserveSig] int PostCopyItem(uint dwFlags, IntPtr psiItem, IntPtr psiDestinationFolder, IntPtr pszNewName, int hrCopy, IntPtr psiNewlyCreated);
+    [PreserveSig] int PreDeleteItem(uint dwFlags, IntPtr psiItem);
+    [PreserveSig] int PostDeleteItem(uint dwFlags, IntPtr psiItem, int hrDelete, IntPtr psiNewlyCreated);
+    [PreserveSig] int PreNewItem(uint dwFlags, IntPtr psiDestinationFolder, IntPtr pszNewName);
+    [PreserveSig] int PostNewItem(uint dwFlags, IntPtr psiDestinationFolder, IntPtr pszNewName, IntPtr pszTemplateName, uint dwFileAttributes, int hrNew, IntPtr psiNewItem);
+    [PreserveSig] int UpdateProgress(uint iWorkTotal, uint iWorkSoFar);
+    [PreserveSig] int ResetTimer();
+    [PreserveSig] int PauseTimer();
+    [PreserveSig] int ResumeTimer();
+}
+
+public sealed class RecycleOnlyProgressSink : IFileOperationProgressSink {
+    public const uint TSF_DELETE_RECYCLE_IF_POSSIBLE = 0x0080;
+    public const int COPYENGINE_E_USER_CANCELLED = unchecked((int)0x80270000);
+    public bool PermanentDeleteBlocked { get; private set; }
+
+    public int StartOperations() { return 0; }
+    public int FinishOperations(int hrResult) { return 0; }
+    public int PreRenameItem(uint dwFlags, IntPtr psiItem, IntPtr pszNewName) { return 0; }
+    public int PostRenameItem(uint dwFlags, IntPtr psiItem, IntPtr pszNewName, int hrRename, IntPtr psiNewlyCreated) { return 0; }
+    public int PreMoveItem(uint dwFlags, IntPtr psiItem, IntPtr psiDestinationFolder, IntPtr pszNewName) { return 0; }
+    public int PostMoveItem(uint dwFlags, IntPtr psiItem, IntPtr psiDestinationFolder, IntPtr pszNewName, int hrMove, IntPtr psiNewlyCreated) { return 0; }
+    public int PreCopyItem(uint dwFlags, IntPtr psiItem, IntPtr psiDestinationFolder, IntPtr pszNewName) { return 0; }
+    public int PostCopyItem(uint dwFlags, IntPtr psiItem, IntPtr psiDestinationFolder, IntPtr pszNewName, int hrCopy, IntPtr psiNewlyCreated) { return 0; }
+    public int PreDeleteItem(uint dwFlags, IntPtr psiItem) {
+        if ((dwFlags & TSF_DELETE_RECYCLE_IF_POSSIBLE) == 0) {
+            PermanentDeleteBlocked = true;
+            return COPYENGINE_E_USER_CANCELLED;
+        }
+        return 0;
+    }
+    public int PostDeleteItem(uint dwFlags, IntPtr psiItem, int hrDelete, IntPtr psiNewlyCreated) { return 0; }
+    public int PreNewItem(uint dwFlags, IntPtr psiDestinationFolder, IntPtr pszNewName) { return 0; }
+    public int PostNewItem(uint dwFlags, IntPtr psiDestinationFolder, IntPtr pszNewName, IntPtr pszTemplateName, uint dwFileAttributes, int hrNew, IntPtr psiNewItem) { return 0; }
+    public int UpdateProgress(uint iWorkTotal, uint iWorkSoFar) { return 0; }
+    public int ResetTimer() { return 0; }
+    public int PauseTimer() { return 0; }
+    public int ResumeTimer() { return 0; }
+}
+
+[ComImport]
 [Guid("947aab5f-0a5c-4c13-b4d6-4bf7836fc9f8")]
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 public interface IFileOperation {
-    [PreserveSig] int Advise(IntPtr pfops, out uint pdwCookie);
+    [PreserveSig] int Advise([MarshalAs(UnmanagedType.Interface)] IFileOperationProgressSink pfops, out uint pdwCookie);
     [PreserveSig] int Unadvise(uint dwCookie);
     [PreserveSig] int SetOperationFlags(uint dwOperationFlags);
     [PreserveSig] int SetProgressMessage([MarshalAs(UnmanagedType.LPWStr)] string pszMessage);
@@ -248,11 +299,17 @@ public static class WinExplorerNative {
         Type fileOpType = Type.GetTypeFromCLSID(CLSID_FileOperation, true);
         IFileOperation fileOp = null;
         IShellItem item = null;
+        RecycleOnlyProgressSink sink = new RecycleOnlyProgressSink();
+        uint adviseCookie = 0;
+        bool advised = false;
         try {
             fileOp = (IFileOperation)Activator.CreateInstance(fileOpType);
             uint flags = FOF_SILENT | FOF_NOCONFIRMATION | FOF_ALLOWUNDO | FOF_NOERRORUI | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE;
             int hr = fileOp.SetOperationFlags(flags);
             if (hr < 0) return hr;
+            hr = fileOp.Advise(sink, out adviseCookie);
+            if (hr < 0) return hr;
+            advised = true;
             Guid iid = IID_IShellItem;
             hr = SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out item);
             if (hr < 0 || item == null) {
@@ -263,9 +320,15 @@ public static class WinExplorerNative {
             hr = fileOp.PerformOperations();
             bool anyAborted = false;
             fileOp.GetAnyOperationsAborted(out anyAborted);
-            aborted = anyAborted;
+            aborted = anyAborted || sink.PermanentDeleteBlocked;
+            if (sink.PermanentDeleteBlocked && hr >= 0) {
+                return RecycleOnlyProgressSink.COPYENGINE_E_USER_CANCELLED;
+            }
             return hr;
         } finally {
+            if (advised && fileOp != null) {
+                try { fileOp.Unadvise(adviseCookie); } catch {}
+            }
             if (item != null && Marshal.IsComObject(item)) {
                 try { Marshal.FinalReleaseComObject(item); } catch {}
             }
@@ -391,12 +454,21 @@ function Focus-ExplorerFolder([string]$folderPath) {
     return $found
 }
 
+function Focus-ExplorerFolderWithRetry([string]$folderPath, [int]$maxRetries = 3, [int]$delayMs = 80) {
+    if (Focus-ExplorerFolder $folderPath) { return $true }
+    for ($i = 0; $i -lt $maxRetries; $i++) {
+        [System.Threading.Thread]::Sleep($delayMs)
+        if (Focus-ExplorerFolder $folderPath) { return $true }
+    }
+    return $false
+}
+
 function Open-ExplorerFolder([string]$folderPath) {
     # Give Explorer the target explicitly; multiple tabs may share the same HWND.
     [WinExplorerNative]::AllowSetForegroundWindow([WinExplorerNative]::ASFW_ANY) | Out-Null
     $rc = [WinExplorerNative]::ShellExecuteW([IntPtr]::Zero, 'open', $folderPath, $null, $folderPath, [WinExplorerNative]::SW_SHOWNORMAL).ToInt64()
     if ($rc -le 32) { throw ("ShellExecuteW failed with code {0}" -f $rc) }
-    Focus-ExplorerFolder $folderPath | Out-Null
+    Focus-ExplorerFolderWithRetry $folderPath | Out-Null
 }
 
 function Read-ClipboardPngBytes {
@@ -459,7 +531,7 @@ function Find-GitBashExe {
 }
 
 function Start-WtInDir([string]$dirPath, [string]$wtMode) {
-    $wt = Get-Command 'wt.exe' -ErrorAction SilentlyContinue
+    $wt = Get-Command 'wt.exe' -CommandType Application -ErrorAction SilentlyContinue
     if ($null -eq $wt) { return $false }
     $wtDir = $dirPath
     if ($wtDir.Length -gt 3) {
@@ -662,7 +734,7 @@ while ($true) {
             }
             $parentDir = [System.IO.Path]::GetDirectoryName($full)
             if ($parentDir) {
-                Focus-ExplorerFolder $parentDir | Out-Null
+                Focus-ExplorerFolderWithRetry $parentDir | Out-Null
             }
             Write-B64Response @{ id = $reqId; ok = $true; action = 'reveal'; mode = 'sh_select' }
             continue
