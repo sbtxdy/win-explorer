@@ -13,7 +13,8 @@
 <body>
   <div class="app" id="app">
     <div class="header">
-      <div class="tabs" role="tablist" aria-label="浏览视图">
+      <div class="tabs" id="tabs" role="tablist" aria-label="浏览视图">
+        <span class="tabs-indicator" id="tabs-indicator" aria-hidden="true"></span>
         <button class="tab-btn active" id="tab-dir" type="button" role="tab" aria-selected="true" tabindex="0">目录浏览</button>
         <button class="tab-btn" id="tab-artifacts" type="button" role="tab" aria-selected="false" tabindex="-1">最近产出</button>
       </div>
@@ -50,7 +51,7 @@
         </select>
       </label>
       <label class="prefs-label" id="wrap-wt-mode">
-        WT 窗口：
+        Terminal 窗口：
         <select class="select-sort" id="sel-wt-mode">
           <option value="new_tab">复用窗口新建标签页</option>
           <option value="new_window">新建独立窗口</option>
@@ -69,14 +70,14 @@
         <button class="icon-btn ui-icon" id="btn-back" type="button" data-icon="arrow-l" title="后退 (Alt+←)" aria-label="后退" disabled></button>
         <button class="icon-btn ui-icon" id="btn-forward" type="button" data-icon="arrow-r" title="前进 (Alt+→)" aria-label="前进" disabled></button>
         <button class="icon-btn ui-icon" id="btn-up" type="button" data-icon="arrow-u" title="返回上级目录 (Alt+↑)" aria-label="返回上级目录"></button>
-        <div class="breadcrumbs" id="breadcrumbs" role="navigation" aria-label="当前路径" title="点击面包屑跳转，点击右侧编辑完整路径"></div>
+        <div class="breadcrumbs" id="breadcrumbs" role="navigation" aria-label="当前路径" title="点击路径跳转，点空白处或右侧按钮编辑路径 (Ctrl+L)"></div>
         <input class="path-input" id="path-input" type="text" style="display:none;" aria-label="输入目录路径" placeholder="输入路径后回车，例如 C:\Projects\demo 或 ~/.gemini" />
         <button class="icon-btn ui-icon" id="btn-edit-path" type="button" data-icon="edit" title="手动输入路径 (Ctrl+L)" aria-label="手动输入路径"></button>
         <button class="icon-btn ui-icon" id="btn-pin" type="button" data-icon="star-outline" title="收藏/取消收藏当前目录" aria-label="收藏当前目录" aria-pressed="false"></button>
       </div>
       <div class="filter-row">
         <div class="search-wrap search-field">
-          <input class="search-input search-field-input" id="search-input" type="text" aria-label="按名称过滤文件" placeholder="按名称过滤..." />
+          <input class="search-input search-field-input" id="search-input" type="text" aria-label="按名称过滤文件" placeholder="按名称过滤... (Ctrl+F)" />
           <button class="search-field-clear ui-icon" id="btn-clear-search" type="button" style="display:none;" data-icon="close" aria-label="清除过滤"></button>
         </div>
         <button class="pill-btn toggle-btn" id="btn-recursive" type="button" aria-pressed="false" title="搜索时向下递归扫描最多 4 层子目录（2 秒超时保护）">含子目录</button>
@@ -91,6 +92,7 @@
           <option value="ext:desc">类型 ↓</option>
         </select>
       </div>
+      <div class="loading-bar" id="loading-bar" aria-hidden="true"></div>
     </div>
 
     <div class="hint-strip">
@@ -118,7 +120,7 @@
     </div>
   </div>
 
-  <dialog class="win-modal quick-look-dialog" id="quick-look-dialog" closedby="any" aria-labelledby="ql-title">
+  <dialog class="win-modal quick-look-dialog" id="quick-look-dialog" tabindex="-1" closedby="any" aria-labelledby="ql-title">
     <div class="ql-head win-modal-head">
       <div class="ql-head-main win-modal-head-main">
         <h1 class="ql-title win-modal-title" id="ql-title">快速预览</h1>
@@ -132,7 +134,7 @@
       <div class="ql-foot-actions">
         <button class="pill-btn" id="btn-ql-aux" type="button" data-icon-start="eye" style="display:none;">侧栏预览</button>
         <button class="pill-btn primary" id="btn-ql-reveal" type="button" data-icon-start="locate">定位</button>
-        <button class="pill-btn" id="btn-ql-open" type="button" data-icon-start="external">默认打开</button>
+        <button class="pill-btn" id="btn-ql-open" type="button" data-icon-start="external">默认程序打开</button>
         <button class="pill-btn" id="btn-ql-copy" type="button" data-icon-start="copy">复制路径</button>
       </div>
     </div>

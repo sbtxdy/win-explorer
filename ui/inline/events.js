@@ -18,18 +18,20 @@ elBtnAttachAll.addEventListener('click', () => {
   actions.attachManyToContext(list, '文件卡片');
 });
 
-elBtnCopyFiles.addEventListener('click', () => {
+elBtnCopyFiles.addEventListener('click', async () => {
   const existing = getActionScopeItems()
     .filter((it) => it.exists !== false && !it.isBrokenLink)
     .map((it) => it.path);
-  actions.copyFiles(existing);
+  if (await actions.copyFiles(existing)) flashButtonCopied(elBtnCopyFiles);
 });
 
-elBtnCopyAll.addEventListener('click', () => {
+elBtnCopyAll.addEventListener('click', async () => {
   const list = getActionScopeItems();
   if (!list.length) return;
   const text = list.map((it) => formatItemRef(it)).join('\n');
-  actions.copyText(text, `已复制 ${list.length} 条路径`);
+  if (await actions.copyText(text, `已复制 ${list.length} 条路径`)) {
+    flashButtonCopied(elBtnCopyAll);
+  }
 });
 
 elBtnDir.addEventListener('click', () => {
@@ -39,8 +41,12 @@ elBtnDir.addEventListener('click', () => {
 elCollapseBar.addEventListener('click', () => {
   const limit = state.maxVisible || 5;
   if (state.items.length <= limit) return;
+  const expanding = state.collapsed;
   state.collapsed = !state.collapsed;
-  if (state.collapsed) {
+  if (expanding) {
+    pendingExpandRevealFrom = limit;
+  } else {
+    pendingExpandRevealFrom = -1;
     state.filterQuery = '';
     state.statusFilter = null;
     elFilterInput.value = '';
@@ -88,6 +94,15 @@ window.addEventListener('keydown', (e) => {
       render();
     }
     return;
+  }
+
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
+    if (elFilterBar.style.display !== 'none') {
+      e.preventDefault();
+      elFilterInput.focus();
+      if (typeof elFilterInput.select === 'function') elFilterInput.select();
+      return;
+    }
   }
 
   if (e.key === 'Escape' && state.checkedPaths.size > 0) {
@@ -221,6 +236,17 @@ function announceInlineRowSelection(item, index, total) {
   const checkedText = state.checkedPaths.has(normalizeUiPath(item.path)) ? '，已勾选' : '';
   announceAria(`${name}${statusText}${checkedText}，第 ${index + 1} / ${total} 项`);
 }
+
+if (elStatusFilters && typeof ResizeObserver !== 'undefined') {
+  const filterObserver = new ResizeObserver(syncFilterIndicator);
+  filterObserver.observe(elStatusFilters);
+  rpc.onTeardown(() => filterObserver.disconnect());
+}
+
+rpc.onTeardown(() => {
+  clearTimeout(refreshSpinTimer);
+  refreshSpinTimer = null;
+});
 
 async function init() {
   try {

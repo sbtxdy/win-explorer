@@ -1,4 +1,4 @@
-const { formatItemRef, formatMarkdownLink } = window.WinExplorerUtils;
+const { formatItemRef, formatMarkdownLink, flashButtonCopied } = window.WinExplorerUtils;
 
 function compactMenuSeparators(entries) {
   const out = [];
@@ -51,24 +51,24 @@ function buildItemContextMenu({
         tone: typeof onEnterDir === 'function' ? '' : 'explorer',
         action: () => actions.openFolder(item.path, rowEl),
       });
-      quickActions.push({ label: '定位', title: '打开存放位置', icon: 'locate', action: () => actions.reveal(item.path, rowEl) });
+      quickActions.push({ label: '定位', title: '在资源管理器中定位', icon: 'locate', action: () => actions.reveal(item.path, rowEl) });
       quickActions.push({ label: '终端', title: '在此处打开终端', icon: 'terminal', action: () => actions.openTerminal(item.path, rowEl) });
     } else if (item.parentDir && item.parentExists !== false) {
       entries.push({ label: '打开上级目录', icon: 'folder-up', action: () => actions.openFolder(item.parentDir, rowEl) });
     }
   } else {
     if (exists) {
-      quickActions.push({ label: '定位', title: '打开存放位置', icon: 'locate', tone: 'explorer', action: () => actions.reveal(item.path, rowEl) });
+      quickActions.push({ label: '定位', title: '在资源管理器中定位', icon: 'locate', tone: 'explorer', action: () => actions.reveal(item.path, rowEl) });
     } else if (item.parentDir && item.parentExists !== false) {
       entries.push({ label: '打开上级目录', icon: 'folder-up', action: () => actions.openFolder(item.parentDir, rowEl) });
     }
     if (exists && !broken && canPreview && item.fileUri) {
-      quickActions.push({ label: '预览', title: '在反重力侧栏预览', icon: 'eye', tone: 'preview', action: () => actions.previewInAuxPane(item, rowEl) });
+      quickActions.push({ label: '预览', title: '在侧栏直接预览', icon: 'eye', tone: 'preview', action: () => actions.previewInAuxPane(item, rowEl) });
     } else if (exists && !broken && typeof onQuickLook === 'function') {
       quickActions.push({ label: '预览', title: '快速预览 (Space)', icon: 'eye', tone: 'preview', action: () => onQuickLook(item, rowEl) });
     }
     if (exists && !broken) {
-      quickActions.push({ label: '打开', title: '用默认程序打开', icon: 'external', action: () => actions.openDefault(item.path) });
+      quickActions.push({ label: '打开', title: '用系统默认程序打开', icon: 'external', action: () => actions.openDefault(item.path) });
       quickActions.push({ label: '终端', title: '在此处打开终端', icon: 'terminal', action: () => actions.openTerminal(item.path, rowEl) });
     }
   }
@@ -230,7 +230,7 @@ function createItemRowActions({
       btnPreview.className = 'mini-btn preview';
       btnPreview.dataset.rowAction = 'preview';
       btnPreview.textContent = '预览';
-      btnPreview.title = '在 Antigravity 侧栏直接预览此文件';
+      btnPreview.title = '在侧栏直接预览此文件';
       if (targetName) btnPreview.setAttribute('aria-label', `预览 ${targetName}`);
       btnPreview.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -275,12 +275,13 @@ function createItemRowActions({
   btnCopy.textContent = '路径';
   btnCopy.title = item.location ? `复制路径（含行号 ${item.location}）` : '复制绝对路径';
   if (targetName) btnCopy.setAttribute('aria-label', `复制路径 ${targetName}`);
-  btnCopy.addEventListener('click', (e) => {
+  btnCopy.addEventListener('click', async (e) => {
     e.stopPropagation();
-    actions.copyText(
+    const ok = await actions.copyText(
       formatItemRef(item),
       item.location ? '已复制路径（含行号）' : '已复制完整路径'
     );
+    if (ok) flashButtonCopied(btnCopy);
   });
   wrap.appendChild(btnCopy);
 

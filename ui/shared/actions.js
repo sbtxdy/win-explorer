@@ -168,39 +168,266 @@ function flashRow(rowEl) {
   rowEl.classList.add('flash');
 }
 
-function setEmptyMessage(container, text, className) {
+function prefersReducedMotion() {
+  return Boolean(
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
+function replayAnimClass(el, className) {
+  if (!el || !el.classList) return;
+  el.classList.remove(className);
+  if (!prefersReducedMotion()) {
+    void el.offsetWidth;
+  }
+  el.classList.add(className);
+}
+
+function pulseCount(el) {
+  if (!el || prefersReducedMotion()) return;
+  replayAnimClass(el, 'ui-count-pop');
+}
+
+function triggerShake(el) {
+  if (!el || prefersReducedMotion()) return;
+  if (typeof el.animate === 'function') {
+    el.animate(
+      [
+        { transform: 'translateX(0)' },
+        { transform: 'translateX(-4px)', offset: 0.2 },
+        { transform: 'translateX(3.5px)', offset: 0.45 },
+        { transform: 'translateX(-2px)', offset: 0.7 },
+        { transform: 'translateX(1px)', offset: 0.88 },
+        { transform: 'translateX(0)' },
+      ],
+      { duration: 300, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+    );
+    return;
+  }
+  replayAnimClass(el, 'ui-shake');
+}
+
+const copiedBtnCleanups = new WeakMap();
+
+function flashButtonCopied(btnEl) {
+  if (!btnEl || !btnEl.classList) return;
+  const prevCleanup = copiedBtnCleanups.get(btnEl);
+  if (prevCleanup) prevCleanup();
+
+  if (prefersReducedMotion()) {
+    btnEl.classList.add('is-copied');
+    const timerId = setTimeout(() => {
+      btnEl.classList.remove('is-copied');
+      if (copiedBtnCleanups.get(btnEl) === cancelTimer) {
+        copiedBtnCleanups.delete(btnEl);
+      }
+    }, 1150);
+    const cancelTimer = () => {
+      clearTimeout(timerId);
+      if (copiedBtnCleanups.get(btnEl) === cancelTimer) {
+        copiedBtnCleanups.delete(btnEl);
+      }
+    };
+    copiedBtnCleanups.set(btnEl, cancelTimer);
+    return;
+  }
+
+  replayAnimClass(btnEl, 'is-copied');
+  const anim = typeof btnEl.getAnimations === 'function'
+    ? btnEl.getAnimations().find((a) => a.animationName === 'uiCopiedHold')
+    : null;
+  if (anim && anim.finished && typeof anim.finished.then === 'function') {
+    let active = true;
+    const cancel = () => {
+      active = false;
+      if (copiedBtnCleanups.get(btnEl) === cancel) {
+        copiedBtnCleanups.delete(btnEl);
+      }
+    };
+    copiedBtnCleanups.set(btnEl, cancel);
+    anim.finished.then(
+      () => {
+        if (!active) return;
+        cancel();
+        btnEl.classList.remove('is-copied');
+      },
+      () => {
+        if (!active) return;
+        cancel();
+      }
+    );
+  } else if (typeof btnEl.addEventListener === 'function') {
+    const onDone = (e) => {
+      if (e && e.target && e.target !== btnEl) return;
+      cleanup();
+      btnEl.classList.remove('is-copied');
+    };
+    const cleanup = () => {
+      if (typeof btnEl.removeEventListener === 'function') {
+        btnEl.removeEventListener('animationend', onDone);
+        btnEl.removeEventListener('animationcancel', onDone);
+      }
+      if (copiedBtnCleanups.get(btnEl) === cleanup) {
+        copiedBtnCleanups.delete(btnEl);
+      }
+    };
+    btnEl.addEventListener('animationend', onDone);
+    btnEl.addEventListener('animationcancel', onDone);
+    copiedBtnCleanups.set(btnEl, cleanup);
+  }
+}
+
+function setEmptyMessage(container, text, className, actions = null) {
   const div = document.createElement('div');
   div.className = className;
-  div.textContent = text;
+  if (!Array.isArray(actions) || actions.length === 0) {
+    div.textContent = text;
+    container.replaceChildren(div);
+    return div;
+  }
+  const msg = document.createElement('div');
+  msg.className = 'empty-msg';
+  msg.textContent = text;
+  div.appendChild(msg);
+
+  const actWrap = document.createElement('div');
+  actWrap.className = 'empty-actions';
+  for (const act of actions) {
+    if (!act || !act.label || typeof act.onClick !== 'function') continue;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = act.className || 'mini-btn';
+    btn.textContent = act.label;
+    btn.addEventListener('click', act.onClick);
+    actWrap.appendChild(btn);
+  }
+  if (actWrap.children.length > 0) {
+    div.appendChild(actWrap);
+  }
   container.replaceChildren(div);
+  return div;
 }
 
 function createStatusNotifier(statusEl, { durationMs = 2800, onToggle = null } = {}) {
   let timer = null;
-  function showStatus(text, isError = false, { persist = false } = {}) {
-    statusEl.textContent = text;
-    statusEl.className = isError ? 'status-bar show error' : 'status-bar show';
-    if (onToggle) onToggle();
+  let remainingMs = 0;
+  let startedAt = 0;
+  let activePersist = false;
+  let hovered = false;
+  let focusedInside = false;
+
+  function clearNow() {
     clearTimeout(timer);
     timer = null;
-    if (!persist) {
-      timer = setTimeout(() => {
-        timer = null;
-        statusEl.className = 'status-bar';
-        statusEl.textContent = '';
-        if (onToggle) onToggle();
-      }, durationMs);
-    }
-  }
-  showStatus.clear = () => {
-    clearTimeout(timer);
-    timer = null;
+    remainingMs = 0;
+    activePersist = false;
+    hovered = false;
+    focusedInside = false;
     if (statusEl.className !== 'status-bar' || statusEl.textContent) {
       statusEl.className = 'status-bar';
       statusEl.textContent = '';
       if (onToggle) onToggle();
     }
-  };
+  }
+
+  function scheduleDismiss(waitMs) {
+    clearTimeout(timer);
+    timer = null;
+    if (activePersist || hovered || focusedInside || waitMs <= 0) return;
+    remainingMs = waitMs;
+    startedAt = Date.now();
+    timer = setTimeout(() => {
+      timer = null;
+      const hasFocus =
+        focusedInside ||
+        (typeof statusEl.contains === 'function' &&
+          document.activeElement &&
+          statusEl.contains(document.activeElement));
+      if (hovered || hasFocus) {
+        focusedInside = hasFocus;
+        remainingMs = Math.max(800, remainingMs);
+        return;
+      }
+      remainingMs = 0;
+      hovered = false;
+      focusedInside = false;
+      statusEl.className = 'status-bar';
+      statusEl.textContent = '';
+      if (onToggle) onToggle();
+    }, waitMs);
+  }
+
+  function pauseTimer() {
+    if (!timer) return;
+    clearTimeout(timer);
+    timer = null;
+    const elapsed = Math.max(0, Date.now() - startedAt);
+    remainingMs = Math.max(800, remainingMs - elapsed);
+  }
+
+  function resumeTimer() {
+    if (timer || activePersist || hovered || focusedInside || remainingMs <= 0) return;
+    if (!statusEl.className || !String(statusEl.className).includes('show')) return;
+    scheduleDismiss(Math.max(800, remainingMs));
+  }
+
+  if (typeof statusEl.addEventListener === 'function') {
+    statusEl.addEventListener('pointerenter', () => {
+      hovered = true;
+      pauseTimer();
+    });
+    statusEl.addEventListener('pointerleave', () => {
+      hovered = false;
+      resumeTimer();
+    });
+    statusEl.addEventListener('focusin', () => {
+      focusedInside = true;
+      pauseTimer();
+    });
+    statusEl.addEventListener('focusout', (e) => {
+      const next = e && e.relatedTarget;
+      if (next && typeof statusEl.contains === 'function' && statusEl.contains(next)) return;
+      focusedInside = false;
+      resumeTimer();
+    });
+  }
+
+  function showStatus(text, isError = false, { persist = false, actionLabel = '', onAction = null, duration = null } = {}) {
+    if (actionLabel && typeof onAction === 'function') {
+      const textSpan = document.createElement('span');
+      textSpan.className = 'status-bar-text';
+      textSpan.textContent = text;
+      const actBtn = document.createElement('button');
+      actBtn.type = 'button';
+      actBtn.className = 'status-bar-action';
+      actBtn.textContent = actionLabel;
+      actBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        clearNow();
+        onAction();
+      });
+      statusEl.replaceChildren(textSpan, actBtn);
+    } else {
+      statusEl.textContent = text;
+    }
+    statusEl.className = isError ? 'status-bar show error' : 'status-bar show';
+    if (onToggle) onToggle();
+    clearTimeout(timer);
+    timer = null;
+    activePersist = Boolean(persist);
+    if (!activePersist) {
+      const waitMs = Number.isFinite(duration) && duration > 0 ? duration : durationMs;
+      remainingMs = waitMs;
+      if (!hovered && !focusedInside) {
+        scheduleDismiss(waitMs);
+      }
+    } else {
+      remainingMs = 0;
+    }
+  }
+  showStatus.clear = clearNow;
   return showStatus;
 }
 
@@ -277,7 +504,7 @@ function createActions({ rpc, notify }) {
         notify('当前视图不支持侧栏预览，可双击定位或用默认程序打开', true);
         return;
       }
-      notify(`已在反重力侧栏预览：${item.name}`);
+      notify(`已在侧栏预览：${item.name}`);
       flashRow(rowEl);
     } catch (err) {
       notify(`侧栏预览不可用：${err.message}`, true);
@@ -313,10 +540,12 @@ function createActions({ rpc, notify }) {
   async function copyFile(item, rowEl) {
     try {
       await rpc.callServerTool('copy_file_to_clipboard', { path: item.path });
-      notify(`已复制文件本体（可直接 Ctrl+V 发送/粘贴）：${item.name}`);
+      notify(`已复制文件（可直接 Ctrl+V 粘贴）：${item.name}`);
       flashRow(rowEl);
+      return true;
     } catch (err) {
       notify(`复制文件失败：${err.message}`, true);
+      return false;
     }
   }
 
@@ -324,15 +553,17 @@ function createActions({ rpc, notify }) {
     const valid = Array.isArray(paths) ? paths.filter(Boolean) : [];
     if (!valid.length) {
       notify('没有可复制的现存文件', true);
-      return;
+      return false;
     }
     try {
       const res = await rpc.callServerTool('copy_file_to_clipboard', { paths: valid });
       const count = (res && res.structuredContent && res.structuredContent.count) || valid.length;
       const skipped = res?.structuredContent?.skipped || 0;
-      notify(skipped ? `已复制 ${count} 个文件，跳过 ${skipped} 个失效路径` : (okLabel || `已复制 ${count} 个文件本体（可直接 Ctrl+V 发送/粘贴）`));
+      notify(skipped ? `已复制 ${count} 个文件，跳过 ${skipped} 个失效路径` : (okLabel || `已复制 ${count} 个文件（可直接 Ctrl+V 粘贴）`));
+      return true;
     } catch (err) {
       notify(`批量复制文件失败：${err.message}`, true);
+      return false;
     }
   }
 
@@ -470,6 +701,10 @@ window.WinExplorerUtils = {
   isFocusLost,
   focusIfAvailable,
   getIconName,
+  replayAnimClass,
+  pulseCount,
+  triggerShake,
+  flashButtonCopied,
   setEmptyMessage,
   createStatusNotifier,
 };

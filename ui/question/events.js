@@ -32,6 +32,8 @@ async function deliverAnswer(mode, formattedText) {
 function showReceipt(submission) {
   state.isEditingResubmit = false;
   state.savedSubmission = null;
+  state.editBaselineSnapshot = null;
+  state.restorableEditDraft = null;
   state.invalidQuestionIds.clear();
   state.submission = submission;
   render();
@@ -153,6 +155,7 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
 
   let validationMissingQ = null;
   state.submitting = true;
+  state.submittingAction = retry ? 'retry' : mode;
   syncActionControls();
   elBody.inert = true;
   elExtraBar.inert = true;
@@ -238,6 +241,7 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
     showStatus(err.message || '提交失败', true);
   } finally {
     state.submitting = false;
+    state.submittingAction = null;
     elBody.inert = false;
     elExtraBar.inert = false;
     if (!state.disposed && state.card === card && state.unsavedReceipt) {
@@ -245,7 +249,7 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
     } else {
       syncActionControls();
       if (!state.disposed && state.card === card && !state.submission && validationMissingQ) {
-        syncQuestionValidationUi();
+        syncQuestionValidationUi({ shake: true });
       }
     }
     let routedFocus = false;
@@ -312,6 +316,15 @@ elBtnLightboxReveal.addEventListener('click', () => {
 elBtnLightboxOpen.addEventListener('click', () => {
   if (state.lightboxItem) actions.openDefault(state.lightboxItem.path);
 });
+elLightbox.addEventListener('keydown', (e) => {
+  if (e.key === ' ' && !e.repeat && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    const tag = ((e.target && e.target.tagName) || '').toUpperCase();
+    if (tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' || tag === 'TEXTAREA') return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeModalDialog(elLightbox);
+  }
+});
 elLightbox.addEventListener('close', () => {
   state.lightboxItem = null;
   clearLightboxStatus();
@@ -321,14 +334,36 @@ elLightbox.addEventListener('close', () => {
 elBtnEditAnswer.addEventListener('click', () => {
   if (!state.card || !state.submission || state.submitting || state.unsavedReceipt) return;
   cancelDraftSave();
+  state.restorableEditDraft = null;
   state.savedSubmission = state.submission;
   restoreDraftsFromSubmission(state.card, state.submission);
   state.submission = null;
   state.isEditingResubmit = true;
+  state.editBaselineSnapshot = serializeDraftSnapshot();
   render();
   focusFirstQuestionControl();
   showStatus('已恢复上次填答内容，修改后可重新提交');
 });
+
+if (elBtnRestoreEdit) {
+  elBtnRestoreEdit.addEventListener('click', () => {
+    if (!state.card || !state.submission || state.submitting || state.unsavedReceipt) return;
+    const saved = state.restorableEditDraft;
+    if (!saved || saved.cardId !== state.card.cardId) return;
+    cancelDraftSave();
+    state.savedSubmission = state.submission;
+    state.drafts = saved.drafts;
+    state.extraFiles = saved.extraFiles;
+    state.submission = null;
+    state.isEditingResubmit = true;
+    state.editBaselineSnapshot = saved.baselineSnapshot;
+    state.restorableEditDraft = null;
+    state.invalidQuestionIds.clear();
+    render();
+    focusFirstQuestionControl();
+    showStatus('已恢复刚才取消的修改内容');
+  });
+}
 
 elBtnCancelEdit.addEventListener('click', () => {
   if (
@@ -341,20 +376,39 @@ elBtnCancelEdit.addEventListener('click', () => {
   ) {
     return;
   }
+  const targetCard = state.card;
+  const hadChanges = hasEditResubmitChanges();
+  const abandonedDraft = hadChanges ? cloneEditableDraftState() : null;
+  const restoredSubmission = state.savedSubmission;
+  const prevBaseline = state.editBaselineSnapshot;
   cancelDraftSave();
-  state.submission = state.savedSubmission;
+  state.submission = restoredSubmission;
   state.savedSubmission = null;
   state.isEditingResubmit = false;
+  state.editBaselineSnapshot = null;
+  state.restorableEditDraft = abandonedDraft
+    ? {
+        cardId: targetCard.cardId,
+        baselineSnapshot: prevBaseline,
+        drafts: abandonedDraft.drafts,
+        extraFiles: abandonedDraft.extraFiles,
+      }
+    : null;
   state.invalidQuestionIds.clear();
   render();
   const returnTarget = !elBtnEditAnswer.disabled ? elBtnEditAnswer : elBtnCopyAnswer;
   focusIfAvailable(returnTarget);
-  showStatus('已取消修改，保留原回答');
+  showStatus(
+    state.restorableEditDraft
+      ? '已取消修改，保留原回答（可点上方「恢复修改」找回）'
+      : '已取消修改，保留原回答'
+  );
 });
 
-elBtnCopyAnswer.addEventListener('click', () => {
+elBtnCopyAnswer.addEventListener('click', async () => {
   if (state.submission && state.submission.formattedText) {
-    actions.copyText(state.submission.formattedText, '已复制完整回答文本');
+    const ok = await actions.copyText(state.submission.formattedText, '已复制完整回答文本');
+    if (ok) flashButtonCopied(elBtnCopyAnswer);
   }
 });
 

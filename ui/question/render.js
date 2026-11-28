@@ -75,7 +75,7 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
     btnPrev.type = 'button';
     btnPrev.className = 'file-chip-btn';
     btnPrev.textContent = '预览';
-    btnPrev.title = '在反重力侧栏直接预览';
+    btnPrev.title = '在侧栏直接预览';
     if (targetName) btnPrev.setAttribute('aria-label', `预览 ${targetName}`);
     btnPrev.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -180,10 +180,27 @@ function syncQuestionChips(box, questionId, files, canPreview) {
           if (!draft) return;
           const removedIdx = draft.files.findIndex((it) => samePath(it.path, target.path));
           if (removedIdx < 0) return;
+          const removedItem = draft.files[removedIdx];
+          const targetCard = state.card;
           draft.files = draft.files.filter((_, idx) => idx !== removedIdx);
           scheduleDraftSave();
           render();
           focusAfterChipRemove({ questionId, removedIdx });
+          showStatus(`已移除「${removedItem.name || removedItem.relativePath || '附件'}」`, false, {
+            duration: 4200,
+            actionLabel: '撤销',
+            onAction: () => {
+              if (state.disposed || state.submitting || state.submission || state.card !== targetCard) return;
+              const liveDraft = state.drafts[questionId];
+              if (!liveDraft) return;
+              if (liveDraft.files.some((it) => samePath(it.path, removedItem.path))) return;
+              const insertAt = Math.min(removedIdx, liveDraft.files.length);
+              liveDraft.files.splice(insertAt, 0, removedItem);
+              if (liveDraft.customOpen === false) liveDraft.customOpen = true;
+              scheduleDraftSave();
+              render();
+            },
+          });
         },
       })
     );
@@ -241,7 +258,8 @@ function renderInputBox({ questionId, label, value, placeholder, files, onInput 
   btnPaste.dataset.qid = questionId;
   btnPaste.dataset.btnKind = 'paste';
   btnPaste.dataset.iconStart = 'clip';
-  btnPaste.textContent = '粘贴剪贴板文件/截图';
+  btnPaste.textContent = '粘贴附件';
+  btnPaste.title = '将剪贴板中的文件或截图附加到此题（也可直接在输入框 Ctrl+V）';
   btnPaste.disabled = locked;
   btnPaste.addEventListener('click', () => pasteClipboardFiles({ questionId, textareaEl: ta, parseTextPaths: true }));
   btnGroup.appendChild(btnPaste);
@@ -253,6 +271,7 @@ function renderInputBox({ questionId, label, value, placeholder, files, onInput 
   btnPick.dataset.btnKind = 'pick';
   btnPick.dataset.iconStart = 'folder';
   btnPick.textContent = '选择本地文件';
+  btnPick.title = '选择本地文件附加到此题';
   btnPick.disabled = locked;
   btnPick.addEventListener('click', () => pickLocalFilesForTarget({ questionId }));
   btnGroup.appendChild(btnPick);
@@ -297,9 +316,17 @@ function applyQuestionInvalidState(block, isInvalid) {
   }
 }
 
-function syncQuestionValidationUi() {
+function syncQuestionValidationUi({ shake = false } = {}) {
+  let firstInvalidBlock = null;
   for (const block of elBody.querySelectorAll('.q-item')) {
-    applyQuestionInvalidState(block, state.invalidQuestionIds.has(block.dataset?.qid));
+    const isInvalid = state.invalidQuestionIds.has(block.dataset?.qid);
+    applyQuestionInvalidState(block, isInvalid);
+    if (isInvalid && !firstInvalidBlock) {
+      firstInvalidBlock = block;
+    }
+  }
+  if (shake && firstInvalidBlock) {
+    triggerShake(firstInvalidBlock);
   }
   reportSize();
 }
@@ -360,6 +387,7 @@ function renderQuestionBlock(q, index) {
         if (!curDraft) return;
         curDraft.text = val;
         clearQuestionInvalid(q.id, { syncDom: true });
+        syncQuestionProgressUi();
         scheduleDraftSave();
       },
     });
@@ -505,6 +533,7 @@ function createCustomInputBox(q, draft) {
       if (!curDraft) return;
       curDraft.custom = val;
       clearQuestionInvalid(q.id, { syncDom: true });
+      syncQuestionProgressUi();
       scheduleDraftSave();
     },
   });
@@ -658,6 +687,39 @@ function syncTextareaResizeObserver() {
   }
 }
 
+function isQuestionAnswered(q) {
+  const d = state.drafts[q.id];
+  if (!d) return false;
+  if (q.type === 'text') {
+    return Boolean((typeof d.text === 'string' && d.text.trim()) || (Array.isArray(d.files) && d.files.length > 0));
+  }
+  const hasSelected = Array.isArray(d.selected) && d.selected.length > 0;
+  const hasCustom = Boolean(d.customOpen && typeof d.custom === 'string' && d.custom.trim());
+  const hasFiles = Boolean(d.customOpen && Array.isArray(d.files) && d.files.length > 0);
+  return hasSelected || hasCustom || hasFiles;
+}
+
+function syncQuestionProgressUi() {
+  if (!state.card) return;
+  const questions = state.card.questions || [];
+  const total = questions.length;
+  const settled = Boolean(state.submission);
+  const prevText = elCount.textContent;
+  if (!settled && total > 1) {
+    const answered = questions.filter((q) => isQuestionAnswered(q)).length;
+    const allRequiredDone = questions.every((q) => q.optional || isQuestionAnswered(q));
+    elCount.textContent = `已答 ${answered} / ${total} 题`;
+    elCount.classList.toggle('is-complete', allRequiredDone && answered > 0);
+    if (prevText && prevText !== elCount.textContent) {
+      pulseCount(elCount);
+    }
+  } else {
+    elCount.textContent = `${total} 题`;
+    elCount.classList.remove('is-complete');
+  }
+  elCount.style.display = 'inline-block';
+}
+
 function render() {
   ctxMenu.close();
   if (!state.card) {
@@ -688,16 +750,22 @@ function render() {
   }
   elCard.className = cardClass;
   elKindBadge.textContent = settled
-    ? receiptLabels[channel] || '旧版回执 · 发送未核实'
+    ? receiptLabels[channel] || '历史回执 · 发送未核实'
     : (state.isEditingResubmit ? '修改中' : '提问');
   const showCancelEdit = !settled && state.isEditingResubmit && Boolean(state.savedSubmission);
+  const showRestoreEdit =
+    settled &&
+    !showUnsaved &&
+    Boolean(state.restorableEditDraft && state.restorableEditDraft.cardId === state.card.cardId);
   const showHeaderActions = settled || showCancelEdit;
   elBtnRetry.style.display = settled && (!sent || showUnsaved) ? 'inline-block' : 'none';
   elBtnRetry.textContent = showUnsaved ? '重试保存回执' : '重试发送';
   elTitle.textContent = state.card.title || '方案确认';
-  elCount.textContent = `${(state.card.questions || []).length} 题`;
-  elCount.style.display = 'inline-block';
+  syncQuestionProgressUi();
   elBtnCancelEdit.style.display = showCancelEdit ? 'inline-block' : 'none';
+  if (elBtnRestoreEdit) {
+    elBtnRestoreEdit.style.display = showRestoreEdit ? 'inline-block' : 'none';
+  }
   elBtnEditAnswer.style.display = settled ? 'inline-block' : 'none';
   elBtnCopyAnswer.style.display = settled ? 'inline-block' : 'none';
   elHeaderActions.style.display = showHeaderActions ? 'flex' : 'none';
@@ -811,10 +879,24 @@ function render() {
               onRemove: (target) => {
                 const removedIdx = state.extraFiles.findIndex((it) => samePath(it.path, target.path));
                 if (removedIdx < 0) return;
+                const removedItem = state.extraFiles[removedIdx];
+                const targetCard = state.card;
                 state.extraFiles = state.extraFiles.filter((_, idx) => idx !== removedIdx);
                 scheduleDraftSave();
                 render();
                 focusAfterChipRemove({ removedIdx });
+                showStatus(`已移除「${removedItem.name || removedItem.relativePath || '附带文件'}」`, false, {
+                  duration: 4200,
+                  actionLabel: '撤销',
+                  onAction: () => {
+                    if (state.disposed || state.submitting || state.submission || state.card !== targetCard) return;
+                    if (state.extraFiles.some((it) => samePath(it.path, removedItem.path))) return;
+                    const insertAt = Math.min(removedIdx, state.extraFiles.length);
+                    state.extraFiles.splice(insertAt, 0, removedItem);
+                    scheduleDraftSave();
+                    render();
+                  },
+                });
               },
             })
           );

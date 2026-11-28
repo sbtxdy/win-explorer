@@ -27,6 +27,7 @@ html, body {
 }
 
 .tabs {
+  position: relative;
   display: inline-flex;
   align-items: center;
   background: var(--bg-secondary);
@@ -36,7 +37,30 @@ html, body {
   gap: 2px;
 }
 
+.tabs-indicator {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 0;
+  border-radius: 6px;
+  background: light-dark(#ffffff, #2c313d);
+  border: 1px solid light-dark(rgba(15, 23, 42, 0.06), rgba(255, 255, 255, 0.09));
+  box-shadow: var(--surface-highlight), 0 1px 3px var(--shadow-menu-sm);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform var(--dur-base) var(--ease-in-out),
+    width var(--dur-base) var(--ease-in-out),
+    opacity var(--dur-fast) var(--ease-out);
+}
+
+.tabs.has-indicator .tabs-indicator {
+  opacity: 1;
+}
+
 .tab-btn {
+  position: relative;
+  z-index: 1;
   border: none;
   background: transparent;
   color: var(--text-secondary);
@@ -47,7 +71,11 @@ html, body {
   border-radius: 6px;
   cursor: pointer;
   white-space: nowrap;
-  transition: color 0.12s ease, background 0.12s ease, box-shadow 0.12s ease;
+  transition:
+    color var(--dur-fast) var(--ease-out),
+    background var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out),
+    transform var(--dur-instant) var(--ease-press);
 }
 
 .tab-btn:hover:not(.active) {
@@ -55,10 +83,15 @@ html, body {
 }
 
 .tab-btn.active {
-  background: var(--bg-primary);
+  background: light-dark(#ffffff, #2c313d);
   color: var(--text-primary);
   font-weight: 600;
   box-shadow: var(--surface-highlight), 0 1px 2px var(--shadow-menu-sm);
+}
+
+.tabs.has-indicator .tab-btn.active {
+  background: transparent;
+  box-shadow: none;
 }
 
 .header-actions {
@@ -84,7 +117,11 @@ html, body {
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    transform var(--dur-instant) var(--ease-press);
 }
 
 .icon-btn {
@@ -163,6 +200,24 @@ html, body {
   color: var(--text-info);
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .icon-btn:active:not(:disabled),
+  .pill-btn:active:not(:disabled),
+  .tab-btn:active,
+  .root-chip:active:not(.invalid),
+  .crumb-btn:active {
+    transform: scale(0.96);
+  }
+
+  #btn-prefs::before {
+    transition: transform var(--dur-base) var(--ease-out);
+  }
+
+  #btn-prefs.active::before {
+    transform: rotate(45deg);
+  }
+}
+
 @property --fade-start {
   syntax: "<length>";
   inherits: false;
@@ -232,7 +287,10 @@ html, body {
   flex-shrink: 0;
   --icon-style-size: 12.5px;
   --icon-style-spacing: 0px;
-  transition: color 0.12s ease, background 0.12s ease;
+  transition:
+    color var(--dur-fast) var(--ease-out),
+    background var(--dur-fast) var(--ease-out),
+    transform var(--dur-instant) var(--ease-press);
 }
 
 .root-chip:focus-visible {
@@ -280,20 +338,41 @@ html, body {
   align-items: center;
   flex-wrap: wrap;
   gap: 10px 14px;
-  padding: 8px 14px;
+  padding: 0 14px;
+  block-size: 0;
+  opacity: 0;
+  overflow: hidden;
   background: var(--bg-secondary);
-  border-bottom: 1px solid var(--border-secondary);
+  border-bottom: 0 solid var(--border-secondary);
   font-size: 12px;
   color: var(--text-secondary);
   flex-shrink: 0;
   --pill-bg: var(--input-bg);
+  transition-property: block-size, padding-block, opacity, border-bottom-width, display;
+  transition-duration: var(--dur-fast);
+  transition-timing-function: var(--ease-in-out);
+  transition-behavior: allow-discrete;
 }
 
 .prefs-bar.open {
   display: flex;
+  block-size: auto;
+  padding: 8px 14px;
+  opacity: 1;
+  border-bottom-width: 1px;
   max-height: min(220px, 40vh);
   overflow-y: auto;
   scroll-padding-block: 4px;
+  transition-duration: var(--dur-base);
+}
+
+@starting-style {
+  .prefs-bar.open {
+    block-size: 0;
+    padding-block: 0;
+    opacity: 0;
+    border-bottom-width: 0;
+  }
 }
 
 .prefs-label {
@@ -308,8 +387,13 @@ html, body {
   max-width: 100%;
 }
 
+.prefs-bar .pill-btn.is-idle {
+  color: var(--text-tertiary);
+}
+
 /* Path & Search bar */
 .toolbar {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -318,6 +402,45 @@ html, body {
   background: var(--bg-secondary);
   flex-shrink: 0;
   --pill-bg: var(--input-bg);
+}
+
+.loading-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.loading-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--ring-primary);
+  opacity: 0.45;
+  transform: none;
+}
+
+.loading-bar.active {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .loading-bar::after {
+    width: 42%;
+    opacity: 0.85;
+    transform: translateX(-100%);
+  }
+
+  .loading-bar.active::after {
+    animation: uiProgressSlide 1.15s var(--ease-in-out) infinite;
+  }
 }
 
 .path-row {
@@ -366,7 +489,10 @@ html, body {
   border-radius: 5px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.1s ease, color 0.1s ease;
+  transition:
+    background var(--dur-instant) var(--ease-out),
+    color var(--dur-instant) var(--ease-out),
+    transform var(--dur-instant) var(--ease-press);
 }
 
 .crumb-btn:focus-visible {
@@ -421,16 +547,28 @@ html, body {
 }
 
 .select-sort {
+  appearance: none;
   height: 28px;
-  padding: 0 8px;
+  padding: 0 24px 0 9px;
   border-radius: var(--radius-btn);
   border: 1px solid var(--border-primary);
-  background: var(--input-bg);
+  background-color: var(--input-bg);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23858e9e' stroke-width='1.55' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 6.4 8 9.8l3.5-3.4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 6px center;
+  background-size: 12px 12px;
   color: var(--text-primary);
   font-family: inherit;
   font-size: 12px;
   cursor: pointer;
-  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+  transition:
+    border-color var(--dur-fast) var(--ease-out),
+    background var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.select-sort:hover {
+  border-color: var(--border-menu);
 }
 
 .select-sort:focus-visible {
@@ -477,6 +615,38 @@ html, body {
   outline-offset: -2px;
 }
 
+@keyframes listSlideForward {
+  from {
+    opacity: 0.45;
+    transform: translateX(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes listSlideBack {
+  from {
+    opacity: 0.45;
+    transform: translateX(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .list-container.nav-forward {
+    animation: listSlideForward 180ms var(--ease-out);
+  }
+
+  .list-container.nav-back {
+    animation: listSlideBack 180ms var(--ease-out);
+  }
+}
+
 .file-row {
   position: relative;
   --row-action-bg: var(--bg-primary);
@@ -488,7 +658,7 @@ html, body {
   border-radius: var(--radius-item);
   cursor: default;
   user-select: none;
-  transition: background 0.1s ease;
+  transition: background var(--dur-instant) var(--ease-out);
 }
 
 .file-row:hover {
@@ -502,7 +672,7 @@ html, body {
 }
 
 .file-row.flash {
-  animation: flashOk 0.8s ease;
+  animation: flashOk 0.72s var(--ease-out);
 }
 
 .file-icon {
@@ -514,7 +684,7 @@ html, body {
   flex-shrink: 0;
   color: var(--text-secondary);
   --icon-style-size: 15px;
-  transition: color 0.1s ease;
+  transition: color var(--dur-instant) var(--ease-out);
 }
 
 .file-row:hover .file-icon,
@@ -580,7 +750,7 @@ html, body {
   font-variant-numeric: tabular-nums;
   color: var(--text-tertiary);
   margin-right: 4px;
-  transition: opacity 0.1s ease;
+  transition: opacity var(--dur-fast) var(--ease-out);
 }
 
 .file-row.selected .file-sub,
@@ -601,8 +771,17 @@ html, body {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transition: opacity 0.1s ease;
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out),
+    visibility 0s linear var(--dur-fast);
   flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .row-actions {
+    transform: translateX(5px);
+  }
 }
 
 .file-row:hover .row-actions,
@@ -611,6 +790,11 @@ html, body {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
+  transform: translateX(0);
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out),
+    visibility 0s linear 0s;
 }
 
 @container browser-app (width < 660px) {
@@ -672,7 +856,8 @@ html, body {
 
   .filter-row .select-sort {
     max-width: 90px;
-    padding: 0 4px;
+    padding: 0 20px 0 6px;
+    background-position: right 4px center;
     font-size: 11.5px;
   }
 }
@@ -708,8 +893,16 @@ html, body {
   padding: 48px 16px;
   color: var(--text-tertiary);
   text-align: center;
-  gap: 6px;
+  gap: 10px;
   overflow-wrap: anywhere;
+}
+
+.empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
 }
 
 .inline-rename-input {
@@ -742,9 +935,29 @@ html, body {
   box-shadow: var(--surface-highlight);
   flex-shrink: 0;
   --pill-bg: var(--bg-primary);
+  opacity: 1;
+  transition-property: opacity, transform, display;
+  transition-duration: var(--dur-base);
+  transition-timing-function: var(--ease-out);
+  transition-behavior: allow-discrete;
+}
+
+@starting-style {
+  .batch-bar {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style {
+    .batch-bar {
+      transform: translateY(8px);
+    }
+  }
 }
 
 .batch-count {
+  display: inline-block;
   font-size: 12px;
   font-weight: 600;
   color: var(--text-info);
@@ -767,6 +980,10 @@ html, body {
   --icon-style-size: 12.5px;
 }
 
+.batch-bar .pill-btn.danger-btn {
+  margin-inline-start: 4px;
+}
+
 .batch-sep {
   width: 1px;
   height: 18px;
@@ -775,23 +992,23 @@ html, body {
 
 @container browser-app (max-width: 540px) {
   .batch-bar {
-    gap: 4px 5px;
+    gap: 5px 6px;
     padding: 6px 10px;
   }
 
   .batch-count {
-    font-size: 11px;
+    font-size: 11.5px;
   }
 
   .batch-actions {
-    gap: 4px;
+    gap: 5px;
   }
 
   .batch-bar .pill-btn {
     height: auto;
-    padding: 2px 6px;
-    font-size: 11px;
-    min-block-size: 24px;
+    padding: 3px 8px;
+    font-size: 11.5px;
+    min-block-size: 26px;
     --icon-style-size: 11.5px;
   }
 
@@ -806,20 +1023,47 @@ html, body {
   }
 }
 
+@container browser-app (max-width: 460px) {
+  .batch-bar {
+    justify-content: space-between;
+    gap: 6px 8px;
+    padding: 7px 10px;
+  }
+
+  .batch-bar > .batch-count {
+    order: 1;
+  }
+
+  .batch-bar > .batch-actions:last-of-type {
+    order: 2;
+    margin-left: auto;
+  }
+
+  .batch-bar > .batch-actions:first-of-type {
+    order: 3;
+    flex-basis: 100%;
+    gap: 5px;
+  }
+}
+
 @container browser-app (max-width: 420px) {
   .batch-bar {
-    gap: 3px 4px;
-    padding: 5px 8px;
+    gap: 5px 6px;
+    padding: 6px 10px;
   }
 
   .batch-actions {
-    gap: 3px;
+    gap: 4px;
   }
 
   .batch-bar .pill-btn {
-    padding: 2px 5px;
+    padding: 3px 7px;
     min-block-size: 24px;
     --icon-start: initial;
+  }
+
+  .batch-bar .pill-btn.danger-btn {
+    margin-inline-start: 0;
   }
 }
 
@@ -830,6 +1074,23 @@ html, body {
 
 .ql-body {
   background: var(--bg-primary);
+}
+
+@keyframes qlFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ql-content-enter {
+    animation: qlFadeIn 180ms var(--ease-out);
+  }
 }
 
 .ql-img-wrap {
@@ -875,15 +1136,25 @@ html, body {
 
 .ql-meta {
   flex-shrink: 0;
-  max-height: 54px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  max-height: 60px;
   overflow-y: auto;
   padding: 6px 14px;
   font-size: 11px;
   font-family: var(--font-mono-ui);
+  font-variant-numeric: tabular-nums;
   color: var(--text-tertiary);
   background: var(--bg-secondary);
   border-top: 1px solid var(--border-secondary);
-  word-break: break-all;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.ql-meta-seg {
+  white-space: nowrap;
 }
 
 .ql-foot {
@@ -896,6 +1167,14 @@ html, body {
   align-items: center;
   gap: 6px;
   --pill-bg: var(--bg-primary);
+}
+
+@media (max-width: 420px) {
+  .ql-foot-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
 }
 
 /* Action Dialog (New Folder / Trash Confirm) */
@@ -974,8 +1253,8 @@ html, body {
   opacity: 0;
   pointer-events: none;
   transition-property: opacity, transform, display, overlay;
-  transition-duration: 0.18s;
-  transition-timing-function: ease;
+  transition-duration: var(--dur-fast);
+  transition-timing-function: var(--ease-out);
   transition-behavior: allow-discrete;
   width: max-content;
   max-width: calc(100vw - 24px);
@@ -986,6 +1265,7 @@ html, body {
 
 .toast:is(:popover-open, .show) {
   opacity: 1;
+  transition-duration: var(--dur-base);
 }
 
 @starting-style {
@@ -996,16 +1276,16 @@ html, body {
 
 @media (prefers-reduced-motion: no-preference) {
   .toast {
-    transform: translateX(-50%) translateY(16px);
+    transform: translateX(-50%) translateY(10px) scale(0.96);
   }
 
   .toast:is(:popover-open, .show) {
-    transform: translateX(-50%) translateY(0);
+    transform: translateX(-50%) translateY(0) scale(1);
   }
 
   @starting-style {
     .toast:popover-open {
-      transform: translateX(-50%) translateY(16px);
+      transform: translateX(-50%) translateY(10px) scale(0.96);
     }
   }
 }
@@ -1017,6 +1297,12 @@ html, body {
 }
 
 @media (forced-colors: active) {
+  select.select-sort {
+    appearance: auto;
+    background-image: none;
+    padding-right: 8px;
+  }
+
   .icon-btn {
     border: 1px solid ButtonBorder;
   }

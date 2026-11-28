@@ -6,6 +6,9 @@ const {
   formatFullTime,
   formatItemRef,
   getIconName,
+  replayAnimClass,
+  pulseCount,
+  flashButtonCopied,
   announceAria,
   isFocusLost,
   focusIfAvailable,
@@ -61,6 +64,9 @@ const elCard = document.getElementById('card');
 const elCtxMenu = document.getElementById('ctx-menu');
 
 let refreshGeneration = 0;
+let refreshSpinTimer = null;
+let lastCheckedCount = 0;
+let pendingExpandRevealFrom = -1;
 
 const rpc = window.WinExplorerRpc.createBridge({
   appName: 'Win Explorer Inline Card',
@@ -149,7 +155,13 @@ function applyPayload(sc) {
   if (!sc || typeof sc !== 'object') return;
   state.hasPayload = true;
   refreshGeneration += 1;
+  clearTimeout(refreshSpinTimer);
+  refreshSpinTimer = null;
+  elBtnRefresh.classList.remove('is-spinning', 'is-spin-once');
   elBtnRefresh.disabled = false;
+  elList.removeAttribute('aria-busy');
+  lastCheckedCount = 0;
+  pendingExpandRevealFrom = -1;
   state.title = sc.title || '产出文件列表';
   state.sourceDir = sc.sourceDir || null;
   state.sourceMode = sc.sourceMode || 'list';
@@ -255,6 +267,16 @@ async function refreshFiles() {
   const generation = refreshGeneration;
   const hadFocus = document.activeElement === elBtnRefresh;
   elBtnRefresh.disabled = true;
+  elList.setAttribute('aria-busy', 'true');
+  replayAnimClass(elBtnRefresh, 'is-spin-once');
+  clearTimeout(refreshSpinTimer);
+  refreshSpinTimer = setTimeout(() => {
+    refreshSpinTimer = null;
+    if (generation === refreshGeneration) {
+      elBtnRefresh.classList.remove('is-spin-once');
+      elBtnRefresh.classList.add('is-spinning');
+    }
+  }, 160);
   try {
     const args = canRescanDir
       ? { directory: state.sourceDirectory }
@@ -313,7 +335,11 @@ async function refreshFiles() {
     if (generation === refreshGeneration) showStatus(`刷新失败：${err.message}`, true);
   } finally {
     if (generation === refreshGeneration) {
+      clearTimeout(refreshSpinTimer);
+      refreshSpinTimer = null;
+      elBtnRefresh.classList.remove('is-spinning');
       elBtnRefresh.disabled = false;
+      elList.removeAttribute('aria-busy');
       if (hadFocus && isFocusLost()) {
         focusIfAvailable(elBtnRefresh);
       }

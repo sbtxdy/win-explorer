@@ -1151,3 +1151,113 @@ test('inline card keeps bootstrap recovery when tool-result lacks structuredCont
     'focus should fall back to visible row checkbox or list container when .actions is CSS-hidden'
   );
 });
+
+test('inline UX polish: single-file label denoise, persistent filter-indicator & collapse-chevron nodes, Ctrl+F focus, empty reset, and slow-refresh aria-busy', async () => {
+  const target = getTarget('inline');
+  const env = createPageSandbox(target, { loadScripts: false });
+  const timers = [];
+  env.sandbox.setTimeout = (fn, ms) => {
+    const entry = { fn, ms, cleared: false };
+    timers.push(entry);
+    return timers.length;
+  };
+  env.sandbox.clearTimeout = (id) => {
+    if (timers[id - 1]) timers[id - 1].cleared = true;
+  };
+  for (const relPath of target.sharedScripts) env.loadScript(relPath);
+  env.loadScriptsTogether(target.pageScripts);
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  // 1) Single-file card drops redundant "（全部）" scope suffix.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        title: '单文件',
+        items: [{ name: 'only.ts', path: 'D:\\repo\\only.ts', exists: true, size: 12, ext: '.ts' }],
+      },
+    },
+  });
+  assert.equal(env.elements.get('btn-attach-all').textContent, '引用');
+  assert.equal(env.elements.get('btn-copy-all').textContent, '复制路径');
+
+  // 2) Multi-file card with >maxVisible items & statuses preserves .collapse-chevron and .filter-indicator DOM nodes across updates.
+  const manyItems = Array.from({ length: 10 }, (_, i) => ({
+    name: `file-${i}.ts`,
+    path: `D:\\repo\\file-${i}.ts`,
+    exists: true,
+    size: 100 + i,
+    ext: '.ts',
+    status: i % 2 === 0 ? { key: 'added', label: '新增' } : { key: 'modified', label: '修改' },
+  }));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: { title: '多文件', maxVisible: 5, items: manyItems } },
+  });
+  assert.equal(env.elements.get('btn-copy-all').textContent, '复制路径（全部）');
+
+  const collapseBar = env.elements.get('collapse-bar');
+  const chevBefore = collapseBar.querySelector('.collapse-chevron');
+  assert.ok(chevBefore);
+  collapseBar.click();
+  const chevAfter = collapseBar.querySelector('.collapse-chevron');
+  assert.strictEqual(chevAfter, chevBefore, '.collapse-chevron must stay mounted so rotation transitions cleanly');
+  assert.equal(collapseBar.getAttribute('aria-expanded'), 'true');
+
+  const statusFilters = env.elements.get('status-filters');
+  const indicatorBefore = statusFilters.querySelector('.filter-indicator');
+  assert.ok(indicatorBefore);
+  const addedChip = Array.from(statusFilters.querySelectorAll('.filter-chip')).find((c) =>
+    c.textContent.includes('新增')
+  );
+  assert.ok(addedChip);
+  addedChip.click();
+  const indicatorAfter = statusFilters.querySelector('.filter-indicator');
+  assert.strictEqual(indicatorAfter, indicatorBefore, '.filter-indicator must stay mounted so slide transitions cleanly');
+
+  // 3) Ctrl+F focuses filter input (while Ctrl+Shift+F is left untouched); unmatched filter offers reset button that restores items.
+  const filterInput = env.elements.get('filter-input');
+  let shiftFPrevented = false;
+  env.emitWindowEvent('keydown', { key: 'f', ctrlKey: true, shiftKey: true, target: env.elements.get('list'), preventDefault() { shiftFPrevented = true; } });
+  assert.equal(shiftFPrevented, false, 'Ctrl+Shift+F must not be hijacked');
+  env.emitWindowEvent('keydown', { key: 'f', ctrlKey: true, target: env.elements.get('list') });
+  assert.strictEqual(env.sandbox.document.activeElement, filterInput);
+
+  filterInput.value = 'no-such-file-xyz';
+  filterInput.dispatch('input');
+  const resetBtn = env.elements.get('list').querySelector('.empty-actions button');
+  assert.ok(resetBtn, 'empty filter state must render a reset action button');
+  resetBtn.click();
+  assert.equal(filterInput.value, '');
+  assert.equal(env.elements.get('list').querySelectorAll('.row').length, 10);
+
+  // 4) Slow refresh toggles aria-busy and swaps is-spin-once -> is-spinning at 160ms.
+  const listEl = env.elements.get('list');
+  const btnRefresh = env.elements.get('btn-refresh');
+  btnRefresh.click();
+  assert.equal(listEl.getAttribute('aria-busy'), 'true');
+  assert.equal(btnRefresh.classList.contains('is-spin-once'), true);
+  const slowTimer = timers.findLast((t) => t.ms === 160 && !t.cleared);
+  assert.ok(slowTimer);
+  slowTimer.fn();
+  assert.equal(btnRefresh.classList.contains('is-spin-once'), false);
+  assert.equal(btnRefresh.classList.contains('is-spinning'), true);
+
+  const refreshReq = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: refreshReq.id,
+    result: { structuredContent: { items: manyItems } },
+  });
+  await flush();
+  assert.equal(listEl.getAttribute('aria-busy'), null);
+  assert.equal(btnRefresh.classList.contains('is-spinning'), false);
+});

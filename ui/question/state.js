@@ -9,6 +9,9 @@ const {
   announceAria,
   isFocusLost,
   focusIfAvailable,
+  pulseCount,
+  triggerShake,
+  flashButtonCopied,
   setEmptyMessage,
   createStatusNotifier,
 } = window.WinExplorerUtils;
@@ -22,6 +25,7 @@ const state = {
   drafts: {},
   extraFiles: [],
   submitting: false,
+  submittingAction: null,
   pasting: false,
   picking: false,
   hasUserEdited: false,
@@ -29,6 +33,8 @@ const state = {
   lastToolInputArgs: null,
   disposed: false,
   isEditingResubmit: false,
+  editBaselineSnapshot: null,
+  restorableEditDraft: null,
   receivedInitial: false,
   thumbCache: new Map(),
   lightboxItem: null,
@@ -56,6 +62,7 @@ const elTitle = document.getElementById('q-title');
 const elCount = document.getElementById('q-count');
 const elHeaderActions = document.getElementById('q-header-actions');
 const elBtnCancelEdit = document.getElementById('btn-cancel-edit');
+const elBtnRestoreEdit = document.getElementById('btn-restore-edit');
 const elBtnRetry = document.getElementById('btn-retry-delivery');
 const elBtnEditAnswer = document.getElementById('btn-edit-answer');
 const elBtnCopyAnswer = document.getElementById('btn-copy-answer');
@@ -312,6 +319,32 @@ function collectDraftPayload({ includeCustomOpen = false } = {}) {
   };
 }
 
+function serializeDraftSnapshot() {
+  return JSON.stringify(collectDraftPayload({ includeCustomOpen: true }));
+}
+
+function cloneEditableDraftState() {
+  const drafts = {};
+  for (const [qid, d] of Object.entries(state.drafts || {})) {
+    drafts[qid] = {
+      selected: Array.isArray(d.selected) ? [...d.selected] : [],
+      customOpen: Boolean(d.customOpen),
+      custom: d.custom || '',
+      text: d.text || '',
+      files: Array.isArray(d.files) ? [...d.files] : [],
+    };
+  }
+  return {
+    drafts,
+    extraFiles: Array.isArray(state.extraFiles) ? [...state.extraFiles] : [],
+  };
+}
+
+function hasEditResubmitChanges() {
+  if (!state.isEditingResubmit || !state.editBaselineSnapshot) return false;
+  return serializeDraftSnapshot() !== state.editBaselineSnapshot;
+}
+
 function flushDraftSave(targetCard) {
   if (!canSaveDraft(targetCard)) {
     draftSaveDirty = false;
@@ -360,6 +393,13 @@ function seedThumbCache(items) {
   }
 }
 
+function revealThumbImg(imgEl, dataUrl) {
+  if (!imgEl || !dataUrl) return;
+  imgEl.src = dataUrl;
+  imgEl.style.display = 'block';
+  imgEl.classList.add('is-loaded');
+}
+
 function ensureImageThumb(fileItem, imgEl) {
   if (!fileItem || !fileItem.path || !imgEl) return;
   const key = normalizeUiPath(fileItem.path);
@@ -368,8 +408,7 @@ function ensureImageThumb(fileItem, imgEl) {
   }
   const cached = state.thumbCache.get(key);
   if (cached && cached !== 'pending' && cached !== 'failed') {
-    imgEl.src = cached;
-    imgEl.style.display = 'block';
+    revealThumbImg(imgEl, cached);
     return;
   }
   if (cached === 'pending' || cached === 'failed') return;
@@ -388,8 +427,7 @@ function ensureImageThumb(fileItem, imgEl) {
       for (const root of targets) {
         for (const node of root.querySelectorAll('.file-chip-thumb')) {
           if (node.dataset?.pathKey === key) {
-            node.src = dataUrl;
-            node.style.display = 'block';
+            revealThumbImg(node, dataUrl);
           }
         }
       }
@@ -424,6 +462,9 @@ function openImageLightbox(fileItem) {
   elLightboxLoading.style.display = 'block';
   if (sizeReporter) sizeReporter.expandForMenu(460);
   openModalDialog(elLightbox);
+  if (typeof elLightbox.focus === 'function') {
+    elLightbox.focus({ preventScroll: true });
+  }
 
   const showLightboxError = (msg) => {
     elLightboxLoading.className = 'img-lightbox-loading error';
@@ -534,6 +575,7 @@ function hydratePersistedState(cardId) {
       }
       if (sc.submission) {
         cancelDraftSave();
+        state.restorableEditDraft = null;
         state.submission = sc.submission;
         render();
         return;
@@ -565,6 +607,8 @@ function applyPayload(sc, { skipHydrate = false } = {}) {
   state.submission = sc.submission || null;
   state.savedSubmission = null;
   state.isEditingResubmit = false;
+  state.editBaselineSnapshot = null;
+  state.restorableEditDraft = null;
   seedThumbCache(sc.card.files);
   let restoredDraft = false;
   if (!state.submission && sc.draft) {
@@ -635,12 +679,30 @@ function syncSubmitDisabled() {
   for (const btn of elBody.querySelectorAll('.q-paste-btn')) {
     btn.disabled = locked;
   }
+  if (state.submitting) {
+    elBtnSubmit.textContent = state.submittingAction === 'send' ? '发送中…' : '提交并发送';
+    elBtnAttach.textContent = state.submittingAction === 'attach' ? '挂载中…' : '附到输入框';
+  } else {
+    elBtnSubmit.textContent = '提交并发送';
+    elBtnAttach.textContent = '附到输入框';
+  }
 }
 
 function syncActionControls() {
   syncSubmitDisabled();
   elBtnRetry.disabled = state.submitting;
+  if (state.submitting && state.submittingAction === 'retry') {
+    elBtnRetry.textContent = state.unsavedReceipt ? '保存中…' : '重试中…';
+  } else {
+    elBtnRetry.textContent = state.unsavedReceipt ? '重试保存回执' : '重试发送';
+  }
   elBtnEditAnswer.disabled = state.submitting || Boolean(state.unsavedReceipt);
+  if (elBtnRestoreEdit) {
+    elBtnRestoreEdit.disabled = state.submitting || Boolean(state.unsavedReceipt);
+  }
+  for (const btn of elStatus.querySelectorAll('.status-bar-action')) {
+    btn.disabled = state.submitting;
+  }
 }
 
 function shouldInterceptPasteEvent(e) {

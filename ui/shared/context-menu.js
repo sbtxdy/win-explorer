@@ -9,8 +9,12 @@ function createContextMenu({
   let menuOpen = false;
   let menuFocusIdx = -1;
   let returnFocusEl = null;
-  if (menuEl && typeof menuEl.getAttribute === 'function' && !menuEl.getAttribute('aria-label')) {
-    menuEl.setAttribute('aria-label', '快捷操作菜单');
+  let closeCleanupSeq = 0;
+  if (menuEl) {
+    menuEl.inert = true;
+    if (typeof menuEl.getAttribute === 'function' && !menuEl.getAttribute('aria-label')) {
+      menuEl.setAttribute('aria-label', '快捷操作菜单');
+    }
   }
 
   function restoreTriggerFocus() {
@@ -26,20 +30,44 @@ function createContextMenu({
     }
   }
 
-  function closeMenu(notifyClose, { restoreFocus = false } = {}) {
-    if (!menuOpen) return;
-    menuOpen = false;
-    menuFocusIdx = -1;
-    menuEl.classList.remove('open');
-    menuEl.classList.remove('kb-focus');
-    menuEl.removeAttribute('aria-activedescendant');
+  function finalizeClosedMenuDom() {
     menuEl.style.left = '';
     menuEl.style.top = '';
     menuEl.style.maxHeight = '';
+    menuEl.style.transformOrigin = '';
+    menuEl.removeAttribute('data-placement');
     menuEl.replaceChildren();
+  }
+
+  function closeMenu(notifyClose, { restoreFocus = false, immediate = false } = {}) {
+    if (!menuOpen) return;
+    menuOpen = false;
+    menuFocusIdx = -1;
+    const seq = ++closeCleanupSeq;
+    menuEl.inert = true;
+    menuEl.classList.remove('open');
+    menuEl.classList.remove('kb-focus');
+    menuEl.removeAttribute('aria-activedescendant');
     if (restoreFocus) restoreTriggerFocus();
     else returnFocusEl = null;
-    if (notifyClose && onClose) onClose();
+
+    const anims = !immediate && typeof menuEl.getAnimations === 'function'
+      ? menuEl.getAnimations()
+      : [];
+    if (anims.length > 0) {
+      Promise.race([
+        Promise.allSettled(anims.map((a) => a.finished)),
+        new Promise((r) => setTimeout(r, 200)),
+      ]).then(() => {
+        if (!menuOpen && seq === closeCleanupSeq) {
+          finalizeClosedMenuDom();
+          if (notifyClose && onClose) onClose();
+        }
+      });
+    } else {
+      finalizeClosedMenuDom();
+      if (notifyClose && onClose) onClose();
+    }
   }
 
   function close() {
@@ -70,7 +98,8 @@ function createContextMenu({
     const prevTrigger = menuOpen
       ? returnFocusEl
       : (document.activeElement && document.activeElement !== menuEl ? document.activeElement : null);
-    closeMenu(false);
+    closeCleanupSeq += 1;
+    closeMenu(false, { immediate: true });
     returnFocusEl = prevTrigger;
 
     menuEl.replaceChildren();
@@ -111,6 +140,7 @@ function createContextMenu({
           if (act.title) btn.title = act.title;
           btn.addEventListener('click', (e) => {
             e.stopPropagation();
+            if (!menuOpen) return;
             closeMenu(true, { restoreFocus: true });
             act.action();
           });
@@ -149,6 +179,7 @@ function createContextMenu({
 
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
+        if (!menuOpen) return;
         closeMenu(true, { restoreFocus: true });
         entry.action();
       });
@@ -159,6 +190,7 @@ function createContextMenu({
     menuEl.style.left = '0px';
     menuEl.style.top = '0px';
     menuEl.style.maxHeight = 'none';
+    menuEl.inert = false;
     menuEl.classList.add('open');
     menuOpen = true;
     menuFocusIdx = -1;
@@ -186,11 +218,14 @@ function createContextMenu({
 
     const left = Math.max(6, Math.min(clientX, viewW - menuW - 8));
     let top = Math.max(6, clientY);
+    let flippedUp = false;
     if (top + menuH + 6 > viewH) {
       if (clientY - menuH - 6 >= 6) {
         top = clientY - menuH;
+        flippedUp = true;
       } else {
         top = Math.max(6, viewH - menuH - 6);
+        flippedUp = clientY > top + menuH * 0.5;
       }
     }
     top = Math.min(top, Math.max(6, viewH - menuH - 6));
@@ -199,7 +234,12 @@ function createContextMenu({
     }
 
     const topPx = Math.max(6, Math.round(top));
-    menuEl.style.left = `${Math.round(left)}px`;
+    const leftPx = Math.round(left);
+    const originX = Math.max(8, Math.min(menuW - 8, Math.round(clientX - leftPx)));
+    const originY = flippedUp ? 'bottom' : 'top';
+    menuEl.setAttribute('data-placement', flippedUp ? 'top' : 'bottom');
+    menuEl.style.transformOrigin = `${originX}px ${originY}`;
+    menuEl.style.left = `${leftPx}px`;
     menuEl.style.top = `${topPx}px`;
     menuEl.style.maxHeight = `calc(100vh - ${topPx + 6}px)`;
     menuEl.style.visibility = 'visible';

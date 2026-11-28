@@ -71,6 +71,7 @@ async function submitActionDialog() {
     const name = el.actionDialogInput.value.trim();
     if (!name) {
       setActionDialogError('文件夹名称不能为空');
+      triggerShake(el.actionDialogInput);
       el.actionDialogInput.focus();
       return;
     }
@@ -98,6 +99,7 @@ async function submitActionDialog() {
     } catch (err) {
       if (seq === actionDialogReqSeq) {
         setActionDialogError(err?.message || '新建文件夹失败');
+        triggerShake(el.actionDialogInput);
         el.actionDialogInput.focus();
       } else {
         showToast(`新建文件夹失败：${err?.message || '未知错误'}`, true);
@@ -332,8 +334,16 @@ function bindToolbarEvents() {
 
   el.btnUp.addEventListener('click', () => {
     if (state.parentPath) {
-      loadDirectory(state.parentPath);
+      loadDirectory(state.parentPath, { navDirection: 'back' });
     }
+  });
+
+  el.breadcrumbs.addEventListener('click', (e) => {
+    if (e.target !== el.breadcrumbs || state.mode !== 'directory' || state.editingPath) return;
+    state.editingPath = true;
+    renderBreadcrumbs();
+    el.pathInput.focus();
+    el.pathInput.select();
   });
 
   // Prevent pathInput blur from firing before click so clicking the toggle button cleanly closes edit mode.
@@ -430,10 +440,11 @@ function bindToolbarEvents() {
   el.btnRecursive.addEventListener('click', () => {
     state.recursiveSearch = !state.recursiveSearch;
     el.btnRecursive.setAttribute('aria-pressed', String(state.recursiveSearch));
+    syncSearchPlaceholder();
     if (state.mode === 'directory' && state.query.trim()) {
       loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
-    } else {
-      showToast(state.recursiveSearch ? '已开启含子目录搜索（输入关键字生效）' : '已关闭含子目录搜索');
+    } else if (state.recursiveSearch) {
+      focusIfAvailable(el.searchInput);
     }
   });
 
@@ -447,16 +458,17 @@ function bindToolbarEvents() {
     const selected = getSelectedItems();
     if (selected.length) actions.attachManyToContext(selected, '文件浏览器');
   });
-  el.btnBatchCopyFiles.addEventListener('click', () => {
+  el.btnBatchCopyFiles.addEventListener('click', async () => {
     const paths = getSelectedItems()
       .filter((it) => it.exists !== false && !it.isBrokenLink)
       .map((it) => it.path);
-    actions.copyFiles(paths);
+    if (await actions.copyFiles(paths)) flashButtonCopied(el.btnBatchCopyFiles);
   });
-  el.btnBatchCopyPaths.addEventListener('click', () => {
+  el.btnBatchCopyPaths.addEventListener('click', async () => {
     const selected = getSelectedItems();
     if (!selected.length) return;
-    actions.copyText(selected.map((it) => it.path).join('\n'), `已复制 ${selected.length} 条完整路径`);
+    const ok = await actions.copyText(selected.map((it) => it.path).join('\n'), `已复制 ${selected.length} 条完整路径`);
+    if (ok) flashButtonCopied(el.btnBatchCopyPaths);
   });
   el.btnBatchTrash.addEventListener('click', () => {
     const selected = getSelectedItems();
@@ -477,8 +489,25 @@ function bindToolbarEvents() {
   el.btnQlOpen.addEventListener('click', () => {
     if (state.quickLookItem) actions.openDefault(state.quickLookItem.path);
   });
-  el.btnQlCopy.addEventListener('click', () => {
-    if (state.quickLookItem) actions.copyText(state.quickLookItem.path, '已复制完整路径');
+  el.btnQlCopy.addEventListener('click', async () => {
+    if (state.quickLookItem) {
+      const ok = await actions.copyText(state.quickLookItem.path, '已复制完整路径');
+      if (ok) flashButtonCopied(el.btnQlCopy);
+    }
+  });
+  el.quickLookDialog.addEventListener('keydown', (e) => {
+    if (e.key === ' ' && !e.repeat && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.target !== el.quickLookDialog) {
+        const tag = ((e.target && e.target.tagName) || '').toUpperCase();
+        if (tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' || tag === 'TEXTAREA') return;
+        if (el.qlBody && typeof el.qlBody.contains === 'function' && el.qlBody.contains(e.target)) {
+          if (el.qlBody.scrollHeight > el.qlBody.clientHeight) return;
+        }
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      closeModalDialog(el.quickLookDialog);
+    }
   });
   el.quickLookDialog.addEventListener('close', () => {
     state.quickLookItem = null;
@@ -507,6 +536,12 @@ function bindToolbarEvents() {
 
   bindHorizontalWheel(el.rootsBar);
   bindHorizontalWheel(el.breadcrumbs);
+
+  if (el.tabs && typeof ResizeObserver !== 'undefined') {
+    const tabsObserver = new ResizeObserver(syncTabsIndicator);
+    tabsObserver.observe(el.tabs);
+    rpc.onTeardown(() => tabsObserver.disconnect());
+  }
 }
 
 function isAnyModalOpen() {
@@ -537,6 +572,25 @@ function handleGlobalKeydown(e) {
     return;
   }
 
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
+    e.preventDefault();
+    el.searchInput.focus();
+    if (typeof el.searchInput.select === 'function') el.searchInput.select();
+    return;
+  }
+
+  if (e.key === 'Escape' && el.prefsBar.classList.contains('open')) {
+    if (!isInput || el.prefsBar.contains(e.target)) {
+      e.preventDefault();
+      el.prefsBar.classList.remove('open');
+      el.btnPrefs.classList.remove('active');
+      el.btnPrefs.setAttribute('aria-expanded', 'false');
+      focusIfAvailable(el.btnPrefs);
+      reportBrowserSize();
+      return;
+    }
+  }
+
   if (isInput) return;
 
   if (e.altKey && e.key === 'ArrowLeft' && state.mode === 'directory') {
@@ -553,7 +607,7 @@ function handleGlobalKeydown(e) {
 
   if (e.altKey && e.key === 'ArrowUp' && state.mode === 'directory' && state.parentPath) {
     e.preventDefault();
-    loadDirectory(state.parentPath);
+    loadDirectory(state.parentPath, { navDirection: 'back' });
     return;
   }
 

@@ -2639,3 +2639,175 @@ test('question card syncs is-hidden classes on dual file bars, guards IME Ctrl+E
   assert.equal(env.elements.get('ctx-menu').classList.contains('open'), true);
   env.emitWindowEvent('keydown', { key: 'Escape' });
 });
+
+test('question UX polish: multi-question progress, attachment undo submit guard, persistent restore-edit, retry label recovery, lightbox Space guards, and status hover/focus pause', async () => {
+  const target = getTarget('question');
+  const env = createPageSandbox(target, { loadScripts: false });
+  const timers = [];
+  env.sandbox.setTimeout = (fn, ms) => {
+    const entry = { fn, ms, cleared: false };
+    timers.push(entry);
+    return timers.length;
+  };
+  env.sandbox.clearTimeout = (id) => {
+    if (timers[id - 1]) timers[id - 1].cleared = true;
+  };
+  for (const relPath of target.sharedScripts) env.loadScript(relPath);
+  env.loadScriptsTogether(target.pageScripts);
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { message: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        card: {
+          cardId: 'q-ux-polish-1',
+          title: '多题交互与撤销保护',
+          questions: [
+            {
+              id: 'q1',
+              prompt: '第一题',
+              type: 'single',
+              options: [{ value: 'a', label: '选项 A' }, { value: 'b', label: '选项 B' }],
+            },
+            { id: 'q2', prompt: '第二题', type: 'text' },
+          ],
+        },
+        draft: {
+          answers: {},
+          extraFiles: [{ name: 'spec.png', path: 'D:\\repo\\spec.png', exists: true, size: 120, ext: '.png' }],
+        },
+        submission: null,
+      },
+    },
+  });
+  await flush();
+
+  // 1) Multi-question live progress indicator.
+  const qCount = env.elements.get('q-count');
+  assert.equal(qCount.textContent, '已答 0 / 2 题');
+  assert.equal(qCount.classList.contains('is-complete'), false);
+
+  const bodyEl = env.elements.get('q-body');
+  bodyEl.querySelectorAll('.q-opt')[0].dispatch('click');
+  assert.equal(qCount.textContent, '已答 1 / 2 题');
+  const ta = bodyEl.querySelector('.q-textarea');
+  ta.value = '初始填写内容';
+  ta.dispatch('input');
+  assert.equal(qCount.textContent, '已答 2 / 2 题');
+  assert.equal(qCount.classList.contains('is-complete'), true);
+
+  // 2) Removing attachment shows undo status; pointerenter pauses auto-dismiss; submitting disables & guards undo callback.
+  const extraRemoveBtn = env.elements.get('extra-files-list').querySelector('.file-chip-btn.remove');
+  assert.ok(extraRemoveBtn);
+  extraRemoveBtn.click();
+  const statusBar = env.elements.get('status-bar');
+  const undoBtn = statusBar.querySelector('.status-bar-action');
+  assert.ok(undoBtn);
+  assert.equal(undoBtn.textContent, '撤销');
+  const undoTimer = timers.findLast((t) => t.ms === 4200 && !t.cleared);
+  assert.ok(undoTimer);
+  statusBar.dispatch('pointerenter');
+  assert.equal(undoTimer.cleared, true, 'hovering status bar must pause undo auto-dismiss');
+
+  // Start submit -> undo button becomes disabled and clicking it cannot mutate draft during in-flight RPC.
+  env.elements.get('btn-submit').click();
+  assert.equal(undoBtn.disabled, true);
+  undoBtn.click();
+  assert.equal(env.elements.get('extra-files-list').querySelectorAll('.file-chip').length, 0);
+
+  // Settle as failed delivery so we can also test retry label recovery + persistent restore-edit.
+  const prepReq = env.posted.findLast((m) => m.params?.name === 'submit_question_answer' && m.params.arguments.phase === 'prepare');
+  assert.ok(prepReq);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: prepReq.id,
+    result: {
+      structuredContent: {
+        submission: {
+          deliveryId: 'del-ux-1',
+          answers: { q1: { selected: ['a'] }, q2: { text: '初始填写内容' } },
+          extraFiles: [],
+          formattedText: '回答文本',
+        },
+        formattedText: '回答文本',
+      },
+    },
+  });
+  await flush();
+  const msgReq = env.posted.findLast((m) => m.method === 'ui/message');
+  env.emitWindowMessage({ jsonrpc: '2.0', id: msgReq.id, result: { isError: true } });
+  await flush();
+  const ctxReq = env.posted.findLast((m) => m.method === 'ui/update-model-context');
+  env.emitWindowMessage({ jsonrpc: '2.0', id: ctxReq.id, result: { isError: true } });
+  await flush();
+  const clipCopyReq = env.posted.findLast((m) => m.params?.name === 'copy_text_to_clipboard');
+  env.emitWindowMessage({ jsonrpc: '2.0', id: clipCopyReq.id, error: { code: -32000, message: 'clipboard blocked' } });
+  await flush();
+  const commitReq = env.posted.findLast((m) => m.params?.name === 'submit_question_answer' && m.params.arguments.phase === 'commit');
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: commitReq.id,
+    result: {
+      structuredContent: {
+        submission: {
+          deliveryId: 'del-ux-1',
+          answers: { q1: { selected: ['a'] }, q2: { text: '初始填写内容' } },
+          extraFiles: [],
+          formattedText: '回答文本',
+          deliveredVia: 'failed',
+        },
+      },
+    },
+  });
+  await flush();
+
+  // 3) Failed retry must restore idle label ("重试发送"), never stay stuck on "重试中…".
+  const btnRetry = env.elements.get('btn-retry-delivery');
+  assert.equal(btnRetry.textContent, '重试发送');
+  btnRetry.click();
+  assert.equal(btnRetry.textContent, '重试中…');
+  const retryPrepReq = env.posted.findLast((m) => m.params?.name === 'submit_question_answer' && m.params.arguments.phase === 'prepare');
+  env.emitWindowMessage({ jsonrpc: '2.0', id: retryPrepReq.id, error: { code: -32000, message: 'network blip' } });
+  await flush();
+  assert.equal(btnRetry.disabled, false);
+  assert.equal(btnRetry.textContent, '重试发送', 'failed retry must restore button text from 重试中… to 重试发送');
+
+  // 4) Persistent restore-edit survives status-bar overwrite (e.g. Copy Answer).
+  env.elements.get('btn-edit-answer').click();
+  const editTa = bodyEl.querySelector('.q-textarea');
+  editTa.value = '修改后的未提交内容';
+  editTa.dispatch('input');
+  env.elements.get('btn-cancel-edit').click();
+
+  const btnRestore = env.elements.get('btn-restore-edit');
+  assert.equal(btnRestore.style.display, 'inline-block');
+
+  // Copying answer overwrites status bar, yet #btn-restore-edit remains visible & clickable!
+  env.elements.get('btn-copy-answer').click();
+  const copyAnswerReq = env.posted.findLast((m) => m.params?.name === 'copy_text_to_clipboard');
+  env.emitWindowMessage({ jsonrpc: '2.0', id: copyAnswerReq.id, result: { structuredContent: { ok: true } } });
+  await flush();
+  assert.equal(btnRestore.style.display, 'inline-block');
+
+  btnRestore.click();
+  assert.equal(bodyEl.querySelector('.q-textarea').value, '修改后的未提交内容');
+  assert.equal(btnRestore.style.display, 'none');
+
+  // 5) Lightbox Space key ignores repeat & Shift+Space, closes cleanly on fresh Space.
+  const lightbox = env.elements.get('img-lightbox');
+  lightbox.showModal();
+  lightbox.dispatch('keydown', { key: ' ', repeat: true, target: lightbox });
+  assert.equal(lightbox.open, true);
+  lightbox.dispatch('keydown', { key: ' ', shiftKey: true, target: lightbox });
+  assert.equal(lightbox.open, true);
+  lightbox.dispatch('keydown', { key: ' ', target: lightbox });
+  assert.equal(lightbox.open, false);
+});

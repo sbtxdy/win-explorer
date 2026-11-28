@@ -1,3 +1,37 @@
+let filterIndicatorEl = null;
+
+function ensureFilterIndicator() {
+  if (!filterIndicatorEl) {
+    filterIndicatorEl = document.createElement('span');
+    filterIndicatorEl.className = 'filter-indicator';
+    filterIndicatorEl.setAttribute('aria-hidden', 'true');
+  }
+  return filterIndicatorEl;
+}
+
+function syncFilterIndicator() {
+  const indicator = elStatusFilters.querySelector('.filter-indicator');
+  const activeChip = Array.from(elStatusFilters.querySelectorAll('.filter-chip')).find(
+    (c) => c.getAttribute('aria-pressed') === 'true'
+  );
+  if (!indicator || !activeChip) {
+    elStatusFilters.classList.remove('has-indicator');
+    return;
+  }
+  const w = typeof activeChip.offsetWidth === 'number' ? activeChip.offsetWidth : 0;
+  const x = typeof activeChip.offsetLeft === 'number' ? activeChip.offsetLeft : 0;
+  const y = typeof activeChip.offsetTop === 'number' && typeof activeChip.offsetHeight === 'number'
+    ? activeChip.offsetTop + activeChip.offsetHeight - 2
+    : 0;
+  if (w > 0) {
+    elStatusFilters.classList.add('has-indicator');
+    indicator.style.width = `${w}px`;
+    indicator.style.transform = `translate(${x}px, ${y}px)`;
+  } else {
+    elStatusFilters.classList.remove('has-indicator');
+  }
+}
+
 function renderStatusFilters(showFilter) {
   const activeEl = document.activeElement;
   const focusedFilter =
@@ -8,7 +42,10 @@ function renderStatusFilters(showFilter) {
         }
       : null;
 
-  elStatusFilters.replaceChildren();
+  const indicator = ensureFilterIndicator();
+  for (const child of Array.from(elStatusFilters.children)) {
+    if (child !== indicator) child.remove();
+  }
   const counts = new Map();
   let taggedCount = 0;
   if (showFilter) {
@@ -28,7 +65,14 @@ function renderStatusFilters(showFilter) {
   const visible = counts.size > 1 || (counts.size === 1 && taggedCount < state.items.length);
   elStatusFilters.style.display = visible ? 'flex' : 'none';
   elStatusFilters.classList.toggle('visible', visible);
-  if (!visible) return;
+  if (!visible) {
+    elStatusFilters.classList.remove('has-indicator');
+    return;
+  }
+
+  if (!elStatusFilters.contains(indicator)) {
+    elStatusFilters.appendChild(indicator);
+  }
 
   const appendChip = (text, pressed, { isAll = false, label = '', statusKey = '' }, onClick) => {
     const button = document.createElement('button');
@@ -73,6 +117,7 @@ function renderStatusFilters(showFilter) {
       restoredChip = chip;
     }
   }
+  syncFilterIndicator();
   if (focusedFilter) {
     const target = restoredChip || allChip;
     if (target && typeof target.focus === 'function') {
@@ -85,12 +130,24 @@ function renderCollapseBar(hasOverflow, totalAll, limit) {
   if (!hasOverflow) {
     elCollapseBar.className = 'collapse-bar';
     elCollapseBar.setAttribute('aria-expanded', 'false');
+    elCollapseBar.replaceChildren();
     return;
   }
   const hiddenCount = totalAll - limit;
   elCollapseBar.className = 'collapse-bar show';
   elCollapseBar.setAttribute('aria-expanded', String(!state.collapsed));
-  elCollapseBar.textContent = state.collapsed
+  let label = elCollapseBar.querySelector('.collapse-label');
+  let chev = elCollapseBar.querySelector('.collapse-chevron');
+  if (!label || !chev) {
+    label = document.createElement('span');
+    label.className = 'collapse-label';
+    chev = document.createElement('span');
+    chev.className = 'ui-icon collapse-chevron';
+    chev.dataset.icon = 'chevron-d';
+    chev.setAttribute('aria-hidden', 'true');
+    elCollapseBar.replaceChildren(label, chev);
+  }
+  label.textContent = state.collapsed
     ? `展开其余 ${hiddenCount} 个文件（共 ${totalAll} 个）`
     : `收起列表（仅显示前 ${limit} 个）`;
 }
@@ -313,6 +370,7 @@ function render() {
   const canRescanArtifacts = state.sourceMode === 'artifacts';
 
   elTitle.textContent = state.title || '产出文件列表';
+  elCountPill.classList.toggle('is-checked', checkedCount > 0);
   if (totalAll > 0) {
     if (checkedCount > 0) {
       elCountPill.textContent = `已选 ${checkedCount} / ${totalAll}`;
@@ -335,28 +393,34 @@ function render() {
       elCountPill.title = '';
     }
     elCountPill.style.display = 'inline-block';
+    if (checkedCount !== lastCheckedCount && (checkedCount > 0 || lastCheckedCount > 0)) {
+      pulseCount(elCountPill);
+    }
   } else {
     elCountPill.title = '';
     elCountPill.style.display = 'none';
   }
+  lastCheckedCount = checkedCount;
 
+  const isSingleUnchecked = totalAll === 1 && checkedCount === 0 && !isFiltered;
   elBtnClearCheck.style.display = checkedCount > 0 ? 'inline-block' : 'none';
   if (checkedCount > 0) {
     setScopedButtonLabel(elBtnAttachAll, '引用', `已选 (${checkedCount})`);
   } else {
-    setScopedButtonLabel(elBtnAttachAll, '引用', scopeLabel);
+    setScopedButtonLabel(elBtnAttachAll, '引用', isSingleUnchecked ? '' : scopeLabel);
   }
+  elBtnAttachAll.classList.toggle('subtle-fill', checkedCount > 0);
   elBtnAttachAll.style.display = Boolean(caps && caps.updateModelContext) && actionScope.length > 0 ? 'inline-block' : 'none';
   if (checkedCount > 0) {
     setScopedButtonLabel(elBtnCopyFiles, '复制文件', `（已选 ${existingScope.length}）`);
   } else {
-    setScopedButtonLabel(elBtnCopyFiles, '复制文件', `（${scopeLabel}）`);
+    setScopedButtonLabel(elBtnCopyFiles, '复制文件', isSingleUnchecked ? '' : `（${scopeLabel}）`);
   }
   elBtnCopyFiles.style.display = existingScope.length > 0 ? 'inline-block' : 'none';
   if (checkedCount > 0) {
     setScopedButtonLabel(elBtnCopyAll, '复制路径', `（已选 ${checkedCount}）`);
   } else {
-    setScopedButtonLabel(elBtnCopyAll, '复制路径', `（${scopeLabel}）`);
+    setScopedButtonLabel(elBtnCopyAll, '复制路径', isSingleUnchecked ? '' : `（${scopeLabel}）`);
   }
   elBtnCopyAll.style.display = actionScope.length > 0 ? 'inline-block' : 'none';
   elBtnRefresh.style.display = totalAll || canRescanDir || canRescanArtifacts ? 'inline-block' : 'none';
@@ -388,7 +452,20 @@ function render() {
 
   if (filtered.length === 0) {
     renderCollapseBar(hasOverflow, totalAll, limit);
-    setEmptyMessage(elList, '没有匹配当前筛选条件的文件', 'empty');
+    setEmptyMessage(elList, '没有匹配当前筛选条件的文件', 'empty', [
+      {
+        label: '重置筛选',
+        className: 'mini-btn',
+        onClick: () => {
+          state.filterQuery = '';
+          state.statusFilter = null;
+          elFilterInput.value = '';
+          elClearFilter.style.display = 'none';
+          render();
+          focusIfAvailable(elList);
+        },
+      },
+    ]);
     if (listFocusSnapshot && isFocusLost()) focusIfAvailable(elList);
     reportSize();
     return;
@@ -396,10 +473,19 @@ function render() {
 
   renderCollapseBar(hasOverflow, totalAll, limit);
 
+  const revealFrom = pendingExpandRevealFrom;
+  pendingExpandRevealFrom = -1;
   const frag = document.createDocumentFragment();
-  for (const item of visibleItems) {
-    frag.appendChild(createInlineRow(item));
-  }
+  visibleItems.forEach((item, idx) => {
+    const row = createInlineRow(item);
+    if (revealFrom >= 0 && idx >= revealFrom && idx - revealFrom < 12) {
+      row.classList.add('row-reveal');
+      if (typeof row.style?.setProperty === 'function') {
+        row.style.setProperty('--reveal-delay', `${(idx - revealFrom) * 14}ms`);
+      }
+    }
+    frag.appendChild(row);
+  });
   elList.replaceChildren(frag);
   syncInlineRowActionTabIndex();
   elList.scrollTop = prevScrollTop;

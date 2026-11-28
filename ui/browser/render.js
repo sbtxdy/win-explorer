@@ -17,9 +17,9 @@ function openBrowserItemMenu(item, rowEl, clientX, clientY, options) {
     }
     if (existing.length > 0) {
       entries.push({
-        label: `复制已选 ${existing.length} 个文件本体`,
+        label: `复制已选 ${existing.length} 个文件`,
         icon: 'copy',
-        hint: '可 Ctrl+V 发送',
+        hint: '可 Ctrl+V 粘贴',
         action: () => actions.copyFiles(existing.map((it) => it.path)),
       });
     }
@@ -116,6 +116,31 @@ function openRootContextMenu(root, chipEl, clientX, clientY, options = {}) {
   ctxMenu.open(clientX, clientY, compactMenuSeparators(entries), options);
 }
 
+function syncSearchPlaceholder() {
+  if (!el.searchInput) return;
+  if (state.mode !== 'directory') {
+    el.searchInput.placeholder = '按名称或对话过滤... (Ctrl+F)';
+  } else if (state.recursiveSearch) {
+    el.searchInput.placeholder = '搜索当前目录及子目录... (Ctrl+F)';
+  } else {
+    el.searchInput.placeholder = '按名称过滤... (Ctrl+F)';
+  }
+}
+
+function syncTabsIndicator() {
+  if (!el.tabs || !el.tabsIndicator) return;
+  const activeTab = state.mode === 'directory' ? el.tabDir : el.tabArtifacts;
+  const w = activeTab && typeof activeTab.offsetWidth === 'number' ? activeTab.offsetWidth : 0;
+  const x = activeTab && typeof activeTab.offsetLeft === 'number' ? activeTab.offsetLeft : 0;
+  if (w > 0) {
+    el.tabs.classList.add('has-indicator');
+    el.tabsIndicator.style.width = `${w}px`;
+    el.tabsIndicator.style.transform = `translateX(${x}px)`;
+  } else {
+    el.tabs.classList.remove('has-indicator');
+  }
+}
+
 function renderTabsAndToolbar() {
   const isDirMode = state.mode === 'directory';
   el.tabDir.classList.toggle('active', isDirMode);
@@ -134,9 +159,11 @@ function renderTabsAndToolbar() {
   el.wrapInternal.style.display = isDirMode ? 'none' : 'inline-flex';
   el.hintText.textContent = isDirMode
     ? '双击定位 · Ctrl/Shift 多选 · Space 预览 · F2 重命名 · Delete 回收站'
-    : '已扫描 brain 目录 · 双击定位 · Space 预览 · Ctrl/Shift 多选';
+    : '最近对话产出 · 双击定位 · Space 预览 · Ctrl/Shift 多选';
+  syncSearchPlaceholder();
   syncSortControls();
   syncTerminalPrefControls();
+  syncTabsIndicator();
 }
 
 function renderRoots({ restoreChipFocus = false } = {}) {
@@ -311,6 +338,7 @@ function renderBatchBar() {
   );
   el.batchBar.style.display = show ? 'flex' : 'none';
   if (!show) {
+    lastBatchCount = 0;
     if (focusInBatchBar && typeof el.listContainer.focus === 'function') {
       el.listContainer.focus({ preventScroll: true });
     }
@@ -320,6 +348,10 @@ function renderBatchBar() {
   const caps = rpc.getHostCapabilities();
   const existing = selected.filter((it) => it.exists !== false && !it.isBrokenLink);
   el.batchCount.textContent = `已选 ${selected.length} 项`;
+  if (wasVisible && lastBatchCount > 0 && lastBatchCount !== selected.length) {
+    pulseCount(el.batchCount);
+  }
+  lastBatchCount = selected.length;
   const nextAttach = Boolean(caps && caps.updateModelContext) ? 'inline-flex' : 'none';
   const nextCopyFiles = existing.length > 0 ? 'inline-flex' : 'none';
   const nextTrash = state.mode === 'directory' ? 'inline-flex' : 'none';
@@ -344,7 +376,7 @@ function renderQuickLookBody(preview) {
   el.qlBody.replaceChildren();
   if (preview.kind === 'image' && preview.dataUrl) {
     const wrap = document.createElement('div');
-    wrap.className = 'ql-img-wrap';
+    wrap.className = 'ql-img-wrap ql-content-enter';
     const img = document.createElement('img');
     img.className = 'ql-img';
     img.src = preview.dataUrl;
@@ -354,33 +386,47 @@ function renderQuickLookBody(preview) {
   } else if (preview.kind === 'text') {
     if (preview.truncated) {
       const note = document.createElement('div');
-      note.className = 'ql-trunc-note';
+      note.className = 'ql-trunc-note ql-content-enter';
       note.textContent = `文件较大（${formatSize(meta.size)}），仅预览前 128 KB（约 ${preview.lineCount} 行）`;
       el.qlBody.appendChild(note);
     }
     const pre = document.createElement('pre');
-    pre.className = 'ql-code';
+    pre.className = 'ql-code ql-content-enter';
     const code = document.createElement('code');
     code.textContent = preview.text || '（空文件）';
     pre.appendChild(code);
     el.qlBody.appendChild(pre);
   } else {
     const info = document.createElement('div');
-    info.className = 'ql-placeholder';
+    info.className = 'ql-placeholder ql-content-enter';
     info.textContent = preview.kind === 'directory'
       ? `文件夹${typeof preview.childCount === 'number' ? ` · 包含 ${preview.childCount} 个直接子项` : ''}`
       : (preview.reason || '此类型文件暂不支持内置预览，可使用系统默认程序打开');
     el.qlBody.appendChild(info);
   }
 
-  const metaParts = [meta.path];
-  if (preview.width && preview.height) metaParts.push(`${preview.width}×${preview.height}`);
+  const extraParts = [];
+  if (preview.width && preview.height) extraParts.push(`${preview.width}×${preview.height}`);
   if (!meta.isDirectory && typeof meta.size === 'number') {
-    metaParts.push(`${formatSize(meta.size)} (${meta.size.toLocaleString()} B)`);
+    extraParts.push(`${formatSize(meta.size)} (${meta.size.toLocaleString()} B)`);
   }
-  if (meta.mtimeMs) metaParts.push(`修改于 ${formatFullTime(meta.mtimeMs)}`);
-  if (meta.isSymlink) metaParts.push(meta.isBrokenLink ? '失效符号链接' : '符号链接');
-  el.qlMeta.textContent = metaParts.filter(Boolean).join(' · ');
+  if (meta.mtimeMs) extraParts.push(`修改于 ${formatFullTime(meta.mtimeMs)}`);
+  if (meta.isSymlink) extraParts.push(meta.isBrokenLink ? '失效符号链接' : '符号链接');
+
+  const metaNodes = [];
+  if (meta.path) {
+    const pathSpan = document.createElement('span');
+    pathSpan.className = 'ql-meta-path';
+    pathSpan.textContent = meta.path;
+    metaNodes.push(pathSpan);
+  }
+  for (const part of extraParts) {
+    const seg = document.createElement('span');
+    seg.className = 'ql-meta-seg';
+    seg.textContent = metaNodes.length > 0 ? `· ${part}` : part;
+    metaNodes.push(seg);
+  }
+  el.qlMeta.replaceChildren(...metaNodes);
 }
 
 function createBrowserRow(item, isDirMode) {
@@ -561,18 +607,59 @@ function renderList() {
       ? `${recPrefix}显示前 ${items.length} / ${state.totalCount} 项${timeoutSuffix}`
       : `${recPrefix}${items.length} 项${timeoutSuffix}`;
   } else {
-    el.countText.textContent = `${items.length} 个最近产物`;
+    el.countText.textContent = `${items.length} 个最近产出`;
   }
 
   renderBatchBar();
 
   if (!items || items.length === 0) {
-    const msg = state.query
-      ? `没有匹配 “${state.query}” 的文件`
-      : isDirMode
-        ? '当前目录为空（或文件被隐藏，可在右上角偏好设置开启显示隐藏文件）'
-        : '暂未发现 Antigravity 产物文件';
-    setEmptyMessage(container, msg, 'empty-state');
+    const emptyActions = [];
+    let msg;
+    if (state.query) {
+      msg = `没有匹配 “${state.query}” 的文件`;
+      emptyActions.push({
+        label: '清除过滤',
+        className: 'pill-btn',
+        onClick: () => {
+          clearSearchState();
+          if (state.mode === 'directory') {
+            loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
+          } else {
+            loadArtifacts();
+          }
+          focusIfAvailable(el.searchInput);
+        },
+      });
+      if (isDirMode && !state.recursiveSearch) {
+        emptyActions.push({
+          label: '含子目录重试',
+          className: 'pill-btn primary',
+          onClick: () => {
+            state.recursiveSearch = true;
+            el.btnRecursive.setAttribute('aria-pressed', 'true');
+            syncSearchPlaceholder();
+            loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
+          },
+        });
+      }
+    } else if (isDirMode) {
+      msg = state.prefs.showHidden
+        ? '当前目录为空'
+        : '当前目录为空，或包含隐藏文件';
+      if (!state.prefs.showHidden) {
+        emptyActions.push({
+          label: '显示隐藏文件',
+          className: 'pill-btn',
+          onClick: () => {
+            el.chkHidden.checked = true;
+            el.chkHidden.dispatchEvent(new Event('change'));
+          },
+        });
+      }
+    } else {
+      msg = '暂未发现近期产出文件';
+    }
+    setEmptyMessage(container, msg, 'empty-state', emptyActions);
     if (listFocusSnapshot && !isAnyModalOpen() && isFocusLost()) {
       focusIfAvailable(container);
     }

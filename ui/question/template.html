@@ -20,6 +20,7 @@
       </div>
       <div class="q-header-actions is-hidden" id="q-header-actions" style="display:none;">
         <button class="hdr-btn" id="btn-cancel-edit" type="button" data-icon-start="close" style="display:none;" title="放弃修改并恢复原回答">取消修改</button>
+        <button class="hdr-btn subtle-fill" id="btn-restore-edit" type="button" data-icon-start="edit" style="display:none;" title="恢复刚才取消的未提交修改">恢复修改</button>
         <button class="hdr-btn" id="btn-edit-answer" type="button" data-icon-start="edit" style="display:none;" title="基于已填内容修改并重新提交">修改重填</button>
         <button class="hdr-btn subtle-fill" id="btn-retry-delivery" type="button" data-icon-start="refresh" style="display:none;">重试发送</button>
         <button class="hdr-btn" id="btn-copy-answer" type="button" data-icon-start="copy" style="display:none;">复制回答</button>
@@ -57,7 +58,7 @@
     <div class="status-bar" id="status-bar" role="status" aria-live="polite" aria-atomic="true"></div>
   </div>
 
-  <dialog class="win-modal img-lightbox" id="img-lightbox" closedby="any" aria-labelledby="img-lightbox-title">
+  <dialog class="win-modal img-lightbox" id="img-lightbox" tabindex="-1" closedby="any" aria-labelledby="img-lightbox-title">
     <div class="img-lightbox-head win-modal-head">
       <div class="img-lightbox-head-main win-modal-head-main">
         <h1 class="img-lightbox-title win-modal-title" id="img-lightbox-title">图片预览</h1>

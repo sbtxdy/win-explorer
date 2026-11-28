@@ -3163,3 +3163,156 @@ test('browser guards bootstrap recovery, serializes pins, protects active prefs/
   await flush();
   assert.strictEqual(env.sandbox.document.activeElement, listEl);
 });
+
+test('browser UX polish: auto folder naming, breadcrumb click edit, Escape prefs, Ctrl+F search, Quick Look Space guards, slow-load aria-busy, and ctx-menu inert', async () => {
+  const target = getTarget('browser');
+  const env = createPageSandbox(target, { loadScripts: false });
+  const timers = [];
+  env.sandbox.setTimeout = (fn, ms) => {
+    const entry = { fn, ms, cleared: false };
+    timers.push(entry);
+    return timers.length;
+  };
+  env.sandbox.clearTimeout = (id) => {
+    if (timers[id - 1]) timers[id - 1].cleared = true;
+  };
+  for (const relPath of target.sharedScripts) env.loadScript(relPath);
+  env.loadScriptsTogether(target.pageScripts);
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const makeDir = (dirPath, entries) => ({
+    mode: 'directory',
+    listing: {
+      currentPath: dirPath,
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: dirPath.slice(3), path: dirPath }],
+      entries,
+      totalCount: entries.length,
+      filteredCount: entries.length,
+      truncated: false,
+    },
+    roots: [{ label: 'demo', path: dirPath, category: 'pinned' }],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [dirPath], sortBy: 'name', sortDir: 'asc' },
+  });
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: makeDir('D:\\demo', [
+        { name: '新建文件夹', path: 'D:\\demo\\新建文件夹', isDirectory: true, size: 0, mtimeMs: 1700000000000 },
+        { name: 'notes.txt', path: 'D:\\demo\\notes.txt', isDirectory: false, ext: '.txt', size: 128, mtimeMs: 1700000000000 },
+      ]),
+    },
+  });
+  await flush();
+
+  // 1) New folder auto-increments colliding default name.
+  env.elements.get('btn-new-folder').click();
+  assert.equal(env.elements.get('action-dialog-input').value, '新建文件夹 (2)');
+  env.elements.get('btn-action-cancel').click();
+
+  // 2) Clicking blank area inside breadcrumbs enters path edit mode.
+  const breadcrumbs = env.elements.get('breadcrumbs');
+  const pathInput = env.elements.get('path-input');
+  breadcrumbs.dispatch('click', { target: breadcrumbs });
+  assert.equal(pathInput.style.display, 'block');
+  pathInput.dispatch('keydown', { key: 'Escape' });
+  assert.equal(pathInput.style.display, 'none');
+
+  // 3) Escape closes open prefs drawer; Ctrl+F focuses search; recursive toggle updates placeholder.
+  const btnPrefs = env.elements.get('btn-prefs');
+  const prefsBar = env.elements.get('prefs-bar');
+  btnPrefs.click();
+  assert.equal(prefsBar.classList.contains('open'), true);
+  env.emitWindowEvent('keydown', { key: 'Escape', target: env.elements.get('list-container') });
+  assert.equal(prefsBar.classList.contains('open'), false);
+
+  const searchInput = env.elements.get('search-input');
+  let shiftFPrevented = false;
+  env.emitWindowEvent('keydown', { key: 'f', ctrlKey: true, shiftKey: true, target: env.elements.get('list-container'), preventDefault() { shiftFPrevented = true; } });
+  assert.equal(shiftFPrevented, false, 'Ctrl+Shift+F must not be hijacked');
+  env.emitWindowEvent('keydown', { key: 'f', ctrlKey: true, target: env.elements.get('list-container') });
+  assert.strictEqual(env.sandbox.document.activeElement, searchInput);
+
+  env.elements.get('btn-recursive').click();
+  assert.match(searchInput.placeholder, /当前目录及子目录/);
+
+  // 4) Quick Look Space guard ignores repeat & Shift+Space, preserves scrollable ql-body paging, and closes cleanly on fresh Space.
+  const rows = env.elements.get('list-container').querySelectorAll('.file-row');
+  rows[1].dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ', target: env.elements.get('list-container') });
+  const qlDialog = env.elements.get('quick-look-dialog');
+  assert.equal(qlDialog.open, true);
+
+  qlDialog.dispatch('keydown', { key: ' ', repeat: true, target: qlDialog });
+  assert.equal(qlDialog.open, true, 'repeat Space must not immediately close Quick Look');
+
+  qlDialog.dispatch('keydown', { key: ' ', shiftKey: true, target: qlDialog });
+  assert.equal(qlDialog.open, true, 'Shift+Space must not close Quick Look');
+
+  const qlBody = env.elements.get('ql-body');
+  qlBody.scrollHeight = 800;
+  qlBody.clientHeight = 200;
+  qlDialog.dispatch('keydown', { key: ' ', target: qlBody });
+  assert.equal(qlDialog.open, true, 'Space inside scrollable ql-body must preserve scrolling');
+
+  let stopped = false;
+  qlDialog.dispatch('keydown', { key: ' ', target: qlDialog, stopPropagation() { stopped = true; } });
+  assert.equal(stopped, true);
+  assert.equal(qlDialog.open, false);
+
+  // 5) Slow refresh sets aria-busy, swaps is-spin-once -> is-spinning at 160ms, and clears on response.
+  const listEl = env.elements.get('list-container');
+  const btnRefresh = env.elements.get('btn-refresh');
+  const loadingBar = env.elements.get('loading-bar');
+  btnRefresh.click();
+  assert.equal(listEl.getAttribute('aria-busy'), 'true');
+  assert.equal(btnRefresh.classList.contains('is-spin-once'), true);
+  const slowTimer = timers.findLast((t) => t.ms === 160 && !t.cleared);
+  assert.ok(slowTimer);
+  slowTimer.fn();
+  assert.equal(loadingBar.classList.contains('active'), true);
+  assert.equal(btnRefresh.classList.contains('is-spin-once'), false);
+  assert.equal(btnRefresh.classList.contains('is-spinning'), true);
+
+  const listReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: listReq.id,
+    result: { structuredContent: makeDir('D:\\demo', []) },
+  });
+  await flush();
+  assert.equal(listEl.getAttribute('aria-busy'), null);
+  assert.equal(loadingBar.classList.contains('active'), false);
+  assert.equal(btnRefresh.classList.contains('is-spinning'), false);
+
+  // 6) Context menu marks inert on close and ignores stale clicks; flashButtonCopied under reduced motion clears via cancellable timer.
+  const ctxMenuEl = env.elements.get('ctx-menu');
+  assert.equal(ctxMenuEl.inert, true);
+  const rootChip = env.elements.get('roots-bar').querySelector('.root-chip');
+  if (rootChip) {
+    rootChip.dispatch('contextmenu', { clientX: 20, clientY: 20 });
+    assert.equal(ctxMenuEl.inert, false);
+    env.emitWindowEvent('keydown', { key: 'Escape' });
+    assert.equal(ctxMenuEl.inert, true);
+  }
+
+  env.sandbox.window.matchMedia = () => ({ matches: true });
+  const { flashButtonCopied } = env.sandbox.window.WinExplorerUtils;
+  flashButtonCopied(btnRefresh);
+  assert.equal(btnRefresh.classList.contains('is-copied'), true);
+  const firstCopiedTimer = timers.findLast((t) => t.ms === 1150 && !t.cleared);
+  assert.ok(firstCopiedTimer);
+  flashButtonCopied(btnRefresh);
+  assert.equal(firstCopiedTimer.cleared, true, 're-triggering flashButtonCopied must cancel prior timer');
+  const secondCopiedTimer = timers.findLast((t) => t.ms === 1150 && !t.cleared);
+  secondCopiedTimer.fn();
+  assert.equal(btnRefresh.classList.contains('is-copied'), false);
+});

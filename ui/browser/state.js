@@ -10,6 +10,10 @@ const {
   isFocusLost,
   focusIfAvailable,
   getIconName,
+  replayAnimClass,
+  pulseCount,
+  triggerShake,
+  flashButtonCopied,
   setEmptyMessage,
 } = window.WinExplorerUtils;
 const {
@@ -77,6 +81,9 @@ let cacheStatsPending = false;
 let cleanCachePending = false;
 let toastTimer = null;
 let searchTimer = null;
+let loadingBarTimer = null;
+let pendingNavDirection = 'none';
+let lastBatchCount = 0;
 
 function enqueuePinMutation(fn) {
   const start = () => {
@@ -130,8 +137,11 @@ function cancelSearchTimer() {
 
 const el = {
   app: document.getElementById('app'),
+  tabs: document.getElementById('tabs'),
+  tabsIndicator: document.getElementById('tabs-indicator'),
   tabDir: document.getElementById('tab-dir'),
   tabArtifacts: document.getElementById('tab-artifacts'),
+  loadingBar: document.getElementById('loading-bar'),
   btnNewFolder: document.getElementById('btn-new-folder'),
   btnOpenCurrent: document.getElementById('btn-open-current'),
   btnRefresh: document.getElementById('btn-refresh'),
@@ -229,6 +239,41 @@ function hideToastPopover() {
   }
 }
 
+function beginListLoading({ spinRefresh = false } = {}) {
+  clearTimeout(loadingBarTimer);
+  if (el.listContainer) el.listContainer.setAttribute('aria-busy', 'true');
+  if (spinRefresh) {
+    replayAnimClass(el.btnRefresh, 'is-spin-once');
+  }
+  loadingBarTimer = setTimeout(() => {
+    loadingBarTimer = null;
+    if (el.loadingBar) el.loadingBar.classList.add('active');
+    if (el.btnRefresh) {
+      el.btnRefresh.classList.remove('is-spin-once');
+      el.btnRefresh.classList.add('is-spinning');
+    }
+  }, 160);
+}
+
+function endListLoading() {
+  clearTimeout(loadingBarTimer);
+  loadingBarTimer = null;
+  if (el.listContainer) el.listContainer.removeAttribute('aria-busy');
+  if (el.loadingBar) el.loadingBar.classList.remove('active');
+  if (el.btnRefresh) el.btnRefresh.classList.remove('is-spinning');
+}
+
+function playListNavMotion(direction) {
+  if (!el.listContainer || !direction || direction === 'none') return;
+  el.listContainer.classList.remove('nav-forward', 'nav-back');
+  void el.listContainer.offsetWidth;
+  if (direction === 'forward' || direction === 'tab-right') {
+    el.listContainer.classList.add('nav-forward');
+  } else if (direction === 'back' || direction === 'tab-left') {
+    el.listContainer.classList.add('nav-back');
+  }
+}
+
 function showToast(text, isError = false) {
   el.toast.textContent = text;
   el.toast.classList.toggle('error', Boolean(isError));
@@ -301,6 +346,7 @@ const rpc = window.WinExplorerRpc.createBridge({
 rpc.onTeardown(() => {
   cancelSearchTimer();
   clearTimeout(toastTimer);
+  endListLoading();
 });
 
 function measureListContentHeight() {
@@ -529,7 +575,12 @@ function handleStructuredPayload(
     state.selectedPaths = new Set([normalizeUiPath(sc.highlightPath)]);
     shouldScrollSelected = true;
   }
+  const navDir = pendingNavDirection;
+  pendingNavDirection = 'none';
   renderAll();
+  if (locationChanged && navDir !== 'none') {
+    playListNavMotion(navDir);
+  }
   if (shouldScrollSelected && state.selectedPath) {
     selectItemByPath(state.selectedPath, true);
   }
@@ -550,6 +601,7 @@ async function loadDirectory(targetPath, options = {}) {
     targetHistoryIdx = null,
     highlightPath = null,
     saveSort = false,
+    navDirection = null,
   } = options;
   ctxMenu.close();
   cancelSearchTimer();
@@ -565,12 +617,25 @@ async function loadDirectory(targetPath, options = {}) {
     (state.mode !== 'directory' || (Boolean(targetPath) && !samePath(targetPath, state.currentPath)));
   const requestQuery = shouldClearSearch ? '' : state.query;
 
+  if (navDirection) {
+    pendingNavDirection = navDirection;
+  } else if (state.mode !== 'directory') {
+    pendingNavDirection = 'tab-left';
+  } else if (targetPath && state.currentPath && !samePath(targetPath, state.currentPath)) {
+    const prevNorm = normalizeUiPath(state.currentPath);
+    const nextNorm = normalizeUiPath(targetPath);
+    pendingNavDirection = prevNorm.startsWith(nextNorm) ? 'back' : 'forward';
+  } else {
+    pendingNavDirection = 'none';
+  }
+
   viewIntent = {
     mode: 'directory',
     path: nextPath,
     historyIdx: typeof targetHistoryIdx === 'number' ? targetHistoryIdx : null,
   };
   const seq = ++listReqSeq;
+  beginListLoading({ spinRefresh: forceRefresh });
   try {
     const res = await rpc.callServerTool('list_directory', {
       path: nextPath,
@@ -583,6 +648,7 @@ async function loadDirectory(targetPath, options = {}) {
       forceRefresh,
     });
     if (seq !== listReqSeq) return;
+    endListLoading();
     if (typeof targetHistoryIdx === 'number' && targetHistoryIdx >= 0 && targetHistoryIdx < state.history.length) {
       state.historyIdx = targetHistoryIdx;
     }
@@ -597,6 +663,8 @@ async function loadDirectory(targetPath, options = {}) {
     });
   } catch (err) {
     if (seq !== listReqSeq) return;
+    endListLoading();
+    pendingNavDirection = 'none';
     const wasFocusOnTabs = document.activeElement === el.tabDir || document.activeElement === el.tabArtifacts;
     viewIntent = { mode: state.mode, path: state.currentPath, historyIdx: null };
     renderTabsAndToolbar();
@@ -618,9 +686,11 @@ async function loadArtifacts({ forceRefresh = false } = {}) {
 
   const shouldClearSearch = state.mode !== 'artifacts';
   const requestQuery = shouldClearSearch ? '' : state.query;
+  pendingNavDirection = state.mode !== 'artifacts' ? 'tab-right' : 'none';
 
   viewIntent = { mode: 'artifacts', path: '', historyIdx: null };
   const seq = ++listReqSeq;
+  beginListLoading({ spinRefresh: forceRefresh });
   try {
     const res = await rpc.callServerTool('get_recent_artifacts', {
       includeInternal: state.includeInternal,
@@ -628,12 +698,15 @@ async function loadArtifacts({ forceRefresh = false } = {}) {
       forceRefresh,
     });
     if (seq !== listReqSeq) return;
+    endListLoading();
     handleStructuredPayload(res.structuredContent, {
       clearSearch: shouldClearSearch,
       mode: 'artifacts',
     });
   } catch (err) {
     if (seq !== listReqSeq) return;
+    endListLoading();
+    pendingNavDirection = 'none';
     const wasFocusOnTabs = document.activeElement === el.tabDir || document.activeElement === el.tabArtifacts;
     viewIntent = { mode: state.mode, path: state.currentPath, historyIdx: null };
     renderTabsAndToolbar();
@@ -648,12 +721,13 @@ function switchBrowserTab(targetMode) {
   if (viewIntent.mode === targetMode) return;
   if (state.mode === targetMode) {
     listReqSeq += 1;
+    endListLoading();
     viewIntent = { mode: state.mode, path: state.mode === 'directory' ? state.currentPath : '', historyIdx: null };
     renderTabsAndToolbar();
     return;
   }
   if (targetMode === 'directory') {
-    loadDirectory(state.currentPath, { recordHistory: state.history.length === 0 });
+    loadDirectory(state.currentPath, { recordHistory: state.history.length === 0, navDirection: 'tab-left' });
   } else {
     loadArtifacts();
   }
@@ -663,7 +737,11 @@ function navigateHistory(delta) {
   const baseIdx = typeof viewIntent.historyIdx === 'number' ? viewIntent.historyIdx : state.historyIdx;
   const nextIdx = baseIdx + delta;
   if (nextIdx < 0 || nextIdx >= state.history.length) return;
-  loadDirectory(state.history[nextIdx], { recordHistory: false, targetHistoryIdx: nextIdx });
+  loadDirectory(state.history[nextIdx], {
+    recordHistory: false,
+    targetHistoryIdx: nextIdx,
+    navDirection: delta < 0 ? 'back' : 'forward',
+  });
 }
 
 function applyPinMutationPayload(sc) {
@@ -689,6 +767,9 @@ function togglePinPath(targetPath) {
         : { pinPath: targetPath }
       );
       applyPinMutationPayload(res.structuredContent);
+      if (!isPinned && samePath(targetPath, state.currentPath)) {
+        replayAnimClass(el.btnPin, 'ui-star-pop');
+      }
       showToast(isPinned ? '已取消收藏目录' : '已收藏到快捷栏');
     } catch (err) {
       showToast(err.message, true);
@@ -815,6 +896,10 @@ async function refreshCacheStatsUi() {
     el.btnCleanCache.textContent = sc.unreferencedCount > 0
       ? `清理截图缓存 (${sc.unreferencedCount})`
       : '清理截图缓存';
+    el.btnCleanCache.classList.toggle('is-idle', !(sc.unreferencedCount > 0));
+    el.btnCleanCache.title = sc.unreferencedCount > 0
+      ? `可清理 ${sc.unreferencedCount} 个未引用截图${sc.unreferencedBytes ? `（约 ${formatSize(sc.unreferencedBytes)}）` : ''}`
+      : '当前没有未引用的临时截图';
   } catch {
     // Non-fatal cache stats failure.
   } finally {
@@ -865,6 +950,9 @@ function openQuickLook(item) {
   el.qlMeta.textContent = item.path;
   el.btnQlAux.style.display = !item.isDirectory && item.fileUri && rpc.canPreview() ? 'inline-flex' : 'none';
   openModalDialog(el.quickLookDialog);
+  if (typeof el.quickLookDialog.focus === 'function') {
+    el.quickLookDialog.focus({ preventScroll: true });
+  }
 
   const seq = ++quickLookReqSeq;
   rpc.callServerTool('preview_file_content', { path: item.path })
@@ -883,6 +971,19 @@ function openQuickLook(item) {
     });
 }
 
+function suggestNewFolderName() {
+  const base = '新建文件夹';
+  const existing = new Set(
+    (state.entries || []).map((entry) => String(entry && entry.name ? entry.name : '').toLowerCase())
+  );
+  if (!existing.has(base.toLowerCase())) return base;
+  for (let i = 2; i <= 999; i += 1) {
+    const candidate = `${base} (${i})`;
+    if (!existing.has(candidate.toLowerCase())) return candidate;
+  }
+  return base;
+}
+
 function openNewFolderDialog() {
   if (state.mode !== 'directory' || !state.currentPath) return;
   ctxMenu.close();
@@ -891,7 +992,7 @@ function openNewFolderDialog() {
   el.actionDialogTitle.textContent = '新建文件夹';
   el.actionDialogDesc.textContent = `在当前目录创建子文件夹：${state.currentPath}`;
   el.actionDialogInput.style.display = 'block';
-  el.actionDialogInput.value = '新建文件夹';
+  el.actionDialogInput.value = suggestNewFolderName();
   setActionDialogError('');
   el.actionDialogList.style.display = 'none';
   el.actionDialogList.replaceChildren();

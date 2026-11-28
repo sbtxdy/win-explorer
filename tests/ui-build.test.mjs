@@ -442,7 +442,19 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.match(questionCss, /\.q-opt-top\s*\{[^}]*flex-wrap:\s*nowrap/);
   assert.match(questionCss, /@container\s+question-card\s*\(max-width:\s*420px\)[\s\S]*\.ref-files-bar[\s\S]*flex-direction:\s*column;\s*flex-wrap:\s*nowrap/);
   assert.match(browserCss, /\.crumb-btn:focus-visible\s*\{[^}]*outline-offset:\s*-2px/);
-  assert.match(browserCss, /\.select-sort\s*\{[^}]*transition:[^;]*color 0\.12s ease/);
+  assert.match(browserCss, /\.select-sort\s*\{[^}]*transition:[\s\S]*?color\s+var\(--dur-fast\)\s+var\(--ease-out\)/);
+  // Unified motion system tokens and top-layer/discrete transitions.
+  assert.match(themeCss, /interpolate-size:\s*allow-keywords/);
+  assert.match(themeCss, /--ease-out:\s*cubic-bezier\(/);
+  assert.match(themeCss, /--ease-in-out:\s*cubic-bezier\(/);
+  assert.match(themeCss, /--ease-spring:\s*linear\(/);
+  assert.match(themeCss, /dialog\.win-modal\s*\{[^}]*transition-property:\s*opacity,\s*transform,\s*display,\s*overlay[^}]*transition-behavior:\s*allow-discrete/);
+  assert.match(themeCss, /\.ctx-menu\s*\{[^}]*pointer-events:\s*none[^}]*transition-behavior:\s*allow-discrete/);
+  assert.match(themeCss, /\.ctx-menu\.open\s*\{[^}]*pointer-events:\s*auto/);
+  assert.match(themeCss, /(?:^|\n)\.is-copied\s*\{[^}]*--icon:\s*var\(--icon-check\)/);
+  assert.match(browserCss, /\.loading-bar::after\s*\{[^}]*width:\s*100%[^}]*transform:\s*none/);
+  assert.match(inlineCss, /\.filter-indicator\s*\{[^}]*top:\s*0;[^}]*left:\s*0;/);
+  assert.match(inlineCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*\.filter-indicator\s*\{[^}]*display:\s*none/);
 
   // Narrow-drawer height/scroll padding, wide column alignment, contrast & forced-colors contracts.
   assert.match(browserCss, /\.prefs-bar\.open\s*\{[^}]*max-height:\s*min\(220px,\s*40vh\)[^}]*scroll-padding-block:\s*4px/);
