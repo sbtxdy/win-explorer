@@ -139,7 +139,10 @@ export async function readImagePreviewDataUrl(
           size: meta.size,
         };
       }
-    } catch {
+    } catch (err) {
+      if (/dimensions exceed safety limit/i.test(err?.message || '')) {
+        return { ok: false, error: '图片分辨率超过 6400 万像素上限，请使用默认程序查看' };
+      }
       // Fall back to direct read if under safety cap.
     }
   }

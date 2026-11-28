@@ -421,6 +421,61 @@ test('win-shell-helper.ps1 parses cleanly and responds to ping, get_drives, make
     assert.equal(textClip.kind, 'text');
     assert.equal(textClip.text, textPayload);
 
+    // Rich-text clipboard (UnicodeText + Bitmap preview): preferText=true returns text without saving PNG, while default saves image.
+    const pastedDir = path.join(tmpDir, 'pasted-rich');
+    const seedRichClipboard = (textValue, includeDropFile = '') => {
+      const seedScript = [
+        "$ErrorActionPreference = 'Stop'",
+        'Add-Type -AssemblyName System.Windows.Forms',
+        'Add-Type -AssemblyName System.Drawing',
+        '$bmp = New-Object System.Drawing.Bitmap(4, 4)',
+        '$data = New-Object System.Windows.Forms.DataObject',
+        '$data.SetData([System.Windows.Forms.DataFormats]::Bitmap, $true, $bmp)',
+        'if ($null -ne $env:CLIP_TEXT) { $data.SetData([System.Windows.Forms.DataFormats]::UnicodeText, $false, $env:CLIP_TEXT) }',
+        'if ($env:CLIP_DROP) { $col = New-Object System.Collections.Specialized.StringCollection; [void]$col.Add($env:CLIP_DROP); $data.SetFileDropList($col) }',
+        '[System.Windows.Forms.Clipboard]::SetDataObject($data, $true, 8, 80)',
+        '$bmp.Dispose()',
+      ].join('\n');
+      const res = spawnSync(
+        'powershell.exe',
+        ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-Command', seedScript],
+        {
+          encoding: 'utf8',
+          windowsHide: true,
+          timeout: 15000,
+          env: { ...process.env, CLIP_TEXT: textValue, CLIP_DROP: includeDropFile },
+        }
+      );
+      assert.equal(res.status, 0, res.stderr || res.stdout);
+    };
+
+    seedRichClipboard('Excel 单元格内容');
+    const richPrefText = await worker.send('get_clipboard_files', { imageDir: pastedDir, preferText: true });
+    assert.equal(richPrefText.ok, true);
+    assert.equal(richPrefText.kind, 'text');
+    assert.equal(richPrefText.text, 'Excel 单元格内容');
+    assert.equal(fs.existsSync(pastedDir), false, 'preferText=true must not write preview bitmap to disk');
+
+    const richDefault = await worker.send('get_clipboard_files', { imageDir: pastedDir });
+    assert.equal(richDefault.ok, true);
+    assert.equal(richDefault.kind, 'image');
+    assert.equal(richDefault.paths.length, 1);
+    assert.equal(fs.existsSync(richDefault.paths[0]), true);
+
+    // Pure screenshot with whitespace-only UnicodeText still resolves as image even when preferText=true.
+    seedRichClipboard('   \t\r\n  ');
+    const blankTextImg = await worker.send('get_clipboard_files', { imageDir: pastedDir, preferText: true });
+    assert.equal(blankTextImg.ok, true);
+    assert.equal(blankTextImg.kind, 'image');
+    assert.equal(blankTextImg.paths.length, 1);
+
+    // FileDrop still takes precedence over UnicodeText even when preferText=true.
+    seedRichClipboard('ignored caption', samplePng);
+    const dropWithText = await worker.send('get_clipboard_files', { imageDir: pastedDir, preferText: true });
+    assert.equal(dropWithText.ok, true);
+    assert.equal(dropWithText.kind, 'files');
+    assert.equal(dropWithText.paths[0].toLowerCase(), samplePng.toLowerCase());
+
     // Held clipboard lock (with active content) must fail within bounded retry window (~0.6-1.5s) instead of 6-12s multiplication.
     const clipLocker = spawn(
       'powershell.exe',

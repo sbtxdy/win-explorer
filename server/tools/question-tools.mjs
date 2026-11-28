@@ -236,8 +236,11 @@ export async function handleSubmitQuestionAnswer(args, { questionStore, shell } 
 }
 
 async function handleReadClipboardFiles(args, { shell, questionStore, pastedImagesDir }) {
+  const preferText = Boolean(args && args.preferText);
   const raw = typeof shell.readFilesFromSystemClipboard === 'function'
-    ? await shell.readFilesFromSystemClipboard(pastedImagesDir || '')
+    ? (preferText
+      ? await shell.readFilesFromSystemClipboard(pastedImagesDir || '', { preferText: true })
+      : await shell.readFilesFromSystemClipboard(pastedImagesDir || ''))
     : { kind: 'empty', paths: [], text: '', truncated: false };
   let kind = raw.kind || 'empty';
   const rawPaths = Array.isArray(raw.paths) ? raw.paths : [];
@@ -547,6 +550,10 @@ export const QUESTION_TOOLS = [
           parseTextPaths: {
             type: 'boolean',
             description: '可选：剪贴板为纯文本时尝试解析现存本地文件路径',
+          },
+          preferText: {
+            type: 'boolean',
+            description: '可选：同时包含文本与预览图时优先返回纯文本（用于文本框粘贴）',
           },
         },
       },

@@ -1386,6 +1386,26 @@ test('destructive app-only tools use literalOnly resolution and oversized local 
     assert.equal(giantRes.ok, false);
     assert.match(giantRes.error, /图片体积过大/);
     assert.equal(h.calls.filter((c) => c[0] === 'make_image_thumb').length, 0);
+
+    // 3) Highly compressed 200KB-2MB image exceeding 64MP pixel cap must NOT fall back to direct base64 read.
+    const pixelLimitShell = {
+      ...h.shell,
+      makeImageThumb: async () => {
+        throw new Error('Image dimensions exceed safety limit: 9000x9000');
+      },
+    };
+    const pixelLimitRes = await readImagePreviewDataUrl(giantPng, {
+      maxDim: 256,
+      shell: pixelLimitShell,
+      prefetchedMeta: {
+        exists: true,
+        isDirectory: false,
+        isBrokenLink: false,
+        size: 512 * 1024,
+      },
+    });
+    assert.equal(pixelLimitRes.ok, false);
+    assert.match(pixelLimitRes.error, /6400 万像素上限/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

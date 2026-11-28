@@ -403,6 +403,73 @@ test('WinShellWorker tags helper business errors with fromHelper and actions ret
   assert.match(shellSrc, /ProcessStartInfo[\s\S]*UseShellExecute = \$true/);
 });
 
+test('WinShellWorker tags dispatched request timeouts with timedOut and skips duplicate fallback launches', async (t) => {
+  if (process.platform !== 'win32') return t.skip('Windows shell actions');
+  const worker = new WinShellWorker('mock.ps1', {
+    spawnImpl: () => {
+      const child = createFakeChild({ autoRespond: false });
+      queueMicrotask(() => {
+        child.stdout.write(encodeMsg({ ready: true, pid: 4002 }));
+      });
+      return child;
+    },
+  });
+  try {
+    let caught = null;
+    try {
+      await worker.send('open', { path: 'C:\\installer.exe' }, 40);
+    } catch (err) {
+      caught = err;
+    }
+    assert.ok(caught instanceof Error);
+    assert.equal(caught.timedOut, true);
+    assert.match(caught.message, /timed out/);
+  } finally {
+    worker.dispose();
+  }
+
+  // Startup timeout before request dispatch must NOT be tagged as timedOut so fallback remains available.
+  const hungBootWorker = new WinShellWorker('mock.ps1', {
+    readyTimeoutMs: 35,
+    spawnImpl: () => createFakeChild({ autoRespond: false }),
+  });
+  try {
+    let bootErr = null;
+    try {
+      await hungBootWorker.send('open', { path: 'C:\\demo.txt' }, 200);
+    } catch (err) {
+      bootErr = err;
+    }
+    assert.ok(bootErr instanceof Error);
+    assert.equal(bootErr.timedOut, undefined);
+  } finally {
+    hungBootWorker.dispose();
+  }
+
+  const timeoutErr = Object.assign(new Error('Win32 Shell helper request timed out (open)'), { timedOut: true });
+  t.mock.method(winShell, 'send', async () => {
+    throw timeoutErr;
+  });
+
+  await assert.rejects(() => revealInSystemExplorer('C:\\slow.txt'), /timed out/);
+  await assert.rejects(() => openFolderInSystemExplorer('C:\\slow', { isDirectory: true }), /timed out/);
+  await assert.rejects(() => openWithDefaultApp('C:\\installer.exe'), /timed out/);
+  await assert.rejects(() => openTerminalInDir('C:\\slow', { isDirectory: true }), /timed out/);
+
+  // readFilesFromSystemClipboard forwards preferText only when enabled.
+  const sentPayloads = [];
+  t.mock.method(winShell, 'send', async (action, payload) => {
+    sentPayloads.push([action, payload]);
+    return { kind: 'text', paths: [], text: 'ok', truncated: false };
+  });
+  await readFilesFromSystemClipboard('C:\\tmp');
+  await readFilesFromSystemClipboard('C:\\tmp', { preferText: true });
+  assert.deepEqual(sentPayloads, [
+    ['get_clipboard_files', { imageDir: 'C:\\tmp' }],
+    ['get_clipboard_files', { imageDir: 'C:\\tmp', preferText: true }],
+  ]);
+});
+
 test('getWindowsDrivesFast skips busy winShell sendQueue and clipboard actions localize helper errors', async (t) => {
   if (process.platform !== 'win32') return t.skip('Windows shell actions');
   resetDriveCache();

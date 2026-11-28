@@ -60,7 +60,10 @@ function createHarness(tmpDir) {
       calls.push(['copy_text', text]);
       return { engine: 'mock' };
     },
-    readFilesFromSystemClipboard: async () => clipboardMock,
+    readFilesFromSystemClipboard: async (...args) => {
+      calls.push(['read_clipboard', ...args]);
+      return clipboardMock;
+    },
     pickLocalFiles: async () => pickFilesMock,
     getDrives: async () => {
       shellDriveQueries += 1;
@@ -389,6 +392,13 @@ test('ask_card warns on missing ref files, supports allowOverwrite resubmit, and
     const plainClip = await h.handle('read_clipboard_files', { parseTextPaths: true });
     assert.equal(plainClip.structuredContent.kind, 'text');
     assert.equal(plainClip.structuredContent.items.length, 0);
+
+    const prefClip = await h.handle('read_clipboard_files', { parseTextPaths: true, preferText: true });
+    assert.equal(prefClip.structuredContent.kind, 'text');
+    const lastClipCall = h.calls.filter((c) => c[0] === 'read_clipboard').at(-1);
+    assert.deepEqual(lastClipCall, ['read_clipboard', h.pastedImagesDir, { preferText: true }]);
+    const prevClipCall = h.calls.filter((c) => c[0] === 'read_clipboard').at(-2);
+    assert.deepEqual(prevClipCall, ['read_clipboard', h.pastedImagesDir]);
 
     // UNC and mapped network drive text paths (with or without :line / #L suffixes) must never trigger synchronous fs.lstatSync/statSync.
     const origLstatSync = fs.lstatSync;

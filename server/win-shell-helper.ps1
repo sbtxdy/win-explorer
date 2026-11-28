@@ -877,7 +877,7 @@ function Read-ClipboardPngBytes($dataObj) {
     return $null
 }
 
-function Read-ClipboardSnapshot([string]$imageDir) {
+function Read-ClipboardSnapshot([string]$imageDir, [bool]$preferText = $false) {
     [WinExplorerNative]::EnsureClipboardAccessible()
     $dataObj = [System.Windows.Forms.Clipboard]::GetDataObject()
     if ($null -eq $dataObj) { return @{ kind = 'empty' } }
@@ -893,6 +893,12 @@ function Read-ClipboardSnapshot([string]$imageDir) {
         }
         if ($null -ne $dropPaths) {
             return @{ kind = 'files'; paths = $dropPaths }
+        }
+    }
+    if ($preferText -and $dataObj.GetDataPresent([System.Windows.Forms.DataFormats]::UnicodeText, $true)) {
+        $prefText = $dataObj.GetData([System.Windows.Forms.DataFormats]::UnicodeText, $true)
+        if ($null -ne $prefText -and -not [string]::IsNullOrWhiteSpace([string]$prefText)) {
+            return @{ kind = 'text'; text = [string]$prefText }
         }
     }
     if ($imageDir) {
@@ -1346,6 +1352,7 @@ while ($true) {
 
         if ($action -eq 'get_clipboard_files') {
             $imageDir = if ($null -ne $req.imageDir) { [string]$req.imageDir } else { '' }
+            $preferText = [bool]$req.preferText
             $result = @{
                 id = $reqId
                 ok = $true
@@ -1355,7 +1362,7 @@ while ($true) {
                 text = ''
                 truncated = $false
             }
-            $snapshot = Read-ClipboardSnapshot $imageDir
+            $snapshot = Read-ClipboardSnapshot $imageDir $preferText
             if ($snapshot.kind -eq 'files') {
                 $maxDropFiles = 100
                 $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
