@@ -359,9 +359,9 @@ html, body {
   color: var(--text-secondary);
   flex-shrink: 0;
   --pill-bg: var(--input-bg);
-  transition-property: block-size, padding-block, opacity, border-bottom-width, display;
+  transition-property: block-size, padding-block, opacity, border-bottom-width, overflow-y, display;
   transition-duration: var(--dur-fast);
-  transition-timing-function: var(--ease-in-out);
+  transition-timing-function: var(--ease-in-out), var(--ease-in-out), var(--ease-in-out), var(--ease-in-out), step-start, var(--ease-in-out);
   transition-behavior: allow-discrete;
 }
 
@@ -375,6 +375,7 @@ html, body {
   overflow-y: auto;
   scroll-padding-block: 4px;
   transition-duration: var(--dur-base);
+  transition-timing-function: var(--ease-in-out), var(--ease-in-out), var(--ease-in-out), var(--ease-in-out), step-end, var(--ease-in-out);
 }
 
 @starting-style {
@@ -383,6 +384,7 @@ html, body {
     padding-block: 0;
     opacity: 0;
     border-bottom-width: 0;
+    overflow-y: hidden;
   }
 }
 
@@ -660,7 +662,7 @@ html, body {
 
 .file-row {
   position: relative;
-  --row-action-bg: var(--bg-primary);
+  --row-bg: var(--bg-primary);
   display: flex;
   align-items: center;
   gap: 9px;
@@ -673,13 +675,13 @@ html, body {
 }
 
 .file-row:hover {
-  --row-action-bg: var(--row-bg-hover);
-  background: var(--row-action-bg);
+  --row-bg: var(--row-bg-hover);
+  background: var(--row-bg);
 }
 
 .file-row.selected {
-  --row-action-bg: var(--row-bg-selected);
-  background: var(--row-action-bg);
+  --row-bg: var(--row-bg-selected);
+  background: var(--row-bg);
 }
 
 .file-row.flash {
@@ -769,32 +771,6 @@ html, body {
   color: var(--text-secondary);
 }
 
-.row-actions {
-  position: absolute;
-  right: 8px;
-  inset-block: 0;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0 2px 0 22px;
-  border-radius: var(--radius-btn);
-  background: linear-gradient(to right, transparent, var(--row-action-bg) 18px);
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-  transition:
-    opacity var(--dur-fast) var(--ease-out),
-    transform var(--dur-fast) var(--ease-out),
-    visibility 0s linear var(--dur-fast);
-  flex-shrink: 0;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .row-actions {
-    transform: translateX(5px);
-  }
-}
-
 .file-row:hover .row-actions,
 .list-container:not(:has(.file-row.selected ~ .file-row.selected)) .file-row.selected .row-actions,
 .file-row:focus-within .row-actions {
@@ -813,12 +789,6 @@ html, body {
   :where(.list-container:not(:has(.file-row.selected ~ .file-row.selected))) .file-row.selected .file-meta,
   .file-row:focus-within .file-meta {
     opacity: 0;
-  }
-}
-
-@container browser-app (max-width: 460px) {
-  .row-actions .secondary-action {
-    display: none;
   }
 }
 
@@ -877,25 +847,11 @@ html, body {
 @container browser-app (max-width: 360px) {
   .row-actions {
     gap: 3px;
-    padding-left: 14px;
+    --row-actions-pad-left: 14px;
   }
 
   .row-actions .mini-btn {
     padding: 2px 5px;
-  }
-}
-
-@container browser-app (min-width: 660px) {
-  .row-actions {
-    position: static;
-    right: auto;
-    inset-block: auto;
-    min-width: 176px;
-    justify-content: flex-end;
-    padding: 0;
-    border-radius: 0;
-    background: none;
-    transform: none;
   }
 }
 
@@ -909,14 +865,6 @@ html, body {
   text-align: center;
   gap: 10px;
   overflow-wrap: anywhere;
-}
-
-.empty-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
 }
 
 .inline-rename-input {
@@ -1321,6 +1269,15 @@ html, body {
     padding-right: 8px;
   }
 
+  .tabs-indicator {
+    display: none;
+  }
+
+  .loading-bar::after {
+    border-top: 2px solid Highlight;
+    opacity: 1;
+  }
+
   .icon-btn {
     border: 1px solid ButtonBorder;
   }
@@ -1337,20 +1294,6 @@ html, body {
   .file-row.selected {
     outline: 2px solid Highlight;
     outline-offset: -2px;
-  }
-
-  .row-actions {
-    inset-block: 2px;
-    background: Canvas;
-    padding-left: 6px;
-  }
-
-  @container browser-app (min-width: 660px) {
-    .row-actions {
-      inset-block: auto;
-      background: transparent;
-      padding-left: 0;
-    }
   }
 
   .crumb-btn[aria-current="page"] {

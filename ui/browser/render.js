@@ -342,7 +342,7 @@ function renderBatchBar() {
     if (focusInBatchBar && typeof el.listContainer.focus === 'function') {
       el.listContainer.focus({ preventScroll: true });
     }
-    if (wasVisible) reportBrowserSize();
+    if (wasVisible) reportBrowserSizeForTransition(el.batchBar);
     return;
   }
   const caps = rpc.getHostCapabilities();

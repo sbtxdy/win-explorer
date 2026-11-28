@@ -308,7 +308,7 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.equal(/\.q-textarea\s*\{[^}]*max-height:\s*180px/.test(questionCss), false);
   assert.match(questionCss, /\.qcard\[data-height-constrained\]\s+\.ref-files-bar/);
   assert.match(questionCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*\.q-input-box:has\(\.q-textarea:focus-visible\)\s*\{[^}]*outline-color:\s*Highlight/);
-  assert.match(inlineCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*@container\s+inline-card\s*\(min-width:\s*660px\)[\s\S]*\.actions\s*\{[^}]*background:\s*transparent/);
+  assert.match(themeCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*@container\s*\(min-width:\s*660px\)[\s\S]*\.actions,\s*\.row-actions\s*\{[^}]*background:\s*transparent/);
   assert.equal(/\.search-field-input:focus-visible\s*\{[^}]*outline:\s*2px/.test(themeCss), false);
   assert.equal(/\.filter-chip:focus-visible\s*\{[^}]*outline:\s*2px/.test(inlineCss), false);
   assert.equal(/\.list:focus-visible\s*\{[^}]*outline:\s*2px/.test(inlineCss), false);
@@ -333,11 +333,10 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.match(inlineCss, /@container\s+inline-card\s*\(max-width:\s*420px\)/);
   assert.match(inlineCss, /\.hdr-btn-scope\s*\{[^}]*clip-path:\s*inset\(50%\)/);
   assert.equal(/\.hdr-btn-scope\s*\{[^}]*display:\s*none/.test(inlineCss), false);
-  assert.match(inlineCss, /\.actions\s*\{[^}]*visibility:\s*hidden/);
+  assert.match(themeCss, /\.actions,\s*\.row-actions\s*\{[^}]*visibility:\s*hidden/);
   assert.match(browserCss, /\.toast\.error\s*\{[^}]*background:\s*var\(--bg-danger-solid\)/);
   assert.match(browserCss, /container-type:\s*inline-size/);
-  assert.match(browserCss, /\.row-actions\s+\.secondary-action/);
-  assert.match(browserCss, /\.row-actions\s*\{[^}]*visibility:\s*hidden/);
+  assert.match(themeCss, /:is\(\.actions,\s*\.row-actions\)\s+\.secondary-action/);
   assert.match(browserCss, /\.file-row:focus-within\s+\.row-actions/);
   assert.match(browserCss, /pointer-events:\s*none/);
   assert.equal(browserCss.includes('transition: all'), false);
@@ -361,7 +360,7 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.match(browserCss, /@container\s+browser-app\s*\(max-width:\s*540px\)[\s\S]*\.batch-sep\s*\{[^}]*opacity:\s*0/);
   assert.match(themeCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*outline-color:\s*Highlight/);
   assert.match(themeCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*border-color:\s*ButtonBorder/);
-  assert.match(browserCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*\.row-actions\s*\{[^}]*background:\s*Canvas/);
+  assert.match(themeCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*\.actions,\s*\.row-actions\s*\{[^}]*background:\s*Canvas/);
   assert.match(browserCss, /\.inline-rename-input:disabled\s*\{[^}]*opacity:/);
   assert.match(browserCss, /@media\s*\(prefers-reduced-motion:\s*no-preference\)/);
   assert.match(
@@ -458,7 +457,7 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
 
   // Narrow-drawer height/scroll padding, wide column alignment, contrast & forced-colors contracts.
   assert.match(browserCss, /\.prefs-bar\.open\s*\{[^}]*max-height:\s*min\(220px,\s*40vh\)[^}]*scroll-padding-block:\s*4px/);
-  assert.match(browserCss, /@container\s+browser-app\s*\(min-width:\s*660px\)[\s\S]*\.row-actions\s*\{[^}]*min-width:\s*176px[^}]*justify-content:\s*flex-end/);
+  assert.match(themeCss, /@container\s*\(min-width:\s*660px\)[\s\S]*\.actions,\s*\.row-actions\s*\{[^}]*min-width:\s*176px[^}]*justify-content:\s*flex-end/);
   assert.match(browserCss, /\.file-row\.selected\s+\.file-sub,\s*\.file-row\.selected\s+\.file-meta\s*\{[^}]*color:\s*var\(--text-secondary\)/);
   assert.match(inlineCss, /\.row\.is-deleted\s+\.name\s*\{[^}]*color:\s*var\(--text-secondary\)/);
   assert.equal(/\.row\.is-deleted\s+\.name\s*\{[^}]*opacity:/.test(inlineCss), false);
@@ -514,8 +513,8 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
     /@container\s+inline-card\s*\(width\s*<\s*660px\)[\s\S]*\.row:has\(\.actions:focus-within\)\s+\.mtime/
   );
   assert.match(
-    inlineCss,
-    /@container\s+inline-card\s*\(min-width:\s*660px\)[\s\S]*\.actions\s*\{[^}]*position:\s*static/
+    themeCss,
+    /@container\s*\(min-width:\s*660px\)[\s\S]*\.actions,\s*\.row-actions\s*\{[^}]*position:\s*static/
   );
   assert.match(themeCss, /\.status-bar\s*\{[^}]*overflow-wrap:\s*anywhere/);
   assert.match(questionCss, /\.q-subtitle\s*\{[^}]*overflow-wrap:\s*anywhere/);
@@ -538,7 +537,7 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.match(browserCss, /\.prefs-bar\s*\{[^}]*--prefs-pad-x:\s*14px;[^}]*--prefs-pad-y:\s*8px;[^}]*padding:\s*0\s+var\(--prefs-pad-x\)/);
   assert.match(browserCss, /@container\s+browser-app\s*\(max-width:\s*380px\)[\s\S]*\.prefs-bar\s*\{[^}]*--prefs-pad-y:\s*6px/);
   assert.equal(/@container\s+browser-app\s*\(max-width:\s*380px\)[\s\S]*\.prefs-bar\s*\{[^}]*padding:\s*6px\s+10px/.test(browserCss), false);
-  assert.match(browserCss, /@container\s+browser-app\s*\(min-width:\s*660px\)[\s\S]*\.row-actions\s*\{[^}]*right:\s*auto;[\s\S]*transform:\s*none/);
+  assert.match(themeCss, /@container\s*\(min-width:\s*660px\)[\s\S]*\.actions,\s*\.row-actions\s*\{[^}]*right:\s*auto;[\s\S]*transform:\s*none/);
   assert.equal(browserCss.includes('#2c313d'), false, 'browser active tab surface must derive from host tokens rather than hardcoded #2c313d');
   assert.match(browserCss, /\.tabs-indicator\s*\{[^}]*color-mix\(in oklab,\s*var\(--bg-secondary\)/);
   assert.equal(themeCss.includes('[data-icon="check"]'), false);
@@ -548,4 +547,14 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.match(themeCss, /--icon-chevron-d:\s*url\(/);
   assert.equal((questionCss.match(/border-top:\s*2px\s+solid\s+transparent/g) || []).length, 1);
   assert.equal(inlineCss.includes('box-shadow: inset 0 -2px 0 Highlight'), false);
+
+  // Shared row-actions/empty-actions dedup, browser forced-colors indicator/loading-bar, and prefs-bar overflow-y step timing.
+  assert.match(themeCss, /\.empty-actions\s*\{[^}]*display:\s*flex/);
+  assert.equal(inlineCss.includes('.empty-actions'), false);
+  assert.equal(browserCss.includes('.empty-actions'), false);
+  assert.equal(browserCss.includes('--row-action-bg'), false);
+  assert.match(browserCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*\.tabs-indicator\s*\{[^}]*display:\s*none/);
+  assert.match(browserCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*\.loading-bar::after\s*\{[^}]*border-top:\s*2px\s+solid\s+Highlight/);
+  assert.match(browserCss, /\.prefs-bar\s*\{[^}]*transition-property:[^;]*overflow-y[^;]*;[^}]*step-start/);
+  assert.match(browserCss, /\.prefs-bar\.open\s*\{[^}]*step-end/);
 });

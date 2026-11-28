@@ -23,6 +23,8 @@ test('normalizePathValue and samePath handle Windows casing and trailing slashes
   assert.equal(normalizePathValue('d:\\'), 'D:\\');
   assert.equal(samePath('d:\\Demo\\File.txt', 'D:\\demo\\file.txt'), true);
   assert.equal(samePath('D:\\Demo\\A', 'D:\\Demo\\B'), false);
+  const longExtUnc = `\\\\?\\unc\\srv\\share\\${'a'.repeat(260)}`;
+  assert.equal(normalizePathValue(longExtUnc).startsWith('\\\\?\\UNC\\srv\\share\\'), true);
 });
 
 test('resolvePathAsync supports quotes, file:// URIs, Git Bash paths, tilde, baseDir, and bare drive letters', async () => {

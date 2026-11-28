@@ -377,7 +377,11 @@ async function collectRecursiveMatches(
     throw new Error(`读取目录失败 ${rootDir}：${err.code || err.message}`);
   }
 
-  const deadline = Date.now() + Math.max(200, timeBudgetMs);
+  const effectiveBudgetMs = Math.max(200, timeBudgetMs);
+  const deadline = Date.now() + effectiveBudgetMs;
+  const minTailBudgetMs = ioTimeoutMs > 0
+    ? Math.min(150, Math.floor(ioTimeoutMs / 4), Math.floor(effectiveBudgetMs / 4))
+    : 0;
   const matches = [];
   let timedOut = false;
 
@@ -390,10 +394,20 @@ async function collectRecursiveMatches(
     let dirents = preloadedDirents;
     if (!dirents) {
       try {
-        const remainingMs = Math.max(1, deadline - Date.now());
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= minTailBudgetMs) {
+          timedOut = true;
+          return;
+        }
         const readTimeout = ioTimeoutMs > 0 ? Math.min(ioTimeoutMs, remainingMs) : remainingMs;
+        const recordNegativeCache = ioTimeoutMs > 0 && readTimeout >= ioTimeoutMs;
         const res = ioTimeoutMs > 0
-          ? await runRemoteIo(dir, readTimeout, () => fs.promises.readdir(dir, { withFileTypes: true }))
+          ? await runRemoteIo(
+              dir,
+              readTimeout,
+              () => fs.promises.readdir(dir, { withFileTypes: true }),
+              { recordNegativeCache }
+            )
           : await withTimeout(fs.promises.readdir(dir, { withFileTypes: true }), readTimeout, TIMEOUT_SENTINEL);
         if (res === TIMEOUT_SENTINEL) {
           timedOut = true;
@@ -462,6 +476,7 @@ export async function readDirectoryEntries(dirPath, options = {}) {
   const createMetaReader = () => {
     const metaDeadline = ioTimeoutMs > 0 ? Date.now() + ioTimeoutMs : 0;
     const minTailBudgetMs = ioTimeoutMs > 0 ? Math.min(150, Math.floor(ioTimeoutMs / 4)) : 0;
+    let firstRemoteProbe = true;
     return (fullPath, dirent) => {
       if (ioTimeoutMs > 0) {
         const remaining = metaDeadline - Date.now();
@@ -470,9 +485,13 @@ export async function readDirectoryEntries(dirPath, options = {}) {
           const isDirectory = dirent?.isDirectory?.() ?? false;
           return Promise.resolve({ isDirectory, isSymlink, isBrokenLink: false, size: 0, mtimeMs: 0 });
         }
+        const useFullBudget = firstRemoteProbe;
+        firstRemoteProbe = false;
+        const sliceMs = useFullBudget ? ioTimeoutMs : Math.max(50, remaining);
         return readEntryMetadata(fullPath, dirent, {
-          ioTimeoutMs: Math.max(50, remaining),
-          symlinkTimeoutMs: Math.min(symlinkTimeoutMs, Math.max(50, remaining)),
+          ioTimeoutMs: sliceMs,
+          symlinkTimeoutMs: Math.min(symlinkTimeoutMs, sliceMs),
+          recordNegativeCache: useFullBudget,
         });
       }
       return readEntryMetadata(fullPath, dirent, { symlinkTimeoutMs });

@@ -1002,6 +1002,64 @@ dialog.win-modal[open]::backdrop {
   }
 }
 
+/* Shared Row Actions Overlay & Empty Actions */
+.actions,
+.row-actions {
+  position: absolute;
+  right: 8px;
+  inset-block: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 2px 0 var(--row-actions-pad-left, 22px);
+  border-radius: var(--radius-btn);
+  background: linear-gradient(to right, transparent, var(--row-bg, var(--bg-primary)) 18px);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out),
+    visibility 0s linear var(--dur-fast);
+  flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .actions,
+  .row-actions {
+    transform: translateX(5px);
+  }
+}
+
+@container (max-width: 460px) {
+  :is(.actions, .row-actions) .secondary-action {
+    display: none;
+  }
+}
+
+@container (min-width: 660px) {
+  .actions,
+  .row-actions {
+    position: static;
+    right: auto;
+    inset-block: auto;
+    min-width: 176px;
+    justify-content: flex-end;
+    padding: 0;
+    border-radius: 0;
+    background: none;
+    transform: none;
+  }
+}
+
+.empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
 @media (prefers-contrast: more) {
   :root {
     --border-primary: light-dark(rgba(15, 23, 42, 0.50), rgba(255, 255, 255, 0.38));
@@ -1044,6 +1102,22 @@ dialog.win-modal[open]::backdrop {
   .ctx-bar-btn.active {
     outline: 2px solid Highlight;
     outline-offset: -2px;
+  }
+
+  .actions,
+  .row-actions {
+    inset-block: 2px;
+    background: Canvas;
+    padding-left: 6px;
+  }
+
+  @container (min-width: 660px) {
+    .actions,
+    .row-actions {
+      inset-block: auto;
+      background: transparent;
+      padding-left: 0;
+    }
   }
 }
 html, body {
@@ -1407,9 +1481,9 @@ html, body {
   color: var(--text-secondary);
   flex-shrink: 0;
   --pill-bg: var(--input-bg);
-  transition-property: block-size, padding-block, opacity, border-bottom-width, display;
+  transition-property: block-size, padding-block, opacity, border-bottom-width, overflow-y, display;
   transition-duration: var(--dur-fast);
-  transition-timing-function: var(--ease-in-out);
+  transition-timing-function: var(--ease-in-out), var(--ease-in-out), var(--ease-in-out), var(--ease-in-out), step-start, var(--ease-in-out);
   transition-behavior: allow-discrete;
 }
 
@@ -1423,6 +1497,7 @@ html, body {
   overflow-y: auto;
   scroll-padding-block: 4px;
   transition-duration: var(--dur-base);
+  transition-timing-function: var(--ease-in-out), var(--ease-in-out), var(--ease-in-out), var(--ease-in-out), step-end, var(--ease-in-out);
 }
 
 @starting-style {
@@ -1431,6 +1506,7 @@ html, body {
     padding-block: 0;
     opacity: 0;
     border-bottom-width: 0;
+    overflow-y: hidden;
   }
 }
 
@@ -1708,7 +1784,7 @@ html, body {
 
 .file-row {
   position: relative;
-  --row-action-bg: var(--bg-primary);
+  --row-bg: var(--bg-primary);
   display: flex;
   align-items: center;
   gap: 9px;
@@ -1721,13 +1797,13 @@ html, body {
 }
 
 .file-row:hover {
-  --row-action-bg: var(--row-bg-hover);
-  background: var(--row-action-bg);
+  --row-bg: var(--row-bg-hover);
+  background: var(--row-bg);
 }
 
 .file-row.selected {
-  --row-action-bg: var(--row-bg-selected);
-  background: var(--row-action-bg);
+  --row-bg: var(--row-bg-selected);
+  background: var(--row-bg);
 }
 
 .file-row.flash {
@@ -1817,32 +1893,6 @@ html, body {
   color: var(--text-secondary);
 }
 
-.row-actions {
-  position: absolute;
-  right: 8px;
-  inset-block: 0;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0 2px 0 22px;
-  border-radius: var(--radius-btn);
-  background: linear-gradient(to right, transparent, var(--row-action-bg) 18px);
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-  transition:
-    opacity var(--dur-fast) var(--ease-out),
-    transform var(--dur-fast) var(--ease-out),
-    visibility 0s linear var(--dur-fast);
-  flex-shrink: 0;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .row-actions {
-    transform: translateX(5px);
-  }
-}
-
 .file-row:hover .row-actions,
 .list-container:not(:has(.file-row.selected ~ .file-row.selected)) .file-row.selected .row-actions,
 .file-row:focus-within .row-actions {
@@ -1861,12 +1911,6 @@ html, body {
   :where(.list-container:not(:has(.file-row.selected ~ .file-row.selected))) .file-row.selected .file-meta,
   .file-row:focus-within .file-meta {
     opacity: 0;
-  }
-}
-
-@container browser-app (max-width: 460px) {
-  .row-actions .secondary-action {
-    display: none;
   }
 }
 
@@ -1925,25 +1969,11 @@ html, body {
 @container browser-app (max-width: 360px) {
   .row-actions {
     gap: 3px;
-    padding-left: 14px;
+    --row-actions-pad-left: 14px;
   }
 
   .row-actions .mini-btn {
     padding: 2px 5px;
-  }
-}
-
-@container browser-app (min-width: 660px) {
-  .row-actions {
-    position: static;
-    right: auto;
-    inset-block: auto;
-    min-width: 176px;
-    justify-content: flex-end;
-    padding: 0;
-    border-radius: 0;
-    background: none;
-    transform: none;
   }
 }
 
@@ -1957,14 +1987,6 @@ html, body {
   text-align: center;
   gap: 10px;
   overflow-wrap: anywhere;
-}
-
-.empty-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
 }
 
 .inline-rename-input {
@@ -2369,6 +2391,15 @@ html, body {
     padding-right: 8px;
   }
 
+  .tabs-indicator {
+    display: none;
+  }
+
+  .loading-bar::after {
+    border-top: 2px solid Highlight;
+    opacity: 1;
+  }
+
   .icon-btn {
     border: 1px solid ButtonBorder;
   }
@@ -2385,20 +2416,6 @@ html, body {
   .file-row.selected {
     outline: 2px solid Highlight;
     outline-offset: -2px;
-  }
-
-  .row-actions {
-    inset-block: 2px;
-    background: Canvas;
-    padding-left: 6px;
-  }
-
-  @container browser-app (min-width: 660px) {
-    .row-actions {
-      inset-block: auto;
-      background: transparent;
-      padding-left: 0;
-    }
   }
 
   .crumb-btn[aria-current="page"] {
@@ -4765,6 +4782,12 @@ function endListLoading() {
   if (el.btnRefresh) el.btnRefresh.classList.remove('is-spinning');
 }
 
+function cancelInFlightListLoad() {
+  listReqSeq += 1;
+  endListLoading();
+  pendingNavDirection = 'none';
+}
+
 function playListNavMotion(direction) {
   if (!el.listContainer || !direction || direction === 'none') return;
   el.listContainer.classList.remove('nav-forward', 'nav-back');
@@ -4816,15 +4839,18 @@ const rpc = window.WinExplorerRpc.createBridge({
   onToolResult: (params) => {
     const errMsg = window.WinExplorerRpc.getToolResultError(params);
     if (errMsg) {
+      cancelInFlightListLoad();
       state.receivedInitialResult = true;
       recovery.cancel();
       state.hasPayload = false;
+      viewIntent = { mode: state.mode, path: state.currentPath, historyIdx: null };
       setEmptyMessage(el.listContainer, `加载失败：${errMsg}`, 'empty-state');
       reportBrowserSize();
       return;
     }
     const sc = params && params.structuredContent;
     if (!sc || typeof sc !== 'object') return;
+    cancelInFlightListLoad();
     state.receivedInitialResult = true;
     recovery.cancel();
     handleStructuredPayload(sc, {
@@ -4848,6 +4874,10 @@ const rpc = window.WinExplorerRpc.createBridge({
 rpc.onTeardown(() => {
   cancelSearchTimer();
   clearTimeout(toastTimer);
+  if (layoutTransitionSizeRaf && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(layoutTransitionSizeRaf);
+    layoutTransitionSizeRaf = 0;
+  }
   endListLoading();
 });
 
@@ -4913,6 +4943,36 @@ const sizeReporter = rpc.createSizeReporter({
   observeEl: document.body,
 });
 const reportBrowserSize = sizeReporter.report;
+const LAYOUT_TRANSITION_PROPS = new Set(['block-size', 'height', 'display']);
+let layoutTransitionSizeRaf = 0;
+
+function hasActiveLayoutTransition(targetEl) {
+  if (!targetEl || typeof targetEl.getAnimations !== 'function') return false;
+  return targetEl.getAnimations().some(
+    (anim) => anim && anim.playState !== 'finished' && LAYOUT_TRANSITION_PROPS.has(anim.transitionProperty)
+  );
+}
+
+function scheduleBrowserSizeSync(targetEl = null) {
+  if (typeof requestAnimationFrame !== 'function') {
+    if (!targetEl || !hasActiveLayoutTransition(targetEl)) {
+      reportBrowserSize();
+    }
+    return;
+  }
+  if (layoutTransitionSizeRaf) cancelAnimationFrame(layoutTransitionSizeRaf);
+  layoutTransitionSizeRaf = requestAnimationFrame(() => {
+    layoutTransitionSizeRaf = 0;
+    if (targetEl && hasActiveLayoutTransition(targetEl)) return;
+    reportBrowserSize();
+  });
+}
+
+function reportBrowserSizeForTransition(targetEl) {
+  if (!hasActiveLayoutTransition(targetEl)) {
+    reportBrowserSize();
+  }
+}
 
 const actions = window.WinExplorerActions.createActions({
   rpc,
@@ -4931,6 +4991,7 @@ const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
     if (!isCurrent()) return;
     const sc = res && res.structuredContent;
     if (sc && typeof sc === 'object') {
+      cancelInFlightListLoad();
       state.receivedInitialResult = true;
       handleStructuredPayload(sc, {
         recordHistory: true,
@@ -4939,7 +5000,12 @@ const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
       });
     }
   } catch (err) {
-    if (isCurrent()) setEmptyMessage(el.listContainer, `加载失败：${err.message}`, 'empty-state');
+    if (isCurrent()) {
+      cancelInFlightListLoad();
+      viewIntent = { mode: state.mode, path: state.currentPath, historyIdx: null };
+      setEmptyMessage(el.listContainer, `加载失败：${err.message}`, 'empty-state');
+      reportBrowserSize();
+    }
   }
 });
 
@@ -4956,7 +5022,7 @@ function syncTerminalPrefControls() {
   const changed = el.wrapWtMode.style.display !== nextDisplay;
   el.wrapWtMode.style.display = nextDisplay;
   if (changed && el.prefsBar.classList.contains('open')) {
-    reportBrowserSize();
+    reportBrowserSizeForTransition(el.prefsBar);
   }
 }
 
@@ -5222,8 +5288,7 @@ async function loadArtifacts({ forceRefresh = false } = {}) {
 function switchBrowserTab(targetMode) {
   if (viewIntent.mode === targetMode) return;
   if (state.mode === targetMode) {
-    listReqSeq += 1;
-    endListLoading();
+    cancelInFlightListLoad();
     viewIntent = { mode: state.mode, path: state.mode === 'directory' ? state.currentPath : '', historyIdx: null };
     renderTabsAndToolbar();
     return;
@@ -6017,7 +6082,7 @@ function renderBatchBar() {
     if (focusInBatchBar && typeof el.listContainer.focus === 'function') {
       el.listContainer.focus({ preventScroll: true });
     }
-    if (wasVisible) reportBrowserSize();
+    if (wasVisible) reportBrowserSizeForTransition(el.batchBar);
     return;
   }
   const caps = rpc.getHostCapabilities();
@@ -6619,12 +6684,23 @@ function bindToolbarEvents() {
 
   el.btnCleanCache.addEventListener('click', cleanPastedCache);
 
+  for (const barEl of [el.prefsBar, el.batchBar]) {
+    if (!barEl) continue;
+    const onLayoutTransitionDone = (e) => {
+      if (e && e.target && e.target !== barEl) return;
+      if (e && e.propertyName && !LAYOUT_TRANSITION_PROPS.has(e.propertyName)) return;
+      scheduleBrowserSizeSync(barEl);
+    };
+    barEl.addEventListener('transitionend', onLayoutTransitionDone);
+    barEl.addEventListener('transitioncancel', onLayoutTransitionDone);
+  }
+
   el.btnPrefs.addEventListener('click', () => {
     const isOpen = el.prefsBar.classList.toggle('open');
     el.btnPrefs.classList.toggle('active', isOpen);
     el.btnPrefs.setAttribute('aria-expanded', String(isOpen));
     if (isOpen) refreshCacheStatsUi();
-    reportBrowserSize();
+    reportBrowserSizeForTransition(el.prefsBar);
   });
 
   let prefSaveSeq = 0;
@@ -6962,7 +7038,7 @@ function handleGlobalKeydown(e) {
       el.btnPrefs.classList.remove('active');
       el.btnPrefs.setAttribute('aria-expanded', 'false');
       focusIfAvailable(el.btnPrefs);
-      reportBrowserSize();
+      reportBrowserSizeForTransition(el.prefsBar);
       return;
     }
   }

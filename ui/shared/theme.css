@@ -993,6 +993,64 @@ dialog.win-modal[open]::backdrop {
   }
 }
 
+/* Shared Row Actions Overlay & Empty Actions */
+.actions,
+.row-actions {
+  position: absolute;
+  right: 8px;
+  inset-block: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 2px 0 var(--row-actions-pad-left, 22px);
+  border-radius: var(--radius-btn);
+  background: linear-gradient(to right, transparent, var(--row-bg, var(--bg-primary)) 18px);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out),
+    visibility 0s linear var(--dur-fast);
+  flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .actions,
+  .row-actions {
+    transform: translateX(5px);
+  }
+}
+
+@container (max-width: 460px) {
+  :is(.actions, .row-actions) .secondary-action {
+    display: none;
+  }
+}
+
+@container (min-width: 660px) {
+  .actions,
+  .row-actions {
+    position: static;
+    right: auto;
+    inset-block: auto;
+    min-width: 176px;
+    justify-content: flex-end;
+    padding: 0;
+    border-radius: 0;
+    background: none;
+    transform: none;
+  }
+}
+
+.empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
 @media (prefers-contrast: more) {
   :root {
     --border-primary: light-dark(rgba(15, 23, 42, 0.50), rgba(255, 255, 255, 0.38));
@@ -1035,5 +1093,21 @@ dialog.win-modal[open]::backdrop {
   .ctx-bar-btn.active {
     outline: 2px solid Highlight;
     outline-offset: -2px;
+  }
+
+  .actions,
+  .row-actions {
+    inset-block: 2px;
+    background: Canvas;
+    padding-left: 6px;
+  }
+
+  @container (min-width: 660px) {
+    .actions,
+    .row-actions {
+      inset-block: auto;
+      background: transparent;
+      padding-left: 0;
+    }
   }
 }

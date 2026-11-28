@@ -3316,3 +3316,210 @@ test('browser UX polish: auto folder naming, breadcrumb click edit, Escape prefs
   secondCopiedTimer.fn();
   assert.equal(btnRefresh.classList.contains('is-copied'), false);
 });
+
+test('browser defers size sync across active prefs-bar/batch-bar transitions and invalidates in-flight list RPCs on new tool-result', async () => {
+  const target = getTarget('browser');
+  const env = createPageSandbox(target, { loadScripts: false });
+  const rafQueue = [];
+  let nextRafId = 1;
+  env.sandbox.requestAnimationFrame = (fn) => {
+    const id = nextRafId++;
+    rafQueue.push({ id, fn, cancelled: false });
+    return id;
+  };
+  env.sandbox.cancelAnimationFrame = (id) => {
+    const entry = rafQueue.find((r) => r.id === id);
+    if (entry) entry.cancelled = true;
+  };
+  const flushRaf = () => {
+    while (rafQueue.length > 0) {
+      const next = rafQueue.shift();
+      if (!next.cancelled) next.fn();
+    }
+  };
+  const timers = [];
+  env.sandbox.setTimeout = (fn, ms) => {
+    const entry = { fn, ms, cleared: false };
+    timers.push(entry);
+    return timers.length;
+  };
+  env.sandbox.clearTimeout = (id) => {
+    if (timers[id - 1]) timers[id - 1].cleared = true;
+  };
+  for (const relPath of target.sharedScripts) env.loadScript(relPath);
+  env.loadScriptsTogether(target.pageScripts);
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const appEl = env.elements.get('app');
+  const listEl = env.elements.get('list-container');
+  const prefsBar = env.elements.get('prefs-bar');
+  const batchBar = env.elements.get('batch-bar');
+  const btnPrefs = env.elements.get('btn-prefs');
+  const btnRefresh = env.elements.get('btn-refresh');
+  const loadingBar = env.elements.get('loading-bar');
+
+  let prefsRenderedHeight = 0;
+  let batchRenderedHeight = 0;
+  let prefsAnims = [];
+  let batchAnims = [];
+  prefsBar.getAnimations = () => prefsAnims;
+  batchBar.getAnimations = () => batchAnims;
+
+  Object.defineProperty(appEl, 'clientHeight', { get: () => 560, configurable: true });
+  Object.defineProperty(listEl, 'scrollHeight', { get: () => 362, configurable: true });
+  Object.defineProperty(listEl, 'clientHeight', {
+    get: () => 366 - prefsRenderedHeight - batchRenderedHeight,
+    configurable: true,
+  });
+
+  const makePayload = (dirPath, names) => ({
+    mode: 'directory',
+    listing: {
+      currentPath: dirPath,
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: dirPath.slice(3), path: dirPath }],
+      entries: names.map((name) => ({
+        name,
+        path: `${dirPath}\\${name}`,
+        isDirectory: false,
+        size: 16,
+        mtimeMs: 1000,
+        ext: '.md',
+      })),
+      totalCount: names.length,
+      truncated: false,
+    },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [], sortBy: 'name', sortDir: 'asc' },
+  });
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: makePayload('D:\\repo', ['a.md', 'b.md']) },
+  });
+  await flush();
+
+  const sizeHeights = () => env.posted.filter((m) => m.method === 'ui/notifications/size-changed').map((m) => m.params.height);
+  assert.equal(sizeHeights().at(-1), 560);
+
+  // 1) Opening prefs-bar with active block-size (reported as physical "height" in Chromium) transition skips t=0ms report and syncs on transitionend + rAF.
+  const countBeforeOpen = sizeHeights().length;
+  prefsAnims = [{ playState: 'running', transitionProperty: 'height' }];
+  btnPrefs.click();
+  assert.equal(sizeHeights().length, countBeforeOpen, 'must not emit stale height at t=0ms while prefs-bar expands');
+
+  // Unrelated property or bubbled child transitionend must be ignored.
+  prefsRenderedHeight = 83;
+  prefsBar.dispatch('transitionend', { target: env.elements.get('btn-clean-cache'), propertyName: 'height' });
+  prefsBar.dispatch('transitionend', { target: prefsBar, propertyName: 'opacity' });
+  flushRaf();
+  assert.equal(sizeHeights().length, countBeforeOpen);
+
+  // Final height transitionend syncs expanded height once.
+  prefsAnims = [];
+  prefsBar.dispatch('transitionend', { target: prefsBar, propertyName: 'height' });
+  flushRaf();
+  assert.equal(sizeHeights().at(-1), 643);
+
+  // 2) Closing prefs-bar suppresses t=0ms bounce; mid-flight cancel with a replacement transition also stays quiet.
+  const countBeforeClose = sizeHeights().length;
+  prefsAnims = [{ playState: 'running', transitionProperty: 'block-size' }];
+  btnPrefs.click();
+  assert.equal(sizeHeights().length, countBeforeClose, 'must not bounce height at t=0ms while prefs-bar collapses');
+  prefsBar.dispatch('transitioncancel', { target: prefsBar, propertyName: 'block-size' });
+  flushRaf();
+  assert.equal(sizeHeights().length, countBeforeClose, 'replacement active transition must suppress intermediate cancel sync');
+
+  prefsRenderedHeight = 0;
+  prefsAnims = [];
+  prefsBar.dispatch('transitionend', { target: prefsBar, propertyName: 'height' });
+  flushRaf();
+  assert.equal(sizeHeights().at(-1), 560);
+
+  // 3) Hiding batch-bar with active display transition defers shrink until display transitionend settles.
+  const rows = listEl.querySelectorAll('.file-row');
+  batchRenderedHeight = 43;
+  rows[0].dispatch('click');
+  rows[1].dispatch('click', { ctrlKey: true });
+  assert.equal(sizeHeights().at(-1), 603);
+
+  const countBeforeBatchHide = sizeHeights().length;
+  batchAnims = [{ playState: 'running', transitionProperty: 'display' }];
+  env.elements.get('btn-batch-clear').click();
+  assert.equal(sizeHeights().length, countBeforeBatchHide, 'must not emit stale height while batch-bar exits');
+
+  batchRenderedHeight = 0;
+  batchAnims = [];
+  batchBar.dispatch('transitionend', { target: batchBar, propertyName: 'display' });
+  flushRaf();
+  assert.equal(sizeHeights().at(-1), 560);
+
+  // 4) New host tool-result (both structuredContent and isError) invalidates in-flight list_directory/get_recent_artifacts RPCs.
+  btnRefresh.click();
+  const slowTimer = timers.findLast((t) => t.ms === 160 && !t.cleared);
+  assert.ok(slowTimer);
+  slowTimer.fn();
+  assert.equal(listEl.getAttribute('aria-busy'), 'true');
+  assert.equal(loadingBar.classList.contains('active'), true);
+  assert.equal(btnRefresh.classList.contains('is-spinning'), true);
+
+  const staleRefreshReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  assert.ok(staleRefreshReq);
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: makePayload('D:\\fresh', ['fresh.md']) },
+  });
+  await flush();
+  assert.equal(listEl.getAttribute('aria-busy'), null);
+  assert.equal(loadingBar.classList.contains('active'), false);
+  assert.equal(btnRefresh.classList.contains('is-spinning'), false);
+  assert.equal(listEl.querySelectorAll('.file-row')[0].querySelector('.file-name').textContent, 'fresh.md');
+
+  // Late arrival of stale list_directory response must be dropped.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: staleRefreshReq.id,
+    result: { structuredContent: makePayload('D:\\stale', ['stale.md']) },
+  });
+  await flush();
+  assert.equal(listEl.querySelectorAll('.file-row')[0].querySelector('.file-name').textContent, 'fresh.md');
+
+  // Same guarantee when host sends isError while switching to artifacts tab.
+  env.elements.get('tab-artifacts').click();
+  const staleArtifactsReq = env.posted.filter((m) => m.params?.name === 'get_recent_artifacts').at(-1);
+  assert.ok(staleArtifactsReq);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { isError: true, content: [{ type: 'text', text: '目录权限不足' }] },
+  });
+  await flush();
+  assert.equal(listEl.getAttribute('aria-busy'), null);
+  assert.equal(listEl.querySelector('.empty-state')?.textContent, '加载失败：目录权限不足');
+
+  // Late response from stale artifacts RPC must not overwrite the error state.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: staleArtifactsReq.id,
+    result: { structuredContent: { mode: 'artifacts', artifacts: { items: [{ name: 'old.md', path: 'D:\\old.md' }] } } },
+  });
+  await flush();
+  assert.equal(listEl.querySelector('.empty-state')?.textContent, '加载失败：目录权限不足');
+
+  // viewIntent was reset on isError, so clicking tab-artifacts afterwards still dispatches a new RPC.
+  const artifactsCountBeforeRetry = env.posted.filter((m) => m.params?.name === 'get_recent_artifacts').length;
+  env.elements.get('tab-artifacts').click();
+  assert.equal(
+    env.posted.filter((m) => m.params?.name === 'get_recent_artifacts').length,
+    artifactsCountBeforeRetry + 1
+  );
+});

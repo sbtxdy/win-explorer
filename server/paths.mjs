@@ -88,6 +88,8 @@ export function normalizePathValue(p) {
     resolved = resolved[0].toUpperCase() + resolved.slice(1);
   } else if (/^\\\\\?\\[a-z]:/.test(resolved)) {
     resolved = `\\\\?\\${resolved[4].toUpperCase()}${resolved.slice(5)}`;
+  } else if (/^\\\\\?\\unc\\/i.test(resolved)) {
+    resolved = `\\\\?\\UNC\\${resolved.slice(8)}`;
   }
   if (resolved.length > 3 && resolved.endsWith('\\')) {
     resolved = resolved.replace(/\\+$/, '');
@@ -437,7 +439,7 @@ export async function runRemoteIo(
   targetPath,
   timeoutMs,
   fn,
-  { bypassRemoteCache = false } = {}
+  { bypassRemoteCache = false, recordNegativeCache = true } = {}
 ) {
   if (!timeoutMs || timeoutMs <= 0) {
     return fn();
@@ -461,7 +463,7 @@ export async function runRemoteIo(
   const deadline = now + timeoutMs;
   const acquired = await acquireRemoteSlot(rootKey, timeoutMs, bypassRemoteCache);
   if (!acquired) {
-    if (rootKey && (remoteActiveByRoot.get(rootKey) || 0) >= REMOTE_PER_ROOT_MAX_CONCURRENCY) {
+    if (recordNegativeCache && rootKey && (remoteActiveByRoot.get(rootKey) || 0) >= REMOTE_PER_ROOT_MAX_CONCURRENCY) {
       remoteNegativeCache.set(rootKey, Date.now() + REMOTE_NEGATIVE_CACHE_TTL_MS);
       failWaitersForRoot(rootKey);
     }
@@ -512,7 +514,7 @@ export async function runRemoteIo(
   const result = await withTimeout(rawPromise, remaining, TIMEOUT_SENTINEL);
   if (result === TIMEOUT_SENTINEL && !settled) {
     timedOut = true;
-    if (rootKey) {
+    if (recordNegativeCache && rootKey) {
       remoteNegativeCache.set(rootKey, Date.now() + REMOTE_NEGATIVE_CACHE_TTL_MS);
       failWaitersForRoot(rootKey);
     }
@@ -699,6 +701,7 @@ export async function probeEntryMetadata(
     ioTimeoutMs = 0,
     isRemote = ioTimeoutMs > 0,
     bypassRemoteCache = false,
+    recordNegativeCache = true,
   } = {}
 ) {
   if (!fullPath) {
@@ -711,7 +714,7 @@ export async function probeEntryMetadata(
   let errorCode = null;
   try {
     const lstatRes = useRemoteGuard
-      ? await runRemoteIo(fullPath, ioTimeoutMs, () => fs.promises.lstat(fullPath), { bypassRemoteCache })
+      ? await runRemoteIo(fullPath, ioTimeoutMs, () => fs.promises.lstat(fullPath), { bypassRemoteCache, recordNegativeCache })
       : ioTimeoutMs > 0
         ? await withTimeout(fs.promises.lstat(fullPath), ioTimeoutMs, TIMEOUT_SENTINEL)
         : await fs.promises.lstat(fullPath);
@@ -724,7 +727,7 @@ export async function probeEntryMetadata(
           ? Math.min(ioTimeoutMs, symlinkTimeoutMs)
           : (ioTimeoutMs || symlinkTimeoutMs);
         const targetRes = useRemoteGuard
-          ? await runRemoteIo(fullPath, targetTimeout, () => fs.promises.stat(fullPath), { bypassRemoteCache })
+          ? await runRemoteIo(fullPath, targetTimeout, () => fs.promises.stat(fullPath), { bypassRemoteCache, recordNegativeCache })
           : await runBoundedSymlinkStat(fullPath, targetTimeout);
         if (targetRes === TIMEOUT_SENTINEL) {
           timedOut = true;

@@ -243,12 +243,23 @@ function bindToolbarEvents() {
 
   el.btnCleanCache.addEventListener('click', cleanPastedCache);
 
+  for (const barEl of [el.prefsBar, el.batchBar]) {
+    if (!barEl) continue;
+    const onLayoutTransitionDone = (e) => {
+      if (e && e.target && e.target !== barEl) return;
+      if (e && e.propertyName && !LAYOUT_TRANSITION_PROPS.has(e.propertyName)) return;
+      scheduleBrowserSizeSync(barEl);
+    };
+    barEl.addEventListener('transitionend', onLayoutTransitionDone);
+    barEl.addEventListener('transitioncancel', onLayoutTransitionDone);
+  }
+
   el.btnPrefs.addEventListener('click', () => {
     const isOpen = el.prefsBar.classList.toggle('open');
     el.btnPrefs.classList.toggle('active', isOpen);
     el.btnPrefs.setAttribute('aria-expanded', String(isOpen));
     if (isOpen) refreshCacheStatsUi();
-    reportBrowserSize();
+    reportBrowserSizeForTransition(el.prefsBar);
   });
 
   let prefSaveSeq = 0;
@@ -586,7 +597,7 @@ function handleGlobalKeydown(e) {
       el.btnPrefs.classList.remove('active');
       el.btnPrefs.setAttribute('aria-expanded', 'false');
       focusIfAvailable(el.btnPrefs);
-      reportBrowserSize();
+      reportBrowserSizeForTransition(el.prefsBar);
       return;
     }
   }

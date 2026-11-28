@@ -726,3 +726,83 @@ test('readDirectoryEntries serializes remote metadata reads and skips tail lstat
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('remote recursive timeBudgetMs truncation and high-latency metadata slices do not poison remoteNegativeCache', async (t) => {
+  const dir = makeTempDir();
+  resetRemoteProbeState();
+  try {
+    for (let i = 0; i < 10; i += 1) {
+      const sub = path.join(dir, `sub-${String(i).padStart(2, '0')}`);
+      fs.mkdirSync(sub);
+      fs.writeFileSync(path.join(sub, `hit-${i}.txt`), `remote-content-${i}`, 'utf8');
+    }
+    const rootDrive = path.parse(dir).root.replace(/\\$/, '').replace(/:$/, '').toUpperCase();
+    const fakeRemoteDrives = [{ letter: rootDrive, path: `${rootDrive}:\\`, driveType: 'network' }];
+
+    // 1) Recursive scan hits timeBudgetMs (250ms < remoteTimeoutMs 1000ms) on a slow healthy remote root.
+    const origReaddir = fs.promises.readdir;
+    t.mock.method(fs.promises, 'readdir', async (targetDir, opts) => {
+      if (!samePath(String(targetDir), dir)) {
+        await new Promise((resolve) => setTimeout(resolve, 45));
+      }
+      return origReaddir(targetDir, opts);
+    });
+
+    const listing = await readDirectoryEntries(dir, {
+      query: 'hit-',
+      recursive: true,
+      knownDrives: fakeRemoteDrives,
+      remoteTimeoutMs: 1000,
+      timeBudgetMs: 250,
+    });
+
+    assert.equal(listing.searchTimedOut, true, 'recursive search should hit timeBudgetMs');
+    assert.ok(listing.entries.length > 0, 'recursive search should return matches found before budget');
+    assert.equal(
+      listing.entries.every((e) => e.mtimeMs > 0),
+      true,
+      'all matches must retain real metadata instead of hitting a poisoned negative cache'
+    );
+
+    const probedAfterRecursive = await resolveExplicitPath(dir, {
+      knownDrives: fakeRemoteDrives,
+      remoteTimeoutMs: 500,
+    });
+    assert.equal(samePath(probedAfterRecursive.dirPath, dir), true);
+
+    // 2) High-latency healthy lstat exceeding a budget-truncated metadata slice (> minTailBudgetMs) must not poison negative cache.
+    const metaDir = path.join(dir, 'sub-00');
+    for (let i = 0; i < 4; i += 1) {
+      fs.writeFileSync(path.join(metaDir, `wan-${i}.txt`), `wan-${i}`, 'utf8');
+    }
+    const origLstat = fs.promises.lstat;
+    let slowLstatIndex = 0;
+    t.mock.method(fs.promises, 'lstat', async (target, ...rest) => {
+      const s = String(target);
+      if (s.toLowerCase().startsWith(metaDir.toLowerCase()) && !samePath(s, metaDir)) {
+        slowLstatIndex += 1;
+        // Entry 1 finishes in 100ms (< 260ms budget); Entry 2 takes 210ms (> ~160ms remaining slice, > 65ms minTailBudgetMs).
+        await new Promise((resolve) => setTimeout(resolve, slowLstatIndex === 1 ? 100 : 210));
+      }
+      return origLstat(target, ...rest);
+    });
+
+    const metaListing = await readDirectoryEntries(metaDir, {
+      knownDrives: fakeRemoteDrives,
+      remoteTimeoutMs: 260,
+    });
+    assert.ok(metaListing.entries.some((e) => e.mtimeMs > 0), 'first entry should finish within full budget');
+    assert.ok(metaListing.entries.some((e) => e.mtimeMs === 0), 'slow subsequent slice should gracefully degrade');
+
+    // Wait briefly for the healthy slow lstat to finish releasing its per-root slot, then verify negative cache is clean.
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const probedAfterMetaSlice = await resolveExplicitPath(metaDir, {
+      knownDrives: fakeRemoteDrives,
+      remoteTimeoutMs: 500,
+    });
+    assert.equal(samePath(probedAfterMetaSlice.dirPath, metaDir), true);
+  } finally {
+    resetRemoteProbeState();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

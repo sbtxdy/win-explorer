@@ -524,32 +524,6 @@
   color: var(--text-secondary);
 }
 
-.actions {
-  position: absolute;
-  right: 8px;
-  inset-block: 0;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0 2px 0 22px;
-  border-radius: var(--radius-btn);
-  background: linear-gradient(to right, transparent, var(--row-bg) 18px);
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-  transition:
-    opacity var(--dur-fast) var(--ease-out),
-    transform var(--dur-fast) var(--ease-out),
-    visibility 0s linear var(--dur-fast);
-  flex-shrink: 0;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .actions {
-    transform: translateX(5px);
-  }
-}
-
 .row:hover .actions,
 .list:not(:has(.row.checked)) .row.selected .actions,
 .row .actions:focus-within {
@@ -581,23 +555,8 @@
 }
 
 @container inline-card (max-width: 460px) {
-  .size,
-  .actions .secondary-action {
+  .size {
     display: none;
-  }
-}
-
-@container inline-card (min-width: 660px) {
-  .actions {
-    position: static;
-    right: auto;
-    inset-block: auto;
-    min-width: 176px;
-    justify-content: flex-end;
-    padding: 0;
-    border-radius: 0;
-    background: none;
-    transform: none;
   }
 }
 
@@ -612,14 +571,6 @@
   color: var(--text-tertiary);
   font-size: 12px;
   overflow-wrap: anywhere;
-}
-
-.empty-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
 }
 
 @media (forced-colors: active) {
@@ -637,19 +588,5 @@
   .row.checked {
     outline: 2px solid Highlight;
     outline-offset: -2px;
-  }
-
-  .actions {
-    inset-block: 2px;
-    background: Canvas;
-    padding-left: 6px;
-  }
-
-  @container inline-card (min-width: 660px) {
-    .actions {
-      inset-block: auto;
-      background: transparent;
-      padding-left: 0;
-    }
   }
 }

@@ -238,6 +238,12 @@ function endListLoading() {
   if (el.btnRefresh) el.btnRefresh.classList.remove('is-spinning');
 }
 
+function cancelInFlightListLoad() {
+  listReqSeq += 1;
+  endListLoading();
+  pendingNavDirection = 'none';
+}
+
 function playListNavMotion(direction) {
   if (!el.listContainer || !direction || direction === 'none') return;
   el.listContainer.classList.remove('nav-forward', 'nav-back');
@@ -289,15 +295,18 @@ const rpc = window.WinExplorerRpc.createBridge({
   onToolResult: (params) => {
     const errMsg = window.WinExplorerRpc.getToolResultError(params);
     if (errMsg) {
+      cancelInFlightListLoad();
       state.receivedInitialResult = true;
       recovery.cancel();
       state.hasPayload = false;
+      viewIntent = { mode: state.mode, path: state.currentPath, historyIdx: null };
       setEmptyMessage(el.listContainer, `加载失败：${errMsg}`, 'empty-state');
       reportBrowserSize();
       return;
     }
     const sc = params && params.structuredContent;
     if (!sc || typeof sc !== 'object') return;
+    cancelInFlightListLoad();
     state.receivedInitialResult = true;
     recovery.cancel();
     handleStructuredPayload(sc, {
@@ -321,6 +330,10 @@ const rpc = window.WinExplorerRpc.createBridge({
 rpc.onTeardown(() => {
   cancelSearchTimer();
   clearTimeout(toastTimer);
+  if (layoutTransitionSizeRaf && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(layoutTransitionSizeRaf);
+    layoutTransitionSizeRaf = 0;
+  }
   endListLoading();
 });
 
@@ -386,6 +399,36 @@ const sizeReporter = rpc.createSizeReporter({
   observeEl: document.body,
 });
 const reportBrowserSize = sizeReporter.report;
+const LAYOUT_TRANSITION_PROPS = new Set(['block-size', 'height', 'display']);
+let layoutTransitionSizeRaf = 0;
+
+function hasActiveLayoutTransition(targetEl) {
+  if (!targetEl || typeof targetEl.getAnimations !== 'function') return false;
+  return targetEl.getAnimations().some(
+    (anim) => anim && anim.playState !== 'finished' && LAYOUT_TRANSITION_PROPS.has(anim.transitionProperty)
+  );
+}
+
+function scheduleBrowserSizeSync(targetEl = null) {
+  if (typeof requestAnimationFrame !== 'function') {
+    if (!targetEl || !hasActiveLayoutTransition(targetEl)) {
+      reportBrowserSize();
+    }
+    return;
+  }
+  if (layoutTransitionSizeRaf) cancelAnimationFrame(layoutTransitionSizeRaf);
+  layoutTransitionSizeRaf = requestAnimationFrame(() => {
+    layoutTransitionSizeRaf = 0;
+    if (targetEl && hasActiveLayoutTransition(targetEl)) return;
+    reportBrowserSize();
+  });
+}
+
+function reportBrowserSizeForTransition(targetEl) {
+  if (!hasActiveLayoutTransition(targetEl)) {
+    reportBrowserSize();
+  }
+}
 
 const actions = window.WinExplorerActions.createActions({
   rpc,
@@ -404,6 +447,7 @@ const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
     if (!isCurrent()) return;
     const sc = res && res.structuredContent;
     if (sc && typeof sc === 'object') {
+      cancelInFlightListLoad();
       state.receivedInitialResult = true;
       handleStructuredPayload(sc, {
         recordHistory: true,
@@ -412,7 +456,12 @@ const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
       });
     }
   } catch (err) {
-    if (isCurrent()) setEmptyMessage(el.listContainer, `加载失败：${err.message}`, 'empty-state');
+    if (isCurrent()) {
+      cancelInFlightListLoad();
+      viewIntent = { mode: state.mode, path: state.currentPath, historyIdx: null };
+      setEmptyMessage(el.listContainer, `加载失败：${err.message}`, 'empty-state');
+      reportBrowserSize();
+    }
   }
 });
 
@@ -429,7 +478,7 @@ function syncTerminalPrefControls() {
   const changed = el.wrapWtMode.style.display !== nextDisplay;
   el.wrapWtMode.style.display = nextDisplay;
   if (changed && el.prefsBar.classList.contains('open')) {
-    reportBrowserSize();
+    reportBrowserSizeForTransition(el.prefsBar);
   }
 }
 
@@ -695,8 +744,7 @@ async function loadArtifacts({ forceRefresh = false } = {}) {
 function switchBrowserTab(targetMode) {
   if (viewIntent.mode === targetMode) return;
   if (state.mode === targetMode) {
-    listReqSeq += 1;
-    endListLoading();
+    cancelInFlightListLoad();
     viewIntent = { mode: state.mode, path: state.mode === 'directory' ? state.currentPath : '', historyIdx: null };
     renderTabsAndToolbar();
     return;
