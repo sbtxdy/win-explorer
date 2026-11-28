@@ -200,15 +200,6 @@ html, body {
   color: var(--text-info);
 }
 
-:is(.icon-btn, .pill-btn, .pill-btn.primary).is-copied,
-:is(.icon-btn, .pill-btn, .pill-btn.primary).is-copied:hover:not(:disabled) {
-  --icon: var(--icon-check);
-  --icon-start: var(--icon-check);
-  color: var(--text-success);
-  border-color: color-mix(in oklab, var(--text-success) 38%, var(--border-primary));
-  background: var(--bg-success);
-}
-
 @media (prefers-reduced-motion: no-preference) {
   .icon-btn:active:not(:disabled),
   .pill-btn:active:not(:disabled),
@@ -897,22 +888,36 @@ html, body {
   box-shadow: var(--surface-highlight);
   flex-shrink: 0;
   --pill-bg: var(--bg-primary);
-  opacity: 1;
+  opacity: 0;
+  pointer-events: none;
   transition-property: opacity, transform, display;
   transition-duration: var(--dur-base);
   transition-timing-function: var(--ease-out);
   transition-behavior: allow-discrete;
 }
 
+.batch-bar.is-open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 @starting-style {
-  .batch-bar {
+  .batch-bar.is-open {
     opacity: 0;
   }
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .batch-bar {
+    transform: translateY(8px);
+  }
+
+  .batch-bar.is-open {
+    transform: translateY(0);
+  }
+
   @starting-style {
-    .batch-bar {
+    .batch-bar.is-open {
       transform: translateY(8px);
     }
   }

@@ -203,7 +203,25 @@ public static class WinExplorerNative {
     public static extern bool CloseClipboard();
 
     [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool EmptyClipboard();
+
+    [DllImport("user32.dll", SetLastError = true)]
     public static extern IntPtr GetClipboardData(uint uFormat);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern IntPtr GlobalAlloc(uint uFlags, UIntPtr dwBytes);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern IntPtr GlobalLock(IntPtr hMem);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool GlobalUnlock(IntPtr hMem);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern IntPtr GlobalFree(IntPtr hMem);
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     public static extern uint DragQueryFileW(IntPtr hDrop, uint iFile, StringBuilder lpszFile, uint cch);
@@ -212,6 +230,8 @@ public static class WinExplorerNative {
     public const int SW_SHOWNORMAL = 1;
     public const int SW_RESTORE = 9;
     private const uint CF_HDROP = 15;
+    private const uint GMEM_MOVEABLE = 0x0002;
+    private const uint GMEM_ZEROINIT = 0x0040;
 
     public const uint DRIVE_REMOVABLE = 2;
     public const uint DRIVE_FIXED = 3;
@@ -411,10 +431,97 @@ public static class WinExplorerNative {
         return new FileStream(handle, FileAccess.Read);
     }
 
-    public static string[] ReadClipboardDropFiles() {
-        if (!OpenClipboard(IntPtr.Zero)) {
+    private static void OpenClipboardWithRetry(int maxAttempts, int delayMs) {
+        int lastErr = 0;
+        for (int i = 0; i < maxAttempts; i++) {
+            if (OpenClipboard(IntPtr.Zero)) return;
+            lastErr = Marshal.GetLastWin32Error();
+            if (i + 1 < maxAttempts) {
+                System.Threading.Thread.Sleep(delayMs);
+            }
+        }
+        throw new Win32Exception(lastErr != 0 ? lastErr : 5);
+    }
+
+    public static void EnsureClipboardAccessible() {
+        OpenClipboardWithRetry(8, 65);
+        CloseClipboard();
+    }
+
+    public static void ClearClipboard() {
+        OpenClipboardWithRetry(8, 80);
+        try {
+            if (!EmptyClipboard()) {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+        } finally {
+            CloseClipboard();
+        }
+    }
+
+    public static void WriteClipboardDropFiles(string[] paths) {
+        if (paths == null || paths.Length == 0) {
+            throw new ArgumentException("No paths provided.");
+        }
+        int totalChars = 1;
+        for (int i = 0; i < paths.Length; i++) {
+            string p = paths[i];
+            if (string.IsNullOrEmpty(p)) continue;
+            totalChars += p.Length + 1;
+        }
+        if (totalChars <= 1) {
+            throw new ArgumentException("No paths provided.");
+        }
+        const int dropFilesHeaderBytes = 20;
+        int totalBytes = dropFilesHeaderBytes + totalChars * 2;
+        byte[] payload = new byte[totalBytes];
+        BitConverter.GetBytes(dropFilesHeaderBytes).CopyTo(payload, 0);
+        BitConverter.GetBytes(1).CopyTo(payload, 16);
+        int offset = dropFilesHeaderBytes;
+        for (int i = 0; i < paths.Length; i++) {
+            string p = paths[i];
+            if (string.IsNullOrEmpty(p)) continue;
+            offset += Encoding.Unicode.GetBytes(p, 0, p.Length, payload, offset);
+            offset += 2;
+        }
+
+        IntPtr hGlobal = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, (UIntPtr)totalBytes);
+        if (hGlobal == IntPtr.Zero) {
             throw new Win32Exception(Marshal.GetLastWin32Error());
         }
+        bool ownsHGlobal = true;
+        try {
+            IntPtr ptr = GlobalLock(hGlobal);
+            if (ptr == IntPtr.Zero) {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            try {
+                Marshal.Copy(payload, 0, ptr, totalBytes);
+            } finally {
+                GlobalUnlock(hGlobal);
+            }
+
+            OpenClipboardWithRetry(8, 80);
+            try {
+                if (!EmptyClipboard()) {
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                }
+                if (SetClipboardData(CF_HDROP, hGlobal) == IntPtr.Zero) {
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                }
+                ownsHGlobal = false;
+            } finally {
+                CloseClipboard();
+            }
+        } finally {
+            if (ownsHGlobal) {
+                GlobalFree(hGlobal);
+            }
+        }
+    }
+
+    public static string[] ReadClipboardDropFiles() {
+        OpenClipboardWithRetry(6, 55);
         try {
             IntPtr hDrop = GetClipboardData(CF_HDROP);
             if (hDrop == IntPtr.Zero) return null;
@@ -628,23 +735,6 @@ function Release-ComObj($obj) {
     }
 }
 
-function Invoke-ClipboardWithRetry([scriptblock]$operation) {
-    $delays = @(40, 55, 70, 85, 100)
-    $lastError = $null
-    for ($attempt = 0; $attempt -le $delays.Length; $attempt++) {
-        try {
-            & $operation
-            return
-        } catch {
-            $lastError = $_
-            if ($attempt -lt $delays.Length) {
-                Start-Sleep -Milliseconds $delays[$attempt]
-            }
-        }
-    }
-    throw $lastError.Exception
-}
-
 function Convert-ToShellPath([string]$p) {
     if ([string]::IsNullOrWhiteSpace($p)) { return '' }
     return [WinExplorerNative]::ToShellPath($p)
@@ -653,11 +743,7 @@ function Convert-ToShellPath([string]$p) {
 function Normalize-WinPath([string]$p) {
     if ([string]::IsNullOrWhiteSpace($p)) { return '' }
     try {
-        $full = Convert-ToShellPath $p
-        if ($full.Length -gt 3 -and $full.EndsWith('\')) {
-            $full = $full.TrimEnd('\')
-        }
-        return $full.ToLowerInvariant()
+        return (Convert-ToShellPath $p).ToLowerInvariant()
     } catch {
         return $p.TrimEnd('\').ToLowerInvariant()
     }
@@ -728,10 +814,11 @@ function Open-ExplorerFolder([string]$folderPath) {
     Focus-ExplorerFolderWithRetry $folderPath | Out-Null
 }
 
-function Read-ClipboardPngBytes {
+function Read-ClipboardPngBytes($dataObj) {
+    if ($null -eq $dataObj) { return $null }
     foreach ($fmt in @('PNG', 'image/png')) {
-        if (-not [System.Windows.Forms.Clipboard]::ContainsData($fmt)) { continue }
-        $raw = [System.Windows.Forms.Clipboard]::GetData($fmt)
+        if (-not $dataObj.GetDataPresent($fmt, $false)) { continue }
+        $raw = $dataObj.GetData($fmt, $false)
         if ($null -eq $raw) { continue }
         $bytes = $null
         try {
@@ -761,6 +848,52 @@ function Read-ClipboardPngBytes {
         }
     }
     return $null
+}
+
+function Read-ClipboardSnapshot([string]$imageDir) {
+    [WinExplorerNative]::EnsureClipboardAccessible()
+    $dataObj = [System.Windows.Forms.Clipboard]::GetDataObject()
+    if ($null -eq $dataObj) { return @{ kind = 'empty' } }
+    if ($dataObj.GetDataPresent([System.Windows.Forms.DataFormats]::FileDrop, $true)) {
+        $dropPaths = $null
+        try {
+            $dropPaths = [WinExplorerNative]::ReadClipboardDropFiles()
+        } catch {
+            $dropPaths = $null
+        }
+        if ($null -eq $dropPaths) {
+            $dropPaths = $dataObj.GetData([System.Windows.Forms.DataFormats]::FileDrop, $true)
+        }
+        if ($null -ne $dropPaths) {
+            return @{ kind = 'files'; paths = $dropPaths }
+        }
+    }
+    if ($imageDir) {
+        $pngBytes = Read-ClipboardPngBytes $dataObj
+        if ($null -ne $pngBytes -and $pngBytes.Length -gt 0) {
+            return @{ kind = 'png_bytes'; bytes = $pngBytes }
+        }
+        if ($dataObj.GetDataPresent([System.Windows.Forms.DataFormats]::Bitmap, $true)) {
+            $img = $dataObj.GetData([System.Windows.Forms.DataFormats]::Bitmap, $true)
+            if ($img -is [System.Drawing.Image]) {
+                return @{ kind = 'image'; image = $img }
+            }
+        }
+    }
+    if ($dataObj.GetDataPresent([System.Windows.Forms.DataFormats]::UnicodeText, $true)) {
+        $text = $dataObj.GetData([System.Windows.Forms.DataFormats]::UnicodeText, $true)
+        if ($null -ne $text) {
+            return @{ kind = 'text'; text = [string]$text }
+        }
+    }
+    return @{ kind = 'empty' }
+}
+
+function New-ClipboardPngPath([string]$imageDir) {
+    [void][System.IO.Directory]::CreateDirectory($imageDir)
+    $stamp = [DateTime]::Now.ToString('yyyyMMdd-HHmmss')
+    $suffix = [Guid]::NewGuid().ToString('N').Substring(0, 6)
+    return [System.IO.Path]::Combine($imageDir, ('clipboard-' + $stamp + '-' + $suffix + '.png'))
 }
 
 function Find-GitBashExe {
@@ -1146,7 +1279,7 @@ while ($true) {
 
         if ($action -eq 'copy_file') {
             $rawList = Get-ReqPathList $req $target 'copy_file'
-            $col = New-Object System.Collections.Specialized.StringCollection
+            $paths = New-Object 'System.Collections.Generic.List[string]'
             $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
             $skipped = 0
             foreach ($itemPath in $rawList) {
@@ -1158,22 +1291,23 @@ while ($true) {
                     $skipped++
                     continue
                 }
-                [void]$col.Add($full)
+                $paths.Add($full)
             }
-            if ($col.Count -eq 0) { throw ("Path does not exist: " + $rawList[0]) }
-            Invoke-ClipboardWithRetry { [System.Windows.Forms.Clipboard]::SetFileDropList($col) }
-            Write-B64Response @{ id = $reqId; ok = $true; action = 'copy_file'; count = $col.Count; skipped = $skipped; paths = @($col) }
+            if ($paths.Count -eq 0) { throw ("Path does not exist: " + $rawList[0]) }
+            $pathArr = $paths.ToArray()
+            [WinExplorerNative]::WriteClipboardDropFiles($pathArr)
+            Write-B64Response @{ id = $reqId; ok = $true; action = 'copy_file'; count = $pathArr.Length; skipped = $skipped; paths = @($pathArr) }
             continue
         }
 
         if ($action -eq 'copy_text') {
             $textVal = if ($null -ne $req.text) { [string]$req.text } else { $target }
             if ($textVal.Length -eq 0) {
-                Invoke-ClipboardWithRetry { [System.Windows.Forms.Clipboard]::Clear() }
+                [WinExplorerNative]::ClearClipboard()
             } else {
-                Invoke-ClipboardWithRetry {
-                    [System.Windows.Forms.Clipboard]::SetText($textVal, [System.Windows.Forms.TextDataFormat]::UnicodeText)
-                }
+                $textData = New-Object System.Windows.Forms.DataObject
+                $textData.SetData([System.Windows.Forms.DataFormats]::UnicodeText, $false, $textVal)
+                [System.Windows.Forms.Clipboard]::SetDataObject($textData, $true, 8, 80)
             }
             Write-B64Response @{ id = $reqId; ok = $true; action = 'copy_text' }
             continue
@@ -1190,31 +1324,7 @@ while ($true) {
                 text = ''
                 truncated = $false
             }
-            $snapshot = Invoke-ClipboardWithRetry {
-                if ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) {
-                    $dropPaths = [WinExplorerNative]::ReadClipboardDropFiles()
-                    if ($null -eq $dropPaths) {
-                        $dropPaths = [System.Windows.Forms.Clipboard]::GetFileDropList()
-                    }
-                    return @{ kind = 'files'; paths = $dropPaths }
-                }
-                if ($imageDir) {
-                    $pngBytes = Read-ClipboardPngBytes
-                    if ($null -ne $pngBytes -and $pngBytes.Length -gt 0) {
-                        return @{ kind = 'png_bytes'; bytes = $pngBytes }
-                    }
-                    if ([System.Windows.Forms.Clipboard]::ContainsImage()) {
-                        $img = [System.Windows.Forms.Clipboard]::GetImage()
-                        if ($null -ne $img) {
-                            return @{ kind = 'image'; image = $img }
-                        }
-                    }
-                }
-                if ([System.Windows.Forms.Clipboard]::ContainsText()) {
-                    return @{ kind = 'text'; text = [System.Windows.Forms.Clipboard]::GetText([System.Windows.Forms.TextDataFormat]::UnicodeText) }
-                }
-                return @{ kind = 'empty' }
-            }
+            $snapshot = Read-ClipboardSnapshot $imageDir
             if ($snapshot.kind -eq 'files') {
                 $maxDropFiles = 100
                 $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
@@ -1239,20 +1349,14 @@ while ($true) {
                 $result.paths = $out.ToArray()
                 $result.truncated = $truncated
             } elseif ($snapshot.kind -eq 'png_bytes' -and $null -ne $snapshot.bytes) {
-                [void][System.IO.Directory]::CreateDirectory($imageDir)
-                $stamp = [DateTime]::Now.ToString('yyyyMMdd-HHmmss')
-                $suffix = [Guid]::NewGuid().ToString('N').Substring(0, 6)
-                $outFile = [System.IO.Path]::Combine($imageDir, ('clipboard-' + $stamp + '-' + $suffix + '.png'))
+                $outFile = New-ClipboardPngPath $imageDir
                 [System.IO.File]::WriteAllBytes($outFile, [byte[]]$snapshot.bytes)
                 $result.kind = 'image'
                 $result.paths = @($outFile)
             } elseif ($snapshot.kind -eq 'image' -and $null -ne $snapshot.image) {
                 $img = $snapshot.image
                 try {
-                    [void][System.IO.Directory]::CreateDirectory($imageDir)
-                    $stamp = [DateTime]::Now.ToString('yyyyMMdd-HHmmss')
-                    $suffix = [Guid]::NewGuid().ToString('N').Substring(0, 6)
-                    $outFile = [System.IO.Path]::Combine($imageDir, ('clipboard-' + $stamp + '-' + $suffix + '.png'))
+                    $outFile = New-ClipboardPngPath $imageDir
                     $img.Save($outFile, [System.Drawing.Imaging.ImageFormat]::Png)
                     $result.kind = 'image'
                     $result.paths = @($outFile)

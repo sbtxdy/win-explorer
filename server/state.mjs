@@ -9,6 +9,7 @@ import {
 
 export const VALID_SORT_BY = new Set(['name', 'mtime', 'size', 'ext']);
 export const VALID_TERMINAL_APPS = new Set(['auto', 'wt', 'pwsh', 'gitbash', 'powershell']);
+export const MAX_PINNED_PATHS = 50;
 
 const DEFAULT_STATE = Object.freeze({
   pinnedPaths: [],
@@ -31,7 +32,7 @@ function sanitizeState(parsed) {
     return createDefaultState();
   }
   return {
-    pinnedPaths: dedupePaths(parsed.pinnedPaths, 50),
+    pinnedPaths: dedupePaths(parsed.pinnedPaths, MAX_PINNED_PATHS),
     recentDirs: dedupePaths(parsed.recentDirs, 5),
     lastPath:
       typeof parsed.lastPath === 'string' && parsed.lastPath.trim()

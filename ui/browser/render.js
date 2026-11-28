@@ -336,6 +336,7 @@ function renderBatchBar() {
   const focusInBatchBar = Boolean(
     activeEl && (el.batchBar.contains(activeEl) || getAllBatchButtons().includes(activeEl))
   );
+  el.batchBar.classList.toggle('is-open', show);
   el.batchBar.style.display = show ? 'flex' : 'none';
   if (!show) {
     lastBatchCount = 0;

@@ -592,10 +592,19 @@ export function prunePastedImages(
 function sanitizeQuestionStore(parsed) {
   if (!parsed || typeof parsed !== 'object') return { order: [], cards: {} };
   const cards = parsed.cards && typeof parsed.cards === 'object' ? { ...parsed.cards } : {};
-  const order = Array.isArray(parsed.order)
-    ? parsed.order.filter((id) => typeof id === 'string' && cards[id])
-    : Object.keys(cards);
-  const trimmedOrder = order.slice(-MAX_STORED_CARDS);
+  const rawOrder = Array.isArray(parsed.order) ? parsed.order : Object.keys(cards);
+  const seen = new Set();
+  const dedupedOrder = [];
+  for (let i = rawOrder.length - 1; i >= 0; i -= 1) {
+    const id = rawOrder[i];
+    if (typeof id !== 'string' || id === '__proto__' || !Object.hasOwn(cards, id) || !cards[id] || seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    dedupedOrder.push(id);
+  }
+  dedupedOrder.reverse();
+  const trimmedOrder = dedupedOrder.slice(-MAX_STORED_CARDS);
   const kept = {};
   for (const id of trimmedOrder) {
     kept[id] = cards[id];
@@ -611,14 +620,20 @@ export function createQuestionStore(storeFile) {
     sanitize: sanitizeQuestionStore,
   });
 
-  function saveCard(card) {
-    if (!card || !card.cardId) return;
+  function saveCard(card, { filesTruncated = false, filesOmittedCount = 0 } = {}) {
+    if (!card || typeof card.cardId !== 'string' || !card.cardId || card.cardId === '__proto__') return;
     store.mutate((draft) => {
-      const existing = draft.cards[card.cardId];
+      const existing = Object.hasOwn(draft.cards, card.cardId) ? draft.cards[card.cardId] : null;
+      const truncated = Boolean(filesTruncated || existing?.filesTruncated);
+      const omitted = Number.isInteger(filesOmittedCount) && filesOmittedCount > 0
+        ? filesOmittedCount
+        : (Number.isInteger(existing?.filesOmittedCount) && existing.filesOmittedCount > 0 ? existing.filesOmittedCount : 0);
       draft.cards[card.cardId] = {
         card,
         submission: existing ? existing.submission : null,
         ...(existing && existing.draft ? { draft: existing.draft } : {}),
+        ...(truncated ? { filesTruncated: true } : {}),
+        ...(omitted > 0 ? { filesOmittedCount: omitted } : {}),
         updatedAt: Date.now(),
       };
       draft.order = draft.order.filter((id) => id !== card.cardId);
@@ -628,9 +643,9 @@ export function createQuestionStore(storeFile) {
   }
 
   function getRecord(cardId) {
-    if (!cardId || typeof cardId !== 'string') return null;
+    if (!cardId || typeof cardId !== 'string' || cardId === '__proto__') return null;
     const data = store.getData();
-    return data.cards[cardId] || null;
+    return Object.hasOwn(data.cards, cardId) ? data.cards[cardId] : null;
   }
 
   function findMatchingRecord(card) {
@@ -645,15 +660,17 @@ export function createQuestionStore(storeFile) {
   }
 
   function saveSubmission(cardId, cardSnapshot, submission, accept = () => true) {
-    if (!cardId || typeof cardId !== 'string') return null;
+    if (!cardId || typeof cardId !== 'string' || cardId === '__proto__') return null;
     let saved = null;
     store.mutate((draft) => {
-      const existing = draft.cards[cardId];
+      const existing = Object.hasOwn(draft.cards, cardId) ? draft.cards[cardId] : null;
       const card = (existing && existing.card) || cardSnapshot;
       if (!card || !accept(existing?.submission)) return false;
       draft.cards[cardId] = {
         card,
         submission,
+        ...(existing?.filesTruncated ? { filesTruncated: true } : {}),
+        ...(existing?.filesOmittedCount > 0 ? { filesOmittedCount: existing.filesOmittedCount } : {}),
         updatedAt: Date.now(),
       };
       draft.order = draft.order.filter((id) => id !== cardId);
@@ -665,16 +682,18 @@ export function createQuestionStore(storeFile) {
   }
 
   function saveDraft(cardId, cardSnapshot, draftPayload) {
-    if (!cardId || typeof cardId !== 'string') return null;
+    if (!cardId || typeof cardId !== 'string' || cardId === '__proto__') return null;
     let saved = null;
     store.mutate((storeDraft) => {
-      const existing = storeDraft.cards[cardId];
+      const existing = Object.hasOwn(storeDraft.cards, cardId) ? storeDraft.cards[cardId] : null;
       const card = (existing && existing.card) || cardSnapshot;
       if (!card || existing?.submission) return false;
       storeDraft.cards[cardId] = {
         card,
         submission: null,
         draft: draftPayload || null,
+        ...(existing?.filesTruncated ? { filesTruncated: true } : {}),
+        ...(existing?.filesOmittedCount > 0 ? { filesOmittedCount: existing.filesOmittedCount } : {}),
         updatedAt: Date.now(),
       };
       storeDraft.order = storeDraft.order.filter((id) => id !== cardId);

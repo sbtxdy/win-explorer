@@ -785,6 +785,57 @@ test('ask_card surfaces reference file truncation and omittedCount when exceedin
     assert.equal(res.structuredContent.filesTruncated, true);
     assert.equal(res.structuredContent.filesOmittedCount, 3);
     assert.match(res.content[0].text, /参考文件已达 20 项上限，另省略 3 项/);
+
+    // Reconnect recovery via get_question_state(cardInput) must preserve filesTruncated and filesOmittedCount.
+    const reconnectRes = await h.handle('get_question_state', {
+      cardInput: {
+        title: '参考文件截断测试',
+        files,
+        questions: [{ prompt: '确认方案？', type: 'text' }],
+      },
+    });
+    assert.equal(reconnectRes.isError, undefined);
+    assert.equal(reconnectRes.structuredContent.card.cardId, res.structuredContent.card.cardId);
+    assert.equal(reconnectRes.structuredContent.filesTruncated, true);
+    assert.equal(reconnectRes.structuredContent.filesOmittedCount, 3);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('update_browser_prefs rejects pinning past 50 favorites instead of silently truncating', async () => {
+  const tmpDir = makeTempDir();
+  try {
+    const h = createHarness(tmpDir);
+    const dirs = Array.from({ length: 51 }, (_, i) => {
+      const d = path.join(tmpDir, `pin-${i}`);
+      fs.mkdirSync(d);
+      return d;
+    });
+    h.stateStore.mutate((draft) => {
+      draft.pinnedPaths = dirs.slice(0, 50);
+      return true;
+    });
+    const versionAtCap = h.stateStore.getVersion();
+
+    // 51st distinct directory must return an explicit error and avoid mutating state.
+    const overCapRes = await h.handle('update_browser_prefs', { pinPath: dirs[50] });
+    assert.equal(overCapRes.isError, true);
+    assert.match(overCapRes.content[0].text, /50 个上限/);
+    assert.equal(h.stateStore.getVersion(), versionAtCap);
+    assert.equal(h.stateStore.getState().pinnedPaths.length, 50);
+
+    // Re-pinning an already pinned directory at cap remains idempotent.
+    const dupPinRes = await h.handle('update_browser_prefs', { pinPath: dirs[0] });
+    assert.equal(dupPinRes.isError, undefined);
+    assert.equal(dupPinRes.structuredContent.prefs.pinnedPaths.length, 50);
+
+    // Replacing one slot via simultaneous unpinPath + pinPath succeeds.
+    const swapRes = await h.handle('update_browser_prefs', { unpinPath: dirs[0], pinPath: dirs[50] });
+    assert.equal(swapRes.isError, undefined);
+    assert.equal(swapRes.structuredContent.prefs.pinnedPaths.length, 50);
+    assert.equal(swapRes.structuredContent.prefs.pinnedPaths.includes(dirs[50]), true);
+    assert.equal(swapRes.structuredContent.prefs.pinnedPaths.includes(dirs[0]), false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

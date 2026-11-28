@@ -377,3 +377,36 @@ test('resolveFileList lexically deduplicates and stops probing once maxLen uniqu
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('createQuestionStore guards prototype keys via Object.hasOwn and deduplicates corrupted order arrays', () => {
+  const dir = makeTempDir();
+  try {
+    const storeFile = path.join(dir, 'question-answers.json');
+    fs.writeFileSync(
+      storeFile,
+      JSON.stringify({
+        order: ['toString', 'constructor', 'card-a', 'card-b', 'card-a', 'missing-card'],
+        cards: {
+          'card-a': { card: { cardId: 'card-a', title: 'A', questions: [] }, submission: null, updatedAt: 1 },
+          'card-b': { card: { cardId: 'card-b', title: 'B', questions: [] }, submission: null, updatedAt: 2 },
+        },
+      }),
+      'utf8'
+    );
+    const store = createQuestionStore(storeFile);
+    assert.equal(store.getRecord('toString'), null);
+    assert.equal(store.getRecord('constructor'), null);
+    assert.equal(store.getRecord('__proto__'), null);
+    assert.equal(store.getRecord('card-a')?.card.title, 'A');
+    assert.equal(store.getRecord('card-b')?.card.title, 'B');
+
+    // Trigger write-back and verify persisted order is deduplicated (keeping last occurrence order: card-b then card-a).
+    store.saveCard({ cardId: 'card-c', title: 'C', questions: [] }, { filesTruncated: true, filesOmittedCount: 2 });
+    const raw = JSON.parse(fs.readFileSync(storeFile, 'utf8'));
+    assert.deepEqual(raw.order, ['card-b', 'card-a', 'card-c']);
+    assert.equal(raw.cards['card-c'].filesTruncated, true);
+    assert.equal(raw.cards['card-c'].filesOmittedCount, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

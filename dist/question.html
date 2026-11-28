@@ -283,32 +283,16 @@ html[data-host-ready] body {
 }
 
 @keyframes uiCopiedHold {
-  0% {
-    --icon: var(--icon-check);
-    --icon-start: var(--icon-check);
+  0%, 78% {
     color: var(--text-success);
     border-color: color-mix(in oklab, var(--text-success) 38%, var(--border-primary));
     background: var(--bg-success);
-  }
-  78% {
-    --icon: var(--icon-check);
-    --icon-start: var(--icon-check);
-    color: var(--text-success);
-    border-color: color-mix(in oklab, var(--text-success) 38%, var(--border-primary));
-    background: var(--bg-success);
-  }
-  100% {
-    --icon: var(--icon-check);
-    --icon-start: var(--icon-check);
   }
 }
 
 .is-copied {
   --icon: var(--icon-check);
   --icon-start: var(--icon-check);
-  color: var(--text-success);
-  border-color: color-mix(in oklab, var(--text-success) 38%, var(--border-primary));
-  background: var(--bg-success);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -344,6 +328,13 @@ html[data-host-ready] body {
     animation: none !important;
     transition: none !important;
     scroll-behavior: auto !important;
+  }
+
+  .is-copied,
+  .is-copied:hover:not(:disabled) {
+    color: var(--text-success) !important;
+    border-color: color-mix(in oklab, var(--text-success) 38%, var(--border-primary)) !important;
+    background: var(--bg-success) !important;
   }
 }
 
@@ -456,15 +447,6 @@ html[data-host-ready] body {
   background: var(--bg-success);
   color: var(--text-success);
   border-color: var(--text-success);
-}
-
-:is(.mini-btn, .hdr-btn, .hdr-btn.subtle-fill).is-copied,
-:is(.mini-btn, .hdr-btn, .hdr-btn.subtle-fill).is-copied:hover:not(:disabled) {
-  --icon: var(--icon-check);
-  --icon-start: var(--icon-check);
-  color: var(--text-success);
-  border-color: color-mix(in oklab, var(--text-success) 38%, var(--border-primary));
-  background: var(--bg-success);
 }
 
 .missing-tag {
@@ -804,6 +786,7 @@ html[data-host-ready] body {
 }
 
 dialog.win-modal {
+  flex-direction: column;
   padding: 0;
   border: 1px solid var(--border-menu);
   border-radius: var(--radius-card);
@@ -822,7 +805,6 @@ dialog.win-modal {
 
 dialog.win-modal[open] {
   display: flex;
-  flex-direction: column;
   opacity: 1;
   transition-duration: var(--dur-slow);
 }
@@ -941,11 +923,7 @@ dialog.win-modal[open]::backdrop {
   background: var(--bg-secondary);
   color: var(--text-info);
   pointer-events: none;
-  transition:
-    height var(--dur-base) var(--ease-in-out),
-    padding-block var(--dur-base) var(--ease-in-out),
-    opacity var(--dur-fast) var(--ease-out),
-    border-top-width var(--dur-fast) var(--ease-out);
+  transition: opacity var(--dur-fast) var(--ease-out);
 }
 
 .status-bar.show {

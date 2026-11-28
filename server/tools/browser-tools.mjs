@@ -18,7 +18,7 @@ import {
   samePath,
 } from '../paths.mjs';
 import { inspectPastedImagesCache, prunePastedImages } from '../questions.mjs';
-import { VALID_SORT_BY, VALID_TERMINAL_APPS } from '../state.mjs';
+import { MAX_PINNED_PATHS, VALID_SORT_BY, VALID_TERMINAL_APPS } from '../state.mjs';
 import {
   REMOTE_ACTION_TIMEOUT_MS,
   REMOTE_FALLBACK_TIMEOUT_MS,
@@ -219,8 +219,26 @@ export async function handleUpdateBrowserPrefs(args, { stateStore, shell, browse
     );
   }
   const unpinTarget = args.unpinPath ? parsePathReferenceLexical(args.unpinPath).literal : '';
+  let pinLimitExceeded = false;
   stateStore.mutate((draft) => {
-    let changed = false;
+    let nextPinned = draft.pinnedPaths;
+    if (unpinTarget) {
+      const filtered = nextPinned.filter((p) => !samePath(p, unpinTarget));
+      if (filtered.length !== nextPinned.length) {
+        nextPinned = filtered;
+      }
+    }
+    if (pinInfo && pinInfo.isDirectory && !nextPinned.some((p) => samePath(p, pinInfo.path))) {
+      if (nextPinned.length >= MAX_PINNED_PATHS) {
+        pinLimitExceeded = true;
+        return false;
+      }
+      nextPinned = [...nextPinned, pinInfo.path];
+    }
+    let changed = nextPinned !== draft.pinnedPaths;
+    if (changed) {
+      draft.pinnedPaths = nextPinned;
+    }
     if (typeof args.showHidden === 'boolean' && draft.showHidden !== args.showHidden) {
       draft.showHidden = args.showHidden;
       changed = true;
@@ -248,19 +266,11 @@ export async function handleUpdateBrowserPrefs(args, { stateStore, shell, browse
       draft.wtMode = args.wtMode;
       changed = true;
     }
-    if (pinInfo && pinInfo.isDirectory && !draft.pinnedPaths.some((p) => samePath(p, pinInfo.path))) {
-      draft.pinnedPaths = [...draft.pinnedPaths, pinInfo.path];
-      changed = true;
-    }
-    if (unpinTarget) {
-      const nextPinned = draft.pinnedPaths.filter((p) => !samePath(p, unpinTarget));
-      if (nextPinned.length !== draft.pinnedPaths.length) {
-        draft.pinnedPaths = nextPinned;
-        changed = true;
-      }
-    }
     return changed;
   });
+  if (pinLimitExceeded) {
+    return errorResult(`收藏目录已达 ${MAX_PINNED_PATHS} 个上限，请先移除部分收藏后再添加`);
+  }
   const removedPins = args.clearInvalidPins ? await browserService.clearInvalidPins() : 0;
   // stateStore version bump automatically invalidates quick roots without re-probing Windows drives.
   return {

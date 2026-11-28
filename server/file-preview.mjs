@@ -26,8 +26,27 @@ const MAX_DIRECT_IMAGE_BYTES = 2 * 1024 * 1024;
 const MAX_DIRECT_THUMB_BYTES = 200 * 1024;
 const MAX_GDI_THUMB_BYTES = 32 * 1024 * 1024;
 
+const BINARY_EXTS = new Set([
+  '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.odt', '.ods', '.odp', '.epub', '.mobi', '.chm',
+  '.zip', '.7z', '.rar', '.gz', '.tgz', '.bz2', '.xz', '.zst', '.lz4', '.tar', '.cab', '.iso', '.dmg',
+  '.vhd', '.vhdx', '.msi', '.msix', '.appx', '.nupkg', '.vsix', '.jar', '.war', '.ear', '.apk', '.ipa',
+  '.deb', '.rpm', '.whl', '.crx',
+  '.exe', '.dll', '.sys', '.drv', '.ocx', '.scr', '.cpl', '.so', '.dylib', '.a', '.lib', '.o', '.class',
+  '.pyc', '.pyo', '.wasm', '.node', '.lnk',
+  '.mp3', '.wav', '.flac', '.aac', '.m4a', '.ogg', '.opus', '.wma', '.mid', '.midi',
+  '.mp4', '.mkv', '.avi', '.mov', '.wmv', '.flv', '.webm', '.m4v', '.mpg', '.mpeg', '.3gp',
+  '.tif', '.tiff', '.psd', '.heic', '.heif', '.avif', '.raw', '.cr2', '.nef', '.dng',
+  '.ttf', '.otf', '.woff', '.woff2', '.eot', '.fon',
+  '.sqlite', '.sqlite3', '.mdb', '.accdb', '.parquet', '.arrow', '.feather', '.pickle', '.pkl',
+  '.npy', '.npz', '.pt', '.pth', '.onnx', '.safetensors', '.gguf',
+]);
+
 export function isImageExt(ext) {
   return IMAGE_MIME_MAP.has(String(ext || '').toLowerCase());
+}
+
+function isBinaryExt(ext) {
+  return BINARY_EXTS.has(String(ext || '').toLowerCase());
 }
 
 function getImageMimeType(ext) {
@@ -152,7 +171,7 @@ export async function readImagePreviewDataUrl(
 }
 
 function looksBinaryBuffer(buf) {
-  const len = Math.min(buf.length, 8192);
+  const len = buf.length;
   let suspicious = 0;
   for (let i = 0; i < len; i += 1) {
     const b = buf[i];
@@ -175,7 +194,7 @@ function decodeUtf16BomText(slice) {
 
   const bodyLen = (slice.length - 2) & ~1;
   const body = slice.subarray(2, 2 + bodyLen);
-  const scanBytes = Math.min(body.length, 8192) & ~1;
+  const scanBytes = body.length & ~1;
   let suspicious = 0;
   let units = 0;
   for (let i = 0; i < scanBytes; i += 2) {
@@ -300,6 +319,17 @@ export async function readQuickLookPreview(
         kind: 'binary',
         meta,
         reason: img.error || '无法生成图片预览',
+      },
+    };
+  }
+
+  if (isBinaryExt(meta.ext)) {
+    return {
+      ok: true,
+      preview: {
+        kind: 'binary',
+        meta,
+        reason: '二进制文件，请用系统默认程序打开',
       },
     };
   }

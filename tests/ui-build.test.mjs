@@ -529,10 +529,20 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   const qRender = fs.readFileSync(path.join(PLUGIN_ROOT, 'ui/question/render.js'), 'utf8');
   assert.equal((qRender.match(/（其他补充说明）/g) || []).length, 1, 'question custom input box should be built via single helper');
 
-  // Reduced-motion .is-copied specificity, narrow prefs-bar drawer padding, wide row-actions reset,
-  // dynamic dark-mode active tab contrast, and dead CSS/queue cleanups.
-  assert.match(themeCss, /:is\(\.mini-btn,\s*\.hdr-btn,\s*\.hdr-btn\.subtle-fill\)\.is-copied/);
-  assert.match(browserCss, /:is\(\.icon-btn,\s*\.pill-btn,\s*\.pill-btn\.primary\)\.is-copied/);
+  // Reduced-motion .is-copied unified rule, modal exit layout, status-bar opacity-only transition,
+  // batch-bar exit state, narrow prefs-bar drawer padding, wide row-actions reset, and dead CSS cleanups.
+  assert.match(themeCss, /dialog\.win-modal\s*\{[^}]*flex-direction:\s*column/);
+  assert.equal(/dialog\.win-modal\[open\]\s*\{[^}]*flex-direction:\s*column/.test(themeCss), false);
+  assert.match(themeCss, /\.status-bar\s*\{[^}]*transition:\s*opacity\s+var\(--dur-fast\)\s+var\(--ease-out\)/);
+  assert.equal(/\.status-bar\s*\{[^}]*transition:[^;]*(?:height|padding-block|border-top-width)/.test(themeCss), false);
+  assert.match(themeCss, /@keyframes\s+uiCopiedHold\s*\{\s*0%,\s*78%\s*\{[^}]*color:\s*var\(--text-success\)/);
+  assert.equal(/(?:^|\n)\.is-copied\s*\{[^}]*background:\s*var\(--bg-success\)/.test(themeCss), false);
+  assert.match(themeCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*\.is-copied,\s*\.is-copied:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--bg-success\)\s*!important/);
+  assert.equal(themeCss.includes(':is(.mini-btn, .hdr-btn, .hdr-btn.subtle-fill).is-copied'), false);
+  assert.equal(browserCss.includes(':is(.icon-btn, .pill-btn, .pill-btn.primary).is-copied'), false);
+  assert.match(browserCss, /\.batch-bar\s*\{[^}]*opacity:\s*0;[^}]*pointer-events:\s*none;/);
+  assert.match(browserCss, /\.batch-bar\.is-open\s*\{[^}]*opacity:\s*1;[^}]*pointer-events:\s*auto;/);
+  assert.match(browserCss, /@starting-style\s*\{\s*\.batch-bar\.is-open\s*\{\s*opacity:\s*0;/);
   assert.match(browserCss, /@container\s+browser-app\s*\(max-width:\s*420px\)[\s\S]*\.batch-bar\s+\.pill-btn\.is-copied\s*\{[^}]*--icon-start:\s*var\(--icon-check\)/);
   assert.match(browserCss, /\.prefs-bar\s*\{[^}]*--prefs-pad-x:\s*14px;[^}]*--prefs-pad-y:\s*8px;[^}]*padding:\s*0\s+var\(--prefs-pad-x\)/);
   assert.match(browserCss, /@container\s+browser-app\s*\(max-width:\s*380px\)[\s\S]*\.prefs-bar\s*\{[^}]*--prefs-pad-y:\s*6px/);

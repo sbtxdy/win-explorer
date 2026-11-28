@@ -2292,11 +2292,13 @@ test('browser reports iframe size changes when batch-bar or wrap-wt-mode visibil
   rows[0].dispatch('click');
   rows[1].dispatch('click', { ctrlKey: true });
   assert.equal(batchBar.style.display, 'flex');
+  assert.equal(batchBar.classList.contains('is-open'), true);
   assert.equal(sizeEvents().at(-1).params.height, 582);
 
   // Clearing selection hides batch-bar and restores height.
   env.elements.get('btn-batch-clear').click();
   assert.equal(batchBar.style.display, 'none');
+  assert.equal(batchBar.classList.contains('is-open'), false);
   assert.equal(sizeEvents().at(-1).params.height, 524);
 
   // Opening prefs and switching terminalApp to pwsh hides wrap-wt-mode and reports updated height.

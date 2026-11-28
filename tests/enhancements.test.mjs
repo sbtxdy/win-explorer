@@ -1126,6 +1126,61 @@ test('readQuickLookPreview decodes GBK/GB18030 text and handles truncated UTF-8 
   }
 });
 
+test('readQuickLookPreview treats unambiguous binary extensions (e.g. .pdf) and late-offset binary bytes as binary without hurting .ts/.ps/.pl', async () => {
+  const tmpDir = makeTempDir();
+  try {
+    // Uncompressed pure-ASCII PDF must classify as binary without reading/dumping PDF source.
+    const pdfPath = path.join(tmpDir, 'spec.pdf');
+    fs.writeFileSync(pdfPath, '%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n', 'utf8');
+    const pdfRes = await readQuickLookPreview(pdfPath);
+    assert.equal(pdfRes.ok, true);
+    assert.equal(pdfRes.preview.kind, 'binary');
+
+    // Extensionless/unknown file with >8KB text preamble followed by NUL/binary bytes must be caught by full-slice scan.
+    const lateBinPath = path.join(tmpDir, 'mixed-late-binary.dat');
+    const headerText = Buffer.from('A'.repeat(9000), 'utf8');
+    const binaryTail = Buffer.from([0x78, 0x9c, 0x00, 0x01, 0x02, 0xff]);
+    fs.writeFileSync(lateBinPath, Buffer.concat([headerText, binaryTail]));
+    const lateBinRes = await readQuickLookPreview(lateBinPath);
+    assert.equal(lateBinRes.ok, true);
+    assert.equal(lateBinRes.preview.kind, 'binary');
+
+    // UTF-16LE text >8KB stays text; UTF-16LE with NUL unit after 8KB is classified as binary.
+    const utf16TextPath = path.join(tmpDir, 'long-utf16.txt');
+    const longBody = 'Hello\r\n'.repeat(1500);
+    fs.writeFileSync(utf16TextPath, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(longBody, 'utf16le')]));
+    const utf16TextRes = await readQuickLookPreview(utf16TextPath);
+    assert.equal(utf16TextRes.ok, true);
+    assert.equal(utf16TextRes.preview.kind, 'text');
+    assert.equal(utf16TextRes.preview.text.startsWith('Hello\r\n'), true);
+
+    const utf16LateNulPath = path.join(tmpDir, 'late-nul-utf16.bin');
+    fs.writeFileSync(
+      utf16LateNulPath,
+      Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('B'.repeat(4500), 'utf16le'), Buffer.from([0x00, 0x00])])
+    );
+    const utf16LateNulRes = await readQuickLookPreview(utf16LateNulPath);
+    assert.equal(utf16LateNulRes.ok, true);
+    assert.equal(utf16LateNulRes.preview.kind, 'binary');
+
+    // Ambiguous extensions (.ts, .ps, .pl) with text content must NOT be short-circuited as binary.
+    for (const [name, content] of [
+      ['app.ts', 'export const x: number = 1;\n'],
+      ['script.ps', '%!PS-Adobe-3.0\nshowpage\n'],
+      ['tool.pl', 'use strict;\nprint "ok\\n";\n'],
+    ]) {
+      const p = path.join(tmpDir, name);
+      fs.writeFileSync(p, content, 'utf8');
+      const r = await readQuickLookPreview(p);
+      assert.equal(r.ok, true);
+      assert.equal(r.preview.kind, 'text', `${name} must remain text previewable`);
+      assert.equal(r.preview.text, content);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('create_directory and rename_entry bound stalled remote/network existence probes and write I/O', async (t) => {
   const tmpDir = makeTempDir();
   try {

@@ -80,7 +80,10 @@ async function handleAskCard(args, { shell, questionStore }) {
     return errorResult(`提问卡片参数校验失败：\n- ${parsed.issues.join('\n- ')}`);
   }
   try {
-    questionStore?.saveCard(parsed.card);
+    questionStore?.saveCard(parsed.card, {
+      filesTruncated: parsed.filesTruncated,
+      filesOmittedCount: parsed.filesOmittedCount,
+    });
   } catch (err) {
     process.stderr.write(`[win-explorer:question] Failed to persist card: ${err.message}\n`);
   }
@@ -112,13 +115,14 @@ async function handleAskCard(args, { shell, questionStore }) {
 
 export async function handleGetQuestionState(args, { questionStore, shell } = {}) {
   let record = questionStore?.getRecord(args.cardId) || null;
+  let parsed = null;
   if (args.cardInput && !args.cardId) {
     const refCandidates = [
       args.cardInput.baseDir,
       ...(Array.isArray(args.cardInput.files) ? args.cardInput.files : []),
     ];
     const knownDrives = await resolveDrivesForPaths(refCandidates, shell);
-    const parsed = await normalizeQuestionCardInput(args.cardInput, {
+    parsed = await normalizeQuestionCardInput(args.cardInput, {
       knownDrives,
       remoteTimeoutMs: REMOTE_PROBE_TIMEOUT_MS,
     });
@@ -126,10 +130,16 @@ export async function handleGetQuestionState(args, { questionStore, shell } = {}
     record = questionStore?.findMatchingRecord(parsed.card);
   }
   if (args.cardInput && !record) return errorResult('未能确定对应的提问卡片，正在等待原始回执');
+  const filesTruncated = Boolean(record?.filesTruncated || parsed?.filesTruncated);
+  const filesOmittedCount = Number.isInteger(record?.filesOmittedCount) && record.filesOmittedCount > 0
+    ? record.filesOmittedCount
+    : (Number.isInteger(parsed?.filesOmittedCount) && parsed.filesOmittedCount > 0 ? parsed.filesOmittedCount : 0);
   return {
     content: [{ type: 'text', text: record?.submission ? '已有作答记录' : '待作答' }],
     structuredContent: {
       ...(args.cardInput && record ? { card: record.card } : {}),
+      ...(args.cardInput && record && filesTruncated ? { filesTruncated: true } : {}),
+      ...(args.cardInput && record && filesOmittedCount > 0 ? { filesOmittedCount } : {}),
       submission: record?.submission || null,
       draft: record?.submission ? null : (record?.draft || null),
     },

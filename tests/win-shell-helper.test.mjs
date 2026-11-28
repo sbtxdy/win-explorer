@@ -49,6 +49,15 @@ test('win-shell-helper.ps1 is strictly pure ASCII for Windows PowerShell 5.1 loc
     true,
     'Start-WtInDir must constrain Get-Command to Application'
   );
+  assert.equal(
+    ps1.includes('Invoke-ClipboardWithRetry'),
+    false,
+    'clipboard operations must not multiply .NET built-in retries with an outer retry loop'
+  );
+  assert.equal(ps1.includes('WriteClipboardDropFiles'), true, 'copy_file must write CF_HDROP via native Win32');
+  assert.equal(ps1.includes('ClearClipboard'), true, 'empty copy_text must clear clipboard via bounded Win32 helper');
+  assert.equal(ps1.includes('Read-ClipboardSnapshot'), true, 'get_clipboard_files must read a single IDataObject snapshot');
+  assert.equal(ps1.includes('New-ClipboardPngPath'), true, 'clipboard PNG branches must share filename builder');
 });
 
 test('RecycleOnlyProgressSink aborts permanent deletion in live Win32 IFileOperation without deleting target file', { skip: SKIP_PS_SPAWN }, () => {
@@ -107,9 +116,11 @@ public static class PermanentDeleteProbe {
       '@{ hrAllowed = $hrAllowed; blockedBefore = $blockedBefore; hrBlocked = $hrBlocked; blockedAfter = $blockedAfter; setHr = $hrs[0]; advHr = $hrs[1]; itemHr = $hrs[2]; delHr = $hrs[3]; perfHr = $hrs[4]; aborted = $aborted; liveBlocked = $liveBlocked } | ConvertTo-Json -Compress',
     ].join('\n');
 
+    const probeFile = path.join(tmpDir, 'recycle-sink-probe.ps1');
+    fs.writeFileSync(probeFile, probeScript, 'utf8');
     const res = spawnSync(
       'powershell.exe',
-      ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-Command', probeScript],
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', probeFile],
       {
         encoding: 'utf8',
         windowsHide: true,
@@ -117,7 +128,7 @@ public static class PermanentDeleteProbe {
         env: { ...process.env, VICTIM_PATH: victim },
       }
     );
-    assert.equal(res.status, 0, res.stderr || res.stdout);
+    assert.equal(res.status, 0, res.stderr || res.stdout || (res.error ? res.error.message : 'spawnSync failed'));
     const parsed = JSON.parse(res.stdout.trim());
     assert.equal(parsed.hrAllowed, 0);
     assert.equal(parsed.blockedBefore, false);
@@ -339,6 +350,86 @@ test('win-shell-helper.ps1 parses cleanly and responds to ping, get_drives, make
     assert.equal(longClip.ok, true);
     assert.equal(longClip.kind, 'files');
     assert.equal(longClip.paths[0].toLowerCase(), longPng.toLowerCase());
+
+    // Multi-file copy_file with Unicode filename and copy_text / empty clear round-trips.
+    const unicodeFile = path.join(tmpDir, '测试文件.txt');
+    fs.writeFileSync(unicodeFile, 'hello', 'utf8');
+    const multiCopy = await worker.send('copy_file', { paths: [samplePng, unicodeFile] });
+    assert.equal(multiCopy.ok, true);
+    assert.equal(multiCopy.count, 2);
+    const multiClip = await worker.send('get_clipboard_files', { imageDir: '' });
+    assert.equal(multiClip.ok, true);
+    assert.equal(multiClip.kind, 'files');
+    assert.deepEqual(
+      multiClip.paths.map((p) => p.toLowerCase()),
+      [samplePng.toLowerCase(), unicodeFile.toLowerCase()]
+    );
+
+    const textPayload = 'win-explorer 剪贴板测试 123';
+    const textCopy = await worker.send('copy_text', { text: textPayload });
+    assert.equal(textCopy.ok, true);
+    const textClip = await worker.send('get_clipboard_files', { imageDir: '' });
+    assert.equal(textClip.ok, true);
+    assert.equal(textClip.kind, 'text');
+    assert.equal(textClip.text, textPayload);
+
+    // Held clipboard lock (with active content) must fail within bounded retry window (~0.6-1.5s) instead of 6-12s multiplication.
+    const clipLocker = spawn(
+      'powershell.exe',
+      [
+        '-NoLogo',
+        '-NoProfile',
+        '-NonInteractive',
+        '-STA',
+        '-Command',
+        "Add-Type -AssemblyName System.Windows.Forms; Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class ClipHold { [DllImport(\"user32.dll\", SetLastError=true)] public static extern bool OpenClipboard(IntPtr h); [DllImport(\"user32.dll\")] public static extern bool CloseClipboard(); }'; $f = New-Object System.Windows.Forms.Form; $h = $f.Handle; if ([ClipHold]::OpenClipboard($h)) { Write-Output HELD; Start-Sleep -Seconds 8; [ClipHold]::CloseClipboard() | Out-Null } else { Write-Output BUSY }; $f.Dispose()",
+      ],
+      { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
+    );
+    try {
+      const holdState = await new Promise((resolve, reject) => {
+        let out = '';
+        const timer = setTimeout(() => reject(new Error('clipLocker timed out')), 8000);
+        clipLocker.stdout.on('data', (chunk) => {
+          out += chunk.toString('utf8');
+          if (out.includes('HELD') || out.includes('BUSY')) {
+            clearTimeout(timer);
+            resolve(out.includes('HELD') ? 'HELD' : 'BUSY');
+          }
+        });
+        clipLocker.on('error', (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+      });
+      if (holdState === 'HELD') {
+        const t0 = Date.now();
+        await assert.rejects(() => worker.send('copy_file', { paths: [samplePng] }, 5000));
+        const copyFileElapsed = Date.now() - t0;
+        assert.ok(copyFileElapsed < 2500, `locked copy_file must fail promptly (<2.5s), took ${copyFileElapsed}ms`);
+
+        const t1 = Date.now();
+        await assert.rejects(() => worker.send('copy_text', { text: 'blocked' }, 5000));
+        const copyTextElapsed = Date.now() - t1;
+        assert.ok(copyTextElapsed < 3000, `locked copy_text must fail promptly (<3s), took ${copyTextElapsed}ms`);
+
+        const t2 = Date.now();
+        await assert.rejects(() => worker.send('get_clipboard_files', { imageDir: '' }, 5000));
+        const getClipElapsed = Date.now() - t2;
+        assert.ok(getClipElapsed < 2500, `locked get_clipboard_files must fail promptly (<2.5s), took ${getClipElapsed}ms`);
+      }
+    } finally {
+      if (!clipLocker.killed) {
+        try { clipLocker.kill(); } catch {}
+      }
+    }
+
+    // Empty copy_text clears clipboard cleanly once the lock is released.
+    const clearCopy = await worker.send('copy_text', { text: '' });
+    assert.equal(clearCopy.ok, true);
+    const emptyClip = await worker.send('get_clipboard_files', { imageDir: '' });
+    assert.equal(emptyClip.ok, true);
+    assert.equal(emptyClip.kind, 'empty');
 
     // Extended UNC and Volume device paths must remain fail-closed in recycle_items.
     await assert.rejects(
