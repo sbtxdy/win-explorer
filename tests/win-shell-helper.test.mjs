@@ -223,7 +223,7 @@ test('win-shell-helper.ps1 parses cleanly and responds to ping, get_drives, make
   checkPowerShellHelper({ parseAst: true });
 
   const worker = new WinShellWorker();
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-ps-'));
+  const tmpDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-ps-')));
   let locker = null;
   try {
     const pingRes = await worker.send('ping');
