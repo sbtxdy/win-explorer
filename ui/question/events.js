@@ -328,7 +328,32 @@ elLightbox.addEventListener('keydown', (e) => {
 elLightbox.addEventListener('close', () => {
   state.lightboxItem = null;
   clearLightboxStatus();
-  if (sizeReporter) sizeReporter.resetMenuHeight();
+  const seq = ++lightboxCloseSeq;
+  if (!sizeReporter) return;
+  const finishReset = () => {
+    if (seq === lightboxCloseSeq) lightboxClosing = false;
+    if (state.disposed || seq !== lightboxCloseSeq || elLightbox.open || ctxMenu.isOpen()) return;
+    sizeReporter.resetMenuHeight();
+  };
+  const anims = typeof elLightbox.getAnimations === 'function'
+    ? elLightbox.getAnimations().filter((a) => a && a.playState !== 'finished')
+    : [];
+  if (anims.length > 0) {
+    lightboxClosing = true;
+    let failsafeTimer = null;
+    const failsafe = new Promise((resolve) => {
+      failsafeTimer = setTimeout(resolve, 220);
+    });
+    Promise.race([
+      Promise.allSettled(anims.map((a) => a.finished)),
+      failsafe,
+    ]).then(() => {
+      clearTimeout(failsafeTimer);
+      finishReset();
+    });
+  } else {
+    finishReset();
+  }
 });
 
 elBtnEditAnswer.addEventListener('click', () => {

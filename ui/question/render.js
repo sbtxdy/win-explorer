@@ -135,20 +135,23 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
   return chip;
 }
 
-function focusAfterChipRemove({ questionId = null, removedIdx = 0 } = {}) {
+function focusAfterChipRemove({ questionId = null, removedIdx = 0, scroll = false } = {}) {
+  let target = null;
   if (questionId) {
     const block = findQuestionBlock(questionId);
     const rmBtns = block ? block.querySelectorAll('.file-chip-btn.remove') : [];
-    const target =
+    target =
       rmBtns[Math.min(removedIdx, rmBtns.length - 1)] ||
       block?.querySelector('.q-textarea') ||
       block?.querySelector('.q-paste-btn');
-    focusIfAvailable(target);
-    return;
+  } else {
+    const rmBtns = elExtraList.querySelectorAll('.file-chip-btn.remove');
+    const fallback = !elBtnPasteGlobal.disabled ? elBtnPasteGlobal : elBtnSubmit;
+    target = rmBtns[Math.min(removedIdx, rmBtns.length - 1)] || fallback;
   }
-  const rmBtns = elExtraList.querySelectorAll('.file-chip-btn.remove');
-  const fallback = !elBtnPasteGlobal.disabled ? elBtnPasteGlobal : elBtnSubmit;
-  const target = rmBtns[Math.min(removedIdx, rmBtns.length - 1)] || fallback;
+  if (scroll && target && typeof target.scrollIntoView === 'function') {
+    target.scrollIntoView({ block: 'nearest' });
+  }
   focusIfAvailable(target);
 }
 
@@ -178,8 +181,18 @@ function removeAttachmentWithUndo(target, { questionId = null } = {}) {
     onAction: () => {
       if (state.disposed || state.submitting || state.submission || state.card !== targetCard) return;
       const liveFiles = getFiles();
-      if (!liveFiles || liveFiles.some((it) => samePath(it.path, removedItem.path))) return;
-      liveFiles.splice(Math.min(removedIdx, liveFiles.length), 0, removedItem);
+      if (!liveFiles) return;
+      const existingIdx = liveFiles.findIndex((it) => samePath(it.path, removedItem.path));
+      if (existingIdx >= 0) {
+        focusAfterChipRemove(
+          questionId
+            ? { questionId, removedIdx: existingIdx, scroll: true }
+            : { removedIdx: existingIdx, scroll: true }
+        );
+        return;
+      }
+      const insertIdx = Math.min(removedIdx, liveFiles.length);
+      liveFiles.splice(insertIdx, 0, removedItem);
       if (questionId) {
         const liveDraft = state.drafts[questionId];
         const q = (state.card.questions || []).find((it) => it.id === questionId);
@@ -191,6 +204,11 @@ function removeAttachmentWithUndo(target, { questionId = null } = {}) {
       }
       scheduleDraftSave();
       render();
+      focusAfterChipRemove(
+        questionId
+          ? { questionId, removedIdx: insertIdx, scroll: true }
+          : { removedIdx: insertIdx, scroll: true }
+      );
     },
   });
 }

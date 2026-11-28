@@ -54,6 +54,8 @@ let draftSaveTimer = null;
 let draftSaveInFlight = false;
 let draftSaveDirty = false;
 let lightboxReqSeq = 0;
+let lightboxCloseSeq = 0;
+let lightboxClosing = false;
 let lightboxStatusTimer = null;
 
 const elCard = document.getElementById('qcard');
@@ -250,7 +252,7 @@ const ctxMenu = window.WinExplorerMenu.createContextMenu({
   getMaxHeight: sizeReporter.getMaxHeight,
   onExpandHeight: sizeReporter.expandForMenu,
   onClose: () => {
-    if (!elLightbox.open) sizeReporter.resetMenuHeight();
+    if (!elLightbox.open && !lightboxClosing) sizeReporter.resetMenuHeight();
   },
 });
 
@@ -439,6 +441,8 @@ function ensureImageThumb(fileItem, imgEl) {
 
 function openImageLightbox(fileItem) {
   if (!fileItem || !fileItem.path) return;
+  lightboxCloseSeq += 1;
+  lightboxClosing = false;
   ctxMenu.close();
   clearLightboxStatus();
   state.lightboxItem = fileItem;

@@ -1533,6 +1533,10 @@ test('browser inline rename guards navigation/tab-switch and concurrent F2 races
   env.emitWindowEvent('keydown', { key: 'F2', preventDefault() {} });
   const input1 = listEl.querySelector('.inline-rename-input');
   assert.ok(input1);
+  assert.equal(input1.getAttribute('autocomplete'), 'off');
+  assert.equal(input1.getAttribute('autocorrect'), 'off');
+  assert.equal(input1.getAttribute('autocapitalize'), 'none');
+  assert.equal(input1.getAttribute('spellcheck'), 'false');
   input1.value = 'a1.txt';
   input1.dispatch('keydown', { key: 'Enter', preventDefault() {}, stopPropagation() {} });
   assert.equal(input1.disabled, true, 'committing rename must disable the input while RPC is in flight');

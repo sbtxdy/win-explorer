@@ -567,4 +567,23 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.match(browserCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*\.loading-bar::after\s*\{[^}]*border-top:\s*2px\s+solid\s+Highlight/);
   assert.match(browserCss, /\.prefs-bar\s*\{[^}]*transition-property:[^;]*overflow-y[^;]*;[^}]*step-start/);
   assert.match(browserCss, /\.prefs-bar\.open\s*\{[^}]*step-end/);
+
+  // Explicit label[for] bindings in browser #prefs-bar and text-correction opt-out on identifier/path/filter inputs.
+  for (const id of ['chk-hidden', 'sel-folder-dbl', 'sel-terminal-app', 'sel-wt-mode', 'chk-internal']) {
+    assert.match(browserTpl, new RegExp(`<label\\b[^>]*\\bfor="${id}"[^>]*>`), `prefs-bar label must explicitly target #${id}`);
+  }
+  for (const [tpl, id] of [
+    [browserTpl, 'path-input'],
+    [browserTpl, 'search-input'],
+    [browserTpl, 'action-dialog-input'],
+    [inlineTpl, 'filter-input'],
+  ]) {
+    const tag = tpl.match(new RegExp(`<input\\b[^>]*\\bid="${id}"[^>]*>`))?.[0] || '';
+    assert.ok(tag, `expected input #${id}`);
+    assert.match(tag, /\bautocomplete="off"/);
+    assert.match(tag, /\bautocorrect="off"/);
+    assert.match(tag, /\bautocapitalize="none"/);
+    assert.match(tag, /\bspellcheck="false"/);
+  }
+  assert.equal(qRender.includes("spellcheck"), false, 'free-text question textarea must preserve browser spellcheck defaults');
 });

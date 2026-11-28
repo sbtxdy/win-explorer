@@ -29,18 +29,18 @@
     <div class="roots-bar" id="roots-bar"></div>
 
     <div class="prefs-bar" id="prefs-bar">
-      <label class="prefs-label">
+      <label class="prefs-label" for="chk-hidden">
         <input type="checkbox" id="chk-hidden" />
         显示隐藏/系统文件
       </label>
-      <label class="prefs-label">
+      <label class="prefs-label" for="sel-folder-dbl">
         双击文件夹：
         <select class="select-sort" id="sel-folder-dbl">
           <option value="enter">进入目录</option>
           <option value="reveal">在资源管理器定位</option>
         </select>
       </label>
-      <label class="prefs-label">
+      <label class="prefs-label" for="sel-terminal-app">
         终端引擎：
         <select class="select-sort" id="sel-terminal-app">
           <option value="auto">自动</option>
@@ -50,7 +50,7 @@
           <option value="powershell">Windows PowerShell</option>
         </select>
       </label>
-      <label class="prefs-label" id="wrap-wt-mode">
+      <label class="prefs-label" id="wrap-wt-mode" for="sel-wt-mode">
         Terminal 窗口：
         <select class="select-sort" id="sel-wt-mode">
           <option value="new_tab">复用窗口新建标签页</option>
@@ -59,7 +59,7 @@
       </label>
       <button class="pill-btn" id="btn-clear-invalid-pins" style="display:none;" type="button"></button>
       <button class="pill-btn" id="btn-clean-cache" type="button" title="清理未被任何提问记录或草稿引用的临时截图">清理截图缓存</button>
-      <label class="prefs-label" id="wrap-internal" style="display:none;">
+      <label class="prefs-label" id="wrap-internal" for="chk-internal" style="display:none;">
         <input type="checkbox" id="chk-internal" />
         包含内部元数据文件
       </label>
@@ -71,13 +71,13 @@
         <button class="icon-btn ui-icon" id="btn-forward" type="button" data-icon="arrow-r" title="前进 (Alt+→)" aria-label="前进" disabled></button>
         <button class="icon-btn ui-icon" id="btn-up" type="button" data-icon="arrow-u" title="返回上级目录 (Alt+↑)" aria-label="返回上级目录"></button>
         <div class="breadcrumbs" id="breadcrumbs" role="navigation" aria-label="当前路径" title="点击路径跳转，点空白处或右侧按钮编辑路径 (Ctrl+L)"></div>
-        <input class="path-input" id="path-input" type="text" style="display:none;" aria-label="输入目录路径" placeholder="输入路径后回车，例如 C:\Projects\demo 或 ~/.gemini" />
+        <input class="path-input" id="path-input" type="text" style="display:none;" aria-label="输入目录路径" placeholder="输入路径后回车，例如 C:\Projects\demo 或 ~/.gemini" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
         <button class="icon-btn ui-icon" id="btn-edit-path" type="button" data-icon="edit" title="手动输入路径 (Ctrl+L)" aria-label="手动输入路径"></button>
         <button class="icon-btn ui-icon" id="btn-pin" type="button" data-icon="star-outline" title="收藏/取消收藏当前目录" aria-label="收藏当前目录" aria-pressed="false"></button>
       </div>
       <div class="filter-row">
         <div class="search-wrap search-field">
-          <input class="search-input search-field-input" id="search-input" type="text" aria-label="按名称过滤文件" placeholder="按名称过滤... (Ctrl+F)" />
+          <input class="search-input search-field-input" id="search-input" type="text" aria-label="按名称过滤文件" placeholder="按名称过滤... (Ctrl+F)" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
           <button class="search-field-clear ui-icon" id="btn-clear-search" type="button" style="display:none;" data-icon="close" aria-label="清除过滤"></button>
         </div>
         <button class="pill-btn toggle-btn" id="btn-recursive" type="button" aria-pressed="false" title="搜索时向下递归扫描最多 4 层子目录（2 秒超时保护）">含子目录</button>
@@ -146,7 +146,7 @@
     </div>
     <div class="action-dialog-body win-modal-body">
       <p class="action-dialog-desc" id="action-dialog-desc"></p>
-      <input class="action-dialog-input" id="action-dialog-input" type="text" style="display:none;" aria-label="文件夹名称" />
+      <input class="action-dialog-input" id="action-dialog-input" type="text" style="display:none;" aria-label="文件夹名称" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
       <div class="action-dialog-error" id="action-dialog-error" role="alert" style="display:none;"></div>
       <ul class="action-dialog-list" id="action-dialog-list" style="display:none;"></ul>
     </div>

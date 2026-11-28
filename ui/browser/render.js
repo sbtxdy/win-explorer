@@ -462,6 +462,10 @@ function createBrowserRow(item, isDirMode) {
     input.value = item.name;
     input.disabled = Boolean(state.renamingSubmitting);
     input.setAttribute('aria-label', `重命名 ${item.name}`);
+    input.setAttribute('autocomplete', 'off');
+    input.setAttribute('autocorrect', 'off');
+    input.setAttribute('autocapitalize', 'none');
+    input.setAttribute('spellcheck', 'false');
     let settled = false;
     const finish = (commit, restoreFocus = false) => {
       if (settled) return;

@@ -2919,3 +2919,160 @@ test('question single-choice attachment undo preserves mutual exclusion and past
   assert.equal(qCount.textContent, '已答 2 / 2 题');
   assert.equal(qCount.classList.contains('is-complete'), true);
 });
+
+test('question attachment undo restores keyboard focus and lightbox waits for exit animation before shrinking iframe', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  const timers = [];
+  env.sandbox.setTimeout = (fn, ms) => {
+    const entry = { fn, ms, cleared: false };
+    timers.push(entry);
+    return timers.length;
+  };
+  env.sandbox.clearTimeout = (id) => {
+    if (timers[id - 1]) timers[id - 1].cleared = true;
+  };
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: {
+      hostCapabilities: { message: {}, updateModelContext: {} },
+      hostContext: { theme: 'dark' },
+    },
+  });
+  await flush();
+
+  env.elements.get('qcard').clientHeight = 240;
+  env.elements.get('q-body').clientHeight = 90;
+  env.elements.get('q-body').scrollHeight = 90;
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        card: {
+          cardId: 'q-undo-focus-and-lightbox-exit',
+          title: '撤销焦点与灯箱退场缩高',
+          files: [{ name: 'preview.png', path: 'D:\\repo\\preview.png', exists: true, size: 512, ext: '.png' }],
+          questions: [
+            {
+              id: 'q1',
+              prompt: '单选含附件',
+              type: 'single',
+              options: [{ value: 'a', label: '选项 A' }],
+            },
+          ],
+        },
+        draft: {
+          answers: {
+            q1: {
+              selected: [],
+              customOpen: true,
+              custom: '',
+              files: [{ name: 'q1.png', path: 'D:\\repo\\q1.png', exists: true, size: 200, ext: '.png' }],
+            },
+          },
+          extraFiles: [{ name: 'extra.png', path: 'D:\\repo\\extra.png', exists: true, size: 300, ext: '.png' }],
+        },
+        submission: null,
+      },
+    },
+  });
+  await flush();
+
+  const statusBar = env.elements.get('status-bar');
+  const extraList = env.elements.get('extra-files-list');
+  const q1Block = () => env.elements.get('q-body').querySelectorAll('.q-item')[0];
+
+  // 1) Extra attachment remove -> focus Undo button -> activate Undo -> focus returns to restored chip remove button (never BODY).
+  extraList.querySelector('.file-chip-btn.remove').click();
+  assert.strictEqual(env.sandbox.document.activeElement, env.elements.get('btn-paste-global'));
+  const undoExtraBtn = statusBar.querySelector('.status-bar-action');
+  assert.ok(undoExtraBtn);
+  undoExtraBtn.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, undoExtraBtn);
+  undoExtraBtn.click();
+  const restoredExtraRm = extraList.querySelector('.file-chip-btn.remove');
+  assert.ok(restoredExtraRm);
+  assert.strictEqual(
+    env.sandbox.document.activeElement,
+    restoredExtraRm,
+    'undoing extra attachment must restore focus to the restored chip remove button'
+  );
+
+  // 2) Single-choice per-question attachment remove -> switch to preset A -> focus & activate Undo -> custom box reopens and focus lands on restored remove button.
+  q1Block().querySelector('.file-chip-btn.remove').click();
+  q1Block().querySelectorAll('.q-opt')[0].dispatch('click');
+  const undoQ1Btn = statusBar.querySelector('.status-bar-action');
+  assert.ok(undoQ1Btn);
+  undoQ1Btn.focus();
+  undoQ1Btn.click();
+  const restoredQ1Rm = q1Block().querySelector('.file-chip-btn.remove');
+  assert.ok(restoredQ1Rm);
+  assert.strictEqual(
+    env.sandbox.document.activeElement,
+    restoredQ1Rm,
+    'undoing per-question attachment must restore focus to the restored chip remove button'
+  );
+
+  // 3) Lightbox close waits for active exit animations before shrinking iframe height, and clears failsafe timer on completion.
+  const sizes = () => env.posted.filter((m) => m.method === 'ui/notifications/size-changed').map((m) => m.params.height);
+  const refThumb = env.elements.get('ref-files-list').querySelector('.file-chip-thumb-btn');
+  const lightbox = env.elements.get('img-lightbox');
+  const makeDeferred = () => {
+    let resolve;
+    const promise = new Promise((r) => { resolve = r; });
+    return { promise, resolve };
+  };
+
+  refThumb.click();
+  assert.equal(lightbox.open, true);
+  assert.ok(sizes().at(-1) >= 460);
+
+  const exitAnim1 = makeDeferred();
+  lightbox.getAnimations = () => [{ playState: 'running', finished: exitAnim1.promise }];
+  const sizeCountBeforeClose = sizes().length;
+  env.elements.get('btn-lightbox-close').click();
+  assert.equal(lightbox.open, false);
+  assert.equal(sizes().length, sizeCountBeforeClose, 'must NOT shrink iframe synchronously while lightbox exit animation is running');
+  const failsafe1 = timers.findLast((t) => t.ms === 220 && !t.cleared);
+  assert.ok(failsafe1);
+
+  exitAnim1.resolve();
+  await flush();
+  assert.equal(failsafe1.cleared, true, 'settling exit animation must clear the 220ms failsafe timer');
+  assert.ok(sizes().length > sizeCountBeforeClose);
+  assert.ok(sizes().at(-1) < 460, 'iframe height must shrink after lightbox exit animation finishes');
+
+  // 4) Reopening lightbox before previous exit animation settles must invalidate stale shrink callback.
+  refThumb.click();
+  const exitAnim2 = makeDeferred();
+  lightbox.getAnimations = () => [{ playState: 'running', finished: exitAnim2.promise }];
+  env.elements.get('btn-lightbox-close').click();
+  refThumb.click();
+  assert.equal(lightbox.open, true);
+  const countWhileReopened = sizes().length;
+  exitAnim2.resolve();
+  await flush();
+  assert.equal(sizes().length, countWhileReopened, 'stale exit animation must not shrink reopened lightbox');
+  assert.ok(sizes().at(-1) >= 460);
+
+  // 5) Failsafe timeout shrinks iframe if animation stalls; zero-animation (reduced motion) shrinks synchronously.
+  const stalledAnim = makeDeferred();
+  lightbox.getAnimations = () => [{ playState: 'running', finished: stalledAnim.promise }];
+  const countBeforeStall = sizes().length;
+  env.elements.get('btn-lightbox-close').click();
+  assert.equal(sizes().length, countBeforeStall);
+  const failsafe2 = timers.findLast((t) => t.ms === 220 && !t.cleared);
+  assert.ok(failsafe2);
+  failsafe2.fn();
+  await flush();
+  assert.ok(sizes().at(-1) < 460, 'failsafe timeout must shrink iframe when exit animation stalls');
+
+  refThumb.click();
+  assert.ok(sizes().at(-1) >= 460);
+  lightbox.getAnimations = () => [];
+  env.elements.get('btn-lightbox-close').click();
+  assert.ok(sizes().at(-1) < 460, 'zero active animations (e.g. prefers-reduced-motion) must shrink synchronously');
+});
