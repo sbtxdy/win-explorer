@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { spawn, spawnSync } from 'node:child_process';
 import { checkPowerShellHelper } from '../scripts/doctor.mjs';
 import { IS_WIN, PLUGIN_ROOT } from '../server/paths.mjs';
@@ -13,6 +14,44 @@ const ONE_PX_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=',
   'base64'
 );
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k += 1) {
+      c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+    }
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function makePngChunk(type, data) {
+  const typeBuf = Buffer.from(type, 'ascii');
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32BE(data.length, 0);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+  return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+}
+
+function makeSolid1BitPng(width, height) {
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 1; // 1-bit grayscale
+  ihdr[9] = 0;
+  const rowBytes = 1 + Math.ceil(width / 8);
+  const raw = Buffer.alloc(rowBytes * height);
+  const idat = zlib.deflateSync(raw, { level: 1 });
+  return Buffer.concat([
+    sig,
+    makePngChunk('IHDR', ihdr),
+    makePngChunk('IDAT', idat),
+    makePngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
 
 test('win-shell-helper.ps1 is strictly pure ASCII for Windows PowerShell 5.1 locale safety', () => {
   checkPowerShellHelper({ parseAst: false });
@@ -256,6 +295,15 @@ test('win-shell-helper.ps1 parses cleanly and responds to ping, get_drives, make
     assert.equal(thumbRes.origWidth, 1);
     assert.equal(thumbRes.origHeight, 1);
 
+    const hugePng = path.join(tmpDir, 'huge-9000x9000.png');
+    fs.writeFileSync(hugePng, makeSolid1BitPng(9000, 9000));
+    const hugeStart = Date.now();
+    await assert.rejects(
+      () => worker.send('make_image_thumb', { path: hugePng, maxDim: 128 }),
+      /Image dimensions exceed safety limit: 9000x9000/
+    );
+    assert.ok(Date.now() - hugeStart < 3000, 'oversized pixel guard must reject before GDI+ DrawImage');
+
     const clipRes = await worker.send('get_clipboard_files', { imageDir: '' });
     assert.equal(clipRes.ok, true);
     assert.ok(['files', 'image', 'text', 'empty'].includes(clipRes.kind));
@@ -404,7 +452,10 @@ test('win-shell-helper.ps1 parses cleanly and responds to ping, get_drives, make
       });
       if (holdState === 'HELD') {
         const t0 = Date.now();
-        await assert.rejects(() => worker.send('copy_file', { paths: [samplePng] }, 5000));
+        await assert.rejects(
+          () => worker.send('copy_file', { paths: [samplePng] }, 5000),
+          /Clipboard is busy/i
+        );
         const copyFileElapsed = Date.now() - t0;
         assert.ok(copyFileElapsed < 2500, `locked copy_file must fail promptly (<2.5s), took ${copyFileElapsed}ms`);
 
@@ -414,7 +465,10 @@ test('win-shell-helper.ps1 parses cleanly and responds to ping, get_drives, make
         assert.ok(copyTextElapsed < 3000, `locked copy_text must fail promptly (<3s), took ${copyTextElapsed}ms`);
 
         const t2 = Date.now();
-        await assert.rejects(() => worker.send('get_clipboard_files', { imageDir: '' }, 5000));
+        await assert.rejects(
+          () => worker.send('get_clipboard_files', { imageDir: '' }, 5000),
+          /Clipboard is busy/i
+        );
         const getClipElapsed = Date.now() - t2;
         assert.ok(getClipElapsed < 2500, `locked get_clipboard_files must fail promptly (<2.5s), took ${getClipElapsed}ms`);
       }

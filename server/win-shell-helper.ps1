@@ -440,7 +440,9 @@ public static class WinExplorerNative {
                 System.Threading.Thread.Sleep(delayMs);
             }
         }
-        throw new Win32Exception(lastErr != 0 ? lastErr : 5);
+        int code = lastErr != 0 ? lastErr : 5;
+        string detail = new Win32Exception(code).Message;
+        throw new InvalidOperationException("Clipboard is busy (locked by another application): " + detail);
     }
 
     public static void EnsureClipboardAccessible() {
@@ -816,6 +818,8 @@ function Open-ExplorerFolder([string]$folderPath) {
 
 function Read-ClipboardPngBytes($dataObj) {
     if ($null -eq $dataObj) { return $null }
+    $maxBytes = 33554432
+    $maxPixels = [int64]67108864
     foreach ($fmt in @('PNG', 'image/png')) {
         if (-not $dataObj.GetDataPresent($fmt, $false)) { continue }
         $raw = $dataObj.GetData($fmt, $false)
@@ -823,14 +827,27 @@ function Read-ClipboardPngBytes($dataObj) {
         $bytes = $null
         try {
             if ($raw -is [byte[]]) {
+                if ($raw.Length -gt $maxBytes) { throw 'Clipboard image exceeds 32 MB limit' }
                 $bytes = $raw
             } elseif ($raw -is [System.IO.MemoryStream]) {
+                if ($raw.Length -gt $maxBytes) { throw 'Clipboard image exceeds 32 MB limit' }
                 $bytes = $raw.ToArray()
             } elseif ($raw -is [System.IO.Stream]) {
-                if ($raw.CanSeek) { $raw.Position = 0 }
+                if ($raw.CanSeek) {
+                    if ($raw.Length -gt $maxBytes) { throw 'Clipboard image exceeds 32 MB limit' }
+                    $raw.Position = 0
+                }
                 $ms = New-Object System.IO.MemoryStream
                 try {
-                    $raw.CopyTo($ms)
+                    $buf = New-Object byte[] 65536
+                    $total = 0
+                    while ($true) {
+                        $read = $raw.Read($buf, 0, $buf.Length)
+                        if ($read -le 0) { break }
+                        $total += $read
+                        if ($total -gt $maxBytes) { throw 'Clipboard image exceeds 32 MB limit' }
+                        $ms.Write($buf, 0, $read)
+                    }
                     $bytes = $ms.ToArray()
                 } finally {
                     $ms.Dispose()
@@ -844,6 +861,16 @@ function Read-ClipboardPngBytes($dataObj) {
             $bytes[0] -eq 0x89 -and $bytes[1] -eq 0x50 -and $bytes[2] -eq 0x4E -and $bytes[3] -eq 0x47 -and
             $bytes[4] -eq 0x0D -and $bytes[5] -eq 0x0A -and $bytes[6] -eq 0x1A -and $bytes[7] -eq 0x0A
         ) {
+            if (
+                $bytes.Length -ge 24 -and
+                $bytes[12] -eq 0x49 -and $bytes[13] -eq 0x48 -and $bytes[14] -eq 0x44 -and $bytes[15] -eq 0x52
+            ) {
+                $pngW = ([int64]$bytes[16] -shl 24) -bor ([int64]$bytes[17] -shl 16) -bor ([int64]$bytes[18] -shl 8) -bor [int64]$bytes[19]
+                $pngH = ([int64]$bytes[20] -shl 24) -bor ([int64]$bytes[21] -shl 16) -bor ([int64]$bytes[22] -shl 8) -bor [int64]$bytes[23]
+                if ($pngW -le 0 -or $pngH -le 0 -or ($pngW * $pngH) -gt $maxPixels) {
+                    throw ('Clipboard image dimensions exceed safety limit: ' + $pngW + 'x' + $pngH)
+                }
+            }
             return ,$bytes
         }
     }
@@ -983,6 +1010,10 @@ function New-ImageThumbnailDataUrl([string]$filePath, [int]$maxDim) {
         $origW = [int]$src.Width
         $origH = [int]$src.Height
         if ($origW -le 0 -or $origH -le 0) { throw 'Invalid image dimensions' }
+        $maxThumbPixels = [int64]67108864
+        if (([int64]$origW * [int64]$origH) -gt $maxThumbPixels) {
+            throw ('Image dimensions exceed safety limit: ' + $origW + 'x' + $origH)
+        }
         $scale = 1.0
         $longest = [Math]::Max($origW, $origH)
         if ($longest -gt $maxDim) {
@@ -1349,15 +1380,29 @@ while ($true) {
                 $result.paths = $out.ToArray()
                 $result.truncated = $truncated
             } elseif ($snapshot.kind -eq 'png_bytes' -and $null -ne $snapshot.bytes) {
+                $pngBytes = [byte[]]$snapshot.bytes
+                if ($pngBytes.Length -gt 33554432) { throw 'Clipboard image exceeds 32 MB limit' }
                 $outFile = New-ClipboardPngPath $imageDir
-                [System.IO.File]::WriteAllBytes($outFile, [byte[]]$snapshot.bytes)
+                [System.IO.File]::WriteAllBytes($outFile, $pngBytes)
                 $result.kind = 'image'
                 $result.paths = @($outFile)
             } elseif ($snapshot.kind -eq 'image' -and $null -ne $snapshot.image) {
                 $img = $snapshot.image
                 try {
+                    $maxClipPixels = [int64]67108864
+                    $maxClipBytes = 33554432
+                    $imgW = [int64]$img.Width
+                    $imgH = [int64]$img.Height
+                    if ($imgW -le 0 -or $imgH -le 0 -or ($imgW * $imgH) -gt $maxClipPixels) {
+                        throw ('Clipboard image dimensions exceed safety limit: ' + $imgW + 'x' + $imgH)
+                    }
                     $outFile = New-ClipboardPngPath $imageDir
                     $img.Save($outFile, [System.Drawing.Imaging.ImageFormat]::Png)
+                    $savedLen = (New-Object System.IO.FileInfo($outFile)).Length
+                    if ($savedLen -gt $maxClipBytes) {
+                        try { [System.IO.File]::Delete($outFile) } catch {}
+                        throw 'Clipboard image exceeds 32 MB limit'
+                    }
                     $result.kind = 'image'
                     $result.paths = @($outFile)
                 } finally {

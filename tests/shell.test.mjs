@@ -6,6 +6,8 @@ import { PassThrough } from 'node:stream';
 import {
   WinShellWorker,
   collectFallbackDriveLetters,
+  copyFilesToSystemClipboard,
+  copyTextToSystemClipboard,
   getCachedWindowsDrives,
   getWindowsDrivesFast,
   openFolderInSystemExplorer,
@@ -13,6 +15,7 @@ import {
   openWithDefaultApp,
   pickLocalFiles,
   probeDriveAsync,
+  readFilesFromSystemClipboard,
   resetDriveCache,
   revealInSystemExplorer,
   spawnDetachedSafe,
@@ -398,4 +401,75 @@ test('WinShellWorker tags helper business errors with fromHelper and actions ret
   const shellSrc = fs.readFileSync(new URL('../server/shell.mjs', import.meta.url), 'utf8');
   assert.equal(shellSrc.includes('Start-Process -FilePath'), false, 'fallback open must avoid PS 5.1 wildcard Start-Process');
   assert.match(shellSrc, /ProcessStartInfo[\s\S]*UseShellExecute = \$true/);
+});
+
+test('getWindowsDrivesFast skips busy winShell sendQueue and clipboard actions localize helper errors', async (t) => {
+  if (process.platform !== 'win32') return t.skip('Windows shell actions');
+  resetDriveCache();
+  const prevReady = winShell.isReady;
+  const prevQueue = winShell.sendQueue;
+  const prevActiveCount = winShell.activeSendCount;
+
+  let releaseBusy;
+  const busyPromise = new Promise((resolve) => { releaseBusy = resolve; });
+  winShell.isReady = true;
+
+  try {
+    // 1) Seed warm win_shell cache first while worker is idle.
+    const warmDrives = [
+      { letter: 'C', path: 'C:\\', driveType: 'fixed' },
+      { letter: 'Z', path: 'Z:\\', driveType: 'network' },
+    ];
+    let sendCalls = 0;
+    const sendMock = t.mock.method(winShell, 'send', async (action) => {
+      sendCalls += 1;
+      if (action === 'get_drives') return { drives: warmDrives };
+      throw new Error('unexpected');
+    });
+    assert.deepEqual(await getWindowsDrivesFast(true), warmDrives);
+    assert.equal(sendCalls, 1);
+
+    // 2) Simulate a long in-flight winShell operation (e.g. 20s recycle) -> forceRefresh must NOT enqueue get_drives.
+    winShell.activeSendCount = 1;
+    winShell.sendQueue = busyPromise;
+    const t0 = Date.now();
+    const reused = await getWindowsDrivesFast(true);
+    const elapsedWarm = Date.now() - t0;
+    assert.strictEqual(reused, warmDrives, 'busy worker should reuse existing complete drive list instead of blocking');
+    assert.equal(sendCalls, 1, 'must not enqueue get_drives while winShell is busy');
+    assert.ok(elapsedWarm < 1000, `busy warm reuse must return promptly, took ${elapsedWarm}ms`);
+
+    // 3) On cold cache while winShell is busy, fall back promptly without enqueuing get_drives.
+    resetDriveCache();
+    const t1 = Date.now();
+    const fallback = await getWindowsDrivesFast(true);
+    const elapsedCold = Date.now() - t1;
+    assert.equal(fallback.partial, true);
+    assert.equal(sendCalls, 1, 'must not enqueue get_drives on busy cold probe');
+    assert.ok(elapsedCold < 1200, `busy cold fallback must return promptly, took ${elapsedCold}ms`);
+
+    // 4) Clipboard helpers translate busy and image-limit errors into friendly Chinese hints.
+    sendMock.mock.mockImplementation(async () => {
+      throw new Error('Clipboard is busy (locked by another application): Access is denied');
+    });
+    await assert.rejects(() => copyFilesToSystemClipboard(['C:\\demo.txt']), /剪贴板正被其他程序占用/);
+    await assert.rejects(() => copyTextToSystemClipboard('hi'), /剪贴板正被其他程序占用/);
+    await assert.rejects(() => readFilesFromSystemClipboard(''), /剪贴板正被其他程序占用/);
+
+    sendMock.mock.mockImplementation(async () => {
+      throw new Error('Clipboard image exceeds 32 MB limit');
+    });
+    await assert.rejects(() => readFilesFromSystemClipboard('C:\\tmp'), /32 MB 上限/);
+
+    sendMock.mock.mockImplementation(async () => {
+      throw new Error('Clipboard image dimensions exceed safety limit: 16000x16000');
+    });
+    await assert.rejects(() => readFilesFromSystemClipboard('C:\\tmp'), /6400 万像素上限/);
+  } finally {
+    releaseBusy();
+    resetDriveCache();
+    winShell.isReady = prevReady;
+    winShell.sendQueue = prevQueue;
+    winShell.activeSendCount = prevActiveCount;
+  }
 });

@@ -45,6 +45,11 @@ export class WinShellWorker {
     // Serialize sends on the JS side so a short-timeout request queued behind
     // a slower STA operation does not prematurely time out and recycle the worker.
     this.sendQueue = Promise.resolve();
+    this.activeSendCount = 0;
+  }
+
+  get isBusy() {
+    return this.activeSendCount > 0 || this.pending.size > 0;
   }
 
   ensureStarted() {
@@ -214,9 +219,13 @@ export class WinShellWorker {
     if (this.disposed) {
       return Promise.reject(new Error('Win32 Shell helper disposed'));
     }
+    this.activeSendCount += 1;
     const run = () => this.dispatchOne(action, payloadObj, timeoutMs);
     const resultPromise = this.sendQueue.then(run, run);
-    this.sendQueue = resultPromise.then(() => {}, () => {});
+    const release = () => {
+      this.activeSendCount = Math.max(0, this.activeSendCount - 1);
+    };
+    this.sendQueue = resultPromise.then(release, release);
     return resultPromise;
   }
 
@@ -390,6 +399,7 @@ export async function getWindowsDrivesFast(forceRefresh = false) {
 }
 
 const WIN_SHELL_DRIVE_WAIT_MS = 3500;
+const WIN_SHELL_DRIVE_BUSY_WAIT_MS = 150;
 
 export function collectFallbackDriveLetters(hints = [
   process.env.SystemDrive,
@@ -426,7 +436,29 @@ async function probeWindowsDrives() {
     }
   }
 
-  if (winShell.isReady) {
+  if (winShell.isReady && winShell.isBusy) {
+    let busyTimer = null;
+    try {
+      await Promise.race([
+        winShell.sendQueue.catch(() => {}),
+        new Promise((resolve) => {
+          busyTimer = setTimeout(resolve, WIN_SHELL_DRIVE_BUSY_WAIT_MS);
+        }),
+      ]);
+    } finally {
+      if (busyTimer) clearTimeout(busyTimer);
+    }
+    if (winShell.isBusy) {
+      if (cachedDrivesSource === 'win_shell' && Array.isArray(cachedDrives) && cachedDrives.length > 0) {
+        logShellWarn('winShell busy during drive refresh, reusing cached drive list');
+        cachedDrivesAt = 0;
+        return cachedDrives;
+      }
+      logShellWarn('winShell busy during drive probe, skipping queue and using fallback probe');
+    }
+  }
+
+  if (winShell.isReady && !winShell.isBusy) {
     try {
       const res = await winShell.send('get_drives', {}, 3000);
       if (Array.isArray(res.drives)) {
@@ -522,37 +554,63 @@ export async function openTerminalInDir(
   }
 }
 
+function formatClipboardHelperError(err) {
+  const msg = err?.message || '';
+  if (/Clipboard is busy|Requested Clipboard operation did not succeed/i.test(msg)) {
+    return new Error('剪贴板正被其他程序占用，请稍后重试');
+  }
+  if (/Clipboard image exceeds 32 MB limit/i.test(msg)) {
+    return new Error('剪贴板图片体积超过 32 MB 上限');
+  }
+  if (/Clipboard image dimensions exceed safety limit/i.test(msg)) {
+    return new Error('剪贴板图片分辨率超过 6400 万像素上限');
+  }
+  return err;
+}
+
 export async function copyFilesToSystemClipboard(paths) {
   assertWindows();
   const list = Array.isArray(paths) ? paths.filter((p) => typeof p === 'string' && p.trim()) : [];
   if (list.length === 0) {
     throw new Error('缺少可复制的文件路径');
   }
-  const res = await winShell.send('copy_file', { paths: list });
-  return {
-    engine: 'win_cf_hdrop',
-    count: res.count || list.length,
-    paths: Array.isArray(res.paths) ? res.paths : list,
-    skipped: res.skipped || 0,
-  };
+  try {
+    const res = await winShell.send('copy_file', { paths: list });
+    return {
+      engine: 'win_cf_hdrop',
+      count: res.count || list.length,
+      paths: Array.isArray(res.paths) ? res.paths : list,
+      skipped: res.skipped || 0,
+    };
+  } catch (err) {
+    throw formatClipboardHelperError(err);
+  }
 }
 
 export async function copyTextToSystemClipboard(text) {
   assertWindows();
-  await winShell.send('copy_text', { text });
-  return { engine: 'win_clipboard' };
+  try {
+    await winShell.send('copy_text', { text });
+    return { engine: 'win_clipboard' };
+  } catch (err) {
+    throw formatClipboardHelperError(err);
+  }
 }
 
 export async function readFilesFromSystemClipboard(imageDir = '') {
   assertWindows();
-  const res = await winShell.send('get_clipboard_files', { imageDir: imageDir || '' });
-  return {
-    engine: 'win_clipboard',
-    kind: res.kind || 'empty',
-    paths: Array.isArray(res.paths) ? res.paths.filter((p) => typeof p === 'string' && p.trim()) : [],
-    text: typeof res.text === 'string' ? res.text : '',
-    truncated: Boolean(res.truncated),
-  };
+  try {
+    const res = await winShell.send('get_clipboard_files', { imageDir: imageDir || '' });
+    return {
+      engine: 'win_clipboard',
+      kind: res.kind || 'empty',
+      paths: Array.isArray(res.paths) ? res.paths.filter((p) => typeof p === 'string' && p.trim()) : [],
+      text: typeof res.text === 'string' ? res.text : '',
+      truncated: Boolean(res.truncated),
+    };
+  } catch (err) {
+    throw formatClipboardHelperError(err);
+  }
 }
 
 export async function makeImageThumb(targetPath, { maxDim = 256 } = {}) {

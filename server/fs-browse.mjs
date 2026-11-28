@@ -498,7 +498,26 @@ export async function readDirectoryEntries(dirPath, options = {}) {
     };
   };
 
-  let entries;
+  const direction = sortDir === 'desc' ? -1 : 1;
+  const compareEntries = (a, b) => {
+    if (a.isDirectory !== b.isDirectory) {
+      return a.isDirectory ? -1 : 1;
+    }
+    if (sortBy === 'mtime') {
+      if (a.mtimeMs !== b.mtimeMs) return (a.mtimeMs - b.mtimeMs) * direction;
+    } else if (sortBy === 'size') {
+      if (a.size !== b.size) return (a.size - b.size) * direction;
+    } else if (sortBy === 'ext') {
+      const extCmp = a.ext.localeCompare(b.ext);
+      if (extCmp !== 0) return extCmp * direction;
+    }
+    return DIR_COLLATOR.compare(a.name, b.name) * direction;
+  };
+
+  let entries = null;
+  let sliced = null;
+  let totalCount = 0;
+  let truncated = false;
   let searchTimedOut = false;
 
   if (useRecursive) {
@@ -546,38 +565,72 @@ export async function readDirectoryEntries(dirPath, options = {}) {
       (showHidden || !isHiddenName(name)) && name.toLowerCase().includes(normalizedQuery)
     );
     const readMeta = createMetaReader();
-    entries = await mapWithConcurrency(visible, metaConcurrency, async (dirent) => {
-      const fullPath = normalizePathValue(path.join(resolvedDir, dirent.name));
-      const { isDirectory, isSymlink, isBrokenLink, size, mtimeMs } = await readMeta(fullPath, dirent);
-      return {
-        name: dirent.name,
-        path: fullPath,
-        fileUri: isBrokenLink ? null : toSafeFileUri(fullPath),
-        isDirectory, isSymlink, isBrokenLink, size, mtimeMs,
-        ext: isDirectory ? '' : path.extname(dirent.name).toLowerCase(),
-      };
-    });
+    const needsMetaForSort = sortBy === 'mtime' || sortBy === 'size';
+
+    if (!needsMetaForSort) {
+      const candidates = visible.map((dirent) => {
+        const isSymlink = Boolean(dirent.isSymbolicLink?.());
+        const isDirectory = !isSymlink && Boolean(dirent.isDirectory?.());
+        return {
+          dirent,
+          name: dirent.name,
+          fullPath: null,
+          isSymlink,
+          isDirectory,
+          ext: isDirectory ? '' : path.extname(dirent.name).toLowerCase(),
+          meta: null,
+        };
+      });
+
+      const symlinkCandidates = candidates.filter((c) => c.isSymlink);
+      if (symlinkCandidates.length > 0) {
+        await mapWithConcurrency(symlinkCandidates, metaConcurrency, async (c) => {
+          c.fullPath = normalizePathValue(path.join(resolvedDir, c.name));
+          const meta = await readMeta(c.fullPath, c.dirent);
+          c.meta = meta;
+          c.isDirectory = meta.isDirectory;
+          c.ext = meta.isDirectory ? '' : path.extname(c.name).toLowerCase();
+        });
+      }
+
+      candidates.sort(compareEntries);
+      totalCount = candidates.length;
+      truncated = totalCount > limit;
+      const topCandidates = truncated ? candidates.slice(0, limit) : candidates;
+
+      sliced = await mapWithConcurrency(topCandidates, metaConcurrency, async (c) => {
+        const fullPath = c.fullPath || normalizePathValue(path.join(resolvedDir, c.name));
+        const { isDirectory, isSymlink, isBrokenLink, size, mtimeMs } =
+          c.meta || (await readMeta(fullPath, c.dirent));
+        return {
+          name: c.name,
+          path: fullPath,
+          fileUri: isBrokenLink ? null : toSafeFileUri(fullPath),
+          isDirectory, isSymlink, isBrokenLink, size, mtimeMs,
+          ext: isDirectory ? '' : path.extname(c.name).toLowerCase(),
+        };
+      });
+    } else {
+      entries = await mapWithConcurrency(visible, metaConcurrency, async (dirent) => {
+        const fullPath = normalizePathValue(path.join(resolvedDir, dirent.name));
+        const { isDirectory, isSymlink, isBrokenLink, size, mtimeMs } = await readMeta(fullPath, dirent);
+        return {
+          name: dirent.name,
+          path: fullPath,
+          fileUri: isBrokenLink ? null : toSafeFileUri(fullPath),
+          isDirectory, isSymlink, isBrokenLink, size, mtimeMs,
+          ext: isDirectory ? '' : path.extname(dirent.name).toLowerCase(),
+        };
+      });
+    }
   }
 
-  const direction = sortDir === 'desc' ? -1 : 1;
-  entries.sort((a, b) => {
-    if (a.isDirectory !== b.isDirectory) {
-      return a.isDirectory ? -1 : 1;
-    }
-    if (sortBy === 'mtime') {
-      if (a.mtimeMs !== b.mtimeMs) return (a.mtimeMs - b.mtimeMs) * direction;
-    } else if (sortBy === 'size') {
-      if (a.size !== b.size) return (a.size - b.size) * direction;
-    } else if (sortBy === 'ext') {
-      const extCmp = a.ext.localeCompare(b.ext);
-      if (extCmp !== 0) return extCmp * direction;
-    }
-    return DIR_COLLATOR.compare(a.name, b.name) * direction;
-  });
-
-  const totalCount = entries.length;
-  const truncated = totalCount > limit;
-  const sliced = truncated ? entries.slice(0, limit) : entries;
+  if (sliced === null) {
+    entries.sort(compareEntries);
+    totalCount = entries.length;
+    truncated = totalCount > limit;
+    sliced = truncated ? entries.slice(0, limit) : entries;
+  }
   const parentCandidate = normalizePathValue(path.dirname(resolvedDir));
   const parentPath = !samePath(parentCandidate, resolvedDir) ? parentCandidate : null;
 

@@ -214,7 +214,7 @@ test('directory metadata requests yield and stay within the 32-entry concurrency
         active -= 1;
       }
     });
-    const listing = await readDirectoryEntries(dir, { limit: 10 });
+    const listing = await readDirectoryEntries(dir, { limit: 10, sortBy: 'mtime' });
     assert.ok(peak > 1 && peak <= 32);
     assert.equal(listing.entries.length, 10);
     assert.equal(listing.totalCount, 65);
@@ -803,6 +803,50 @@ test('remote recursive timeBudgetMs truncation and high-latency metadata slices 
     assert.equal(samePath(probedAfterMetaSlice.dirPath, metaDir), true);
   } finally {
     resetRemoteProbeState();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('readDirectoryEntries with sortBy name/ext sorts before lstat and only stats visible limit entries', async (t) => {
+  const dir = makeTempDir();
+  try {
+    fs.mkdirSync(path.join(dir, 'dir-b'));
+    fs.mkdirSync(path.join(dir, 'dir-a'));
+    for (let i = 0; i < 65; i += 1) {
+      const ext = i % 2 === 0 ? '.md' : '.txt';
+      fs.writeFileSync(path.join(dir, `file-${String(i).padStart(2, '0')}${ext}`), `body-${i}`, 'utf8');
+    }
+
+    let lstatCalls = 0;
+    const origLstat = fs.promises.lstat;
+    t.mock.method(fs.promises, 'lstat', async (target, ...rest) => {
+      const s = String(target);
+      if (s.toLowerCase().startsWith(dir.toLowerCase()) && !samePath(s, dir)) {
+        lstatCalls += 1;
+      }
+      return origLstat(target, ...rest);
+    });
+
+    const byName = await readDirectoryEntries(dir, { limit: 10, sortBy: 'name', sortDir: 'asc' });
+    assert.equal(byName.totalCount, 67);
+    assert.equal(byName.truncated, true);
+    assert.equal(byName.entries.length, 10);
+    assert.equal(lstatCalls, 10, 'sortBy=name must only lstat the top limit entries');
+    assert.equal(byName.entries[0].name, 'dir-a');
+    assert.equal(byName.entries[1].name, 'dir-b');
+    assert.equal(byName.entries[2].name, 'file-00.md');
+    assert.ok(byName.entries[2].size > 0);
+
+    lstatCalls = 0;
+    const byExt = await readDirectoryEntries(dir, { limit: 10, sortBy: 'ext', sortDir: 'asc' });
+    assert.equal(byExt.totalCount, 67);
+    assert.equal(byExt.truncated, true);
+    assert.equal(byExt.entries.length, 10);
+    assert.equal(lstatCalls, 10, 'sortBy=ext must only lstat the top limit entries');
+    assert.equal(byExt.entries[0].isDirectory, true);
+    assert.equal(byExt.entries[1].isDirectory, true);
+    assert.equal(byExt.entries[2].ext, '.md');
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
