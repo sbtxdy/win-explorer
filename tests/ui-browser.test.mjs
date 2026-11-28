@@ -3529,3 +3529,142 @@ test('browser defers size sync across active prefs-bar/batch-bar transitions and
     artifactsCountBeforeRetry + 1
   );
 });
+
+test('browser empty-state reload actions keep focus in list-container and canceled copy animation removes is-copied', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const timers = [];
+  env.sandbox.setTimeout = (fn, ms) => {
+    const entry = { fn, ms, cleared: false };
+    timers.push(entry);
+    return timers.length;
+  };
+  env.sandbox.clearTimeout = (id) => {
+    if (timers[id - 1]) timers[id - 1].cleared = true;
+  };
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const makePayload = (entries, extra = {}) => ({
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\empty-test',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:', path: 'D:\\' }, { name: 'empty-test', path: 'D:\\empty-test' }],
+      entries,
+      totalCount: entries.length,
+      truncated: false,
+      ...extra,
+    },
+    roots: [],
+    prefs: { showHidden: false, sortBy: 'name', sortDir: 'asc' },
+  });
+
+  // 1) Empty directory with showHidden=false -> focus & activate "显示隐藏文件" -> reloaded items keep focus in list-container.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: makePayload([]) },
+  });
+  const listEl = env.elements.get('list-container');
+  const showHiddenBtn = Array.from(listEl.querySelectorAll('button')).find((b) => b.textContent === '显示隐藏文件');
+  assert.ok(showHiddenBtn);
+  showHiddenBtn.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, showHiddenBtn);
+  showHiddenBtn.click();
+
+  const prefReq = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
+  assert.ok(prefReq && prefReq.params.arguments.showHidden === true);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: prefReq.id,
+    result: { structuredContent: { prefs: { showHidden: true, sortBy: 'name', sortDir: 'asc' } } },
+  });
+  await flush();
+
+  const hiddenReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  assert.ok(hiddenReq);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: hiddenReq.id,
+    result: {
+      structuredContent: makePayload([
+        { name: '.env', path: 'D:\\empty-test\\.env', isDirectory: false, size: 12, mtimeMs: 1000, ext: '' },
+      ]),
+    },
+  });
+  await flush();
+  assert.strictEqual(
+    env.sandbox.document.activeElement,
+    listEl,
+    'activating empty-state show-hidden must move focus to list-container instead of dropping to body'
+  );
+
+  // 1b) Empty search result -> focus & activate "含子目录重试" -> reloaded items keep focus in list-container.
+  const searchInput = env.elements.get('search-input');
+  searchInput.value = 'needle';
+  searchInput.dispatch('input');
+  const searchTimer = timers.findLast((t) => t.ms === 160 && !t.cleared);
+  assert.ok(searchTimer);
+  searchTimer.fn();
+  const emptySearchReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  assert.ok(emptySearchReq && emptySearchReq.params.arguments.query === 'needle');
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: emptySearchReq.id,
+    result: { structuredContent: makePayload([]) },
+  });
+  await flush();
+  const retryRecBtn = Array.from(listEl.querySelectorAll('button')).find((b) => b.textContent === '含子目录重试');
+  assert.ok(retryRecBtn);
+  retryRecBtn.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, retryRecBtn);
+  retryRecBtn.click();
+
+  const recReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  assert.ok(recReq && recReq.params.arguments.recursive === true);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: recReq.id,
+    result: {
+      structuredContent: makePayload([
+        { name: 'needle.md', path: 'D:\\empty-test\\sub\\needle.md', isDirectory: false, size: 18, mtimeMs: 1000, ext: '.md' },
+      ]),
+    },
+  });
+  await flush();
+  assert.strictEqual(
+    env.sandbox.document.activeElement,
+    listEl,
+    'activating empty-state recursive retry must move focus to list-container instead of dropping to body'
+  );
+
+  // 2) Canceled WAAPI animation on copied button must still clear .is-copied.
+  let rejectAnim;
+  const fakeBtn = {
+    classList: (() => {
+      const s = new Set();
+      return {
+        add: (c) => s.add(c),
+        remove: (c) => s.delete(c),
+        contains: (c) => s.has(c),
+      };
+    })(),
+    getAnimations: () => [
+      {
+        animationName: 'uiCopiedHold',
+        finished: new Promise((_, reject) => {
+          rejectAnim = reject;
+        }),
+      },
+    ],
+  };
+  env.sandbox.window.WinExplorerUtils.flashButtonCopied(fakeBtn);
+  assert.equal(fakeBtn.classList.contains('is-copied'), true);
+  rejectAnim(new Error('AbortError'));
+  await flush();
+  assert.equal(fakeBtn.classList.contains('is-copied'), false, 'canceled copy animation must remove .is-copied');
+});

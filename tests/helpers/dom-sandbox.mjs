@@ -237,8 +237,13 @@ export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
       listeners.get(type).push(fn);
     },
     dispatch(type, event = {}) {
-      const evt = { preventDefault() {}, stopPropagation() {}, target: el, ...event };
+      const evt = { type, preventDefault() {}, stopPropagation() {}, target: el, ...event };
       for (const fn of listeners.get(type) || []) fn(evt);
+    },
+    dispatchEvent(event) {
+      if (!event || !event.type) return true;
+      this.dispatch(event.type, event);
+      return true;
     },
     click() {
       this.dispatch('click');
@@ -416,6 +421,15 @@ export function createBrowserSandbox(elementIds = [], { strictIds = false } = {}
     String,
     Boolean,
     JSON,
+    Event: class FakeEvent {
+      constructor(type, init = {}) {
+        this.type = String(type);
+        this.bubbles = Boolean(init?.bubbles);
+        this.cancelable = Boolean(init?.cancelable);
+      }
+      preventDefault() {}
+      stopPropagation() {}
+    },
     setTimeout: () => 1,
     clearTimeout: () => {},
     navigator: {},

@@ -242,35 +242,19 @@ html[data-host-ready] body {
   100% { background: transparent; }
 }
 
+.flash {
+  animation: flashOk 0.72s var(--ease-out);
+}
+
 @keyframes uiSpin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
-}
-
-@keyframes uiShakeX {
-  0%, 100% { translate: 0 0; }
-  20% { translate: -4px 0; }
-  45% { translate: 4px 0; }
-  70% { translate: -2.5px 0; }
-  88% { translate: 1.5px 0; }
 }
 
 @keyframes uiCountPop {
   0% { transform: scale(1); }
   40% { transform: scale(1.07); }
   100% { transform: scale(1); }
-}
-
-@keyframes uiStarPop {
-  0% { transform: scale(1); }
-  42% { transform: scale(1.24); }
-  100% { transform: scale(1); }
-}
-
-@keyframes uiProgressSlide {
-  0% { transform: translateX(-100%) scaleX(0.32); }
-  55% { transform: translateX(70%) scaleX(0.55); }
-  100% { transform: translateX(260%) scaleX(0.38); }
 }
 
 @keyframes uiCopiedHold {
@@ -299,16 +283,8 @@ html[data-host-ready] body {
     animation: uiSpin 0.72s linear infinite;
   }
 
-  .ui-shake {
-    animation: uiShakeX 0.3s var(--ease-out);
-  }
-
   .ui-count-pop {
     animation: uiCountPop 0.2s var(--ease-out);
-  }
-
-  .ui-star-pop::before {
-    animation: uiStarPop 0.32s var(--ease-spring);
   }
 }
 
@@ -366,11 +342,6 @@ html[data-host-ready] body {
   }
 }
 
-.mini-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
 .hdr-btn {
   border: 1px solid transparent;
   background: transparent;
@@ -409,6 +380,7 @@ html[data-host-ready] body {
   border-color: var(--border-menu);
 }
 
+.mini-btn:disabled,
 .hdr-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;

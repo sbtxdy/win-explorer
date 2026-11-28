@@ -237,7 +237,77 @@ function syncQuestionChips(box, questionId, files, canPreview) {
   chipList.style.display = 'flex';
 }
 
-function renderInputBox({ questionId, label, value, placeholder, files, onInput }) {
+function openTextareaContextMenu(ta, questionId, clientX, clientY, options) {
+  if (!ta || state.submission || state.submitting || !state.card) return;
+  const start = typeof ta.selectionStart === 'number' ? ta.selectionStart : ta.value.length;
+  const end = typeof ta.selectionEnd === 'number' ? ta.selectionEnd : start;
+  const selStart = Math.min(start, end);
+  const selEnd = Math.max(start, end);
+  const selectedText = selEnd > selStart ? ta.value.slice(selStart, selEnd) : '';
+
+  const entries = [
+    {
+      icon: 'clip',
+      label: '粘贴',
+      hint: 'Ctrl+V',
+      action: () => {
+        const busyNotice = getBusyAttachNotice();
+        if (busyNotice) {
+          showStatus(busyNotice, false, { persist: Boolean(state.picking) });
+          return;
+        }
+        pasteClipboardFiles({ questionId, textareaEl: ta, parseTextPaths: true });
+      },
+    },
+  ];
+  if (selectedText) {
+    entries.push(
+      {
+        icon: 'copy',
+        label: '复制',
+        hint: 'Ctrl+C',
+        action: () => {
+          actions.copyText(selectedText, '已复制选中文本');
+        },
+      },
+      {
+        label: '剪切',
+        hint: 'Ctrl+X',
+        action: async () => {
+          const ok = await actions.copyText(selectedText, '已剪切选中文本');
+          if (!ok || state.disposed || state.submission || state.submitting || ta.isConnected === false) return;
+          ta.value = ta.value.slice(0, selStart) + ta.value.slice(selEnd);
+          if (typeof ta.setSelectionRange === 'function') {
+            ta.setSelectionRange(selStart, selStart);
+          }
+          syncTextareaDraftValue(questionId, ta.value);
+          reportSize();
+          focusIfAvailable(ta);
+        },
+      }
+    );
+  }
+  if (ta.value.length > 0) {
+    entries.push(
+      { type: 'sep' },
+      {
+        label: '全选',
+        hint: 'Ctrl+A',
+        action: () => {
+          focusIfAvailable(ta);
+          if (typeof ta.select === 'function') {
+            ta.select();
+          } else if (typeof ta.setSelectionRange === 'function') {
+            ta.setSelectionRange(0, ta.value.length);
+          }
+        },
+      }
+    );
+  }
+  ctxMenu.open(clientX, clientY, entries, options);
+}
+
+function renderInputBox({ questionId, label, promptText, value, placeholder, files, onInput }) {
   const box = document.createElement('div');
   box.className = 'q-input-box';
 
@@ -245,13 +315,38 @@ function renderInputBox({ questionId, label, value, placeholder, files, onInput 
   ta.className = 'q-textarea';
   ta.dataset.qid = questionId;
   ta.value = value || '';
-  ta.placeholder = placeholder || '写下你的想法，或直接 Ctrl+V 粘贴本地文件 / 截图...';
+  ta.placeholder = placeholder || '写下你的想法，或直接 Ctrl+V 粘贴文字 / 文件 / 截图...';
   ta.setAttribute('aria-label', label || '回答输入');
-  ta.addEventListener('input', () => onInput(ta.value));
+  ta.addEventListener('beforeinput', clearTextareaPasteFallbackTimer);
+  ta.addEventListener('blur', clearTextareaPasteFallbackTimer);
+  ta.addEventListener('input', () => {
+    clearTextareaPasteFallbackTimer();
+    onInput(ta.value);
+  });
+  ta.addEventListener('keydown', (e) => {
+    if (state.submission || state.submitting || !state.card) return;
+    if (e.repeat || e.isComposing || e.keyCode === 229) return;
+    const key = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+    const isCtrlV = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (key === 'v' || e.code === 'KeyV');
+    const isShiftIns = e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Insert';
+    if (!isCtrlV && !isShiftIns) return;
+    const prevValue = ta.value;
+    scheduleTextareaPasteFallback(() => {
+      if (state.disposed || state.submission || state.submitting || !state.card) return;
+      if (ta.isConnected === false || ta.value !== prevValue) return;
+      const busyNotice = getBusyAttachNotice();
+      if (busyNotice) {
+        showStatus(busyNotice, false, { persist: Boolean(state.picking) });
+        return;
+      }
+      pasteClipboardFiles({ questionId, textareaEl: ta, parseTextPaths: true });
+    });
+  });
   ta.addEventListener('paste', (e) => {
+    clearTextareaPasteFallbackTimer();
     if (state.submission || state.submitting || !state.card) return;
     const text = e.clipboardData?.getData('text/plain') || '';
-    const hasAttachmentPayload = shouldInterceptPasteEvent(e);
+    const hasAttachmentPayload = shouldInterceptTextareaPaste(e);
     if (!hasAttachmentPayload && !looksLikeLocalPathText(text)) return;
     const busyNotice = getBusyAttachNotice();
     if (busyNotice) {
@@ -262,6 +357,21 @@ function renderInputBox({ questionId, label, value, placeholder, files, onInput 
     }
     e.preventDefault();
     pasteClipboardFiles({ questionId, textareaEl: ta, parseTextPaths: true, fallbackText: text });
+  });
+  ta.addEventListener('contextmenu', (e) => {
+    if (state.submission || state.submitting || !state.card) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openTextareaContextMenu(ta, questionId, e.clientX, e.clientY);
+  });
+  box.addEventListener('click', (e) => {
+    if (state.submission || state.submitting) return;
+    const hitInteractive = e.target && typeof e.target.closest === 'function'
+      ? e.target.closest('button, .file-chip, textarea')
+      : null;
+    if (!hitInteractive) {
+      focusIfAvailable(ta);
+    }
   });
   box.appendChild(ta);
 
@@ -279,6 +389,8 @@ function renderInputBox({ questionId, label, value, placeholder, files, onInput 
   btnGroup.className = 'q-input-toolbar-actions';
 
   const locked = state.submitting || state.pasting || state.picking;
+  const multiQ = (state.card?.questions?.length || 0) > 1;
+  const qCtx = (promptText || label || '').trim();
 
   const btnPaste = document.createElement('button');
   btnPaste.type = 'button';
@@ -286,8 +398,9 @@ function renderInputBox({ questionId, label, value, placeholder, files, onInput 
   btnPaste.dataset.qid = questionId;
   btnPaste.dataset.btnKind = 'paste';
   btnPaste.dataset.iconStart = 'clip';
-  btnPaste.textContent = '粘贴附件';
-  btnPaste.title = '将剪贴板中的文件或截图附加到此题（也可直接在输入框 Ctrl+V）';
+  btnPaste.textContent = '粘贴';
+  btnPaste.title = '从剪贴板粘贴文字、本地文件或截图（输入框 Ctrl+V 或右键也可粘贴）';
+  if (multiQ && qCtx) btnPaste.setAttribute('aria-label', `粘贴到「${qCtx}」`);
   btnPaste.disabled = locked;
   btnPaste.addEventListener('click', () => pasteClipboardFiles({ questionId, textareaEl: ta, parseTextPaths: true }));
   btnGroup.appendChild(btnPaste);
@@ -300,6 +413,7 @@ function renderInputBox({ questionId, label, value, placeholder, files, onInput 
   btnPick.dataset.iconStart = 'folder';
   btnPick.textContent = '选择本地文件';
   btnPick.title = '选择本地文件附加到此题';
+  if (multiQ && qCtx) btnPick.setAttribute('aria-label', `选择本地文件到「${qCtx}」`);
   btnPick.disabled = locked;
   btnPick.addEventListener('click', () => pickLocalFilesForTarget({ questionId }));
   btnGroup.appendChild(btnPick);
@@ -407,8 +521,9 @@ function renderQuestionBlock(q, index) {
     const { box } = renderInputBox({
       questionId: q.id,
       label: q.prompt,
+      promptText: q.prompt,
       value: draft.text,
-      placeholder: q.placeholder || '输入你的回答，或直接 Ctrl+V 粘贴本地文件 / 截图...',
+      placeholder: q.placeholder || '输入你的回答，或直接 Ctrl+V 粘贴文字 / 文件 / 截图...',
       files: draft.files,
       onInput: (val) => {
         const curDraft = state.drafts[q.id];
@@ -553,8 +668,9 @@ function createCustomInputBox(q, draft) {
   const { box } = renderInputBox({
     questionId: q.id,
     label: `${q.prompt}（其他补充说明）`,
+    promptText: q.prompt,
     value: draft.custom,
-    placeholder: q.placeholder || '写下你的想法，或直接 Ctrl+V 粘贴本地文件 / 截图...',
+    placeholder: q.placeholder || '写下你的想法，或直接 Ctrl+V 粘贴文字 / 文件 / 截图...',
     files: draft.files,
     onInput: (val) => {
       const curDraft = state.drafts[q.id];

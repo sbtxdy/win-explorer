@@ -586,4 +586,22 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
     assert.match(tag, /\bspellcheck="false"/);
   }
   assert.equal(qRender.includes("spellcheck"), false, 'free-text question textarea must preserve browser spellcheck defaults');
+
+  // Constrained-height 340px layout fixes + CSS dedup & browser-only animation ownership.
+  assert.match(questionCss, /\.qcard\[data-height-constrained\]\s+\.q-subtitle\s*\{[^}]*flex-shrink:\s*1[^}]*overflow-y:\s*auto/);
+  assert.match(questionCss, /\.qcard\[data-height-constrained\]\s+\.ref-files-bar,[\s\S]*flex-shrink:\s*1;/);
+  assert.match(browserCss, /\.prefs-bar\.open\s*\{[^}]*flex-shrink:\s*1;[^}]*min-height:\s*36px/);
+  assert.match(browserCss, /\.app:has\(\.batch-bar\.is-open\)\s+\.prefs-bar\.open\s*\{[^}]*max-height:\s*min\(120px,\s*22vh\)/);
+  assert.match(themeCss, /(?:^|\n)\.flash\s*\{[^}]*animation:\s*flashOk/);
+  assert.equal(inlineCss.includes('.row.flash'), false);
+  assert.equal(questionCss.includes('.file-chip.flash'), false);
+  assert.equal(browserCss.includes('.file-row.flash'), false);
+  assert.equal(themeCss.includes('uiShakeX'), false);
+  assert.equal(themeCss.includes('.ui-shake'), false);
+  assert.equal(themeCss.includes('uiStarPop'), false);
+  assert.equal(themeCss.includes('uiProgressSlide'), false);
+  assert.match(themeCss, /\.mini-btn:disabled,\s*\.hdr-btn:disabled\s*\{[^}]*cursor:\s*not-allowed/);
+  assert.match(browserCss, /@keyframes\s+uiStarPop\b/);
+  assert.match(browserCss, /@keyframes\s+uiProgressSlide\b/);
+  assert.match(browserCss, /\.ui-star-pop::before\s*\{[^}]*animation:\s*uiStarPop/);
 });

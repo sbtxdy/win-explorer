@@ -3076,3 +3076,151 @@ test('question attachment undo restores keyboard focus and lightbox waits for ex
   env.elements.get('btn-lightbox-close').click();
   assert.ok(sizes().at(-1) < 460, 'zero active animations (e.g. prefers-reduced-motion) must shrink synchronously');
 });
+
+test('question card supports Ctrl+V keydown fallback, textarea context menu, rich-text paste pass-through, and multi-question button aria-labels', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  const timers = [];
+  env.sandbox.setTimeout = (fn, ms) => {
+    const entry = { fn, ms, cleared: false };
+    timers.push(entry);
+    return timers.length;
+  };
+  env.sandbox.clearTimeout = (id) => {
+    if (timers[id - 1]) timers[id - 1].cleared = true;
+  };
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: {
+      hostCapabilities: { message: {}, updateModelContext: {} },
+      hostContext: { theme: 'light' },
+    },
+  });
+  await flush();
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        card: {
+          cardId: 'q-paste-fallback-and-a11y',
+          title: '自定义输入粘贴与无障碍',
+          questions: [
+            {
+              id: 'q1',
+              prompt: '部署策略',
+              type: 'single',
+              options: [{ value: 'a', label: '方案 A' }],
+              allowCustom: true,
+            },
+            {
+              id: 'q2',
+              prompt: '补充备注',
+              type: 'text',
+            },
+          ],
+        },
+        submission: null,
+      },
+    },
+  });
+
+  const blocks = () => env.elements.get('q-body').querySelectorAll('.q-item');
+  const q1OtherBtn = Array.from(blocks()[0].querySelectorAll('.q-opt')).find((b) => b.dataset.optKind === 'custom');
+  assert.ok(q1OtherBtn);
+  q1OtherBtn.click();
+
+  const ta1 = blocks()[0].querySelector('.q-textarea');
+  const ta2 = blocks()[1].querySelector('.q-textarea');
+  assert.ok(ta1 && ta2);
+
+  // 1) Multi-question toolbar buttons carry disambiguated aria-labels starting with visible text.
+  const q1PasteBtn = blocks()[0].querySelector('[data-btn-kind="paste"]');
+  const q1PickBtn = blocks()[0].querySelector('[data-btn-kind="pick"]');
+  const q2PasteBtn = blocks()[1].querySelector('[data-btn-kind="paste"]');
+  assert.equal(q1PasteBtn.textContent, '粘贴');
+  assert.equal(q1PasteBtn.getAttribute('aria-label'), '粘贴到「部署策略」');
+  assert.equal(q1PickBtn.getAttribute('aria-label'), '选择本地文件到「部署策略」');
+  assert.equal(q2PasteBtn.getAttribute('aria-label'), '粘贴到「补充备注」');
+
+  const countClipCalls = () => env.posted.filter((m) => m.params?.name === 'read_clipboard_files').length;
+
+  // 2) Rich-text paste (plain text + preview image file) passes through to native paste instead of converting to image attachment.
+  let richPrevented = false;
+  ta1.dispatch('paste', {
+    target: ta1,
+    clipboardData: {
+      files: [{ name: 'image.png', type: 'image/png' }],
+      types: ['text/plain', 'text/html', 'Files'],
+      getData: (t) => (t === 'text/plain' ? '表格里的文字' : ''),
+    },
+    preventDefault() {
+      richPrevented = true;
+    },
+  });
+  assert.equal(richPrevented, false, 'rich-text with preview image must keep native text paste in textarea');
+  assert.equal(countClipCalls(), 0);
+
+  // 3) Ctrl+V keydown followed by native paste cancels fallback timer with zero extra RPC.
+  ta1.dispatch('keydown', { key: 'v', code: 'KeyV', ctrlKey: true, target: ta1 });
+  const canceledTimer = timers.findLast((t) => t.ms === 35);
+  assert.ok(canceledTimer && !canceledTimer.cleared);
+  ta1.dispatch('paste', {
+    target: ta1,
+    clipboardData: { files: [], types: ['text/plain'], getData: (t) => (t === 'text/plain' ? '原生粘贴' : '') },
+    preventDefault() {},
+  });
+  assert.equal(canceledTimer.cleared, true, 'native paste must cancel keydown fallback timer');
+  assert.equal(countClipCalls(), 0);
+
+  // 4) Ctrl+V keydown when host iframe suppresses native paste falls back to read_clipboard_files and inserts text at cursor.
+  ta1.value = '前缀 ';
+  ta1.setSelectionRange(ta1.value.length, ta1.value.length);
+  ta1.dispatch('keydown', { key: 'v', code: 'KeyV', ctrlKey: true, target: ta1 });
+  const fallbackTimer = timers.findLast((t) => t.ms === 35 && !t.cleared);
+  assert.ok(fallbackTimer);
+  fallbackTimer.fn();
+
+  const clipReq1 = env.posted.filter((m) => m.params?.name === 'read_clipboard_files').at(-1);
+  assert.ok(clipReq1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: clipReq1.id,
+    result: { structuredContent: { kind: 'text', items: [], text: '剪贴板文字', truncated: false } },
+  });
+  await flush();
+  assert.equal(ta1.value, '前缀 剪贴板文字');
+  assert.strictEqual(env.sandbox.document.activeElement, ta1, 'fallback text paste must focus textarea');
+
+  // 5) Right-click context menu on textarea exposes Paste / Copy / Cut / Select All and works via Win32 clipboard RPC.
+  ta1.setSelectionRange(0, 2);
+  let ctxPrevented = false;
+  ta1.dispatch('contextmenu', {
+    target: ta1,
+    clientX: 40,
+    clientY: 60,
+    preventDefault() { ctxPrevented = true; },
+    stopPropagation() {},
+  });
+  assert.equal(ctxPrevented, true);
+  const menuItems = Array.from(env.elements.get('ctx-menu').querySelectorAll('.ctx-menuitem'));
+  const menuLabels = menuItems.map((b) => b.textContent);
+  assert.ok(menuLabels.some((l) => l.includes('粘贴')));
+  assert.ok(menuLabels.some((l) => l.includes('复制')));
+  assert.ok(menuLabels.some((l) => l.includes('剪切')));
+  assert.ok(menuLabels.some((l) => l.includes('全选')));
+
+  // Click Paste menu item to replace selected "前缀" with clipboard text.
+  menuItems.find((b) => b.textContent.includes('粘贴')).click();
+  const clipReq2 = env.posted.filter((m) => m.params?.name === 'read_clipboard_files').at(-1);
+  assert.ok(clipReq2 && clipReq2.id !== clipReq1.id);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: clipReq2.id,
+    result: { structuredContent: { kind: 'text', items: [], text: '替换', truncated: false } },
+  });
+  await flush();
+  assert.equal(ta1.value, '替换 剪贴板文字');
+});

@@ -598,7 +598,9 @@ function renderList() {
   if (activeEl && container.contains(activeEl)) {
     const activeRow = typeof activeEl.closest === 'function' ? activeEl.closest('.file-row') : null;
     if (activeRow?.dataset?.path && activeEl.dataset?.rowAction) {
-      listFocusSnapshot = { path: activeRow.dataset.path, action: activeEl.dataset.rowAction };
+      listFocusSnapshot = { kind: 'row', path: activeRow.dataset.path, action: activeEl.dataset.rowAction };
+    } else {
+      listFocusSnapshot = { kind: 'container' };
     }
   }
 
@@ -680,15 +682,19 @@ function renderList() {
   container.scrollTop = prevScrollTop;
 
   if (listFocusSnapshot && !state.renamingPath && !isAnyModalOpen()) {
-    const targetRow = Array.from(container.querySelectorAll('.file-row')).find((r) =>
-      samePath(r.dataset.path, listFocusSnapshot.path)
-    );
-    const rowBtns = targetRow ? Array.from(targetRow.querySelectorAll('.row-actions button')) : [];
-    const preferred = rowBtns.find((b) => b.dataset?.rowAction === listFocusSnapshot.action && !b.disabled);
-    const candidates = preferred
-      ? [preferred, ...rowBtns.filter((b) => b !== preferred && !b.disabled)]
-      : rowBtns.filter((b) => !b.disabled);
-    if (!candidates.some((node) => focusIfAvailable(node)) && isFocusLost()) {
+    if (listFocusSnapshot.kind === 'row') {
+      const targetRow = Array.from(container.querySelectorAll('.file-row')).find((r) =>
+        samePath(r.dataset.path, listFocusSnapshot.path)
+      );
+      const rowBtns = targetRow ? Array.from(targetRow.querySelectorAll('.row-actions button')) : [];
+      const preferred = rowBtns.find((b) => b.dataset?.rowAction === listFocusSnapshot.action && !b.disabled);
+      const candidates = preferred
+        ? [preferred, ...rowBtns.filter((b) => b !== preferred && !b.disabled)]
+        : rowBtns.filter((b) => !b.disabled);
+      if (!candidates.some((node) => focusIfAvailable(node)) && isFocusLost()) {
+        focusIfAvailable(container);
+      }
+    } else if (isFocusLost()) {
       focusIfAvailable(container);
     }
   }

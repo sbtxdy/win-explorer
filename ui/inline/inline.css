@@ -349,10 +349,6 @@
   background: var(--row-bg);
 }
 
-.row.flash {
-  animation: flashOk 0.72s var(--ease-out);
-}
-
 .row-check {
   width: 14px;
   height: 14px;

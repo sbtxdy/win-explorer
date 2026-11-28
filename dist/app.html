@@ -251,35 +251,19 @@ html[data-host-ready] body {
   100% { background: transparent; }
 }
 
+.flash {
+  animation: flashOk 0.72s var(--ease-out);
+}
+
 @keyframes uiSpin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
-}
-
-@keyframes uiShakeX {
-  0%, 100% { translate: 0 0; }
-  20% { translate: -4px 0; }
-  45% { translate: 4px 0; }
-  70% { translate: -2.5px 0; }
-  88% { translate: 1.5px 0; }
 }
 
 @keyframes uiCountPop {
   0% { transform: scale(1); }
   40% { transform: scale(1.07); }
   100% { transform: scale(1); }
-}
-
-@keyframes uiStarPop {
-  0% { transform: scale(1); }
-  42% { transform: scale(1.24); }
-  100% { transform: scale(1); }
-}
-
-@keyframes uiProgressSlide {
-  0% { transform: translateX(-100%) scaleX(0.32); }
-  55% { transform: translateX(70%) scaleX(0.55); }
-  100% { transform: translateX(260%) scaleX(0.38); }
 }
 
 @keyframes uiCopiedHold {
@@ -308,16 +292,8 @@ html[data-host-ready] body {
     animation: uiSpin 0.72s linear infinite;
   }
 
-  .ui-shake {
-    animation: uiShakeX 0.3s var(--ease-out);
-  }
-
   .ui-count-pop {
     animation: uiCountPop 0.2s var(--ease-out);
-  }
-
-  .ui-star-pop::before {
-    animation: uiStarPop 0.32s var(--ease-spring);
   }
 }
 
@@ -375,11 +351,6 @@ html[data-host-ready] body {
   }
 }
 
-.mini-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
 .hdr-btn {
   border: 1px solid transparent;
   background: transparent;
@@ -418,6 +389,7 @@ html[data-host-ready] body {
   border-color: var(--border-menu);
 }
 
+.mini-btn:disabled,
 .hdr-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
@@ -1458,19 +1430,27 @@ html, body {
 
 .prefs-bar.open {
   display: flex;
+  flex-shrink: 1;
+  min-height: 36px;
   block-size: auto;
   padding: var(--prefs-pad-y) var(--prefs-pad-x);
   opacity: 1;
   border-bottom-width: 1px;
   max-height: min(220px, 40vh);
   overflow-y: auto;
+  overscroll-behavior: contain;
   scroll-padding-block: 4px;
   transition-duration: var(--dur-base);
   transition-timing-function: var(--ease-in-out), var(--ease-in-out), var(--ease-in-out), var(--ease-in-out), step-end, var(--ease-in-out);
 }
 
+.app:has(.batch-bar.is-open) .prefs-bar.open {
+  max-height: min(120px, 22vh);
+}
+
 @starting-style {
   .prefs-bar.open {
+    min-height: 0;
     block-size: 0;
     padding-block: 0;
     opacity: 0;
@@ -1535,7 +1515,23 @@ html, body {
   opacity: 1;
 }
 
+@keyframes uiStarPop {
+  0% { transform: scale(1); }
+  42% { transform: scale(1.24); }
+  100% { transform: scale(1); }
+}
+
+@keyframes uiProgressSlide {
+  0% { transform: translateX(-100%) scaleX(0.32); }
+  55% { transform: translateX(70%) scaleX(0.55); }
+  100% { transform: translateX(260%) scaleX(0.38); }
+}
+
 @media (prefers-reduced-motion: no-preference) {
+  .ui-star-pop::before {
+    animation: uiStarPop 0.32s var(--ease-spring);
+  }
+
   .loading-bar::after {
     width: 42%;
     opacity: 0.85;
@@ -1710,7 +1706,7 @@ html, body {
 /* File List */
 .list-container {
   flex: 1;
-  min-height: 0;
+  min-height: min(48px, 14vh);
   overflow-y: auto;
   padding: 6px 8px 14px;
 }
@@ -1773,10 +1769,6 @@ html, body {
 .file-row.selected {
   --row-bg: var(--row-bg-selected);
   background: var(--row-bg);
-}
-
-.file-row.flash {
-  animation: flashOk 0.72s var(--ease-out);
 }
 
 .file-icon {
@@ -3306,22 +3298,18 @@ function pulseCount(el) {
 }
 
 function triggerShake(el) {
-  if (!el || prefersReducedMotion()) return;
-  if (typeof el.animate === 'function') {
-    el.animate(
-      [
-        { transform: 'translateX(0)' },
-        { transform: 'translateX(-4px)', offset: 0.2 },
-        { transform: 'translateX(3.5px)', offset: 0.45 },
-        { transform: 'translateX(-2px)', offset: 0.7 },
-        { transform: 'translateX(1px)', offset: 0.88 },
-        { transform: 'translateX(0)' },
-      ],
-      { duration: 300, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
-    );
-    return;
-  }
-  replayAnimClass(el, 'ui-shake');
+  if (!el || prefersReducedMotion() || typeof el.animate !== 'function') return;
+  el.animate(
+    [
+      { transform: 'translateX(0)' },
+      { transform: 'translateX(-4px)', offset: 0.2 },
+      { transform: 'translateX(3.5px)', offset: 0.45 },
+      { transform: 'translateX(-2px)', offset: 0.7 },
+      { transform: 'translateX(1px)', offset: 0.88 },
+      { transform: 'translateX(0)' },
+    ],
+    { duration: 300, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+  );
 }
 
 const copiedBtnCleanups = new WeakMap();
@@ -3371,6 +3359,7 @@ function flashButtonCopied(btnEl) {
       () => {
         if (!active) return;
         cancel();
+        btnEl.classList.remove('is-copied');
       }
     );
   } else if (typeof btnEl.addEventListener === 'function') {
@@ -6321,7 +6310,9 @@ function renderList() {
   if (activeEl && container.contains(activeEl)) {
     const activeRow = typeof activeEl.closest === 'function' ? activeEl.closest('.file-row') : null;
     if (activeRow?.dataset?.path && activeEl.dataset?.rowAction) {
-      listFocusSnapshot = { path: activeRow.dataset.path, action: activeEl.dataset.rowAction };
+      listFocusSnapshot = { kind: 'row', path: activeRow.dataset.path, action: activeEl.dataset.rowAction };
+    } else {
+      listFocusSnapshot = { kind: 'container' };
     }
   }
 
@@ -6403,15 +6394,19 @@ function renderList() {
   container.scrollTop = prevScrollTop;
 
   if (listFocusSnapshot && !state.renamingPath && !isAnyModalOpen()) {
-    const targetRow = Array.from(container.querySelectorAll('.file-row')).find((r) =>
-      samePath(r.dataset.path, listFocusSnapshot.path)
-    );
-    const rowBtns = targetRow ? Array.from(targetRow.querySelectorAll('.row-actions button')) : [];
-    const preferred = rowBtns.find((b) => b.dataset?.rowAction === listFocusSnapshot.action && !b.disabled);
-    const candidates = preferred
-      ? [preferred, ...rowBtns.filter((b) => b !== preferred && !b.disabled)]
-      : rowBtns.filter((b) => !b.disabled);
-    if (!candidates.some((node) => focusIfAvailable(node)) && isFocusLost()) {
+    if (listFocusSnapshot.kind === 'row') {
+      const targetRow = Array.from(container.querySelectorAll('.file-row')).find((r) =>
+        samePath(r.dataset.path, listFocusSnapshot.path)
+      );
+      const rowBtns = targetRow ? Array.from(targetRow.querySelectorAll('.row-actions button')) : [];
+      const preferred = rowBtns.find((b) => b.dataset?.rowAction === listFocusSnapshot.action && !b.disabled);
+      const candidates = preferred
+        ? [preferred, ...rowBtns.filter((b) => b !== preferred && !b.disabled)]
+        : rowBtns.filter((b) => !b.disabled);
+      if (!candidates.some((node) => focusIfAvailable(node)) && isFocusLost()) {
+        focusIfAvailable(container);
+      }
+    } else if (isFocusLost()) {
       focusIfAvailable(container);
     }
   }

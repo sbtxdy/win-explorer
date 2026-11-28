@@ -191,22 +191,18 @@ function pulseCount(el) {
 }
 
 function triggerShake(el) {
-  if (!el || prefersReducedMotion()) return;
-  if (typeof el.animate === 'function') {
-    el.animate(
-      [
-        { transform: 'translateX(0)' },
-        { transform: 'translateX(-4px)', offset: 0.2 },
-        { transform: 'translateX(3.5px)', offset: 0.45 },
-        { transform: 'translateX(-2px)', offset: 0.7 },
-        { transform: 'translateX(1px)', offset: 0.88 },
-        { transform: 'translateX(0)' },
-      ],
-      { duration: 300, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
-    );
-    return;
-  }
-  replayAnimClass(el, 'ui-shake');
+  if (!el || prefersReducedMotion() || typeof el.animate !== 'function') return;
+  el.animate(
+    [
+      { transform: 'translateX(0)' },
+      { transform: 'translateX(-4px)', offset: 0.2 },
+      { transform: 'translateX(3.5px)', offset: 0.45 },
+      { transform: 'translateX(-2px)', offset: 0.7 },
+      { transform: 'translateX(1px)', offset: 0.88 },
+      { transform: 'translateX(0)' },
+    ],
+    { duration: 300, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+  );
 }
 
 const copiedBtnCleanups = new WeakMap();
@@ -256,6 +252,7 @@ function flashButtonCopied(btnEl) {
       () => {
         if (!active) return;
         cancel();
+        btnEl.classList.remove('is-copied');
       }
     );
   } else if (typeof btnEl.addEventListener === 'function') {

@@ -474,6 +474,16 @@ window.addEventListener('keydown', (e) => {
       );
       return;
     }
+    const ta = targetEl && typeof targetEl.closest === 'function' ? targetEl.closest('.q-textarea') : null;
+    if (ta && ta.dataset?.qid && !state.submission && !state.submitting && state.card) {
+      e.preventDefault();
+      openAnchoredMenu(
+        ta,
+        (x, y, options) => openTextareaContextMenu(ta, ta.dataset.qid, x, y, options),
+        { offsetX: 12, offsetY: -6, scrollOptions: { block: 'nearest', inline: 'nearest' } }
+      );
+      return;
+    }
   }
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !state.submission && state.card) {
     e.preventDefault();

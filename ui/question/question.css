@@ -236,10 +236,6 @@
   border-color: var(--ring-primary);
 }
 
-.file-chip.flash {
-  animation: flashOk 0.72s var(--ease-out);
-}
-
 .file-chip-ico {
   display: inline-flex;
   align-items: center;
@@ -753,9 +749,16 @@
   }
 }
 
+.qcard[data-height-constrained] .q-subtitle {
+  flex-shrink: 1;
+  max-height: min(72px, 18vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .qcard[data-height-constrained] .ref-files-bar,
 .qcard[data-height-constrained] .extra-files-bar {
-  flex-shrink: 0;
+  flex-shrink: 1;
   min-height: 36px;
   max-height: min(120px, 28vh);
 }

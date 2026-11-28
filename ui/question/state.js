@@ -57,6 +57,22 @@ let lightboxReqSeq = 0;
 let lightboxCloseSeq = 0;
 let lightboxClosing = false;
 let lightboxStatusTimer = null;
+let textareaPasteFallbackTimer = null;
+
+function clearTextareaPasteFallbackTimer() {
+  if (textareaPasteFallbackTimer) {
+    clearTimeout(textareaPasteFallbackTimer);
+    textareaPasteFallbackTimer = null;
+  }
+}
+
+function scheduleTextareaPasteFallback(callback, delayMs = 35) {
+  clearTextareaPasteFallbackTimer();
+  textareaPasteFallbackTimer = setTimeout(() => {
+    textareaPasteFallbackTimer = null;
+    callback();
+  }, delayMs);
+}
 
 const elCard = document.getElementById('qcard');
 const elKindBadge = document.getElementById('q-kind-badge');
@@ -178,6 +194,7 @@ rpc.onTeardown(() => {
   state.disposed = true;
   cancelDraftSave();
   clearLightboxStatus();
+  clearTextareaPasteFallbackTimer();
 });
 
 const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
@@ -227,6 +244,7 @@ sizeReporter = rpc.createSizeReporter({
     const barMaxH = cardW > 0 && cardW <= 420 ? 180 : 120;
     const totalH =
       baseH +
+      measureFileBarOverflow(elSubtitle, Infinity) +
       measureFileBarOverflow(elRefBar, barMaxH) +
       measureFileBarOverflow(elExtraBar, barMaxH);
     if (elCard && typeof elCard.setAttribute === 'function' && typeof elCard.removeAttribute === 'function') {
@@ -248,7 +266,7 @@ const actions = window.WinExplorerActions.createActions({
 const ctxMenu = window.WinExplorerMenu.createContextMenu({
   menuEl: elCtxMenu,
   scrollContainer: elBody,
-  rowSelector: '.file-chip',
+  rowSelector: '.file-chip, .q-textarea',
   getMaxHeight: sizeReporter.getMaxHeight,
   onExpandHeight: sizeReporter.expandForMenu,
   onClose: () => {
@@ -717,6 +735,27 @@ function shouldInterceptPasteEvent(e) {
   return hasFiles || hasFileType || !plainText;
 }
 
+function shouldInterceptTextareaPaste(e) {
+  const cd = e && e.clipboardData;
+  const plainText = cd && typeof cd.getData === 'function' ? cd.getData('text/plain') : '';
+  if (!plainText) return true;
+  const files = cd && cd.files ? Array.from(cd.files) : [];
+  if (files.length === 0) return false;
+  // Rich-text copies (Word/Excel/WPS/chat) often pair text with a preview image;
+  // inside a textarea prefer native text paste unless non-image files are attached.
+  return files.some((f) => !(typeof f?.type === 'string' && f.type.startsWith('image/')));
+}
+
+function syncTextareaDraftValue(questionId, value) {
+  if (!questionId || !state.drafts[questionId]) return;
+  const q = (state.card?.questions || []).find((it) => it.id === questionId);
+  if (q && q.type === 'text') state.drafts[questionId].text = value;
+  else state.drafts[questionId].custom = value;
+  clearQuestionInvalid(questionId, { syncDom: true });
+  syncQuestionProgressUi();
+  scheduleDraftSave();
+}
+
 function getBusyAttachNotice() {
   if (state.picking) return '正在等待系统文件选择窗口，完成后可继续粘贴文件';
   if (state.pasting) return '正在读取剪贴板，请稍候再试';
@@ -911,6 +950,7 @@ async function pasteClipboardFiles({
   if (state.submission || state.submitting || state.pasting || state.picking || !state.card) return;
   const targetGuard = createAttachTargetGuard(questionId);
 
+  let insertedTextTa = null;
   function insertTextFallback(textVal, truncated = false) {
     if (!textVal || (!questionId && !textareaEl)) return false;
     const liveTa =
@@ -918,14 +958,9 @@ async function pasteClipboardFiles({
       (textareaEl && textareaEl.isConnected !== false ? textareaEl : null);
     if (!liveTa) return false;
     insertTextAtCursor(liveTa, textVal);
-    if (questionId && state.drafts[questionId]) {
-      const q = (state.card.questions || []).find((it) => it.id === questionId);
-      if (q && q.type === 'text') state.drafts[questionId].text = liveTa.value;
-      else state.drafts[questionId].custom = liveTa.value;
-      clearQuestionInvalid(questionId, { syncDom: true });
-      syncQuestionProgressUi();
-      scheduleDraftSave();
-    }
+    syncTextareaDraftValue(questionId, liveTa.value);
+    insertedTextTa = liveTa;
+    reportSize();
     if (truncated) {
       showStatus('剪贴板文本过长，已截取前 64 KB 粘贴');
     }
@@ -962,7 +997,7 @@ async function pasteClipboardFiles({
       return;
     }
 
-    showStatus('剪贴板里暂无文件、本地路径或截图（可 Ctrl+C 复制文件/路径或截图后再 Ctrl+V）');
+    showStatus('剪贴板里暂无可粘贴的文字、文件或截图');
   } catch (err) {
     if (targetGuard.isActive() && fallbackText && insertTextFallback(fallbackText, false)) {
       showStatus('读取剪贴板文件失败，已按纯文本粘贴');
@@ -973,7 +1008,11 @@ async function pasteClipboardFiles({
     state.pasting = false;
     syncSubmitDisabled();
     if (targetGuard.canRestoreFocus()) {
-      restoreQuestionFocus(focusSnapshot);
+      if (insertedTextTa) {
+        focusIfAvailable(insertedTextTa);
+      } else {
+        restoreQuestionFocus(focusSnapshot);
+      }
     }
   }
 }
