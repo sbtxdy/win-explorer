@@ -188,6 +188,11 @@ export function runDoctor({ strict = false, skipPs = false, destDirOverride = nu
   if (!sync.installed) {
     process.stdout.write(`[WARN] Plugin not installed at ${sync.targetDir}\n`);
     if (strict) errors.push(`Plugin not installed at ${sync.targetDir}`);
+  } else if (sync.isSymlink) {
+    process.stdout.write(
+      `[DRIFT] Installed plugin path is a symlink/junction (expected real directory): ${sync.targetDir}\n`
+    );
+    if (strict) errors.push(`Installed plugin path is a symlink/junction: ${sync.targetDir}`);
   } else if (sync.inSync) {
     process.stdout.write(`[OK] Installed plugin in sync (${sync.targetDir})\n`);
   } else {

@@ -2588,3 +2588,54 @@ test('question card surfaces filesOmittedCount in ref-files-label and measures n
   assert.equal(refLabel.textContent, '关联参考文件');
   assert.equal(refLabel.title, '');
 });
+
+test('question card syncs is-hidden classes on dual file bars, guards IME Ctrl+Enter, and opens chip menu via Shift+F10', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  const initId = env.posted[0].id;
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: initId,
+    result: { hostCapabilities: { message: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const refBar = env.elements.get('ref-files-bar');
+  const extraBar = env.elements.get('extra-files-bar');
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        card: {
+          cardId: 'q-ime-bars-1',
+          title: 'IME 与双栏保护',
+          files: [{ name: 'spec.md', path: 'D:\\repo\\spec.md', exists: true, size: 100, ext: '.md' }],
+          questions: [{ id: 'q1', type: 'text', prompt: '说明' }],
+        },
+        draft: {
+          answers: { q1: { text: '草稿内容' } },
+          extraFiles: [{ name: 'clip.png', path: 'D:\\repo\\clip.png', exists: true, size: 200, ext: '.png' }],
+        },
+        submission: null,
+      },
+    },
+  });
+  await flush();
+
+  assert.equal(refBar.classList.contains('is-hidden'), false);
+  assert.equal(extraBar.classList.contains('is-hidden'), false);
+
+  // P1-4: Ctrl+Enter while IME is composing (isComposing or keyCode 229) must NOT submit.
+  const msgsBefore = env.posted.filter((m) => m.method === 'ui/message').length;
+  env.emitWindowEvent('keydown', { key: 'Enter', ctrlKey: true, isComposing: true });
+  env.emitWindowEvent('keydown', { key: 'Enter', ctrlKey: true, keyCode: 229 });
+  await flush();
+  assert.equal(env.posted.filter((m) => m.method === 'ui/message').length, msgsBefore);
+
+  // Shared context-menu shortcut helper still opens file-chip menu on Shift+F10.
+  const chip = env.elements.get('ref-files-list').querySelector('.file-chip');
+  assert.ok(chip);
+  env.emitWindowEvent('keydown', { key: 'F10', shiftKey: true, target: chip });
+  assert.equal(env.elements.get('ctx-menu').classList.contains('open'), true);
+  env.emitWindowEvent('keydown', { key: 'Escape' });
+});

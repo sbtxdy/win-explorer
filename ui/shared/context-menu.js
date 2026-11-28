@@ -288,4 +288,26 @@ function createContextMenu({
   };
 }
 
-window.WinExplorerMenu = { createContextMenu };
+function isContextMenuShortcut(e) {
+  return Boolean(e && ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu'));
+}
+
+function openAnchoredMenu(
+  anchorEl,
+  openFn,
+  { offsetX = 8, offsetY = 2, scrollOptions = { block: 'nearest' } } = {}
+) {
+  if (!anchorEl || typeof openFn !== 'function') return false;
+  if (typeof anchorEl.scrollIntoView === 'function') {
+    anchorEl.scrollIntoView(scrollOptions);
+  }
+  const r = anchorEl.getBoundingClientRect();
+  openFn(r.left + offsetX, r.bottom + offsetY, { focusFirst: true });
+  return true;
+}
+
+window.WinExplorerMenu = {
+  createContextMenu,
+  isContextMenuShortcut,
+  openAnchoredMenu,
+};

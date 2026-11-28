@@ -369,7 +369,7 @@ html:not([data-host-ready]) body {
 .search-field-input {
   width: 100%;
   height: 28px;
-  padding: 0 26px 0 26px;
+  padding: 0 28px 0 26px;
   border-radius: var(--radius-btn);
   border: 1px solid var(--border-primary);
   background: var(--input-bg);
@@ -393,11 +393,11 @@ html:not([data-host-ready]) body {
 
 .search-field-clear {
   position: absolute;
-  right: 4px;
+  right: 2px;
   top: 50%;
   transform: translateY(-50%);
-  width: 20px;
-  height: 20px;
+  min-inline-size: 24px;
+  min-block-size: 24px;
   padding: 0;
   border: none;
   border-radius: 4px;
@@ -647,6 +647,7 @@ dialog.win-modal::backdrop {
 }
 
 .win-modal-title {
+  margin: 0;
   font-size: 13px;
   font-weight: 600;
   color: var(--text-primary);
@@ -676,7 +677,7 @@ dialog.win-modal::backdrop {
 .status-bar {
   flex-shrink: 0;
   height: 0;
-  padding: 0 14px;
+  padding: 0 var(--card-pad-x, 14px);
   overflow: hidden;
   opacity: 0;
   font-size: 11.5px;
@@ -689,7 +690,7 @@ dialog.win-modal::backdrop {
 
 .status-bar.show {
   height: auto;
-  padding: 6px 14px;
+  padding: 6px var(--card-pad-x, 14px);
   overflow: visible;
   opacity: 1;
   border-top-width: 1px;
@@ -747,6 +748,7 @@ dialog.win-modal::backdrop {
 .qcard {
   container-type: inline-size;
   container-name: question-card;
+  --card-pad-x: 16px;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -843,6 +845,7 @@ dialog.win-modal::backdrop {
 }
 
 .q-title {
+  margin: 0;
   font-weight: 700;
   font-size: 14.5px;
   letter-spacing: -0.015em;
@@ -1070,6 +1073,7 @@ dialog.win-modal::backdrop {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  scroll-padding-block: 6px;
   padding: 14px 16px;
   display: flex;
   flex-direction: column;
@@ -1289,10 +1293,6 @@ dialog.win-modal::backdrop {
   color: var(--text-tertiary);
 }
 
-.q-textarea:focus-visible {
-  outline: none;
-}
-
 .q-input-toolbar {
   display: flex;
   align-items: center;
@@ -1397,17 +1397,37 @@ dialog.win-modal::backdrop {
     padding: 8px 10px;
     gap: 6px 8px;
   }
+
+  .status-bar {
+    --card-pad-x: 10px;
+  }
 }
 
 .qcard[data-height-constrained] .ref-files-bar,
 .qcard[data-height-constrained] .extra-files-bar {
-  max-height: min(120px, 42vh);
+  flex-shrink: 1;
+  min-height: 36px;
+  max-height: min(120px, 28vh);
+}
+
+.qcard[data-height-constrained]:has(.ref-files-bar:not(.is-hidden)):has(.extra-files-bar:not(.is-hidden)) .ref-files-bar,
+.qcard[data-height-constrained]:has(.ref-files-bar:not(.is-hidden)):has(.extra-files-bar:not(.is-hidden)) .extra-files-bar {
+  max-height: min(96px, 18vh);
+}
+
+.qcard[data-height-constrained] .q-body {
+  min-height: min(88px, 28vh);
 }
 
 @container question-card (max-width: 420px) {
   .qcard[data-height-constrained] .ref-files-bar,
   .qcard[data-height-constrained] .extra-files-bar {
-    max-height: min(180px, 42vh);
+    max-height: min(140px, 26vh);
+  }
+
+  .qcard[data-height-constrained]:has(.ref-files-bar:not(.is-hidden)):has(.extra-files-bar:not(.is-hidden)) .ref-files-bar,
+  .qcard[data-height-constrained]:has(.ref-files-bar:not(.is-hidden)):has(.extra-files-bar:not(.is-hidden)) .extra-files-bar {
+    max-height: min(96px, 16vh);
   }
 }
 
@@ -1672,7 +1692,7 @@ dialog.win-modal::backdrop {
     <div class="q-header">
       <div class="q-title-wrap">
         <span class="q-kind-badge" id="q-kind-badge">提问</span>
-        <span class="q-title" id="q-title">正在加载提问卡片...</span>
+        <h1 class="q-title" id="q-title">正在加载提问卡片...</h1>
         <span class="q-count" id="q-count" style="display:none;"></span>
       </div>
       <div class="q-header-actions is-hidden" id="q-header-actions" style="display:none;">
@@ -1685,7 +1705,7 @@ dialog.win-modal::backdrop {
 
     <div class="q-subtitle is-hidden" id="q-subtitle" style="display:none;"></div>
 
-    <div class="ref-files-bar" id="ref-files-bar" style="display:none;">
+    <div class="ref-files-bar is-hidden" id="ref-files-bar" style="display:none;">
       <div class="ref-files-label" id="ref-files-label">关联参考文件</div>
       <div class="file-chip-list" id="ref-files-list"></div>
     </div>
@@ -1694,7 +1714,7 @@ dialog.win-modal::backdrop {
       <div class="q-empty">正在加载问题...</div>
     </div>
 
-    <div class="extra-files-bar" id="extra-files-bar" style="display:none;">
+    <div class="extra-files-bar is-hidden" id="extra-files-bar" style="display:none;">
       <div class="extra-files-label">附带参考文件</div>
       <div class="file-chip-list" id="extra-files-list"></div>
     </div>
@@ -1717,7 +1737,7 @@ dialog.win-modal::backdrop {
   <dialog class="win-modal img-lightbox" id="img-lightbox" closedby="any" aria-labelledby="img-lightbox-title">
     <div class="img-lightbox-head win-modal-head">
       <div class="img-lightbox-head-main win-modal-head-main">
-        <span class="img-lightbox-title win-modal-title" id="img-lightbox-title">图片预览</span>
+        <h1 class="img-lightbox-title win-modal-title" id="img-lightbox-title">图片预览</h1>
         <span class="img-lightbox-meta" id="img-lightbox-meta"></span>
       </div>
       <button class="hdr-btn" id="btn-lightbox-close" type="button" aria-label="关闭图片预览">关闭</button>
@@ -2150,10 +2170,8 @@ function createBridge(options = {}) {
     } else if (msg.method === 'ui/notifications/tool-input') {
       if (onToolInput) onToolInput(msg.params || {});
     } else if (msg.method === 'ui/notifications/tool-result') {
-      markHostReady();
       if (onToolResult) onToolResult(msg.params || {});
     } else if (msg.method === 'ui/notifications/tool-cancelled') {
-      markHostReady();
       if (onToolCancelled) onToolCancelled(msg.params || {});
     }
   }
@@ -2349,8 +2367,28 @@ function formatMarkdownLink(item) {
   let uri = item.fileUri;
   if (!uri) {
     const slashed = String(item.path).replace(/\\/g, '/');
-    const encoded = slashed.split('/').map((seg, idx) => (idx === 0 && /^[a-zA-Z]:$/.test(seg) ? seg : encodeURIComponent(seg))).join('/');
-    uri = encoded.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`;
+    const extUncMatch = /^\/\/\?\/UNC\/(.+)$/i.exec(slashed);
+    const extDriveMatch = /^\/\/\?\/([a-zA-Z]:\/.*)$/.exec(slashed);
+    if (extUncMatch) {
+      const encoded = extUncMatch[1].split('/').map((seg) => encodeURIComponent(seg)).join('/');
+      uri = `file://${encoded}`;
+    } else if (extDriveMatch) {
+      const encoded = extDriveMatch[1]
+        .split('/')
+        .map((seg, idx) => (idx === 0 && /^[a-zA-Z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
+        .join('/');
+      uri = `file:///${encoded}`;
+    } else if (slashed.startsWith('//')) {
+      const uncBody = slashed.replace(/^\/+/, '');
+      const encoded = uncBody.split('/').map((seg) => encodeURIComponent(seg)).join('/');
+      uri = `file://${encoded}`;
+    } else {
+      const encoded = slashed
+        .split('/')
+        .map((seg, idx) => (idx === 0 && /^[a-zA-Z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
+        .join('/');
+      uri = encoded.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`;
+    }
   }
   const safeUri = String(uri).replace(/\(/g, '%28').replace(/\)/g, '%29');
   const suffix = item.location ? `#${item.location}` : '';
@@ -2384,7 +2422,8 @@ function isFocusLost(activeEl = document.activeElement) {
     activeEl === document.body ||
     activeEl === document.documentElement ||
     activeEl.isConnected === false ||
-    activeEl.style?.display === 'none'
+    activeEl.style?.display === 'none' ||
+    (typeof activeEl.checkVisibility === 'function' && !activeEl.checkVisibility({ visibilityProperty: true }))
   );
 }
 
@@ -2399,8 +2438,14 @@ function focusIfAvailable(el, options = { preventScroll: true }) {
   ) {
     return false;
   }
+  if (
+    typeof el.checkVisibility === 'function' &&
+    !el.checkVisibility({ visibilityProperty: true })
+  ) {
+    return false;
+  }
   el.focus(options);
-  return true;
+  return document.activeElement === el;
 }
 
 function announceAria(text, isError = false) {
@@ -3035,7 +3080,29 @@ function createContextMenu({
   };
 }
 
-window.WinExplorerMenu = { createContextMenu };
+function isContextMenuShortcut(e) {
+  return Boolean(e && ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu'));
+}
+
+function openAnchoredMenu(
+  anchorEl,
+  openFn,
+  { offsetX = 8, offsetY = 2, scrollOptions = { block: 'nearest' } } = {}
+) {
+  if (!anchorEl || typeof openFn !== 'function') return false;
+  if (typeof anchorEl.scrollIntoView === 'function') {
+    anchorEl.scrollIntoView(scrollOptions);
+  }
+  const r = anchorEl.getBoundingClientRect();
+  openFn(r.left + offsetX, r.bottom + offsetY, { focusFirst: true });
+  return true;
+}
+
+window.WinExplorerMenu = {
+  createContextMenu,
+  isContextMenuShortcut,
+  openAnchoredMenu,
+};
 })();
 
 // --- ui/shared/item-ui.js ---
@@ -3329,9 +3396,36 @@ function createItemRowActions({
   return wrap;
 }
 
+function openItemContextMenu({
+  ctxMenu,
+  rpc,
+  actions,
+  item,
+  rowEl,
+  clientX,
+  clientY,
+  options,
+  mode = 'inline',
+  ...extra
+}) {
+  const caps = rpc.getHostCapabilities();
+  const entries = buildItemContextMenu({
+    item,
+    rowEl,
+    mode,
+    canPreview: rpc.canPreview(),
+    canAttach: Boolean(caps && caps.updateModelContext),
+    canStartNewChat: Boolean(caps && caps.message),
+    actions,
+    ...extra,
+  });
+  ctxMenu.open(clientX, clientY, entries, options);
+}
+
 window.WinExplorerItemUi = {
   compactMenuSeparators,
   buildItemContextMenu,
+  openItemContextMenu,
   createItemRowActions,
 };
 })();
@@ -3351,7 +3445,8 @@ const {
   setEmptyMessage,
   createStatusNotifier,
 } = window.WinExplorerUtils;
-const { buildItemContextMenu } = window.WinExplorerItemUi;
+const { openItemContextMenu } = window.WinExplorerItemUi;
+const { isContextMenuShortcut, openAnchoredMenu } = window.WinExplorerMenu;
 
 const state = {
   card: null,
@@ -3399,9 +3494,7 @@ const elBtnEditAnswer = document.getElementById('btn-edit-answer');
 const elBtnCopyAnswer = document.getElementById('btn-copy-answer');
 const elSubtitle = document.getElementById('q-subtitle');
 const elRefBar = document.getElementById('ref-files-bar');
-const elRefLabel =
-  document.getElementById('ref-files-label') ||
-  (elRefBar && typeof elRefBar.querySelector === 'function' ? elRefBar.querySelector('.ref-files-label') : null);
+const elRefLabel = document.getElementById('ref-files-label');
 const elRefList = document.getElementById('ref-files-list');
 const elBody = document.getElementById('q-body');
 const elExtraBar = document.getElementById('extra-files-bar');
@@ -4252,20 +4345,6 @@ async function pasteClipboardFiles({
 }
 
 // --- ui/question/render.js ---
-function openFileChipContextMenu(fileItem, chip, clientX, clientY, options = {}) {
-  const caps = rpc.getHostCapabilities();
-  const entries = buildItemContextMenu({
-    item: fileItem,
-    rowEl: chip,
-    mode: 'inline',
-    canPreview: rpc.canPreview(),
-    canAttach: Boolean(caps && caps.updateModelContext),
-    canStartNewChat: Boolean(caps && caps.message),
-    actions,
-  });
-  ctxMenu.open(clientX, clientY, entries, options);
-}
-
 function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
   const exists = fileItem.exists !== false;
   const isImg = exists && !fileItem.isBrokenLink && isImageFile(fileItem);
@@ -4397,7 +4476,7 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
   chip.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    openFileChipContextMenu(fileItem, chip, e.clientX, e.clientY);
+    openItemContextMenu({ ctxMenu, rpc, actions, item: fileItem, rowEl: chip, clientX: e.clientX, clientY: e.clientY });
   });
 
   return chip;
@@ -5012,9 +5091,11 @@ function render() {
         elRefList.appendChild(createFileChip(f, { removable: false }));
       }
       elRefBar.style.display = 'flex';
+      elRefBar.classList.remove('is-hidden');
     } else {
       elRefList.replaceChildren();
       elRefBar.style.display = 'none';
+      elRefBar.classList.add('is-hidden');
     }
   }
 
@@ -5040,6 +5121,7 @@ function render() {
     }
     elBody.appendChild(renderSettledReceipt());
     elExtraBar.style.display = 'none';
+    elExtraBar.classList.add('is-hidden');
     elFooter.style.display = 'none';
   } else {
     if (canPatchEditBody()) {
@@ -5054,33 +5136,6 @@ function render() {
         syncTextareaResizeObserver();
       }
     } else {
-      const activeEl = document.activeElement;
-      let focusRestore = null;
-      if (activeEl && elBody.contains(activeEl)) {
-        if (activeEl.classList.contains('q-opt') && activeEl.dataset?.qid && activeEl.dataset?.optKind) {
-          focusRestore = {
-            kind: 'opt',
-            qid: activeEl.dataset.qid,
-            optKind: activeEl.dataset.optKind,
-            opt: activeEl.dataset.opt,
-          };
-        } else if (activeEl.classList.contains('q-textarea') && activeEl.dataset?.qid) {
-          focusRestore = {
-            kind: 'textarea',
-            qid: activeEl.dataset.qid,
-            start: typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null,
-            end: typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null,
-            direction: activeEl.selectionDirection || 'none',
-          };
-        } else if (activeEl.classList.contains('q-paste-btn') && activeEl.dataset?.qid) {
-          focusRestore = {
-            kind: 'paste',
-            qid: activeEl.dataset.qid,
-            btnKind: activeEl.dataset.btnKind || 'paste',
-          };
-        }
-      }
-
       const frag = document.createDocumentFragment();
       (state.card.questions || []).forEach((q, idx) => {
         frag.appendChild(renderQuestionBlock(q, idx));
@@ -5089,41 +5144,6 @@ function render() {
       state.renderedEditCardId = state.card.cardId;
       elBody.scrollTop = prevScrollTop;
       syncTextareaResizeObserver();
-
-      if (focusRestore) {
-        let nextFocus = null;
-        if (focusRestore.kind === 'opt') {
-          nextFocus = Array.from(elBody.querySelectorAll('.q-opt')).find(
-            (b) =>
-              b.dataset?.qid === focusRestore.qid &&
-              b.dataset?.optKind === focusRestore.optKind &&
-              (focusRestore.optKind === 'custom' || b.dataset?.opt === focusRestore.opt)
-          );
-        } else if (focusRestore.kind === 'textarea') {
-          nextFocus = findQuestionBlock(focusRestore.qid)?.querySelector('.q-textarea') || null;
-        } else if (focusRestore.kind === 'paste') {
-          nextFocus = Array.from(elBody.querySelectorAll('.q-paste-btn')).find(
-            (b) =>
-              b.dataset?.qid === focusRestore.qid &&
-              (b.dataset?.btnKind || 'paste') === focusRestore.btnKind
-          );
-        }
-        if (nextFocus && typeof nextFocus.focus === 'function') {
-          nextFocus.focus({ preventScroll: true });
-          if (
-            focusRestore.kind === 'textarea' &&
-            focusRestore.start !== null &&
-            focusRestore.end !== null &&
-            typeof nextFocus.setSelectionRange === 'function'
-          ) {
-            try {
-              nextFocus.setSelectionRange(focusRestore.start, focusRestore.end, focusRestore.direction);
-            } catch {
-              // Ignore if selection cannot be restored.
-            }
-          }
-        }
-      }
     }
 
     const extraKey = buildFileListKey(state.extraFiles, refCanPreview);
@@ -5147,9 +5167,11 @@ function render() {
           );
         }
         elExtraBar.style.display = 'flex';
+        elExtraBar.classList.remove('is-hidden');
       } else {
         elExtraList.replaceChildren();
         elExtraBar.style.display = 'none';
+        elExtraBar.classList.add('is-hidden');
       }
     }
 
@@ -5547,21 +5569,21 @@ document.addEventListener('paste', (e) => {
 window.addEventListener('keydown', (e) => {
   if (ctxMenu.handleKeydown(e)) return;
   if (isLightboxOpen()) return;
-  if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
+  if (isContextMenuShortcut(e)) {
     const targetEl = e.target && typeof e.target.closest === 'function' ? e.target : document.activeElement;
     const chip = targetEl && typeof targetEl.closest === 'function' ? targetEl.closest('.file-chip') : null;
     const fileItem = chip ? fileChipItems.get(chip) : null;
     if (chip && fileItem) {
       e.preventDefault();
-      if (typeof chip.scrollIntoView === 'function') {
-        chip.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-      }
-      const r = chip.getBoundingClientRect();
-      openFileChipContextMenu(fileItem, chip, r.left + 8, r.bottom + 2, { focusFirst: true });
+      openAnchoredMenu(
+        chip,
+        (x, y, options) => openItemContextMenu({ ctxMenu, rpc, actions, item: fileItem, rowEl: chip, clientX: x, clientY: y, options }),
+        { offsetX: 8, offsetY: 2, scrollOptions: { block: 'nearest', inline: 'nearest' } }
+      );
       return;
     }
   }
-  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !state.submission && state.card) {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !state.submission && state.card) {
     e.preventDefault();
     handleSubmit('send');
   }

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { validateDomIds, validateSharedExports, validateAppToolCalls } from '../scripts/build-ui.mjs';
 import { diffRuntimeSync } from '../scripts/check-sync.mjs';
 import { deployPlugin } from '../scripts/deploy.mjs';
-import { checkConfigAndRulesConsistency } from '../scripts/doctor.mjs';
+import { checkConfigAndRulesConsistency, runDoctor } from '../scripts/doctor.mjs';
 import { PLUGIN_ROOT } from '../server/paths.mjs';
 import { TOOLS } from '../server/tools/index.mjs';
 
@@ -102,6 +102,26 @@ test('deployPlugin and diffRuntimeSync install runtime entries cleanly into isol
       assert.equal(linkedReport.installed, true);
       assert.equal(linkedReport.isSymlink, true);
       assert.equal(linkedReport.inSync, false);
+
+      // P1-5: runDoctor reports symlink/junction explicitly instead of misleading "M=0, +=0, -=0" drift.
+      let doctorOut = '';
+      const origStdoutWrite = process.stdout.write;
+      const origStderrWrite = process.stderr.write;
+      process.stdout.write = (chunk) => {
+        doctorOut += String(chunk);
+        return true;
+      };
+      process.stderr.write = () => true;
+      let docRes;
+      try {
+        docRes = runDoctor({ strict: true, skipPs: true, destDirOverride: junctionPath });
+      } finally {
+        process.stdout.write = origStdoutWrite;
+        process.stderr.write = origStderrWrite;
+      }
+      assert.equal(docRes.ok, false);
+      assert.match(doctorOut, /symlink\/junction/i);
+      assert.equal(doctorOut.includes('M=0, +=0, -=0'), false);
     } finally {
       fs.rmSync(tmpLinkParent, { recursive: true, force: true });
     }

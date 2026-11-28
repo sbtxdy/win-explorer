@@ -576,23 +576,43 @@ test('rpc bridge prevents dark-host white flash with data-host-ready and infers 
   };
   envDark.loadScript('ui/shared/rpc.js');
   let sawEarlyToolInput = false;
+  let sawEarlyToolResult = false;
+  let sawEarlyToolCancelled = false;
   const rpcDark = envDark.sandbox.window.WinExplorerRpc.createBridge({
     onToolInput: () => {
       sawEarlyToolInput = true;
+    },
+    onToolResult: () => {
+      sawEarlyToolResult = true;
+    },
+    onToolCancelled: () => {
+      sawEarlyToolCancelled = true;
     },
   });
   const rootDark = envDark.sandbox.document.documentElement;
   assert.equal(rootDark.getAttribute('data-host-ready'), null);
   assert.ok(timers.some((t) => t.ms === 180 && !t.cleared), 'should schedule 180ms FOUC fallback timer');
 
-  // Early tool-input arriving before ui/initialize must not prematurely reveal unthemed content.
+  // Early tool-input, tool-result, and tool-cancelled arriving before ui/initialize must not prematurely reveal unthemed content.
   envDark.emitWindowMessage({
     jsonrpc: '2.0',
     method: 'ui/notifications/tool-input',
     params: { arguments: { title: 'Early' } },
   });
+  envDark.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: { title: 'Early' } },
+  });
+  envDark.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-cancelled',
+    params: {},
+  });
   assert.equal(sawEarlyToolInput, true);
-  assert.equal(rootDark.getAttribute('data-host-ready'), null, 'tool-input must not reveal before hostContext arrives');
+  assert.equal(sawEarlyToolResult, true);
+  assert.equal(sawEarlyToolCancelled, true);
+  assert.equal(rootDark.getAttribute('data-host-ready'), null, 'tool notifications must not reveal before hostContext arrives');
 
   const connDark = rpcDark.connect();
   envDark.emitWindowMessage({

@@ -1,6 +1,7 @@
 .qcard {
   container-type: inline-size;
   container-name: question-card;
+  --card-pad-x: 16px;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -97,6 +98,7 @@
 }
 
 .q-title {
+  margin: 0;
   font-weight: 700;
   font-size: 14.5px;
   letter-spacing: -0.015em;
@@ -324,6 +326,7 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  scroll-padding-block: 6px;
   padding: 14px 16px;
   display: flex;
   flex-direction: column;
@@ -543,10 +546,6 @@
   color: var(--text-tertiary);
 }
 
-.q-textarea:focus-visible {
-  outline: none;
-}
-
 .q-input-toolbar {
   display: flex;
   align-items: center;
@@ -651,17 +650,37 @@
     padding: 8px 10px;
     gap: 6px 8px;
   }
+
+  .status-bar {
+    --card-pad-x: 10px;
+  }
 }
 
 .qcard[data-height-constrained] .ref-files-bar,
 .qcard[data-height-constrained] .extra-files-bar {
-  max-height: min(120px, 42vh);
+  flex-shrink: 1;
+  min-height: 36px;
+  max-height: min(120px, 28vh);
+}
+
+.qcard[data-height-constrained]:has(.ref-files-bar:not(.is-hidden)):has(.extra-files-bar:not(.is-hidden)) .ref-files-bar,
+.qcard[data-height-constrained]:has(.ref-files-bar:not(.is-hidden)):has(.extra-files-bar:not(.is-hidden)) .extra-files-bar {
+  max-height: min(96px, 18vh);
+}
+
+.qcard[data-height-constrained] .q-body {
+  min-height: min(88px, 28vh);
 }
 
 @container question-card (max-width: 420px) {
   .qcard[data-height-constrained] .ref-files-bar,
   .qcard[data-height-constrained] .extra-files-bar {
-    max-height: min(180px, 42vh);
+    max-height: min(140px, 26vh);
+  }
+
+  .qcard[data-height-constrained]:has(.ref-files-bar:not(.is-hidden)):has(.extra-files-bar:not(.is-hidden)) .ref-files-bar,
+  .qcard[data-height-constrained]:has(.ref-files-bar:not(.is-hidden)):has(.extra-files-bar:not(.is-hidden)) .extra-files-bar {
+    max-height: min(96px, 16vh);
   }
 }
 

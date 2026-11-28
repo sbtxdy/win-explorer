@@ -1,17 +1,3 @@
-function openItemMenu(item, rowEl, clientX, clientY, options) {
-  const caps = rpc.getHostCapabilities();
-  const entries = buildItemContextMenu({
-    item,
-    rowEl,
-    mode: 'inline',
-    canPreview: rpc.canPreview(),
-    canAttach: Boolean(caps && caps.updateModelContext),
-    canStartNewChat: Boolean(caps && caps.message),
-    actions,
-  });
-  ctxMenu.open(clientX, clientY, entries, options);
-}
-
 function renderStatusFilters(showFilter) {
   const activeEl = document.activeElement;
   const focusedFilter =
@@ -115,20 +101,24 @@ function createInlineRow(item) {
   const canOpenParent = !exists && item.parentDir && item.parentExists !== false;
   const isChecked = state.checkedPaths.has(normalizeUiPath(item.path));
   const isDeleted = item.status?.key === 'deleted' || !exists;
+  const isSelected = samePath(state.selectedPath, item.path);
   const row = document.createElement('div');
   row.className =
     'row' +
-    (samePath(state.selectedPath, item.path) ? ' selected' : '') +
+    (isSelected ? ' selected' : '') +
     (isChecked ? ' checked' : '') +
     (isDeleted ? ' is-deleted' : '');
+  if (isSelected) row.setAttribute('aria-current', 'true');
   row.dataset.path = item.path;
   const mtimeFull = exists && item.mtimeMs ? `\n修改时间：${formatFullTime(item.mtimeMs)}` : '';
   const sizeLine = !item.isDirectory && exists && !broken ? ` · ${formatSize(item.size)}` : '';
   row.title = !exists
     ? (canOpenParent ? `${formatItemRef(item)}\n文件不存在 · 双击打开上级目录` : `${formatItemRef(item)}\n文件不存在`)
-    : item.isDirectory
-      ? `${formatItemRef(item)}${mtimeFull}\n双击打开目录 · 右键更多操作`
-      : `${formatItemRef(item)}${sizeLine}${mtimeFull}\n双击在资源管理器定位 · 右键更多操作`;
+    : broken
+      ? `${formatItemRef(item)}${mtimeFull}\n失效符号链接 · 双击在资源管理器定位 · 右键更多操作`
+      : item.isDirectory
+        ? `${formatItemRef(item)}${mtimeFull}\n双击打开目录 · 右键更多操作`
+        : `${formatItemRef(item)}${sizeLine}${mtimeFull}\n双击在资源管理器定位 · 右键更多操作`;
 
   const check = document.createElement('input');
   check.type = 'checkbox';
@@ -176,6 +166,11 @@ function createInlineRow(item) {
     miss.className = 'missing-tag';
     miss.textContent = '不存在';
     nameLine.appendChild(miss);
+  } else if (exists && broken) {
+    const brokenTag = document.createElement('span');
+    brokenTag.className = 'missing-tag';
+    brokenTag.textContent = '失效链接';
+    nameLine.appendChild(brokenTag);
   }
   main.appendChild(nameLine);
 
@@ -268,29 +263,24 @@ function createInlineRow(item) {
     e.preventDefault();
     e.stopPropagation();
     selectInlineRowByPath(item.path, false);
-    openItemMenu(item, row, e.clientX, e.clientY);
+    openItemContextMenu({ ctxMenu, rpc, actions, item, rowEl: row, clientX: e.clientX, clientY: e.clientY });
   });
 
   return row;
 }
 
-function setScopedButtonLabel(btn, prefix, scope, suffix = '') {
+function setScopedButtonLabel(btn, visibleLabel, scopeSuffix = '') {
   const parts = [];
-  if (prefix) {
+  if (visibleLabel) {
     const p = document.createElement('span');
-    p.textContent = prefix;
+    p.textContent = visibleLabel;
     parts.push(p);
   }
-  if (scope) {
+  if (scopeSuffix) {
     const s = document.createElement('span');
     s.className = 'hdr-btn-scope';
-    s.textContent = scope;
+    s.textContent = scopeSuffix;
     parts.push(s);
-  }
-  if (suffix) {
-    const t = document.createElement('span');
-    t.textContent = suffix;
-    parts.push(t);
   }
   btn.replaceChildren(...parts);
 }
@@ -352,21 +342,21 @@ function render() {
 
   elBtnClearCheck.style.display = checkedCount > 0 ? 'inline-block' : 'none';
   if (checkedCount > 0) {
-    setScopedButtonLabel(elBtnAttachAll, '引用', '已选', ` (${checkedCount})`);
+    setScopedButtonLabel(elBtnAttachAll, '引用', `已选 (${checkedCount})`);
   } else {
     setScopedButtonLabel(elBtnAttachAll, '引用', scopeLabel);
   }
   elBtnAttachAll.style.display = Boolean(caps && caps.updateModelContext) && actionScope.length > 0 ? 'inline-block' : 'none';
   if (checkedCount > 0) {
-    setScopedButtonLabel(elBtnCopyFiles, '复制', '已选', `文件 (${existingScope.length})`);
+    setScopedButtonLabel(elBtnCopyFiles, '复制文件', `（已选 ${existingScope.length}）`);
   } else {
-    setScopedButtonLabel(elBtnCopyFiles, '复制', scopeLabel, '文件');
+    setScopedButtonLabel(elBtnCopyFiles, '复制文件', `（${scopeLabel}）`);
   }
   elBtnCopyFiles.style.display = existingScope.length > 0 ? 'inline-block' : 'none';
   if (checkedCount > 0) {
-    setScopedButtonLabel(elBtnCopyAll, '复制', '已选', `路径 (${checkedCount})`);
+    setScopedButtonLabel(elBtnCopyAll, '复制路径', `（已选 ${checkedCount}）`);
   } else {
-    setScopedButtonLabel(elBtnCopyAll, '复制', scopeLabel, '路径');
+    setScopedButtonLabel(elBtnCopyAll, '复制路径', `（${scopeLabel}）`);
   }
   elBtnCopyAll.style.display = actionScope.length > 0 ? 'inline-block' : 'none';
   elBtnRefresh.style.display = totalAll || canRescanDir || canRescanArtifacts ? 'inline-block' : 'none';
@@ -418,19 +408,21 @@ function render() {
     const targetRow = Array.from(elList.querySelectorAll('.row')).find((r) =>
       samePath(r.dataset.path, listFocusSnapshot.path)
     );
-    let nextFocus = null;
+    const candidates = [];
     if (targetRow) {
       if (listFocusSnapshot.kind === 'check') {
-        nextFocus = targetRow.querySelector('.row-check');
+        candidates.push(targetRow.querySelector('.row-check'));
       } else if (listFocusSnapshot.kind === 'action') {
         const rowBtns = Array.from(targetRow.querySelectorAll('.actions button'));
-        nextFocus =
-          rowBtns.find((b) => b.dataset?.rowAction === listFocusSnapshot.action && !b.disabled) ||
-          rowBtns.find((b) => !b.disabled) ||
-          targetRow.querySelector('.row-check');
+        const preferred = rowBtns.find((b) => b.dataset?.rowAction === listFocusSnapshot.action && !b.disabled);
+        if (preferred) candidates.push(preferred);
+        for (const b of rowBtns) {
+          if (b !== preferred && !b.disabled) candidates.push(b);
+        }
+        candidates.push(targetRow.querySelector('.row-check'));
       }
     }
-    if (!focusIfAvailable(nextFocus) && isFocusLost()) {
+    if (!candidates.some((node) => focusIfAvailable(node)) && isFocusLost()) {
       focusIfAvailable(elList);
     }
   }

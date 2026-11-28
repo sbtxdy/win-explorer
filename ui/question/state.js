@@ -12,7 +12,8 @@ const {
   setEmptyMessage,
   createStatusNotifier,
 } = window.WinExplorerUtils;
-const { buildItemContextMenu } = window.WinExplorerItemUi;
+const { openItemContextMenu } = window.WinExplorerItemUi;
+const { isContextMenuShortcut, openAnchoredMenu } = window.WinExplorerMenu;
 
 const state = {
   card: null,
@@ -60,9 +61,7 @@ const elBtnEditAnswer = document.getElementById('btn-edit-answer');
 const elBtnCopyAnswer = document.getElementById('btn-copy-answer');
 const elSubtitle = document.getElementById('q-subtitle');
 const elRefBar = document.getElementById('ref-files-bar');
-const elRefLabel =
-  document.getElementById('ref-files-label') ||
-  (elRefBar && typeof elRefBar.querySelector === 'function' ? elRefBar.querySelector('.ref-files-label') : null);
+const elRefLabel = document.getElementById('ref-files-label');
 const elRefList = document.getElementById('ref-files-list');
 const elBody = document.getElementById('q-body');
 const elExtraBar = document.getElementById('extra-files-bar');

@@ -48,13 +48,13 @@ test('inline card updates header labels, pushes stateless context, and preserves
 
   assert.equal(filterBar.style.display, 'flex');
   assert.equal(collapseBar.classList.contains('show'), false);
-  assert.equal(btnCopyFiles.textContent, '复制全部文件');
+  assert.equal(btnCopyFiles.textContent, '复制文件（全部）');
   assert.equal(btnAttachAll.textContent, '引用全部');
 
-  // Matching filter updates header button scope text to "筛选".
+  // Matching filter updates header button scope text to "筛选" while keeping WCAG 2.5.3 contiguous visible labels.
   filterInput.value = 'file-1';
   filterInput.dispatch('input');
-  assert.equal(btnCopyFiles.textContent, '复制筛选文件');
+  assert.equal(btnCopyFiles.textContent, '复制文件（筛选）');
   assert.equal(btnAttachAll.textContent, '引用筛选');
 
   // Non-matching filter keeps collapse bar hidden and filter bar visible.
@@ -1005,4 +1005,149 @@ test('inline card surfaces server truncation and omitted counts on initial paylo
   });
   assert.equal(countPill.textContent, '共 2 个（省略 5）');
   assert.match(countPill.title, /另省略 5 项/);
+});
+
+test('inline card keeps bootstrap recovery when tool-result lacks structuredContent, guards CSS-hidden focus, badges broken symlinks, and formats UNC markdown links', async () => {
+  const target = getTarget('inline');
+  const env = createPageSandbox(target, { loadScripts: false });
+  const timers = [];
+  env.sandbox.setTimeout = (fn, ms) => {
+    const entry = { fn, ms, cleared: false };
+    timers.push(entry);
+    return timers.length;
+  };
+  env.sandbox.clearTimeout = (id) => {
+    if (timers[id - 1]) timers[id - 1].cleared = true;
+  };
+  for (const relPath of target.sharedScripts) env.loadScript(relPath);
+  env.loadScriptsTogether(target.pageScripts);
+
+  // P1-4: formatMarkdownLink fallback formats standard & extended UNC paths with two slashes (not four).
+  const { formatMarkdownLink, focusIfAvailable } = env.sandbox.window.WinExplorerUtils;
+  assert.equal(
+    formatMarkdownLink({ path: '\\\\nas-server\\team share\\report (1).md' }),
+    '[report (1).md](file://nas-server/team%20share/report%20%281%29.md)'
+  );
+  assert.equal(
+    formatMarkdownLink({ path: '\\\\?\\UNC\\nas-server\\share\\a.txt' }),
+    '[a.txt](file://nas-server/share/a.txt)'
+  );
+  assert.equal(
+    formatMarkdownLink({ path: '\\\\?\\D:\\repo\\a.txt' }),
+    '[a.txt](file:///D:/repo/a.txt)'
+  );
+
+  // P0-4: tool-result without structuredContent must NOT cancel bootstrap recovery.
+  const initId = env.posted[0].id;
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: initId,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'dark' } },
+  });
+  await flush();
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-input',
+    params: { arguments: { paths: ['D:\\repo\\broken.lnk', 'D:\\repo\\ok.txt'], title: '恢复卡片' } },
+  });
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { content: [{ type: 'text', text: 'text-only replay' }] },
+  });
+  const recoveryTimer = timers.find((t) => t.ms === 2500 && !t.cleared);
+  assert.ok(recoveryTimer, 'missing structuredContent must keep bootstrap recovery scheduled');
+
+  recoveryTimer.fn();
+  const recoveryReq = env.posted.find((m) => m.params?.name === 'show_files_inline');
+  assert.ok(recoveryReq, 'bootstrap recovery should invoke show_files_inline');
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: recoveryReq.id,
+    result: {
+      structuredContent: {
+        title: '恢复卡片',
+        sourceDir: 'D:\\repo',
+        items: [
+          {
+            name: 'broken.lnk',
+            path: 'D:\\repo\\broken.lnk',
+            exists: true,
+            isBrokenLink: true,
+            isDirectory: false,
+            ext: '.lnk',
+          },
+          {
+            name: 'ok.txt',
+            path: 'D:\\repo\\ok.txt',
+            exists: true,
+            isDirectory: false,
+            size: 42,
+            ext: '.txt',
+            fileUri: 'file:///D:/repo/ok.txt',
+          },
+        ],
+      },
+    },
+  });
+  await flush();
+
+  const listEl = env.elements.get('list');
+  const rows = listEl.querySelectorAll('.row');
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].querySelector('.missing-tag')?.textContent, '失效链接');
+
+  // P1-5: Arrow selection sets aria-current="true" on active row only.
+  env.emitWindowEvent('keydown', { key: 'ArrowDown' });
+  assert.equal(rows[0].getAttribute('aria-current'), 'true');
+  assert.equal(rows[1].getAttribute('aria-current'), null);
+  env.emitWindowEvent('keydown', { key: 'ArrowDown' });
+  assert.equal(rows[0].getAttribute('aria-current'), null);
+  assert.equal(rows[1].getAttribute('aria-current'), 'true');
+
+  // P1-3: All scoped header buttons keep visible text as a contiguous substring of accessible name in checked state too.
+  env.emitWindowEvent('keydown', { key: 'a', ctrlKey: true });
+  for (const id of ['btn-attach-all', 'btn-copy-files', 'btn-copy-all']) {
+    const btn = env.elements.get(id);
+    const visibleOnly = btn.children
+      .filter((ch) => !ch.classList?.contains('hdr-btn-scope'))
+      .map((ch) => ch.textContent)
+      .join('');
+    assert.ok(
+      visibleOnly && btn.textContent.includes(visibleOnly),
+      `${id} visible "${visibleOnly}" must be a contiguous substring of "${btn.textContent}"`
+    );
+  }
+
+  // P0-3: focusIfAvailable returns false when element fails checkVisibility (CSS visibility:hidden / @container display:none).
+  const hiddenBtn = env.sandbox.document.createElement('button');
+  hiddenBtn.checkVisibility = () => false;
+  assert.equal(focusIfAvailable(hiddenBtn), false);
+  assert.notEqual(env.sandbox.document.activeElement, hiddenBtn);
+
+  // When all row action buttons become CSS-hidden (e.g., Ctrl+A multi-select), render() falls back to row checkbox or list instead of body.
+  env.emitWindowEvent('keydown', { key: 'a', ctrlKey: true }); // uncheck all
+  const freshRows = listEl.querySelectorAll('.row');
+  const revealBtn = freshRows[1].querySelector('.actions button');
+  revealBtn.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, revealBtn);
+  const origCreate = env.sandbox.document.createElement;
+  env.sandbox.document.createElement = (tag) => {
+    const node = origCreate(tag);
+    if (String(tag).toLowerCase() === 'button') {
+      node.checkVisibility = () => !node.dataset?.rowAction;
+    }
+    return node;
+  };
+  try {
+    env.emitWindowEvent('keydown', { key: 'a', ctrlKey: true });
+  } finally {
+    env.sandbox.document.createElement = origCreate;
+  }
+  assert.notEqual(env.sandbox.document.activeElement, env.sandbox.document.body);
+  assert.equal(
+    env.sandbox.document.activeElement.classList.contains('row-check') || env.sandbox.document.activeElement === listEl,
+    true,
+    'focus should fall back to visible row checkbox or list container when .actions is CSS-hidden'
+  );
 });

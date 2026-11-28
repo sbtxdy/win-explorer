@@ -1,6 +1,7 @@
 .card {
   container-type: inline-size;
   container-name: inline-card;
+  --card-pad-x: 14px;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -31,6 +32,7 @@
 }
 
 .title {
+  margin: 0;
   font-weight: 600;
   font-size: 13.5px;
   letter-spacing: -0.01em;
@@ -84,6 +86,10 @@
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
+  }
+
+  .status-bar {
+    --card-pad-x: 10px;
   }
 }
 
@@ -219,6 +225,10 @@
 .collapse-bar:hover {
   background: var(--surface-hover);
   color: var(--text-primary);
+}
+
+.collapse-bar:focus-visible {
+  outline-offset: -2px;
 }
 
 .collapse-bar.show {

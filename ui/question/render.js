@@ -1,17 +1,3 @@
-function openFileChipContextMenu(fileItem, chip, clientX, clientY, options = {}) {
-  const caps = rpc.getHostCapabilities();
-  const entries = buildItemContextMenu({
-    item: fileItem,
-    rowEl: chip,
-    mode: 'inline',
-    canPreview: rpc.canPreview(),
-    canAttach: Boolean(caps && caps.updateModelContext),
-    canStartNewChat: Boolean(caps && caps.message),
-    actions,
-  });
-  ctxMenu.open(clientX, clientY, entries, options);
-}
-
 function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
   const exists = fileItem.exists !== false;
   const isImg = exists && !fileItem.isBrokenLink && isImageFile(fileItem);
@@ -143,7 +129,7 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
   chip.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    openFileChipContextMenu(fileItem, chip, e.clientX, e.clientY);
+    openItemContextMenu({ ctxMenu, rpc, actions, item: fileItem, rowEl: chip, clientX: e.clientX, clientY: e.clientY });
   });
 
   return chip;
@@ -758,9 +744,11 @@ function render() {
         elRefList.appendChild(createFileChip(f, { removable: false }));
       }
       elRefBar.style.display = 'flex';
+      elRefBar.classList.remove('is-hidden');
     } else {
       elRefList.replaceChildren();
       elRefBar.style.display = 'none';
+      elRefBar.classList.add('is-hidden');
     }
   }
 
@@ -786,6 +774,7 @@ function render() {
     }
     elBody.appendChild(renderSettledReceipt());
     elExtraBar.style.display = 'none';
+    elExtraBar.classList.add('is-hidden');
     elFooter.style.display = 'none';
   } else {
     if (canPatchEditBody()) {
@@ -800,33 +789,6 @@ function render() {
         syncTextareaResizeObserver();
       }
     } else {
-      const activeEl = document.activeElement;
-      let focusRestore = null;
-      if (activeEl && elBody.contains(activeEl)) {
-        if (activeEl.classList.contains('q-opt') && activeEl.dataset?.qid && activeEl.dataset?.optKind) {
-          focusRestore = {
-            kind: 'opt',
-            qid: activeEl.dataset.qid,
-            optKind: activeEl.dataset.optKind,
-            opt: activeEl.dataset.opt,
-          };
-        } else if (activeEl.classList.contains('q-textarea') && activeEl.dataset?.qid) {
-          focusRestore = {
-            kind: 'textarea',
-            qid: activeEl.dataset.qid,
-            start: typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null,
-            end: typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null,
-            direction: activeEl.selectionDirection || 'none',
-          };
-        } else if (activeEl.classList.contains('q-paste-btn') && activeEl.dataset?.qid) {
-          focusRestore = {
-            kind: 'paste',
-            qid: activeEl.dataset.qid,
-            btnKind: activeEl.dataset.btnKind || 'paste',
-          };
-        }
-      }
-
       const frag = document.createDocumentFragment();
       (state.card.questions || []).forEach((q, idx) => {
         frag.appendChild(renderQuestionBlock(q, idx));
@@ -835,41 +797,6 @@ function render() {
       state.renderedEditCardId = state.card.cardId;
       elBody.scrollTop = prevScrollTop;
       syncTextareaResizeObserver();
-
-      if (focusRestore) {
-        let nextFocus = null;
-        if (focusRestore.kind === 'opt') {
-          nextFocus = Array.from(elBody.querySelectorAll('.q-opt')).find(
-            (b) =>
-              b.dataset?.qid === focusRestore.qid &&
-              b.dataset?.optKind === focusRestore.optKind &&
-              (focusRestore.optKind === 'custom' || b.dataset?.opt === focusRestore.opt)
-          );
-        } else if (focusRestore.kind === 'textarea') {
-          nextFocus = findQuestionBlock(focusRestore.qid)?.querySelector('.q-textarea') || null;
-        } else if (focusRestore.kind === 'paste') {
-          nextFocus = Array.from(elBody.querySelectorAll('.q-paste-btn')).find(
-            (b) =>
-              b.dataset?.qid === focusRestore.qid &&
-              (b.dataset?.btnKind || 'paste') === focusRestore.btnKind
-          );
-        }
-        if (nextFocus && typeof nextFocus.focus === 'function') {
-          nextFocus.focus({ preventScroll: true });
-          if (
-            focusRestore.kind === 'textarea' &&
-            focusRestore.start !== null &&
-            focusRestore.end !== null &&
-            typeof nextFocus.setSelectionRange === 'function'
-          ) {
-            try {
-              nextFocus.setSelectionRange(focusRestore.start, focusRestore.end, focusRestore.direction);
-            } catch {
-              // Ignore if selection cannot be restored.
-            }
-          }
-        }
-      }
     }
 
     const extraKey = buildFileListKey(state.extraFiles, refCanPreview);
@@ -893,9 +820,11 @@ function render() {
           );
         }
         elExtraBar.style.display = 'flex';
+        elExtraBar.classList.remove('is-hidden');
       } else {
         elExtraList.replaceChildren();
         elExtraBar.style.display = 'none';
+        elExtraBar.classList.add('is-hidden');
       }
     }
 

@@ -454,7 +454,35 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.match(questionCss, /\.ref-files-bar,\s*\.extra-files-bar\s*\{[^}]*scroll-padding-block:\s*4px/);
   assert.match(questionCss, /\.ref-files-label,\s*\.extra-files-label\s*\{[^}]*color:\s*var\(--text-secondary\)/);
   assert.match(questionCss, /\.q-footer-hint\s*\{[^}]*color:\s*var\(--text-secondary\)/);
-  assert.match(questionCss, /@container\s+question-card\s*\(max-width:\s*420px\)[\s\S]*max-height:\s*min\(180px,\s*42vh\)/);
+  assert.match(questionCss, /\.qcard\[data-height-constrained\]\s+\.ref-files-bar,[\s\S]*max-height:\s*min\(120px,\s*28vh\)/);
+  assert.match(
+    questionCss,
+    /\.qcard\[data-height-constrained\]:has\(\.ref-files-bar:not\(\.is-hidden\)\):has\(\.extra-files-bar:not\(\.is-hidden\)\)[\s\S]*max-height:\s*min\(96px,\s*18vh\)/
+  );
+  assert.match(questionCss, /\.qcard\[data-height-constrained\]\s+\.q-body\s*\{[^}]*min-height:\s*min\(88px,\s*28vh\)/);
+  assert.match(questionCss, /@container\s+question-card\s*\(max-width:\s*420px\)[\s\S]*max-height:\s*min\(140px,\s*26vh\)/);
+  assert.match(questionCss, /@container\s+question-card\s*\(max-width:\s*420px\)[\s\S]*max-height:\s*min\(96px,\s*16vh\)/);
+  assert.match(questionCss, /\.q-body\s*\{[^}]*scroll-padding-block:\s*6px/);
+  assert.equal(/\.q-textarea:focus-visible\s*\{/.test(questionCss), false);
+  assert.match(inlineCss, /\.collapse-bar:focus-visible\s*\{[^}]*outline-offset:\s*-2px/);
+  assert.match(browserCss, /\.root-chip:focus-visible\s*\{[^}]*outline-offset:\s*-2px/);
+  assert.match(browserCss, /\.roots-bar\s*\{[^}]*scroll-padding-inline:\s*calc\(var\(--fade-size\)\s*\+\s*8px\)/);
+  assert.match(browserCss, /\.breadcrumbs\s*\{[^}]*scroll-padding-inline:\s*calc\(var\(--fade-size\)\s*\+\s*8px\)/);
+  assert.match(themeCss, /\.search-field-clear\s*\{[^}]*min-inline-size:\s*24px[^}]*min-block-size:\s*24px/);
+  assert.match(themeCss, /\.win-modal-title\s*\{[^}]*margin:\s*0/);
+  assert.match(themeCss, /\.status-bar\s*\{[^}]*padding:\s*0\s+var\(--card-pad-x,\s*14px\)/);
+  assert.match(themeCss, /\.status-bar\.show\s*\{[^}]*padding:\s*6px\s+var\(--card-pad-x,\s*14px\)/);
+  assert.match(inlineCss, /\.card\s*\{[^}]*--card-pad-x:\s*14px/);
+  assert.match(questionCss, /\.qcard\s*\{[^}]*--card-pad-x:\s*16px/);
+  const inlineTpl = fs.readFileSync(path.join(PLUGIN_ROOT, 'ui/inline/template.html'), 'utf8');
+  const questionTpl = fs.readFileSync(path.join(PLUGIN_ROOT, 'ui/question/template.html'), 'utf8');
+  const browserTpl = fs.readFileSync(path.join(PLUGIN_ROOT, 'ui/browser/template.html'), 'utf8');
+  assert.match(inlineTpl, /<h1 class="title" id="title">/);
+  assert.match(inlineTpl, /<div class="list" id="list" role="region" aria-labelledby="title" tabindex="0">/);
+  assert.match(questionTpl, /<h1 class="q-title" id="q-title">/);
+  assert.match(questionTpl, /<h1 class="img-lightbox-title win-modal-title" id="img-lightbox-title">/);
+  assert.match(browserTpl, /<h1 class="ql-title win-modal-title" id="ql-title">/);
+  assert.match(browserTpl, /<h1 class="action-dialog-title win-modal-title" id="action-dialog-title">/);
   assert.match(questionCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*\.q-empty\.q-notice,\s*\.q-empty\.q-notice\.danger\s*\{[^}]*--icon-style-color:\s*CanvasText/);
   assert.match(themeCss, /\.ctx-sep\s*\{[^}]*height:\s*0;[^}]*border-top:\s*1px\s+solid\s+var\(--border-secondary\)/);
   assert.equal(/\.ctx-sep\s*\{[^}]*background:/.test(themeCss), false);

@@ -29,6 +29,7 @@ function bindBatchToolbarRovingTabindex() {
   });
 
   el.batchBar.addEventListener('keydown', (e) => {
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
     const btns = getVisibleBatchButtons();
     if (!btns.length) return;
     const cur = btns.indexOf(document.activeElement);
@@ -84,6 +85,7 @@ async function submitActionDialog() {
       if (isCurrent) {
         el.btnActionConfirm.disabled = false;
         closeModalDialog(el.actionDialog);
+        focusIfAvailable(el.listContainer);
       }
       showToast(`已新建文件夹：${name}`);
       if (isStillInDirectoryView(pending.parentDir)) {
@@ -215,18 +217,17 @@ function bindToolbarEvents() {
     if (el.btnClearInvalidPins.disabled) return;
     const wasFocused = document.activeElement === el.btnClearInvalidPins;
     el.btnClearInvalidPins.disabled = true;
-    const seq = ++pinMutationSeq;
     try {
-      const res = await rpc.callServerTool('update_browser_prefs', { clearInvalidPins: true });
-      if (seq === pinMutationSeq) {
-        applyPinMutationPayload(res.structuredContent);
-        const removed = res?.structuredContent?.removedPins ?? 0;
-        showToast(`已清理 ${removed} 个失效收藏`);
-      }
-    } catch (err) {
-      if (seq === pinMutationSeq) {
-        showToast(`清理收藏失败：${err.message}`, true);
-      }
+      await enqueuePinMutation(async () => {
+        try {
+          const res = await rpc.callServerTool('update_browser_prefs', { clearInvalidPins: true });
+          applyPinMutationPayload(res.structuredContent);
+          const removed = res?.structuredContent?.removedPins ?? 0;
+          showToast(`已清理 ${removed} 个失效收藏`);
+        } catch (err) {
+          showToast(`清理收藏失败：${err.message}`, true);
+        }
+      });
     } finally {
       el.btnClearInvalidPins.disabled = false;
       if (wasFocused && isFocusLost()) {
@@ -250,7 +251,6 @@ function bindToolbarEvents() {
 
   let prefSaveSeq = 0;
   const prefLatestSeq = new Map();
-  const prefBaseline = new Map();
 
   async function persistBrowserPref(key, nextVal, { syncControl, onSuccess, successToast } = {}) {
     if (!prefBaseline.has(key)) prefBaseline.set(key, state.prefs[key]);
@@ -528,8 +528,10 @@ function handleGlobalKeydown(e) {
 
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'l' && state.mode === 'directory') {
     e.preventDefault();
-    state.editingPath = true;
-    renderBreadcrumbs();
+    if (!state.editingPath) {
+      state.editingPath = true;
+      renderBreadcrumbs();
+    }
     el.pathInput.focus();
     el.pathInput.select();
     return;
@@ -565,18 +567,18 @@ function handleGlobalKeydown(e) {
     return;
   }
 
-  if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
+  if (isContextMenuShortcut(e)) {
     const targetEl = e.target && typeof e.target.closest === 'function' ? e.target : document.activeElement;
     const focusedChip = targetEl && typeof targetEl.closest === 'function' ? targetEl.closest('.root-chip') : null;
     if (focusedChip && el.rootsBar.contains(focusedChip)) {
       const root = state.roots.find((r) => samePath(r.path, focusedChip.dataset?.path));
       if (root) {
         e.preventDefault();
-        if (typeof focusedChip.scrollIntoView === 'function') {
-          focusedChip.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-        }
-        const r = focusedChip.getBoundingClientRect();
-        openRootContextMenu(root, focusedChip, r.left + 8, r.bottom + 2, { focusFirst: true });
+        openAnchoredMenu(
+          focusedChip,
+          (x, y, options) => openRootContextMenu(root, focusedChip, x, y, options),
+          { offsetX: 8, offsetY: 2, scrollOptions: { block: 'nearest', inline: 'nearest' } }
+        );
         return;
       }
     }
@@ -620,7 +622,7 @@ function handleGlobalKeydown(e) {
     return;
   }
 
-  if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
+  if (isContextMenuShortcut(e)) {
     const targetEl = e.target && typeof e.target.closest === 'function' ? e.target : document.activeElement;
     const focusedRow = targetEl && typeof targetEl.closest === 'function' ? targetEl.closest('.file-row') : null;
     const focusedItem =
@@ -636,11 +638,11 @@ function handleGlobalKeydown(e) {
         : null;
     if (menuItem && menuRow) {
       e.preventDefault();
-      if (typeof menuRow.scrollIntoView === 'function') {
-        menuRow.scrollIntoView({ block: 'nearest' });
-      }
-      const r = menuRow.getBoundingClientRect();
-      openBrowserItemMenu(menuItem, menuRow, r.left + 48, r.bottom - 4, { focusFirst: true });
+      openAnchoredMenu(
+        menuRow,
+        (x, y, options) => openBrowserItemMenu(menuItem, menuRow, x, y, options),
+        { offsetX: 48, offsetY: -4 }
+      );
     }
     return;
   }
@@ -721,8 +723,18 @@ async function init() {
 
   try {
     await rpc.connect();
-    if (state.hasPayload) renderAll();
-    else if (!state.receivedInitialResult && !state.receivedToolInput) recovery.schedule(1200);
+    if (state.hasPayload) {
+      if (!state.renamingPath && !state.editingPath) {
+        renderAll();
+      } else {
+        renderTabsAndToolbar();
+        renderRoots();
+        if (state.mode === 'directory' && !state.editingPath) renderBreadcrumbs();
+        if (!state.renamingPath) renderList();
+      }
+    } else if (!state.receivedInitialResult && !state.receivedToolInput) {
+      recovery.schedule(1200);
+    }
     reportBrowserSize();
   } catch (err) {
     setEmptyMessage(el.listContainer, `与宿主通信失败：${err.message}`, 'empty-state');

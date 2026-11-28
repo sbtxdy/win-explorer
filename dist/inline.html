@@ -369,7 +369,7 @@ html:not([data-host-ready]) body {
 .search-field-input {
   width: 100%;
   height: 28px;
-  padding: 0 26px 0 26px;
+  padding: 0 28px 0 26px;
   border-radius: var(--radius-btn);
   border: 1px solid var(--border-primary);
   background: var(--input-bg);
@@ -393,11 +393,11 @@ html:not([data-host-ready]) body {
 
 .search-field-clear {
   position: absolute;
-  right: 4px;
+  right: 2px;
   top: 50%;
   transform: translateY(-50%);
-  width: 20px;
-  height: 20px;
+  min-inline-size: 24px;
+  min-block-size: 24px;
   padding: 0;
   border: none;
   border-radius: 4px;
@@ -647,6 +647,7 @@ dialog.win-modal::backdrop {
 }
 
 .win-modal-title {
+  margin: 0;
   font-size: 13px;
   font-weight: 600;
   color: var(--text-primary);
@@ -676,7 +677,7 @@ dialog.win-modal::backdrop {
 .status-bar {
   flex-shrink: 0;
   height: 0;
-  padding: 0 14px;
+  padding: 0 var(--card-pad-x, 14px);
   overflow: hidden;
   opacity: 0;
   font-size: 11.5px;
@@ -689,7 +690,7 @@ dialog.win-modal::backdrop {
 
 .status-bar.show {
   height: auto;
-  padding: 6px 14px;
+  padding: 6px var(--card-pad-x, 14px);
   overflow: visible;
   opacity: 1;
   border-top-width: 1px;
@@ -747,6 +748,7 @@ dialog.win-modal::backdrop {
 .card {
   container-type: inline-size;
   container-name: inline-card;
+  --card-pad-x: 14px;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -777,6 +779,7 @@ dialog.win-modal::backdrop {
 }
 
 .title {
+  margin: 0;
   font-weight: 600;
   font-size: 13.5px;
   letter-spacing: -0.01em;
@@ -830,6 +833,10 @@ dialog.win-modal::backdrop {
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
+  }
+
+  .status-bar {
+    --card-pad-x: 10px;
   }
 }
 
@@ -965,6 +972,10 @@ dialog.win-modal::backdrop {
 .collapse-bar:hover {
   background: var(--surface-hover);
   color: var(--text-primary);
+}
+
+.collapse-bar:focus-visible {
+  outline-offset: -2px;
 }
 
 .collapse-bar.show {
@@ -1272,14 +1283,14 @@ dialog.win-modal::backdrop {
   <div class="card" id="card">
     <div class="header">
       <div class="title-wrap">
-        <span class="title" id="title">产出文件列表</span>
+        <h1 class="title" id="title">产出文件列表</h1>
         <span class="count-pill" id="count-pill" style="display:none;"></span>
       </div>
       <div class="header-actions">
         <button class="hdr-btn" id="btn-clear-check" type="button" data-icon-start="close" style="display:none;" title="取消当前勾选"><span>取消</span><span class="hdr-btn-scope">选择</span></button>
         <button class="hdr-btn" id="btn-attach-all" type="button" data-icon-start="quote" style="display:none;" title="将当前展示或已选路径引用到下一条消息上下文"><span>引用</span><span class="hdr-btn-scope">全部</span></button>
-        <button class="hdr-btn" id="btn-copy-files" type="button" data-icon-start="copy" style="display:none;" title="复制卡片内现存文件本体（可直接 Ctrl+V 发送/粘贴）"><span>复制</span><span class="hdr-btn-scope">全部</span><span>文件</span></button>
-        <button class="hdr-btn" id="btn-copy-all" type="button" data-icon-start="link" style="display:none;" title="复制卡片内文件完整路径"><span>复制</span><span class="hdr-btn-scope">全部</span><span>路径</span></button>
+        <button class="hdr-btn" id="btn-copy-files" type="button" data-icon-start="copy" style="display:none;" title="复制卡片内现存文件本体（可直接 Ctrl+V 发送/粘贴）"><span>复制文件</span><span class="hdr-btn-scope">（全部）</span></button>
+        <button class="hdr-btn" id="btn-copy-all" type="button" data-icon-start="link" style="display:none;" title="复制卡片内文件完整路径"><span>复制路径</span><span class="hdr-btn-scope">（全部）</span></button>
         <button class="hdr-btn subtle-fill" id="btn-open-dir" type="button" data-icon-start="folder" style="display:none;"><span class="hdr-btn-scope">打开</span><span>目录</span></button>
         <button class="hdr-btn" id="btn-refresh" type="button" data-icon-start="refresh" title="重新检查文件是否存在、大小和修改时间" style="display:none;">刷新</button>
       </div>
@@ -1291,7 +1302,7 @@ dialog.win-modal::backdrop {
         <button class="search-field-clear ui-icon" id="btn-clear-filter" type="button" style="display:none;" data-icon="close" aria-label="清除筛选"></button>
       </div>
     </div>
-    <div class="list" id="list" tabindex="0">
+    <div class="list" id="list" role="region" aria-labelledby="title" tabindex="0">
       <div class="empty">正在加载文件列表...</div>
     </div>
     <button class="collapse-bar" id="collapse-bar" type="button" aria-expanded="false"></button>
@@ -1713,10 +1724,8 @@ function createBridge(options = {}) {
     } else if (msg.method === 'ui/notifications/tool-input') {
       if (onToolInput) onToolInput(msg.params || {});
     } else if (msg.method === 'ui/notifications/tool-result') {
-      markHostReady();
       if (onToolResult) onToolResult(msg.params || {});
     } else if (msg.method === 'ui/notifications/tool-cancelled') {
-      markHostReady();
       if (onToolCancelled) onToolCancelled(msg.params || {});
     }
   }
@@ -1912,8 +1921,28 @@ function formatMarkdownLink(item) {
   let uri = item.fileUri;
   if (!uri) {
     const slashed = String(item.path).replace(/\\/g, '/');
-    const encoded = slashed.split('/').map((seg, idx) => (idx === 0 && /^[a-zA-Z]:$/.test(seg) ? seg : encodeURIComponent(seg))).join('/');
-    uri = encoded.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`;
+    const extUncMatch = /^\/\/\?\/UNC\/(.+)$/i.exec(slashed);
+    const extDriveMatch = /^\/\/\?\/([a-zA-Z]:\/.*)$/.exec(slashed);
+    if (extUncMatch) {
+      const encoded = extUncMatch[1].split('/').map((seg) => encodeURIComponent(seg)).join('/');
+      uri = `file://${encoded}`;
+    } else if (extDriveMatch) {
+      const encoded = extDriveMatch[1]
+        .split('/')
+        .map((seg, idx) => (idx === 0 && /^[a-zA-Z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
+        .join('/');
+      uri = `file:///${encoded}`;
+    } else if (slashed.startsWith('//')) {
+      const uncBody = slashed.replace(/^\/+/, '');
+      const encoded = uncBody.split('/').map((seg) => encodeURIComponent(seg)).join('/');
+      uri = `file://${encoded}`;
+    } else {
+      const encoded = slashed
+        .split('/')
+        .map((seg, idx) => (idx === 0 && /^[a-zA-Z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
+        .join('/');
+      uri = encoded.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`;
+    }
   }
   const safeUri = String(uri).replace(/\(/g, '%28').replace(/\)/g, '%29');
   const suffix = item.location ? `#${item.location}` : '';
@@ -1947,7 +1976,8 @@ function isFocusLost(activeEl = document.activeElement) {
     activeEl === document.body ||
     activeEl === document.documentElement ||
     activeEl.isConnected === false ||
-    activeEl.style?.display === 'none'
+    activeEl.style?.display === 'none' ||
+    (typeof activeEl.checkVisibility === 'function' && !activeEl.checkVisibility({ visibilityProperty: true }))
   );
 }
 
@@ -1962,8 +1992,14 @@ function focusIfAvailable(el, options = { preventScroll: true }) {
   ) {
     return false;
   }
+  if (
+    typeof el.checkVisibility === 'function' &&
+    !el.checkVisibility({ visibilityProperty: true })
+  ) {
+    return false;
+  }
   el.focus(options);
-  return true;
+  return document.activeElement === el;
 }
 
 function announceAria(text, isError = false) {
@@ -2598,7 +2634,29 @@ function createContextMenu({
   };
 }
 
-window.WinExplorerMenu = { createContextMenu };
+function isContextMenuShortcut(e) {
+  return Boolean(e && ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu'));
+}
+
+function openAnchoredMenu(
+  anchorEl,
+  openFn,
+  { offsetX = 8, offsetY = 2, scrollOptions = { block: 'nearest' } } = {}
+) {
+  if (!anchorEl || typeof openFn !== 'function') return false;
+  if (typeof anchorEl.scrollIntoView === 'function') {
+    anchorEl.scrollIntoView(scrollOptions);
+  }
+  const r = anchorEl.getBoundingClientRect();
+  openFn(r.left + offsetX, r.bottom + offsetY, { focusFirst: true });
+  return true;
+}
+
+window.WinExplorerMenu = {
+  createContextMenu,
+  isContextMenuShortcut,
+  openAnchoredMenu,
+};
 })();
 
 // --- ui/shared/item-ui.js ---
@@ -2892,9 +2950,36 @@ function createItemRowActions({
   return wrap;
 }
 
+function openItemContextMenu({
+  ctxMenu,
+  rpc,
+  actions,
+  item,
+  rowEl,
+  clientX,
+  clientY,
+  options,
+  mode = 'inline',
+  ...extra
+}) {
+  const caps = rpc.getHostCapabilities();
+  const entries = buildItemContextMenu({
+    item,
+    rowEl,
+    mode,
+    canPreview: rpc.canPreview(),
+    canAttach: Boolean(caps && caps.updateModelContext),
+    canStartNewChat: Boolean(caps && caps.message),
+    actions,
+    ...extra,
+  });
+  ctxMenu.open(clientX, clientY, entries, options);
+}
+
 window.WinExplorerItemUi = {
   compactMenuSeparators,
   buildItemContextMenu,
+  openItemContextMenu,
   createItemRowActions,
 };
 })();
@@ -2915,9 +3000,13 @@ const {
   createStatusNotifier,
 } = window.WinExplorerUtils;
 const {
-  buildItemContextMenu,
+  openItemContextMenu,
   createItemRowActions,
 } = window.WinExplorerItemUi;
+const {
+  isContextMenuShortcut,
+  openAnchoredMenu,
+} = window.WinExplorerMenu;
 
 const state = {
   title: '产出文件列表',
@@ -2974,16 +3063,20 @@ const rpc = window.WinExplorerRpc.createBridge({
     if (!state.receivedInitial) recovery.schedule(2500);
   },
   onToolResult: (params) => {
-    state.receivedInitial = true;
-    recovery.cancel();
     const errMsg = window.WinExplorerRpc.getToolResultError(params);
     if (errMsg) {
+      state.receivedInitial = true;
+      recovery.cancel();
       state.hasPayload = false;
       setEmptyMessage(elList, `加载失败：${errMsg}`, 'empty');
       reportSize();
       return;
     }
-    applyPayload(params && params.structuredContent);
+    const sc = params && params.structuredContent;
+    if (!sc || typeof sc !== 'object') return;
+    state.receivedInitial = true;
+    recovery.cancel();
+    applyPayload(sc);
   },
   onToolCancelled: () => {
     state.receivedToolInput = true;
@@ -3002,8 +3095,11 @@ const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
   try {
     const res = await rpc.callServerTool('show_files_inline', state.lastToolInputArgs || {});
     if (!isCurrent()) return;
-    state.receivedInitial = true;
-    applyPayload(res && res.structuredContent);
+    const sc = res && res.structuredContent;
+    if (sc && typeof sc === 'object') {
+      state.receivedInitial = true;
+      applyPayload(sc);
+    }
   } catch (err) {
     if (!isCurrent()) return;
     setEmptyMessage(elList, `加载失败：${err.message}`, 'empty');
@@ -3111,7 +3207,12 @@ function selectInlineRowByPath(targetPath, scrollIntoView = false) {
   for (const r of elList.querySelectorAll('.row')) {
     const isMatch = samePath(r.dataset.path, targetPath);
     r.classList.toggle('selected', isMatch);
-    if (isMatch) matchedRow = r;
+    if (isMatch) {
+      r.setAttribute('aria-current', 'true');
+      matchedRow = r;
+    } else {
+      r.removeAttribute('aria-current');
+    }
   }
   syncInlineRowActionTabIndex();
   if (scrollIntoView && matchedRow && typeof matchedRow.scrollIntoView === 'function') {
@@ -3208,20 +3309,6 @@ async function refreshFiles() {
 }
 
 // --- ui/inline/render.js ---
-function openItemMenu(item, rowEl, clientX, clientY, options) {
-  const caps = rpc.getHostCapabilities();
-  const entries = buildItemContextMenu({
-    item,
-    rowEl,
-    mode: 'inline',
-    canPreview: rpc.canPreview(),
-    canAttach: Boolean(caps && caps.updateModelContext),
-    canStartNewChat: Boolean(caps && caps.message),
-    actions,
-  });
-  ctxMenu.open(clientX, clientY, entries, options);
-}
-
 function renderStatusFilters(showFilter) {
   const activeEl = document.activeElement;
   const focusedFilter =
@@ -3325,20 +3412,24 @@ function createInlineRow(item) {
   const canOpenParent = !exists && item.parentDir && item.parentExists !== false;
   const isChecked = state.checkedPaths.has(normalizeUiPath(item.path));
   const isDeleted = item.status?.key === 'deleted' || !exists;
+  const isSelected = samePath(state.selectedPath, item.path);
   const row = document.createElement('div');
   row.className =
     'row' +
-    (samePath(state.selectedPath, item.path) ? ' selected' : '') +
+    (isSelected ? ' selected' : '') +
     (isChecked ? ' checked' : '') +
     (isDeleted ? ' is-deleted' : '');
+  if (isSelected) row.setAttribute('aria-current', 'true');
   row.dataset.path = item.path;
   const mtimeFull = exists && item.mtimeMs ? `\n修改时间：${formatFullTime(item.mtimeMs)}` : '';
   const sizeLine = !item.isDirectory && exists && !broken ? ` · ${formatSize(item.size)}` : '';
   row.title = !exists
     ? (canOpenParent ? `${formatItemRef(item)}\n文件不存在 · 双击打开上级目录` : `${formatItemRef(item)}\n文件不存在`)
-    : item.isDirectory
-      ? `${formatItemRef(item)}${mtimeFull}\n双击打开目录 · 右键更多操作`
-      : `${formatItemRef(item)}${sizeLine}${mtimeFull}\n双击在资源管理器定位 · 右键更多操作`;
+    : broken
+      ? `${formatItemRef(item)}${mtimeFull}\n失效符号链接 · 双击在资源管理器定位 · 右键更多操作`
+      : item.isDirectory
+        ? `${formatItemRef(item)}${mtimeFull}\n双击打开目录 · 右键更多操作`
+        : `${formatItemRef(item)}${sizeLine}${mtimeFull}\n双击在资源管理器定位 · 右键更多操作`;
 
   const check = document.createElement('input');
   check.type = 'checkbox';
@@ -3386,6 +3477,11 @@ function createInlineRow(item) {
     miss.className = 'missing-tag';
     miss.textContent = '不存在';
     nameLine.appendChild(miss);
+  } else if (exists && broken) {
+    const brokenTag = document.createElement('span');
+    brokenTag.className = 'missing-tag';
+    brokenTag.textContent = '失效链接';
+    nameLine.appendChild(brokenTag);
   }
   main.appendChild(nameLine);
 
@@ -3478,29 +3574,24 @@ function createInlineRow(item) {
     e.preventDefault();
     e.stopPropagation();
     selectInlineRowByPath(item.path, false);
-    openItemMenu(item, row, e.clientX, e.clientY);
+    openItemContextMenu({ ctxMenu, rpc, actions, item, rowEl: row, clientX: e.clientX, clientY: e.clientY });
   });
 
   return row;
 }
 
-function setScopedButtonLabel(btn, prefix, scope, suffix = '') {
+function setScopedButtonLabel(btn, visibleLabel, scopeSuffix = '') {
   const parts = [];
-  if (prefix) {
+  if (visibleLabel) {
     const p = document.createElement('span');
-    p.textContent = prefix;
+    p.textContent = visibleLabel;
     parts.push(p);
   }
-  if (scope) {
+  if (scopeSuffix) {
     const s = document.createElement('span');
     s.className = 'hdr-btn-scope';
-    s.textContent = scope;
+    s.textContent = scopeSuffix;
     parts.push(s);
-  }
-  if (suffix) {
-    const t = document.createElement('span');
-    t.textContent = suffix;
-    parts.push(t);
   }
   btn.replaceChildren(...parts);
 }
@@ -3562,21 +3653,21 @@ function render() {
 
   elBtnClearCheck.style.display = checkedCount > 0 ? 'inline-block' : 'none';
   if (checkedCount > 0) {
-    setScopedButtonLabel(elBtnAttachAll, '引用', '已选', ` (${checkedCount})`);
+    setScopedButtonLabel(elBtnAttachAll, '引用', `已选 (${checkedCount})`);
   } else {
     setScopedButtonLabel(elBtnAttachAll, '引用', scopeLabel);
   }
   elBtnAttachAll.style.display = Boolean(caps && caps.updateModelContext) && actionScope.length > 0 ? 'inline-block' : 'none';
   if (checkedCount > 0) {
-    setScopedButtonLabel(elBtnCopyFiles, '复制', '已选', `文件 (${existingScope.length})`);
+    setScopedButtonLabel(elBtnCopyFiles, '复制文件', `（已选 ${existingScope.length}）`);
   } else {
-    setScopedButtonLabel(elBtnCopyFiles, '复制', scopeLabel, '文件');
+    setScopedButtonLabel(elBtnCopyFiles, '复制文件', `（${scopeLabel}）`);
   }
   elBtnCopyFiles.style.display = existingScope.length > 0 ? 'inline-block' : 'none';
   if (checkedCount > 0) {
-    setScopedButtonLabel(elBtnCopyAll, '复制', '已选', `路径 (${checkedCount})`);
+    setScopedButtonLabel(elBtnCopyAll, '复制路径', `（已选 ${checkedCount}）`);
   } else {
-    setScopedButtonLabel(elBtnCopyAll, '复制', scopeLabel, '路径');
+    setScopedButtonLabel(elBtnCopyAll, '复制路径', `（${scopeLabel}）`);
   }
   elBtnCopyAll.style.display = actionScope.length > 0 ? 'inline-block' : 'none';
   elBtnRefresh.style.display = totalAll || canRescanDir || canRescanArtifacts ? 'inline-block' : 'none';
@@ -3628,19 +3719,21 @@ function render() {
     const targetRow = Array.from(elList.querySelectorAll('.row')).find((r) =>
       samePath(r.dataset.path, listFocusSnapshot.path)
     );
-    let nextFocus = null;
+    const candidates = [];
     if (targetRow) {
       if (listFocusSnapshot.kind === 'check') {
-        nextFocus = targetRow.querySelector('.row-check');
+        candidates.push(targetRow.querySelector('.row-check'));
       } else if (listFocusSnapshot.kind === 'action') {
         const rowBtns = Array.from(targetRow.querySelectorAll('.actions button'));
-        nextFocus =
-          rowBtns.find((b) => b.dataset?.rowAction === listFocusSnapshot.action && !b.disabled) ||
-          rowBtns.find((b) => !b.disabled) ||
-          targetRow.querySelector('.row-check');
+        const preferred = rowBtns.find((b) => b.dataset?.rowAction === listFocusSnapshot.action && !b.disabled);
+        if (preferred) candidates.push(preferred);
+        for (const b of rowBtns) {
+          if (b !== preferred && !b.disabled) candidates.push(b);
+        }
+        candidates.push(targetRow.querySelector('.row-check'));
       }
     }
-    if (!focusIfAvailable(nextFocus) && isFocusLost()) {
+    if (!candidates.some((node) => focusIfAvailable(node)) && isFocusLost()) {
       focusIfAvailable(elList);
     }
   }
@@ -3653,10 +3746,9 @@ function clearInlineCheckedSelection() {
   state.checkedPaths.clear();
   render();
   if (hadFocus) {
-    const fallback = [elBtnAttachAll, elBtnCopyFiles, elBtnCopyAll, elBtnDir, elBtnRefresh, elList].find(
-      (node) => node && !node.disabled && node.style?.display !== 'none' && typeof node.focus === 'function'
-    );
-    if (fallback) fallback.focus({ preventScroll: true });
+    for (const node of [elBtnAttachAll, elBtnCopyFiles, elBtnCopyAll, elBtnDir, elBtnRefresh, elList]) {
+      if (focusIfAvailable(node)) break;
+    }
   }
 }
 
@@ -3802,7 +3894,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
-  if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
+  if (isContextMenuShortcut(e)) {
     const focusTarget = target && typeof target.closest === 'function' ? target : document.activeElement;
     const focusedRow = focusTarget && typeof focusTarget.closest === 'function' ? focusTarget.closest('.row') : null;
     const focusedItem =
@@ -3813,11 +3905,11 @@ window.addEventListener('keydown', (e) => {
     const menuRow = focusedItem ? focusedRow : (curIdx >= 0 ? elList.querySelector('.row.selected') : null);
     if (menuItem && menuRow) {
       e.preventDefault();
-      if (typeof menuRow.scrollIntoView === 'function') {
-        menuRow.scrollIntoView({ block: 'nearest' });
-      }
-      const r = menuRow.getBoundingClientRect();
-      openItemMenu(menuItem, menuRow, r.left + 48, r.bottom - 4, { focusFirst: true });
+      openAnchoredMenu(
+        menuRow,
+        (x, y, options) => openItemContextMenu({ ctxMenu, rpc, actions, item: menuItem, rowEl: menuRow, clientX: x, clientY: y, options }),
+        { offsetX: 48, offsetY: -4 }
+      );
     }
     return;
   }

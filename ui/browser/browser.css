@@ -199,7 +199,7 @@ html, body {
   flex-shrink: 0;
   scrollbar-width: thin;
   --fade-size: 24px;
-  scroll-padding-inline: var(--fade-size);
+  scroll-padding-inline: calc(var(--fade-size) + 8px);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -233,6 +233,12 @@ html, body {
   --icon-style-size: 12.5px;
   --icon-style-spacing: 0px;
   transition: color 0.12s ease, background 0.12s ease;
+}
+
+.root-chip:focus-visible {
+  outline-offset: -2px;
+  position: relative;
+  z-index: 1;
 }
 
 .root-chip.invalid {
@@ -334,7 +340,7 @@ html, body {
   background: var(--input-bg);
   scrollbar-width: thin;
   --fade-size: 20px;
-  scroll-padding-inline: var(--fade-size);
+  scroll-padding-inline: calc(var(--fade-size) + 8px);
 }
 
 @media (prefers-reduced-motion: no-preference) {

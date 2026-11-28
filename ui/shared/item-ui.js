@@ -287,8 +287,35 @@ function createItemRowActions({
   return wrap;
 }
 
+function openItemContextMenu({
+  ctxMenu,
+  rpc,
+  actions,
+  item,
+  rowEl,
+  clientX,
+  clientY,
+  options,
+  mode = 'inline',
+  ...extra
+}) {
+  const caps = rpc.getHostCapabilities();
+  const entries = buildItemContextMenu({
+    item,
+    rowEl,
+    mode,
+    canPreview: rpc.canPreview(),
+    canAttach: Boolean(caps && caps.updateModelContext),
+    canStartNewChat: Boolean(caps && caps.message),
+    actions,
+    ...extra,
+  });
+  ctxMenu.open(clientX, clientY, entries, options);
+}
+
 window.WinExplorerItemUi = {
   compactMenuSeparators,
   buildItemContextMenu,
+  openItemContextMenu,
   createItemRowActions,
 };

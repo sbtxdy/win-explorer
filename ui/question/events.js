@@ -382,21 +382,21 @@ document.addEventListener('paste', (e) => {
 window.addEventListener('keydown', (e) => {
   if (ctxMenu.handleKeydown(e)) return;
   if (isLightboxOpen()) return;
-  if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
+  if (isContextMenuShortcut(e)) {
     const targetEl = e.target && typeof e.target.closest === 'function' ? e.target : document.activeElement;
     const chip = targetEl && typeof targetEl.closest === 'function' ? targetEl.closest('.file-chip') : null;
     const fileItem = chip ? fileChipItems.get(chip) : null;
     if (chip && fileItem) {
       e.preventDefault();
-      if (typeof chip.scrollIntoView === 'function') {
-        chip.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-      }
-      const r = chip.getBoundingClientRect();
-      openFileChipContextMenu(fileItem, chip, r.left + 8, r.bottom + 2, { focusFirst: true });
+      openAnchoredMenu(
+        chip,
+        (x, y, options) => openItemContextMenu({ ctxMenu, rpc, actions, item: fileItem, rowEl: chip, clientX: x, clientY: y, options }),
+        { offsetX: 8, offsetY: 2, scrollOptions: { block: 'nearest', inline: 'nearest' } }
+      );
       return;
     }
   }
-  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !state.submission && state.card) {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !state.submission && state.card) {
     e.preventDefault();
     handleSubmit('send');
   }

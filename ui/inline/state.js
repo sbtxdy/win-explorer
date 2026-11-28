@@ -13,9 +13,13 @@ const {
   createStatusNotifier,
 } = window.WinExplorerUtils;
 const {
-  buildItemContextMenu,
+  openItemContextMenu,
   createItemRowActions,
 } = window.WinExplorerItemUi;
+const {
+  isContextMenuShortcut,
+  openAnchoredMenu,
+} = window.WinExplorerMenu;
 
 const state = {
   title: '产出文件列表',
@@ -72,16 +76,20 @@ const rpc = window.WinExplorerRpc.createBridge({
     if (!state.receivedInitial) recovery.schedule(2500);
   },
   onToolResult: (params) => {
-    state.receivedInitial = true;
-    recovery.cancel();
     const errMsg = window.WinExplorerRpc.getToolResultError(params);
     if (errMsg) {
+      state.receivedInitial = true;
+      recovery.cancel();
       state.hasPayload = false;
       setEmptyMessage(elList, `加载失败：${errMsg}`, 'empty');
       reportSize();
       return;
     }
-    applyPayload(params && params.structuredContent);
+    const sc = params && params.structuredContent;
+    if (!sc || typeof sc !== 'object') return;
+    state.receivedInitial = true;
+    recovery.cancel();
+    applyPayload(sc);
   },
   onToolCancelled: () => {
     state.receivedToolInput = true;
@@ -100,8 +108,11 @@ const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
   try {
     const res = await rpc.callServerTool('show_files_inline', state.lastToolInputArgs || {});
     if (!isCurrent()) return;
-    state.receivedInitial = true;
-    applyPayload(res && res.structuredContent);
+    const sc = res && res.structuredContent;
+    if (sc && typeof sc === 'object') {
+      state.receivedInitial = true;
+      applyPayload(sc);
+    }
   } catch (err) {
     if (!isCurrent()) return;
     setEmptyMessage(elList, `加载失败：${err.message}`, 'empty');
@@ -209,7 +220,12 @@ function selectInlineRowByPath(targetPath, scrollIntoView = false) {
   for (const r of elList.querySelectorAll('.row')) {
     const isMatch = samePath(r.dataset.path, targetPath);
     r.classList.toggle('selected', isMatch);
-    if (isMatch) matchedRow = r;
+    if (isMatch) {
+      r.setAttribute('aria-current', 'true');
+      matchedRow = r;
+    } else {
+      r.removeAttribute('aria-current');
+    }
   }
   syncInlineRowActionTabIndex();
   if (scrollIntoView && matchedRow && typeof matchedRow.scrollIntoView === 'function') {

@@ -627,6 +627,28 @@ test('runRemoteIo holds per-root slot across timeout, isolates refresh_inline_fi
     });
     assert.equal(repeatImg.ok, false);
     assert.equal(readFileCalls.length, callsBeforeRepeat, 'negative cache must short-circuit repeat remote image reads');
+    resetRemoteProbeState();
+
+    // 4) P1-1: When a stalled per-root probe still holds its slot after negative cache clears/expires,
+    //    slot-acquisition timeout re-arms negative cache and fails同根 waiters so multi-batch probes don't stall per batch.
+    const { clearRemoteNegativeCache, mapWithConcurrency } = await import('../server/paths.mjs');
+    let releaseStalled;
+    const stalled = runRemoteIo('\\\\nas-rearm\\share\\stuck.txt', 35, () =>
+      new Promise((resolve) => { releaseStalled = () => resolve('late'); })
+    );
+    assert.equal(await stalled, TIMEOUT_SENTINEL);
+    // Simulate negative cache expiry / user refresh clearing the cache while stuck.txt still holds per-root slot.
+    clearRemoteNegativeCache('\\\\nas-rearm\\share\\stuck.txt');
+    const t0 = Date.now();
+    const paths48 = Array.from({ length: 48 }, (_, i) => `\\\\nas-rearm\\share\\p${i}.txt`);
+    const batchOut = await mapWithConcurrency(paths48, 16, (p) =>
+      runRemoteIo(p, 60, () => Promise.resolve('should-not-run'))
+    );
+    const elapsed = Date.now() - t0;
+    assert.equal(batchOut.every((v) => v === TIMEOUT_SENTINEL), true);
+    assert.ok(elapsed < 160, `expected single timeout window across 3 batches, took ${elapsed}ms`);
+    releaseStalled();
+    await new Promise((r) => setImmediate(r));
   } finally {
     resetRemoteProbeState();
   }

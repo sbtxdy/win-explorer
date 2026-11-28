@@ -14,9 +14,13 @@ const {
 } = window.WinExplorerUtils;
 const {
   compactMenuSeparators,
-  buildItemContextMenu,
+  openItemContextMenu,
   createItemRowActions,
 } = window.WinExplorerItemUi;
+const {
+  isContextMenuShortcut,
+  openAnchoredMenu,
+} = window.WinExplorerMenu;
 
 const state = {
   mode: 'directory',
@@ -64,13 +68,40 @@ let listReqSeq = 0;
 let quickLookReqSeq = 0;
 let actionDialogReqSeq = 0;
 let inlineRenameSeq = 0;
-let pinMutationSeq = 0;
+let pinMutationInFlight = false;
+const pinMutationWaiters = [];
+const prefBaseline = new Map();
 let inlineRenameNeedsRefreshDir = null;
-let viewIntent = { mode: 'directory', path: '' };
+let viewIntent = { mode: 'directory', path: '', historyIdx: null };
 let cacheStatsPending = false;
 let cleanCachePending = false;
 let toastTimer = null;
 let searchTimer = null;
+
+function enqueuePinMutation(fn) {
+  const start = () => {
+    pinMutationInFlight = true;
+    let p;
+    try {
+      p = Promise.resolve(fn());
+    } catch (err) {
+      p = Promise.reject(err);
+    }
+    return p.finally(() => {
+      const next = pinMutationWaiters.shift();
+      if (next) next();
+      else pinMutationInFlight = false;
+    });
+  };
+  if (!pinMutationInFlight) {
+    return start();
+  }
+  return new Promise((resolve, reject) => {
+    pinMutationWaiters.push(() => {
+      start().then(resolve, reject);
+    });
+  });
+}
 
 function resetInlineRenameState({ clearPendingRefresh = true } = {}) {
   if (state.renamingPath || state.renamingSubmitting) {
@@ -236,16 +267,20 @@ const rpc = window.WinExplorerRpc.createBridge({
     if (!state.receivedInitialResult) recovery.schedule(2500);
   },
   onToolResult: (params) => {
-    state.receivedInitialResult = true;
-    recovery.cancel();
     const errMsg = window.WinExplorerRpc.getToolResultError(params);
     if (errMsg) {
+      state.receivedInitialResult = true;
+      recovery.cancel();
       state.hasPayload = false;
       setEmptyMessage(el.listContainer, `加载失败：${errMsg}`, 'empty-state');
       reportBrowserSize();
       return;
     }
-    handleStructuredPayload(params && params.structuredContent, {
+    const sc = params && params.structuredContent;
+    if (!sc || typeof sc !== 'object') return;
+    state.receivedInitialResult = true;
+    recovery.cancel();
+    handleStructuredPayload(sc, {
       recordHistory: true,
       clearSearch: true,
       resetSort: true,
@@ -346,12 +381,15 @@ const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
   try {
     const res = await rpc.callServerTool('open_explorer_browser', state.lastToolInputArgs || {});
     if (!isCurrent()) return;
-    state.receivedInitialResult = true;
-    handleStructuredPayload(res && res.structuredContent, {
-      recordHistory: true,
-      clearSearch: true,
-      resetSort: true,
-    });
+    const sc = res && res.structuredContent;
+    if (sc && typeof sc === 'object') {
+      state.receivedInitialResult = true;
+      handleStructuredPayload(sc, {
+        recordHistory: true,
+        clearSearch: true,
+        resetSort: true,
+      });
+    }
   } catch (err) {
     if (isCurrent()) setEmptyMessage(el.listContainer, `加载失败：${err.message}`, 'empty-state');
   }
@@ -442,9 +480,13 @@ function handleStructuredPayload(
   const prevPath = state.currentPath;
   const nextMode = sc.mode || mode;
   if (nextMode) state.mode = nextMode;
-  if (Array.isArray(sc.roots)) state.roots = sc.roots;
+  if (Array.isArray(sc.roots) && !pinMutationInFlight) state.roots = sc.roots;
   if (sc.prefs) {
-    state.prefs = { ...state.prefs, ...sc.prefs };
+    for (const [k, v] of Object.entries(sc.prefs)) {
+      if (k === 'pinnedPaths' && pinMutationInFlight) continue;
+      if (prefBaseline.has(k)) continue;
+      state.prefs[k] = v;
+    }
     el.chkHidden.checked = Boolean(state.prefs.showHidden);
     el.selFolderDbl.value = state.prefs.folderDoubleClick || 'enter';
     syncTerminalPrefControls();
@@ -470,7 +512,7 @@ function handleStructuredPayload(
   if (sc.artifacts) {
     state.artifacts = sc.artifacts.items || [];
   }
-  viewIntent = { mode: state.mode, path: state.currentPath };
+  viewIntent = { mode: state.mode, path: state.currentPath, historyIdx: null };
   const locationChanged = state.mode !== prevMode || (sc.listing && !samePath(prevPath, state.currentPath));
   if (locationChanged) {
     el.listContainer.scrollTop = 0;
@@ -523,7 +565,11 @@ async function loadDirectory(targetPath, options = {}) {
     (state.mode !== 'directory' || (Boolean(targetPath) && !samePath(targetPath, state.currentPath)));
   const requestQuery = shouldClearSearch ? '' : state.query;
 
-  viewIntent = { mode: 'directory', path: nextPath };
+  viewIntent = {
+    mode: 'directory',
+    path: nextPath,
+    historyIdx: typeof targetHistoryIdx === 'number' ? targetHistoryIdx : null,
+  };
   const seq = ++listReqSeq;
   try {
     const res = await rpc.callServerTool('list_directory', {
@@ -552,7 +598,7 @@ async function loadDirectory(targetPath, options = {}) {
   } catch (err) {
     if (seq !== listReqSeq) return;
     const wasFocusOnTabs = document.activeElement === el.tabDir || document.activeElement === el.tabArtifacts;
-    viewIntent = { mode: state.mode, path: state.currentPath };
+    viewIntent = { mode: state.mode, path: state.currentPath, historyIdx: null };
     renderTabsAndToolbar();
     if (wasFocusOnTabs) {
       focusIfAvailable(state.mode === 'directory' ? el.tabDir : el.tabArtifacts);
@@ -573,7 +619,7 @@ async function loadArtifacts({ forceRefresh = false } = {}) {
   const shouldClearSearch = state.mode !== 'artifacts';
   const requestQuery = shouldClearSearch ? '' : state.query;
 
-  viewIntent = { mode: 'artifacts', path: '' };
+  viewIntent = { mode: 'artifacts', path: '', historyIdx: null };
   const seq = ++listReqSeq;
   try {
     const res = await rpc.callServerTool('get_recent_artifacts', {
@@ -589,7 +635,7 @@ async function loadArtifacts({ forceRefresh = false } = {}) {
   } catch (err) {
     if (seq !== listReqSeq) return;
     const wasFocusOnTabs = document.activeElement === el.tabDir || document.activeElement === el.tabArtifacts;
-    viewIntent = { mode: state.mode, path: state.currentPath };
+    viewIntent = { mode: state.mode, path: state.currentPath, historyIdx: null };
     renderTabsAndToolbar();
     if (wasFocusOnTabs) {
       focusIfAvailable(state.mode === 'directory' ? el.tabDir : el.tabArtifacts);
@@ -602,7 +648,7 @@ function switchBrowserTab(targetMode) {
   if (viewIntent.mode === targetMode) return;
   if (state.mode === targetMode) {
     listReqSeq += 1;
-    viewIntent = { mode: state.mode, path: state.mode === 'directory' ? state.currentPath : '' };
+    viewIntent = { mode: state.mode, path: state.mode === 'directory' ? state.currentPath : '', historyIdx: null };
     renderTabsAndToolbar();
     return;
   }
@@ -614,7 +660,8 @@ function switchBrowserTab(targetMode) {
 }
 
 function navigateHistory(delta) {
-  const nextIdx = state.historyIdx + delta;
+  const baseIdx = typeof viewIntent.historyIdx === 'number' ? viewIntent.historyIdx : state.historyIdx;
+  const nextIdx = baseIdx + delta;
   if (nextIdx < 0 || nextIdx >= state.history.length) return;
   loadDirectory(state.history[nextIdx], { recordHistory: false, targetHistoryIdx: nextIdx });
 }
@@ -632,35 +679,33 @@ function applyPinMutationPayload(sc) {
   reportBrowserSize();
 }
 
-async function togglePinPath(targetPath) {
-  const isPinned = Array.isArray(state.prefs.pinnedPaths)
-    && state.prefs.pinnedPaths.some((p) => samePath(p, targetPath));
-  const seq = ++pinMutationSeq;
-  try {
-    const res = await rpc.callServerTool('update_browser_prefs', isPinned
-      ? { unpinPath: targetPath }
-      : { pinPath: targetPath }
-    );
-    if (seq !== pinMutationSeq) return;
-    applyPinMutationPayload(res.structuredContent);
-    showToast(isPinned ? '已取消收藏目录' : '已收藏到快捷栏');
-  } catch (err) {
-    if (seq !== pinMutationSeq) return;
-    showToast(err.message, true);
-  }
+function togglePinPath(targetPath) {
+  return enqueuePinMutation(async () => {
+    const isPinned = Array.isArray(state.prefs.pinnedPaths)
+      && state.prefs.pinnedPaths.some((p) => samePath(p, targetPath));
+    try {
+      const res = await rpc.callServerTool('update_browser_prefs', isPinned
+        ? { unpinPath: targetPath }
+        : { pinPath: targetPath }
+      );
+      applyPinMutationPayload(res.structuredContent);
+      showToast(isPinned ? '已取消收藏目录' : '已收藏到快捷栏');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
 }
 
-async function unpinExplicitPath(targetPath) {
-  const seq = ++pinMutationSeq;
-  try {
-    const res = await rpc.callServerTool('update_browser_prefs', { unpinPath: targetPath });
-    if (seq !== pinMutationSeq) return;
-    applyPinMutationPayload(res.structuredContent);
-    showToast('已移除收藏');
-  } catch (err) {
-    if (seq !== pinMutationSeq) return;
-    showToast(err.message, true);
-  }
+function unpinExplicitPath(targetPath) {
+  return enqueuePinMutation(async () => {
+    try {
+      const res = await rpc.callServerTool('update_browser_prefs', { unpinPath: targetPath });
+      applyPinMutationPayload(res.structuredContent);
+      showToast('已移除收藏');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
 }
 
 function syncRowActionsTabindex() {
@@ -688,8 +733,14 @@ function syncSelectionDom() {
   for (const r of el.listContainer.querySelectorAll('.file-row')) {
     const key = normalizeUiPath(r.dataset.path);
     const isSel = state.selectedPaths.has(key);
+    const isCurrent = Boolean(state.selectedPath && samePath(r.dataset.path, state.selectedPath));
     r.classList.toggle('selected', isSel);
-    if (samePath(r.dataset.path, state.selectedPath)) matchedRow = r;
+    if (isCurrent) {
+      r.setAttribute('aria-current', 'true');
+      matchedRow = r;
+    } else {
+      r.removeAttribute('aria-current');
+    }
   }
   syncRowActionsTabindex();
   renderBatchBar();

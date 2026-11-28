@@ -46,22 +46,23 @@ function openBrowserItemMenu(item, rowEl, clientX, clientY, options) {
   const pinned = Array.isArray(state.prefs.pinnedPaths)
     && state.prefs.pinnedPaths.some((p) => samePath(p, item.path));
 
-  const entries = buildItemContextMenu({
+  openItemContextMenu({
+    ctxMenu,
+    rpc,
+    actions,
     item,
     rowEl,
+    clientX,
+    clientY,
+    options,
     mode: 'browser',
-    canPreview: rpc.canPreview(),
-    canAttach: Boolean(caps && caps.updateModelContext),
-    canStartNewChat: Boolean(caps && caps.message),
     isPinned: pinned,
-    actions,
     onEnterDir: (dirItem) => loadDirectory(dirItem.path),
     onTogglePin: (dirPath) => togglePinPath(dirPath),
     onQuickLook: (targetItem) => openQuickLook(targetItem),
     onRename: isDirMode ? (targetItem) => startInlineRename(targetItem) : null,
     onTrash: isDirMode ? (targetItem) => openTrashConfirmDialog([targetItem]) : null,
   });
-  ctxMenu.open(clientX, clientY, entries, options);
 }
 
 function openRootContextMenu(root, chipEl, clientX, clientY, options = {}) {
@@ -208,7 +209,9 @@ function renderRoots({ restoreChipFocus = false } = {}) {
       (focusedRootPath && nextChips.find((chip) => samePath(chip.dataset.path, focusedRootPath))) ||
       nextChips[Math.min(focusedRootIdx, nextChips.length - 1)] ||
       el.listContainer;
-    focusIfAvailable(nextTarget);
+    if (focusIfAvailable(nextTarget) && nextTarget !== el.listContainer && typeof nextTarget.scrollIntoView === 'function') {
+      nextTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
   }
 }
 
@@ -232,7 +235,9 @@ function renderBreadcrumbs() {
   if (state.editingPath) {
     el.breadcrumbs.style.display = 'none';
     el.pathInput.style.display = 'block';
-    el.pathInput.value = state.currentPath;
+    if (document.activeElement !== el.pathInput) {
+      el.pathInput.value = state.currentPath;
+    }
     return;
   }
 
@@ -380,12 +385,14 @@ function renderQuickLookBody(preview) {
 
 function createBrowserRow(item, isDirMode) {
   const isSelected = state.selectedPaths.has(normalizeUiPath(item.path));
+  const isCurrent = Boolean(state.selectedPath && samePath(state.selectedPath, item.path));
   const isRenaming = isDirMode && Boolean(state.renamingPath && samePath(state.renamingPath, item.path));
   const row = document.createElement('div');
   row.className =
     'file-row' +
     (item.isDirectory ? ' is-dir' : '') +
     (isSelected ? ' selected' : '');
+  if (isCurrent) row.setAttribute('aria-current', 'true');
   row.dataset.path = item.path;
   row.title = `${item.path}\n右键打开快捷菜单 · Space 快速预览`;
 
@@ -523,6 +530,7 @@ function createBrowserRow(item, isDirMode) {
       selectItemByPath(item.path, false);
     } else {
       state.selectedPath = item.path;
+      syncSelectionDom();
     }
     openBrowserItemMenu(item, row, e.clientX, e.clientY);
   });
@@ -584,11 +592,11 @@ function renderList() {
       samePath(r.dataset.path, listFocusSnapshot.path)
     );
     const rowBtns = targetRow ? Array.from(targetRow.querySelectorAll('.row-actions button')) : [];
-    const nextFocus =
-      rowBtns.find((b) => b.dataset?.rowAction === listFocusSnapshot.action && !b.disabled) ||
-      rowBtns.find((b) => !b.disabled) ||
-      null;
-    if (!focusIfAvailable(nextFocus) && isFocusLost()) {
+    const preferred = rowBtns.find((b) => b.dataset?.rowAction === listFocusSnapshot.action && !b.disabled);
+    const candidates = preferred
+      ? [preferred, ...rowBtns.filter((b) => b !== preferred && !b.disabled)]
+      : rowBtns.filter((b) => !b.disabled);
+    if (!candidates.some((node) => focusIfAvailable(node)) && isFocusLost()) {
       focusIfAvailable(container);
     }
   }

@@ -55,8 +55,28 @@ function formatMarkdownLink(item) {
   let uri = item.fileUri;
   if (!uri) {
     const slashed = String(item.path).replace(/\\/g, '/');
-    const encoded = slashed.split('/').map((seg, idx) => (idx === 0 && /^[a-zA-Z]:$/.test(seg) ? seg : encodeURIComponent(seg))).join('/');
-    uri = encoded.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`;
+    const extUncMatch = /^\/\/\?\/UNC\/(.+)$/i.exec(slashed);
+    const extDriveMatch = /^\/\/\?\/([a-zA-Z]:\/.*)$/.exec(slashed);
+    if (extUncMatch) {
+      const encoded = extUncMatch[1].split('/').map((seg) => encodeURIComponent(seg)).join('/');
+      uri = `file://${encoded}`;
+    } else if (extDriveMatch) {
+      const encoded = extDriveMatch[1]
+        .split('/')
+        .map((seg, idx) => (idx === 0 && /^[a-zA-Z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
+        .join('/');
+      uri = `file:///${encoded}`;
+    } else if (slashed.startsWith('//')) {
+      const uncBody = slashed.replace(/^\/+/, '');
+      const encoded = uncBody.split('/').map((seg) => encodeURIComponent(seg)).join('/');
+      uri = `file://${encoded}`;
+    } else {
+      const encoded = slashed
+        .split('/')
+        .map((seg, idx) => (idx === 0 && /^[a-zA-Z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
+        .join('/');
+      uri = encoded.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`;
+    }
   }
   const safeUri = String(uri).replace(/\(/g, '%28').replace(/\)/g, '%29');
   const suffix = item.location ? `#${item.location}` : '';
@@ -90,7 +110,8 @@ function isFocusLost(activeEl = document.activeElement) {
     activeEl === document.body ||
     activeEl === document.documentElement ||
     activeEl.isConnected === false ||
-    activeEl.style?.display === 'none'
+    activeEl.style?.display === 'none' ||
+    (typeof activeEl.checkVisibility === 'function' && !activeEl.checkVisibility({ visibilityProperty: true }))
   );
 }
 
@@ -105,8 +126,14 @@ function focusIfAvailable(el, options = { preventScroll: true }) {
   ) {
     return false;
   }
+  if (
+    typeof el.checkVisibility === 'function' &&
+    !el.checkVisibility({ visibilityProperty: true })
+  ) {
+    return false;
+  }
   el.focus(options);
-  return true;
+  return document.activeElement === el;
 }
 
 function announceAria(text, isError = false) {

@@ -461,6 +461,10 @@ export async function runRemoteIo(
   const deadline = now + timeoutMs;
   const acquired = await acquireRemoteSlot(rootKey, timeoutMs, bypassRemoteCache);
   if (!acquired) {
+    if (rootKey && (remoteActiveByRoot.get(rootKey) || 0) >= REMOTE_PER_ROOT_MAX_CONCURRENCY) {
+      remoteNegativeCache.set(rootKey, Date.now() + REMOTE_NEGATIVE_CACHE_TTL_MS);
+      failWaitersForRoot(rootKey);
+    }
     return TIMEOUT_SENTINEL;
   }
 

@@ -408,10 +408,8 @@ function createBridge(options = {}) {
     } else if (msg.method === 'ui/notifications/tool-input') {
       if (onToolInput) onToolInput(msg.params || {});
     } else if (msg.method === 'ui/notifications/tool-result') {
-      markHostReady();
       if (onToolResult) onToolResult(msg.params || {});
     } else if (msg.method === 'ui/notifications/tool-cancelled') {
-      markHostReady();
       if (onToolCancelled) onToolCancelled(msg.params || {});
     }
   }

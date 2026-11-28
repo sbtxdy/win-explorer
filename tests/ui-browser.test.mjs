@@ -2927,3 +2927,239 @@ test('browser rapid tab switch cancels in-flight tab request and restores focus 
   assert.equal(tabArtifacts.tabIndex, -1);
   assert.strictEqual(env.sandbox.document.activeElement, tabDir);
 });
+
+test('browser guards bootstrap recovery, serializes pins, protects active prefs/inputs, accumulates rapid history back, and focuses list after new folder', async () => {
+  const target = getTarget('browser');
+  const env = createPageSandbox(target, { loadScripts: false });
+  const timers = [];
+  env.sandbox.setTimeout = (fn, ms) => {
+    const entry = { fn, ms, cleared: false };
+    timers.push(entry);
+    return timers.length;
+  };
+  env.sandbox.clearTimeout = (id) => {
+    if (timers[id - 1]) timers[id - 1].cleared = true;
+  };
+  for (const relPath of target.sharedScripts) env.loadScript(relPath);
+  env.loadScriptsTogether(target.pageScripts);
+
+  const initId = env.posted[0].id;
+  // P0-4: tool-result missing structuredContent before ui/initialize resolves must not cancel recovery.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-input',
+    params: { arguments: { path: 'D:\\dir-a' } },
+  });
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { content: [{ type: 'text', text: 'no structuredContent' }] },
+  });
+  const recTimer = timers.find((t) => t.ms === 2500 && !t.cleared);
+  assert.ok(recTimer, 'browser must keep recovery timer active when tool-result lacks structuredContent');
+
+  // Deliver valid initial payload while rpc.connect() is STILL pending.
+  const makeDirPayload = (dirPath, entries, { roots = [], prefs = {} } = {}) => ({
+    mode: 'directory',
+    roots,
+    prefs: {
+      showHidden: false,
+      folderDoubleClick: 'enter',
+      pinnedPaths: [],
+      sortBy: 'name',
+      sortDir: 'asc',
+      ...prefs,
+    },
+    listing: {
+      currentPath: dirPath,
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: dirPath.slice(3), path: dirPath }],
+      entries,
+      totalCount: entries.length,
+      filteredCount: entries.length,
+    },
+  });
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: makeDirPayload('D:\\dir-a', [
+        { name: 'slow-dir', path: 'D:\\dir-b', isDirectory: true, size: 0, mtimeMs: 1700000000000 },
+        { name: 'file.txt', path: 'D:\\dir-a\\file.txt', isDirectory: false, size: 12, mtimeMs: 1700000000000, ext: '.txt' },
+      ]),
+    },
+  });
+  assert.equal(recTimer.cleared, true);
+
+  // P1-2: User starts editing #path-input BEFORE delayed rpc.connect() resolves; Ctrl+L and connect() must not clobber typed path.
+  const pathInput = env.elements.get('path-input');
+  env.emitWindowEvent('keydown', { key: 'l', ctrlKey: true });
+  pathInput.value = 'D:\\custom-in-progress';
+  env.emitWindowEvent('keydown', { key: 'l', ctrlKey: true, target: pathInput });
+  assert.equal(pathInput.value, 'D:\\custom-in-progress', 'second Ctrl+L must keep user-typed path');
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: initId,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+  assert.equal(pathInput.value, 'D:\\custom-in-progress', 'delayed rpc.connect() must not overwrite active #path-input');
+  pathInput.dispatch('keydown', { key: 'Escape' });
+
+  // Build history: D:\dir-a -> D:\dir-b -> D:\dir-c, then rapid Back twice skips D:\dir-b to D:\dir-a.
+  const listEl = env.elements.get('list-container');
+  listEl.querySelectorAll('.file-row')[0].dispatch('dblclick');
+  const reqB = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: reqB.id,
+    result: {
+      structuredContent: makeDirPayload('D:\\dir-b', [
+        { name: 'dir-c', path: 'D:\\dir-c', isDirectory: true, size: 0, mtimeMs: 1700000000000 },
+      ]),
+    },
+  });
+  await flush();
+  listEl.querySelectorAll('.file-row')[0].dispatch('dblclick');
+  const reqC = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: reqC.id,
+    result: {
+      structuredContent: makeDirPayload('D:\\dir-c', [
+        { name: 'c1.txt', path: 'D:\\dir-c\\c1.txt', isDirectory: false, size: 1, mtimeMs: 1700000000000, ext: '.txt' },
+        { name: 'c2.txt', path: 'D:\\dir-c\\c2.txt', isDirectory: false, size: 1, mtimeMs: 1700000000000, ext: '.txt' },
+      ]),
+    },
+  });
+  await flush();
+
+  // P1-4: Rapid double Back before slow D:\dir-b responds jumps straight to D:\dir-a.
+  env.elements.get('btn-back').click();
+  env.elements.get('btn-back').click();
+  const backReqs = env.posted.filter((m) => m.params?.name === 'list_directory').slice(-2);
+  assert.equal(backReqs[0].params.arguments.path, 'D:\\dir-b');
+  assert.equal(backReqs[1].params.arguments.path, 'D:\\dir-a');
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: backReqs[1].id,
+    result: {
+      structuredContent: makeDirPayload('D:\\dir-a', [
+        { name: 'slow-dir', path: 'D:\\dir-b', isDirectory: true, size: 0, mtimeMs: 1700000000000 },
+        { name: 'file.txt', path: 'D:\\dir-a\\file.txt', isDirectory: false, size: 12, mtimeMs: 1700000000000, ext: '.txt' },
+      ]),
+    },
+  });
+  await flush();
+
+  // P1-5: Arrow selection marks active row with aria-current="true" without invalid aria-selected.
+  env.emitWindowEvent('keydown', { key: 'ArrowDown' });
+  const curRows = listEl.querySelectorAll('.file-row');
+  assert.equal(curRows[0].getAttribute('aria-current'), 'true');
+  assert.equal(curRows[0].getAttribute('aria-selected'), null);
+
+  // P1-2: In-flight showHidden pref & serialized pin mutations are protected from stale list_directory overwrites and out-of-order drops.
+  const chkHidden = env.elements.get('chk-hidden');
+  chkHidden.checked = true;
+  chkHidden.dispatch('change');
+  const prefReq = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
+  assert.equal(prefReq.params.arguments.showHidden, true);
+
+  // Queue two pin mutations (pin D:\dir-a, then pin D:\dir-b via context menu); second waits until first completes.
+  env.elements.get('btn-pin').click();
+  const pinReqsAfterFirst = env.posted.filter((m) => m.params?.name === 'update_browser_prefs');
+  const pinReqA = pinReqsAfterFirst.at(-1);
+  assert.equal(pinReqA.params.arguments.pinPath, 'D:\\dir-a');
+
+  curRows[0].dispatch('contextmenu', { clientX: 10, clientY: 10 });
+  const pinMenuBtn = env.elements.get('ctx-menu').querySelectorAll('.ctx-item').find((b) => b.textContent.includes('收藏到快捷栏'));
+  assert.ok(pinMenuBtn);
+  pinMenuBtn.click();
+  // Second pin must wait in queue until pinReqA finishes.
+  assert.equal(env.posted.filter((m) => m.params?.name === 'update_browser_prefs').length, pinReqsAfterFirst.length);
+
+  // A list_directory refresh arriving mid-flight must NOT overwrite in-flight showHidden or pinnedPaths/roots.
+  env.elements.get('btn-refresh').click();
+  const midRefreshReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: midRefreshReq.id,
+    result: {
+      structuredContent: makeDirPayload(
+        'D:\\dir-a',
+        [{ name: 'slow-dir', path: 'D:\\dir-b', isDirectory: true, size: 0, mtimeMs: 1700000000000 }],
+        { roots: [], prefs: { showHidden: false, pinnedPaths: [] } }
+      ),
+    },
+  });
+  await flush();
+  assert.equal(chkHidden.checked, true, 'list_directory payload must not clobber in-flight showHidden pref');
+
+  // Finish pinReqA -> applies A's roots AND dispatches queued pinReqB.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: pinReqA.id,
+    result: {
+      structuredContent: {
+        roots: [{ label: 'dir-a', path: 'D:\\dir-a', category: 'pinned' }],
+        prefs: { pinnedPaths: ['D:\\dir-a'] },
+      },
+    },
+  });
+  await flush();
+  const pinReqB = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
+  assert.equal(pinReqB.params.arguments.pinPath, 'D:\\dir-b');
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: pinReqB.id,
+    result: {
+      structuredContent: {
+        roots: [
+          { label: 'dir-a', path: 'D:\\dir-a', category: 'pinned' },
+          { label: 'dir-b', path: 'D:\\dir-b', category: 'pinned' },
+        ],
+        prefs: { pinnedPaths: ['D:\\dir-a', 'D:\\dir-b'] },
+      },
+    },
+  });
+  await flush();
+  assert.equal(env.elements.get('roots-bar').querySelectorAll('.root-chip').length, 2);
+
+  // Settle prefReq so no dangling in-flight state remains.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: prefReq.id,
+    result: { structuredContent: { prefs: { showHidden: true, pinnedPaths: ['D:\\dir-a', 'D:\\dir-b'] } } },
+  });
+  await flush();
+
+  // P1-4: Alt+ArrowLeft on batchBar must NOT steal focus onto batch toolbar buttons.
+  const batchBar = env.elements.get('batch-bar');
+  const btnBatchAttach = env.elements.get('btn-batch-attach');
+  const btnBatchClear = env.elements.get('btn-batch-clear');
+  batchBar.style.display = 'flex';
+  btnBatchAttach.focus();
+  let batchAltPrevented = false;
+  batchBar.dispatch('keydown', { key: 'ArrowLeft', altKey: true, preventDefault() { batchAltPrevented = true; } });
+  assert.equal(batchAltPrevented, false);
+  assert.strictEqual(env.sandbox.document.activeElement, btnBatchAttach);
+  assert.notEqual(env.sandbox.document.activeElement, btnBatchClear);
+
+  // P1-4: Confirming new_folder modal returns focus to list-container instead of leaving it on btn-new-folder.
+  const btnNewFolder = env.elements.get('btn-new-folder');
+  btnNewFolder.focus();
+  btnNewFolder.click();
+  env.elements.get('action-dialog-input').value = 'fresh-folder';
+  env.elements.get('btn-action-confirm').click();
+  const createReq = env.posted.filter((m) => m.params?.name === 'create_directory').at(-1);
+  assert.ok(createReq);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: createReq.id,
+    result: { structuredContent: { path: 'D:\\dir-a\\fresh-folder' } },
+  });
+  await flush();
+  assert.strictEqual(env.sandbox.document.activeElement, listEl);
+});
