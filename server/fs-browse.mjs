@@ -7,6 +7,7 @@ import {
   SYMLINK_TARGET_TIMEOUT_MS,
   TIMEOUT_SENTINEL,
   buildBreadcrumbs,
+  extractDriveLetter,
   getBrainDir,
   isFsRoot,
   isHiddenName,
@@ -59,13 +60,6 @@ async function resolveUserFolderAsync(
     if (await isLocalDirectorySafeAsync(candidate, { symlinkTimeoutMs })) return candidate;
   }
   return null;
-}
-
-function extractDriveLetter(targetPath) {
-  if (!targetPath || typeof targetPath !== 'string') return null;
-  const trimmed = targetPath.trim();
-  const match = trimmed.match(/^(?:(?:\\\\|\/\/)\?[\\/])?([a-zA-Z]):/);
-  return match ? match[1].toUpperCase() : null;
 }
 
 export function findDriveByPath(targetPath, knownDrives = []) {
@@ -368,11 +362,12 @@ async function collectRecursiveMatches(
 ) {
   let rootDirents;
   try {
-    const res = ioTimeoutMs > 0
-      ? await runRemoteIo(rootDir, ioTimeoutMs, () => fs.promises.readdir(rootDir, { withFileTypes: true }), {
-          bypassRemoteCache,
-        })
-      : await fs.promises.readdir(rootDir, { withFileTypes: true });
+    const res = await runRemoteIo(
+      rootDir,
+      ioTimeoutMs,
+      () => fs.promises.readdir(rootDir, { withFileTypes: true }),
+      { bypassRemoteCache }
+    );
     if (res === TIMEOUT_SENTINEL) {
       throw new Error(`读取目录超时 ${rootDir}`);
     }
@@ -512,11 +507,12 @@ export async function readDirectoryEntries(dirPath, options = {}) {
   } else {
     let dirents;
     try {
-      const readRes = ioTimeoutMs > 0
-        ? await runRemoteIo(resolvedDir, ioTimeoutMs, () => fs.promises.readdir(resolvedDir, { withFileTypes: true }), {
-            bypassRemoteCache,
-          })
-        : await fs.promises.readdir(resolvedDir, { withFileTypes: true });
+      const readRes = await runRemoteIo(
+        resolvedDir,
+        ioTimeoutMs,
+        () => fs.promises.readdir(resolvedDir, { withFileTypes: true }),
+        { bypassRemoteCache }
+      );
       if (readRes === TIMEOUT_SENTINEL) {
         throw new Error(`读取目录超时 ${resolvedDir}`);
       }

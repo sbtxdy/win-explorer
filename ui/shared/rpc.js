@@ -406,7 +406,6 @@ function createBridge(options = {}) {
       markHostReady();
       if (onHostContext) onHostContext(hostContext);
     } else if (msg.method === 'ui/notifications/tool-input') {
-      markHostReady();
       if (onToolInput) onToolInput(msg.params || {});
     } else if (msg.method === 'ui/notifications/tool-result') {
       markHostReady();
@@ -499,7 +498,10 @@ function createBridge(options = {}) {
       const maxH = getMaxInlineHeight(fallbackMaxHeight);
       const effectiveMin = Math.min(minHeight, maxH);
       const measured = typeof measureHeight === 'function'
-        ? measureHeight()
+        ? measureHeight({
+            measureFlexCardHeight: () => measureFlexCardHeight(observeEl, scrollEl, maxScrollHeight),
+            maxHeight: maxH,
+          })
         : measureFlexCardHeight(observeEl, scrollEl, maxScrollHeight);
       const h = Math.min(maxH, Math.max(effectiveMin, measured || 0, menuMinHeight));
       reportSize(document.documentElement.scrollWidth, h);

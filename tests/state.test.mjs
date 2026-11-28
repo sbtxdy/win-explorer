@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createJsonStore } from '../server/json-store.mjs';
 import { createStateStore } from '../server/state.mjs';
 
 function makeTempDir() {
@@ -201,6 +202,56 @@ test('json-store retries transient EBUSY/EPERM errors during lock release and st
       draft.showHidden = false;
     });
     assert.equal(store.getState().showHidden, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('json-store acquireFileLock bounds transient EPERM/EBUSY lock-stat errors within lockTimeoutMs without spinning', (t) => {
+  const dir = makeTempDir();
+  try {
+    const file = path.join(dir, 'state.json');
+    const lockPath = `${file}.lock`;
+    fs.writeFileSync(lockPath, `${process.pid}:${Date.now()}:held`, 'utf8');
+
+    const origStatSync = fs.statSync;
+    let statCalls = 0;
+    let injectedCode = 'EPERM';
+    t.mock.method(fs, 'statSync', (target, ...rest) => {
+      if (String(target) === lockPath) {
+        statCalls += 1;
+        throw Object.assign(new Error(`injected ${injectedCode}`), { code: injectedCode });
+      }
+      return origStatSync(target, ...rest);
+    });
+
+    const store = createJsonStore({
+      filePath: file,
+      logTag: 'lock-test',
+      createDefault: () => ({ count: 0 }),
+      sanitize: (v) => v,
+      lockTimeoutMs: 60,
+      staleLockMs: 5000,
+    });
+
+    // 1) Transient EPERM on lock stat must back off and time out cleanly within lockTimeoutMs (no CPU spin).
+    const started = Date.now();
+    assert.throws(
+      () => store.mutate((d) => { d.count += 1; }),
+      /Timed out acquiring lock.*\(EPERM\)/
+    );
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 1000, `expected bounded timeout, took ${elapsed}ms`);
+    assert.ok(statCalls >= 1 && statCalls <= 15, `expected bounded backoff retries, got ${statCalls} statSync calls`);
+
+    // 2) Non-transient fatal error on lock stat must fail immediately without waiting for lockTimeoutMs.
+    statCalls = 0;
+    injectedCode = 'EIO';
+    assert.throws(
+      () => store.mutate((d) => { d.count += 1; }),
+      /Failed to inspect lock/
+    );
+    assert.equal(statCalls, 1);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

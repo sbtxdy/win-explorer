@@ -324,13 +324,29 @@ function render() {
 
   elTitle.textContent = state.title || '产出文件列表';
   if (totalAll > 0) {
-    elCountPill.textContent = checkedCount > 0
-      ? `已选 ${checkedCount} / ${totalAll}`
-      : isFiltered
-        ? `${filtered.length} / ${totalAll}`
-        : `共 ${totalAll} 个`;
+    if (checkedCount > 0) {
+      elCountPill.textContent = `已选 ${checkedCount} / ${totalAll}`;
+      elCountPill.title = '';
+    } else if (isFiltered) {
+      elCountPill.textContent = `${filtered.length} / ${totalAll}`;
+      elCountPill.title = '';
+    } else if (state.omittedCount > 0) {
+      elCountPill.textContent = state.totalCount != null
+        ? `${totalAll} / ${state.totalCount}（省略 ${state.omittedCount}）`
+        : `共 ${totalAll} 个（省略 ${state.omittedCount}）`;
+      elCountPill.title = state.totalCount != null
+        ? `目录共 ${state.totalCount} 项，当前展示 ${totalAll} 项，另省略 ${state.omittedCount} 项`
+        : `列表已达上限，当前展示 ${totalAll} 项，另省略 ${state.omittedCount} 项`;
+    } else if (state.truncated) {
+      elCountPill.textContent = `共 ${totalAll} 个（已截断）`;
+      elCountPill.title = `列表已截断，当前展示 ${totalAll} 项`;
+    } else {
+      elCountPill.textContent = `共 ${totalAll} 个`;
+      elCountPill.title = '';
+    }
     elCountPill.style.display = 'inline-block';
   } else {
+    elCountPill.title = '';
     elCountPill.style.display = 'none';
   }
 

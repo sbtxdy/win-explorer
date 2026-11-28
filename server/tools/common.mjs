@@ -95,6 +95,19 @@ export async function requireExistingPath(
   };
 }
 
+export function collectRawInputPaths(args) {
+  const rawList = [];
+  if (Array.isArray(args?.paths)) {
+    for (const p of args.paths) {
+      if (typeof p === 'string' && p.trim()) rawList.push(p);
+    }
+  }
+  if (rawList.length === 0 && typeof args?.path === 'string' && args.path.trim()) {
+    rawList.push(args.path);
+  }
+  return rawList;
+}
+
 export async function resolveBatchExistingPaths(
   args,
   {
@@ -104,15 +117,7 @@ export async function resolveBatchExistingPaths(
     literalOnly = false,
   } = {}
 ) {
-  const rawList = [];
-  if (Array.isArray(args.paths)) {
-    for (const p of args.paths) {
-      if (typeof p === 'string' && p.trim()) rawList.push(p);
-    }
-  }
-  if (rawList.length === 0 && typeof args.path === 'string' && args.path.trim()) {
-    rawList.push(args.path);
-  }
+  const rawList = collectRawInputPaths(args);
   if (rawList.length === 0) {
     return { ok: false, error: errorResult('文件或目录不存在：(空路径)') };
   }

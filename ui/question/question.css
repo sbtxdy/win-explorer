@@ -632,7 +632,7 @@
     flex-direction: column;
     flex-wrap: nowrap;
     align-items: stretch;
-    max-height: min(180px, 42vh);
+    max-height: 180px;
     gap: 6px;
     padding: 8px 10px;
   }
@@ -650,6 +650,18 @@
   .q-footer {
     padding: 8px 10px;
     gap: 6px 8px;
+  }
+}
+
+.qcard[data-height-constrained] .ref-files-bar,
+.qcard[data-height-constrained] .extra-files-bar {
+  max-height: min(120px, 42vh);
+}
+
+@container question-card (max-width: 420px) {
+  .qcard[data-height-constrained] .ref-files-bar,
+  .qcard[data-height-constrained] .extra-files-bar {
+    max-height: min(180px, 42vh);
   }
 }
 
@@ -892,6 +904,10 @@
 
   .q-opt.selected .q-opt-indicator::after {
     background-color: HighlightText;
+  }
+
+  .q-input-box:has(.q-textarea:focus-visible) {
+    outline-color: Highlight;
   }
 
   .q-item.invalid {

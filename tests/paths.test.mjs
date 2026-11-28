@@ -340,6 +340,7 @@ test('readEntryMetadata bounds stalled symlink target stat and remote directory/
   assert.equal(imgRes.ok, false);
   assert.match(imgRes.error, /超时/);
 
+  resetRemoteProbeState();
   const qlRes = await readQuickLookPreview('\\\\offline-nas\\share\\notes.txt', {
     remoteTimeoutMs: 40,
   });
@@ -497,5 +498,136 @@ test('remote probes enforce per-root and global concurrency limits, short-TTL ne
   } finally {
     resetRemoteProbeState();
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('runRemoteIo holds per-root slot across timeout, isolates refresh_inline_files, and guards preview I/O', async (t) => {
+  resetRemoteProbeState();
+  const { runRemoteIo, TIMEOUT_SENTINEL } = await import('../server/paths.mjs');
+  const { readImagePreviewDataUrl } = await import('../server/file-preview.mjs');
+  const { createToolHandler } = await import('../server/tools/index.mjs');
+  try {
+    // 1) Timed-out root keeps its per-root slot until OS call settles; healthy root completion must not wake a 2nd offline call.
+    const startedOps = [];
+    let settleOfflineA;
+    let settleHealthy1;
+    const pOfflineA = runRemoteIo('\\\\nas-off\\share\\a.txt', 40, () => {
+      startedOps.push('offline:a');
+      return new Promise((resolve) => { settleOfflineA = () => resolve('late-a'); });
+    });
+    const pOfflineB = runRemoteIo('\\\\nas-off\\share\\b.txt', 250, () => {
+      startedOps.push('offline:b');
+      return new Promise(() => {});
+    });
+    const pHealthy1 = runRemoteIo('\\\\nas-ok1\\share\\ok.txt', 250, () => {
+      startedOps.push('healthy1:ok');
+      return new Promise((resolve) => { settleHealthy1 = () => resolve('ok1'); });
+    });
+
+    assert.equal(await pOfflineA, TIMEOUT_SENTINEL);
+    // Queued non-bypass waiter for the timed-out root must fast-fail immediately without invoking fn().
+    assert.equal(await pOfflineB, TIMEOUT_SENTINEL);
+    assert.deepEqual(startedOps, ['offline:a', 'healthy1:ok']);
+
+    // Settling healthy1 frees 1 global slot for healthy2 while offline:a still holds its per-root slot.
+    settleHealthy1();
+    assert.equal(await pHealthy1, 'ok1');
+    const healthy2Res = await runRemoteIo('\\\\nas-ok2\\share\\ok.txt', 250, () => {
+      startedOps.push('healthy2:ok');
+      return Promise.resolve('ok2');
+    });
+    assert.equal(healthy2Res, 'ok2');
+    // Even a bypassRemoteCache probe on the still-stalled offline root must not launch a 2nd concurrent OS call.
+    const bypassWhileStalled = await runRemoteIo(
+      '\\\\nas-off\\share\\c.txt',
+      40,
+      () => {
+        startedOps.push('offline:c');
+        return Promise.resolve('c');
+      },
+      { bypassRemoteCache: true }
+    );
+    assert.equal(bypassWhileStalled, TIMEOUT_SENTINEL);
+    assert.equal(startedOps.includes('offline:b'), false);
+    assert.equal(startedOps.includes('offline:c'), false);
+
+    settleOfflineA();
+    await new Promise((r) => setImmediate(r));
+    resetRemoteProbeState();
+
+    // 2) refresh_inline_files clears negative cache once per root (not bypass per item), so 17 offline items trigger only 1 lstat.
+    const origLstat = fs.promises.lstat;
+    const offlineLstats = [];
+    const offlineResolvers = [];
+    let offlineHealthy = false;
+    t.mock.method(fs.promises, 'lstat', (target, ...rest) => {
+      const s = String(target);
+      if (s.startsWith('\\\\nas-batch-off\\')) {
+        offlineLstats.push(s);
+        if (offlineHealthy) {
+          return Promise.resolve({ isSymbolicLink: () => false, isDirectory: () => false, size: 12, mtimeMs: 100 });
+        }
+        return new Promise((resolve) => {
+          offlineResolvers.push(() => resolve({ isSymbolicLink: () => false, isDirectory: () => false, size: 12, mtimeMs: 100 }));
+        });
+      }
+      if (s.startsWith('\\\\nas-batch-ok\\')) {
+        return Promise.resolve({ isSymbolicLink: () => false, isDirectory: () => false, size: 42, mtimeMs: 200 });
+      }
+      return origLstat(target, ...rest);
+    });
+
+    const handle = createToolHandler({
+      shell: { warmUp() {}, getDrives: async () => [], getCachedDrives: () => [] },
+    });
+    const batchPaths = [
+      ...Array.from({ length: 17 }, (_, i) => `\\\\nas-batch-off\\share\\f${i}.txt`),
+      '\\\\nas-batch-ok\\share\\good.txt',
+    ];
+    const refreshRes = await handle('refresh_inline_files', { paths: batchPaths });
+    assert.equal(offlineLstats.length, 1, `expected 1 lstat for offline root across 17 items, got ${offlineLstats.length}`);
+    const okEntry = refreshRes.structuredContent.items.find((it) => it.name === 'good.txt');
+    assert.equal(okEntry?.exists, true);
+
+    // After the stalled call settles and share recovers, a new refresh_inline_files clears negative cache once and succeeds.
+    while (offlineResolvers.length > 0) offlineResolvers.shift()();
+    await new Promise((r) => setImmediate(r));
+    offlineHealthy = true;
+    const recoveredRes = await handle('refresh_inline_files', {
+      paths: ['\\\\nas-batch-off\\share\\f0.txt'],
+    });
+    assert.equal(recoveredRes.structuredContent.items[0]?.exists, true);
+    resetRemoteProbeState();
+
+    // 3) readImagePreviewDataUrl routes remote readFile through runRemoteIo (global cap 2 + negative cache).
+    const origReadFile = fs.promises.readFile;
+    const readFileCalls = [];
+    t.mock.method(fs.promises, 'readFile', (target, ...rest) => {
+      const s = String(target);
+      if (s.startsWith('\\\\nas-img-')) {
+        readFileCalls.push(s);
+        return new Promise(() => {});
+      }
+      return origReadFile(target, ...rest);
+    });
+    const fakeMeta = { exists: true, isDirectory: false, isBrokenLink: false, size: 128 };
+    const imgBatch = await Promise.all([
+      readImagePreviewDataUrl('\\\\nas-img-1\\share\\a.png', { remoteTimeoutMs: 40, prefetchedMeta: fakeMeta }),
+      readImagePreviewDataUrl('\\\\nas-img-2\\share\\a.png', { remoteTimeoutMs: 40, prefetchedMeta: fakeMeta }),
+      readImagePreviewDataUrl('\\\\nas-img-3\\share\\a.png', { remoteTimeoutMs: 40, prefetchedMeta: fakeMeta }),
+      readImagePreviewDataUrl('\\\\nas-img-4\\share\\a.png', { remoteTimeoutMs: 40, prefetchedMeta: fakeMeta }),
+    ]);
+    assert.equal(imgBatch.every((r) => !r.ok && /超时/.test(r.error)), true);
+    assert.ok(readFileCalls.length <= 2, `expected <= 2 concurrent remote readFiles, got ${readFileCalls.length}`);
+
+    const callsBeforeRepeat = readFileCalls.length;
+    const repeatImg = await readImagePreviewDataUrl('\\\\nas-img-1\\share\\b.png', {
+      remoteTimeoutMs: 200,
+      prefetchedMeta: fakeMeta,
+    });
+    assert.equal(repeatImg.ok, false);
+    assert.equal(readFileCalls.length, callsBeforeRepeat, 'negative cache must short-circuit repeat remote image reads');
+  } finally {
+    resetRemoteProbeState();
   }
 });

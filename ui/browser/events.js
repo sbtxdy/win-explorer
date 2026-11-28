@@ -167,13 +167,11 @@ async function submitActionDialog() {
 
 function bindToolbarEvents() {
   el.tabDir.addEventListener('click', () => {
-    if (state.mode === 'directory') return;
-    loadDirectory(state.currentPath, { recordHistory: state.history.length === 0 });
+    switchBrowserTab('directory');
   });
 
   el.tabArtifacts.addEventListener('click', () => {
-    if (state.mode === 'artifacts') return;
-    loadArtifacts();
+    switchBrowserTab('artifacts');
   });
 
   const bindTabArrow = (tabEl, siblingEl) => {

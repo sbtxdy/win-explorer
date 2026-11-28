@@ -400,7 +400,6 @@ html, body {
 }
 
 .path-input:focus-visible {
-  outline: 2px solid var(--ring-primary);
   outline-offset: -1px;
 }
 
@@ -469,7 +468,6 @@ html, body {
 }
 
 .list-container:focus-visible {
-  outline: 2px solid var(--ring-primary);
   outline-offset: -2px;
 }
 

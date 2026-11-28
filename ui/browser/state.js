@@ -551,7 +551,12 @@ async function loadDirectory(targetPath, options = {}) {
     });
   } catch (err) {
     if (seq !== listReqSeq) return;
+    const wasFocusOnTabs = document.activeElement === el.tabDir || document.activeElement === el.tabArtifacts;
     viewIntent = { mode: state.mode, path: state.currentPath };
+    renderTabsAndToolbar();
+    if (wasFocusOnTabs) {
+      focusIfAvailable(state.mode === 'directory' ? el.tabDir : el.tabArtifacts);
+    }
     showToast(err.message, true);
   }
 }
@@ -583,8 +588,28 @@ async function loadArtifacts({ forceRefresh = false } = {}) {
     });
   } catch (err) {
     if (seq !== listReqSeq) return;
+    const wasFocusOnTabs = document.activeElement === el.tabDir || document.activeElement === el.tabArtifacts;
     viewIntent = { mode: state.mode, path: state.currentPath };
+    renderTabsAndToolbar();
+    if (wasFocusOnTabs) {
+      focusIfAvailable(state.mode === 'directory' ? el.tabDir : el.tabArtifacts);
+    }
     showToast(err.message, true);
+  }
+}
+
+function switchBrowserTab(targetMode) {
+  if (viewIntent.mode === targetMode) return;
+  if (state.mode === targetMode) {
+    listReqSeq += 1;
+    viewIntent = { mode: state.mode, path: state.mode === 'directory' ? state.currentPath : '' };
+    renderTabsAndToolbar();
+    return;
+  }
+  if (targetMode === 'directory') {
+    loadDirectory(state.currentPath, { recordHistory: state.history.length === 0 });
+  } else {
+    loadArtifacts();
   }
 }
 

@@ -4,7 +4,13 @@ import {
   collectInlineArtifactItems,
   mapDirectoryEntriesToInlineItems,
 } from '../inline-card.mjs';
-import { INLINE_URI, dedupePaths, inspectFilePathAsync, mapWithConcurrency } from '../paths.mjs';
+import {
+  INLINE_URI,
+  clearRemoteNegativeCache,
+  dedupePaths,
+  inspectFilePathAsync,
+  mapWithConcurrency,
+} from '../paths.mjs';
 import { REMOTE_ACTION_TIMEOUT_MS, REMOTE_PROBE_TIMEOUT_MS, resolveDrivesForPaths } from './common.mjs';
 
 async function handleShowFilesInline(args, { stateStore, shell }) {
@@ -90,9 +96,10 @@ async function refreshInlineFiles({ paths, directory, mode }, { shell, stateStor
   }
   const deduped = dedupePaths(paths, 200);
   const knownDrives = await resolveDrivesForPaths(deduped, shell);
+  clearRemoteNegativeCache(deduped);
   const items = await mapWithConcurrency(deduped, 16, (p) => {
     const timeoutMs = getRemoteProbeTimeoutMs(p, knownDrives, REMOTE_PROBE_TIMEOUT_MS);
-    return inspectFilePathAsync(p, { timeoutMs, bypassRemoteCache: true });
+    return inspectFilePathAsync(p, { timeoutMs });
   });
   return {
     content: [{ type: 'text', text: `已刷新 ${items.length} 项文件信息` }],

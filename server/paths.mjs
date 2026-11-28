@@ -239,7 +239,7 @@ export function parsePathReferenceLexical(inputPath, baseDir = null) {
 
 export const TIMEOUT_SENTINEL = Symbol('timeout');
 export const SYMLINK_TARGET_TIMEOUT_MS = 1000;
-export const REMOTE_NEGATIVE_CACHE_TTL_MS = 6000;
+const REMOTE_NEGATIVE_CACHE_TTL_MS = 6000;
 
 const REMOTE_GLOBAL_MAX_CONCURRENCY = 2;
 const REMOTE_PER_ROOT_MAX_CONCURRENCY = 1;
@@ -247,14 +247,20 @@ const SYMLINK_STAT_MAX_CONCURRENCY = 2;
 
 const remoteNegativeCache = new Map();
 const remoteActiveByRoot = new Map();
-const remoteStalledByRoot = new Map();
 const remoteWaitQueue = [];
 let remoteGlobalInFlight = 0;
 
 let symlinkStatInFlight = 0;
 const symlinkStatWaitQueue = [];
 
-export function getRemoteRootKey(targetPath) {
+export function extractDriveLetter(targetPath) {
+  if (!targetPath || typeof targetPath !== 'string') return null;
+  const trimmed = targetPath.trim();
+  const match = /^(?:(?:\\\\|\/\/)\?[\\/])?([a-zA-Z]):/.exec(trimmed);
+  return match ? match[1].toUpperCase() : null;
+}
+
+function getRemoteRootKey(targetPath) {
   if (!targetPath || typeof targetPath !== 'string') return null;
   const trimmed = targetPath.trim();
   if (!trimmed) return null;
@@ -266,17 +272,24 @@ export function getRemoteRootKey(targetPath) {
   if (unc) {
     return `unc:\\\\${unc[1].toLowerCase()}\\${unc[2].toLowerCase()}`;
   }
-  const drive = /^(?:(?:\\\\|\/\/)\?[\\/])?([a-zA-Z]):/.exec(trimmed);
-  if (drive) {
-    return `drive:${drive[1].toLowerCase()}:`;
+  const letter = extractDriveLetter(trimmed);
+  if (letter) {
+    return `drive:${letter.toLowerCase()}:`;
   }
   return null;
+}
+
+export function clearRemoteNegativeCache(targetPaths) {
+  const list = Array.isArray(targetPaths) ? targetPaths : [targetPaths];
+  for (const targetPath of list) {
+    const rootKey = getRemoteRootKey(targetPath);
+    if (rootKey) remoteNegativeCache.delete(rootKey);
+  }
 }
 
 export function resetRemoteProbeState() {
   remoteNegativeCache.clear();
   remoteActiveByRoot.clear();
-  remoteStalledByRoot.clear();
   remoteGlobalInFlight = 0;
   while (remoteWaitQueue.length > 0) {
     const waiter = remoteWaitQueue.shift();
@@ -291,11 +304,38 @@ export function resetRemoteProbeState() {
   }
 }
 
-function drainRemoteWaitQueue() {
-  if (remoteGlobalInFlight >= REMOTE_GLOBAL_MAX_CONCURRENCY || remoteWaitQueue.length === 0) return;
+function failWaitersForRoot(rootKey) {
+  if (!rootKey) return;
   for (let i = 0; i < remoteWaitQueue.length; ) {
-    if (remoteGlobalInFlight >= REMOTE_GLOBAL_MAX_CONCURRENCY) break;
     const waiter = remoteWaitQueue[i];
+    if (waiter.rootKey === rootKey && !waiter.bypassRemoteCache) {
+      remoteWaitQueue.splice(i, 1);
+      if (waiter.timer) clearTimeout(waiter.timer);
+      waiter.resolve(false);
+    } else {
+      i += 1;
+    }
+  }
+}
+
+function drainRemoteWaitQueue() {
+  if (remoteWaitQueue.length === 0) return;
+  const now = Date.now();
+  for (let i = 0; i < remoteWaitQueue.length; ) {
+    const waiter = remoteWaitQueue[i];
+    if (waiter.rootKey && !waiter.bypassRemoteCache) {
+      const blockedUntil = remoteNegativeCache.get(waiter.rootKey) || 0;
+      if (blockedUntil > now) {
+        remoteWaitQueue.splice(i, 1);
+        if (waiter.timer) clearTimeout(waiter.timer);
+        waiter.resolve(false);
+        continue;
+      }
+    }
+    if (remoteGlobalInFlight >= REMOTE_GLOBAL_MAX_CONCURRENCY) {
+      i += 1;
+      continue;
+    }
     const rootActive = waiter.rootKey ? (remoteActiveByRoot.get(waiter.rootKey) || 0) : 0;
     if (rootActive >= REMOTE_PER_ROOT_MAX_CONCURRENCY) {
       i += 1;
@@ -311,7 +351,7 @@ function drainRemoteWaitQueue() {
   }
 }
 
-function acquireRemoteSlot(rootKey, waitMs) {
+function acquireRemoteSlot(rootKey, waitMs, bypassRemoteCache = false) {
   const rootActive = rootKey ? (remoteActiveByRoot.get(rootKey) || 0) : 0;
   if (
     remoteGlobalInFlight < REMOTE_GLOBAL_MAX_CONCURRENCY &&
@@ -323,7 +363,7 @@ function acquireRemoteSlot(rootKey, waitMs) {
   }
   if (waitMs <= 0) return Promise.resolve(false);
   return new Promise((resolve) => {
-    const waiter = { rootKey, resolve, timer: null };
+    const waiter = { rootKey, bypassRemoteCache, resolve, timer: null };
     waiter.timer = setTimeout(() => {
       const idx = remoteWaitQueue.indexOf(waiter);
       if (idx >= 0) remoteWaitQueue.splice(idx, 1);
@@ -415,87 +455,62 @@ export async function runRemoteIo(
       if (blockedUntil > 0) {
         remoteNegativeCache.delete(rootKey);
       }
-      if ((remoteStalledByRoot.get(rootKey) || 0) > 0) {
-        return TIMEOUT_SENTINEL;
-      }
     }
   }
 
   const deadline = now + timeoutMs;
-  const acquired = await acquireRemoteSlot(rootKey, timeoutMs);
+  const acquired = await acquireRemoteSlot(rootKey, timeoutMs, bypassRemoteCache);
   if (!acquired) {
     return TIMEOUT_SENTINEL;
   }
 
-  const releaseActive = () => {
+  const releaseSlot = () => {
     if (rootKey) {
       const next = (remoteActiveByRoot.get(rootKey) || 1) - 1;
       if (next <= 0) remoteActiveByRoot.delete(rootKey);
       else remoteActiveByRoot.set(rootKey, next);
     }
+    remoteGlobalInFlight = Math.max(0, remoteGlobalInFlight - 1);
+    drainRemoteWaitQueue();
   };
 
   const remaining = deadline - Date.now();
   if (remaining <= 0) {
-    releaseActive();
-    remoteGlobalInFlight = Math.max(0, remoteGlobalInFlight - 1);
-    drainRemoteWaitQueue();
+    releaseSlot();
     return TIMEOUT_SENTINEL;
   }
 
   let settled = false;
   let timedOut = false;
-  let activeReleased = false;
-  const releaseActiveOnce = () => {
-    if (activeReleased) return;
-    activeReleased = true;
-    releaseActive();
-  };
 
   let rawPromise;
   try {
     rawPromise = Promise.resolve(fn());
   } catch (err) {
-    releaseActiveOnce();
-    remoteGlobalInFlight = Math.max(0, remoteGlobalInFlight - 1);
-    drainRemoteWaitQueue();
+    releaseSlot();
     throw err;
   }
 
   rawPromise.then(
     () => {
       settled = true;
-      releaseActiveOnce();
-      if (timedOut && rootKey) {
-        const nextStalled = (remoteStalledByRoot.get(rootKey) || 1) - 1;
-        if (nextStalled <= 0) remoteStalledByRoot.delete(rootKey);
-        else remoteStalledByRoot.set(rootKey, nextStalled);
-      } else if (rootKey) {
+      if (!timedOut && rootKey) {
         remoteNegativeCache.delete(rootKey);
       }
-      remoteGlobalInFlight = Math.max(0, remoteGlobalInFlight - 1);
-      drainRemoteWaitQueue();
+      releaseSlot();
     },
     () => {
       settled = true;
-      releaseActiveOnce();
-      if (timedOut && rootKey) {
-        const nextStalled = (remoteStalledByRoot.get(rootKey) || 1) - 1;
-        if (nextStalled <= 0) remoteStalledByRoot.delete(rootKey);
-        else remoteStalledByRoot.set(rootKey, nextStalled);
-      }
-      remoteGlobalInFlight = Math.max(0, remoteGlobalInFlight - 1);
-      drainRemoteWaitQueue();
+      releaseSlot();
     }
   );
 
   const result = await withTimeout(rawPromise, remaining, TIMEOUT_SENTINEL);
   if (result === TIMEOUT_SENTINEL && !settled) {
     timedOut = true;
-    releaseActiveOnce();
     if (rootKey) {
       remoteNegativeCache.set(rootKey, Date.now() + REMOTE_NEGATIVE_CACHE_TTL_MS);
-      remoteStalledByRoot.set(rootKey, (remoteStalledByRoot.get(rootKey) || 0) + 1);
+      failWaitersForRoot(rootKey);
     }
   }
   return result;

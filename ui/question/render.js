@@ -731,11 +731,27 @@ function render() {
   if (
     state.renderedRefCardId !== state.card.cardId ||
     state.renderedRefFiles !== refFiles ||
-    state.renderedRefCanPreview !== refCanPreview
+    state.renderedRefCanPreview !== refCanPreview ||
+    state.renderedRefTruncated !== state.filesTruncated ||
+    state.renderedRefOmittedCount !== state.filesOmittedCount
   ) {
     state.renderedRefCardId = state.card.cardId;
     state.renderedRefFiles = refFiles;
     state.renderedRefCanPreview = refCanPreview;
+    state.renderedRefTruncated = state.filesTruncated;
+    state.renderedRefOmittedCount = state.filesOmittedCount;
+    if (elRefLabel) {
+      if (state.filesOmittedCount > 0) {
+        elRefLabel.textContent = `关联参考文件（已省略 ${state.filesOmittedCount} 项）`;
+        elRefLabel.title = `参考文件已达上限，当前展示 ${refFiles.length} 项，另省略 ${state.filesOmittedCount} 项`;
+      } else if (state.filesTruncated) {
+        elRefLabel.textContent = '关联参考文件（已截断）';
+        elRefLabel.title = `参考文件过多已截断，当前展示 ${refFiles.length} 项`;
+      } else {
+        elRefLabel.textContent = '关联参考文件';
+        elRefLabel.title = '';
+      }
+    }
     if (refFiles.length > 0) {
       elRefList.replaceChildren();
       for (const f of refFiles) {

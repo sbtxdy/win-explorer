@@ -2503,3 +2503,88 @@ test('question card keeps native text paste and notifies on attachment paste whi
   });
   await flush();
 });
+
+test('question card surfaces filesOmittedCount in ref-files-label and measures narrow file bar overflow without 42vh under-reporting', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: {
+      hostCapabilities: { message: {} },
+      hostContext: { theme: 'light', containerDimensions: { maxHeight: 800 } },
+    },
+  });
+  await flush();
+
+  const cardEl = env.elements.get('qcard');
+  const refBar = env.elements.get('ref-files-bar');
+  const refLabel = env.elements.get('ref-files-label');
+  const bodyEl = env.elements.get('q-body');
+  cardEl.clientWidth = 340;
+  cardEl.offsetHeight = 710;
+  cardEl.clientHeight = 710;
+  cardEl.scrollHeight = 710;
+  bodyEl.clientHeight = 520;
+  bodyEl.scrollHeight = 520;
+  refBar.clientHeight = 52;
+  refBar.offsetHeight = 53;
+  refBar.scrollHeight = 140;
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        card: {
+          cardId: 'q-trunc-narrow-1',
+          title: '窄屏截断测试',
+          files: [
+            { name: 'a.md', path: 'D:\\repo\\a.md', exists: true, size: 120, ext: '.md' },
+            { name: 'b.md', path: 'D:\\repo\\b.md', exists: true, size: 120, ext: '.md' },
+          ],
+          questions: [{ id: 'q1', type: 'text', prompt: '补充说明' }],
+        },
+        submission: null,
+        filesTruncated: true,
+        filesOmittedCount: 3,
+      },
+    },
+  });
+  await flush();
+
+  assert.equal(refLabel.textContent, '关联参考文件（已省略 3 项）');
+  assert.match(refLabel.title, /另省略 3 项/);
+  const lastSizeUnconstrained = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').at(-1);
+  assert.equal(lastSizeUnconstrained.params.height, 798, 'should include 88px narrow ref-files-bar overflow up to 180px cap');
+  assert.equal(cardEl.getAttribute('data-height-constrained'), null);
+
+  // When host caps maxHeight below total desired height, data-height-constrained activates and height clamps cleanly.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/host-context-changed',
+    params: { containerDimensions: { maxHeight: 260 } },
+  });
+  const lastSizeConstrained = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').at(-1);
+  assert.equal(lastSizeConstrained.params.height, 260);
+  assert.equal(cardEl.getAttribute('data-height-constrained'), '');
+
+  // Legacy payload without filesTruncated / filesOmittedCount keeps original label.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        card: {
+          cardId: 'q-legacy-ref-2',
+          title: '旧版卡片',
+          files: [{ name: 'a.md', path: 'D:\\repo\\a.md', exists: true, size: 120, ext: '.md' }],
+          questions: [{ id: 'q1', type: 'text', prompt: '补充说明' }],
+        },
+        submission: null,
+      },
+    },
+  });
+  await flush();
+  assert.equal(refLabel.textContent, '关联参考文件');
+  assert.equal(refLabel.title, '');
+});

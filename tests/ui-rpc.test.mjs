@@ -575,10 +575,24 @@ test('rpc bridge prevents dark-host white flash with data-host-ready and infers 
     if (timers[id - 1]) timers[id - 1].cleared = true;
   };
   envDark.loadScript('ui/shared/rpc.js');
-  const rpcDark = envDark.sandbox.window.WinExplorerRpc.createBridge();
+  let sawEarlyToolInput = false;
+  const rpcDark = envDark.sandbox.window.WinExplorerRpc.createBridge({
+    onToolInput: () => {
+      sawEarlyToolInput = true;
+    },
+  });
   const rootDark = envDark.sandbox.document.documentElement;
   assert.equal(rootDark.getAttribute('data-host-ready'), null);
   assert.ok(timers.some((t) => t.ms === 180 && !t.cleared), 'should schedule 180ms FOUC fallback timer');
+
+  // Early tool-input arriving before ui/initialize must not prematurely reveal unthemed content.
+  envDark.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-input',
+    params: { arguments: { title: 'Early' } },
+  });
+  assert.equal(sawEarlyToolInput, true);
+  assert.equal(rootDark.getAttribute('data-host-ready'), null, 'tool-input must not reveal before hostContext arrives');
 
   const connDark = rpcDark.connect();
   envDark.emitWindowMessage({

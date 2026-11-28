@@ -911,3 +911,98 @@ test('inline card Shift+F10/ContextMenu targets focused row and formatMarkdownLi
     '[a \\[1\\].md](file:///C:/dir%20%28a%29/a%20%5B1%5D.md)'
   );
 });
+
+test('inline card surfaces server truncation and omitted counts on initial payload and directory rescan', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: {}, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const sampleItems = [
+    { name: 'a.txt', path: 'D:\\big\\a.txt', exists: true, isDirectory: false, size: 10, ext: '.txt' },
+    { name: 'b.txt', path: 'D:\\big\\b.txt', exists: true, isDirectory: false, size: 20, ext: '.txt' },
+  ];
+
+  // 1) Directory mode with truncated + totalCount + omittedCount.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        title: '目录：big',
+        sourceMode: 'directory',
+        sourceDir: 'D:\\big',
+        sourceDirectory: 'D:\\big',
+        items: sampleItems,
+        truncated: true,
+        totalCount: 120,
+        omittedCount: 118,
+      },
+    },
+  });
+  const countPill = env.elements.get('count-pill');
+  const statusBar = env.elements.get('status-bar');
+  assert.equal(countPill.textContent, '2 / 120（省略 118）');
+  assert.match(countPill.title, /目录共 120 项.*省略 118 项/);
+
+  // 2) Directory rescan updates truncation pill and status text.
+  env.elements.get('btn-refresh').click();
+  const refreshReq1 = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
+  assert.ok(refreshReq1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: refreshReq1.id,
+    result: {
+      structuredContent: {
+        mode: 'directory',
+        sourceDir: 'D:\\big',
+        items: sampleItems,
+        truncated: true,
+        totalCount: 95,
+        omittedCount: 93,
+      },
+    },
+  });
+  await flush();
+  assert.equal(countPill.textContent, '2 / 95（省略 93）');
+  assert.match(statusBar.textContent, /共 95 项.*省略 93 项/);
+
+  // 3) Directory rescan without truncation reverts cleanly to standard count/toast wording.
+  env.elements.get('btn-refresh').click();
+  const refreshReq2 = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: refreshReq2.id,
+    result: {
+      structuredContent: {
+        mode: 'directory',
+        sourceDir: 'D:\\big',
+        items: sampleItems,
+      },
+    },
+  });
+  await flush();
+  assert.equal(countPill.textContent, '共 2 个');
+  assert.equal(countPill.title, '');
+  assert.equal(statusBar.textContent, '已重新扫描目录（共 2 项）');
+
+  // 4) List mode with omittedCount (no totalCount) displays omitted count clearly.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        title: '批量文件',
+        sourceMode: 'list',
+        items: sampleItems,
+        truncated: true,
+        omittedCount: 5,
+      },
+    },
+  });
+  assert.equal(countPill.textContent, '共 2 个（省略 5）');
+  assert.match(countPill.title, /另省略 5 项/);
+});

@@ -23,6 +23,9 @@ const state = {
   sourceMode: 'list',
   sourceDirectory: null,
   items: [],
+  truncated: false,
+  omittedCount: 0,
+  totalCount: null,
   maxVisible: 5,
   collapsed: true,
   filterQuery: '',
@@ -141,6 +144,9 @@ function applyPayload(sc) {
   state.sourceMode = sc.sourceMode || 'list';
   state.sourceDirectory = sc.sourceDirectory || (state.sourceMode === 'directory' ? state.sourceDir : null);
   state.items = Array.isArray(sc.items) ? sc.items : [];
+  state.truncated = Boolean(sc.truncated);
+  state.omittedCount = Number.isInteger(sc.omittedCount) && sc.omittedCount > 0 ? sc.omittedCount : 0;
+  state.totalCount = Number.isInteger(sc.totalCount) && sc.totalCount >= state.items.length ? sc.totalCount : null;
   state.maxVisible = Number.isInteger(sc.maxVisible) && sc.maxVisible > 0 ? sc.maxVisible : 5;
   state.selectedPath = null;
   state.checkedPaths.clear();
@@ -248,10 +254,18 @@ async function refreshFiles() {
       (canRescanDir && rescanMode === 'directory') ||
       (canRescanArtifacts && rescanMode === 'artifacts')
     ) {
-      if (canRescanArtifacts && res?.structuredContent?.sourceDir) {
-        state.sourceDir = res.structuredContent.sourceDir;
+      const rescanSc = res.structuredContent;
+      if (canRescanArtifacts && rescanSc?.sourceDir) {
+        state.sourceDir = rescanSc.sourceDir;
       }
       state.items = updates;
+      state.truncated = Boolean(rescanSc?.truncated);
+      state.omittedCount = Number.isInteger(rescanSc?.omittedCount) && rescanSc.omittedCount > 0
+        ? rescanSc.omittedCount
+        : 0;
+      state.totalCount = Number.isInteger(rescanSc?.totalCount) && rescanSc.totalCount >= updates.length
+        ? rescanSc.totalCount
+        : null;
       const presentKeys = new Set(state.items.map((it) => normalizeUiPath(it.path)));
       for (const k of [...state.checkedPaths]) {
         if (!presentKeys.has(k)) state.checkedPaths.delete(k);
@@ -260,11 +274,17 @@ async function refreshFiles() {
         state.selectedPath = null;
       }
       render();
-      showStatus(
-        canRescanArtifacts
-          ? `已重新扫描最近产出（共 ${updates.length} 项）`
-          : `已重新扫描目录（共 ${updates.length} 项）`
-      );
+      if (canRescanArtifacts) {
+        showStatus(`已重新扫描最近产出（共 ${updates.length} 项）`);
+      } else if (state.omittedCount > 0 && state.totalCount != null) {
+        showStatus(`已重新扫描目录（共 ${state.totalCount} 项，已展示 ${updates.length} 项，省略 ${state.omittedCount} 项）`);
+      } else if (state.omittedCount > 0) {
+        showStatus(`已重新扫描目录（已展示 ${updates.length} 项，省略 ${state.omittedCount} 项）`);
+      } else if (state.truncated) {
+        showStatus(`已重新扫描目录（已展示 ${updates.length} 项，已截断）`);
+      } else {
+        showStatus(`已重新扫描目录（共 ${updates.length} 项）`);
+      }
       return;
     }
     state.items = state.items.map((item) => {

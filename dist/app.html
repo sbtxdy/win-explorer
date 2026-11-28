@@ -388,7 +388,6 @@ html:not([data-host-ready]) body {
 }
 
 .search-field-input:focus-visible {
-  outline: 2px solid var(--ring-primary);
   outline-offset: -1px;
 }
 
@@ -1147,7 +1146,6 @@ html, body {
 }
 
 .path-input:focus-visible {
-  outline: 2px solid var(--ring-primary);
   outline-offset: -1px;
 }
 
@@ -1216,7 +1214,6 @@ html, body {
 }
 
 .list-container:focus-visible {
-  outline: 2px solid var(--ring-primary);
   outline-offset: -2px;
 }
 
@@ -2360,7 +2357,6 @@ function createBridge(options = {}) {
       markHostReady();
       if (onHostContext) onHostContext(hostContext);
     } else if (msg.method === 'ui/notifications/tool-input') {
-      markHostReady();
       if (onToolInput) onToolInput(msg.params || {});
     } else if (msg.method === 'ui/notifications/tool-result') {
       markHostReady();
@@ -2453,7 +2449,10 @@ function createBridge(options = {}) {
       const maxH = getMaxInlineHeight(fallbackMaxHeight);
       const effectiveMin = Math.min(minHeight, maxH);
       const measured = typeof measureHeight === 'function'
-        ? measureHeight()
+        ? measureHeight({
+            measureFlexCardHeight: () => measureFlexCardHeight(observeEl, scrollEl, maxScrollHeight),
+            maxHeight: maxH,
+          })
         : measureFlexCardHeight(observeEl, scrollEl, maxScrollHeight);
       const h = Math.min(maxH, Math.max(effectiveMin, measured || 0, menuMinHeight));
       reportSize(document.documentElement.scrollWidth, h);
@@ -4100,7 +4099,12 @@ async function loadDirectory(targetPath, options = {}) {
     });
   } catch (err) {
     if (seq !== listReqSeq) return;
+    const wasFocusOnTabs = document.activeElement === el.tabDir || document.activeElement === el.tabArtifacts;
     viewIntent = { mode: state.mode, path: state.currentPath };
+    renderTabsAndToolbar();
+    if (wasFocusOnTabs) {
+      focusIfAvailable(state.mode === 'directory' ? el.tabDir : el.tabArtifacts);
+    }
     showToast(err.message, true);
   }
 }
@@ -4132,8 +4136,28 @@ async function loadArtifacts({ forceRefresh = false } = {}) {
     });
   } catch (err) {
     if (seq !== listReqSeq) return;
+    const wasFocusOnTabs = document.activeElement === el.tabDir || document.activeElement === el.tabArtifacts;
     viewIntent = { mode: state.mode, path: state.currentPath };
+    renderTabsAndToolbar();
+    if (wasFocusOnTabs) {
+      focusIfAvailable(state.mode === 'directory' ? el.tabDir : el.tabArtifacts);
+    }
     showToast(err.message, true);
+  }
+}
+
+function switchBrowserTab(targetMode) {
+  if (viewIntent.mode === targetMode) return;
+  if (state.mode === targetMode) {
+    listReqSeq += 1;
+    viewIntent = { mode: state.mode, path: state.mode === 'directory' ? state.currentPath : '' };
+    renderTabsAndToolbar();
+    return;
+  }
+  if (targetMode === 'directory') {
+    loadDirectory(state.currentPath, { recordHistory: state.history.length === 0 });
+  } else {
+    loadArtifacts();
   }
 }
 
@@ -5318,13 +5342,11 @@ async function submitActionDialog() {
 
 function bindToolbarEvents() {
   el.tabDir.addEventListener('click', () => {
-    if (state.mode === 'directory') return;
-    loadDirectory(state.currentPath, { recordHistory: state.history.length === 0 });
+    switchBrowserTab('directory');
   });
 
   el.tabArtifacts.addEventListener('click', () => {
-    if (state.mode === 'artifacts') return;
-    loadArtifacts();
+    switchBrowserTab('artifacts');
   });
 
   const bindTabArrow = (tabEl, siblingEl) => {

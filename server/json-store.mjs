@@ -3,6 +3,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const TRANSIENT_FS_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const SLEEP_WAIT_ARRAY = typeof SharedArrayBuffer === 'function'
+  ? new Int32Array(new SharedArrayBuffer(4))
+  : null;
+
+function retrySleep(ms) {
+  if (!SLEEP_WAIT_ARRAY) return;
+  try {
+    Atomics.wait(SLEEP_WAIT_ARRAY, 0, 0, ms);
+  } catch {
+    // Ignore if Atomics.wait is unavailable.
+  }
+}
 
 function isPidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -51,14 +63,6 @@ export function createJsonStore({
   let data = createDefault();
   let lastKnownStat = null;
   let version = 0;
-
-  const retrySleep = (ms) => {
-    try {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-    } catch {
-      // Ignore if SharedArrayBuffer is unavailable.
-    }
-  };
 
   function unlinkWithRetry(targetPath, maxAttempts = 5) {
     for (let attempt = 0; ; attempt += 1) {
@@ -179,8 +183,8 @@ export function createJsonStore({
       let st;
       try {
         st = fs.statSync(lockPath);
-      } catch {
-        return true;
+      } catch (err) {
+        return err?.code === 'ENOENT';
       }
       const owner = inspectLockOwner(lockPath);
       if (expectedToken && owner.token !== expectedToken) return false;
@@ -230,15 +234,26 @@ export function createJsonStore({
           let st;
           try {
             st = fs.statSync(lockPath);
-          } catch {
-            // Lock disappeared between EEXIST and stat; retry immediately.
-            continue;
+          } catch (statErr) {
+            if (statErr?.code === 'ENOENT') {
+              // Lock disappeared between EEXIST and stat; retry immediately before deadline.
+              if (Date.now() < deadline) continue;
+            } else {
+              lastErr = statErr;
+              if (!TRANSIENT_FS_CODES.has(statErr?.code)) {
+                throw new Error(`[win-explorer:${logTag}] Failed to inspect lock for ${filePath}: ${statErr.message}`, {
+                  cause: statErr,
+                });
+              }
+            }
           }
-          const owner = inspectLockOwner(lockPath);
-          const ownerDead = owner.valid && owner.pid !== process.pid && !isPidAlive(owner.pid);
-          if (ownerDead || Date.now() - st.mtimeMs > staleLockMs) {
-            if (tryReclaimStaleLock(lockPath, owner.token)) {
-              continue;
+          if (st) {
+            const owner = inspectLockOwner(lockPath);
+            const ownerDead = owner.valid && owner.pid !== process.pid && !isPidAlive(owner.pid);
+            if (ownerDead || Date.now() - st.mtimeMs > staleLockMs) {
+              if (tryReclaimStaleLock(lockPath, owner.token) && Date.now() < deadline) {
+                continue;
+              }
             }
           }
         } else if (!TRANSIENT_FS_CODES.has(err.code)) {

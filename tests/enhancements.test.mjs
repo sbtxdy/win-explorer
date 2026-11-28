@@ -8,6 +8,7 @@ import { collectRecentArtifacts } from '../server/artifacts.mjs';
 import { readImagePreviewDataUrl, readQuickLookPreview, validateWindowsEntryName } from '../server/file-preview.mjs';
 import { createBrowserService, readDirectoryEntries } from '../server/fs-browse.mjs';
 import { createJsonStore } from '../server/json-store.mjs';
+import { resetRemoteProbeState } from '../server/paths.mjs';
 import {
   createQuestionStore,
   inspectPastedImagesCache,
@@ -1169,6 +1170,7 @@ test('create_directory and rename_entry bound stalled remote/network existence p
       return origRename(from, to, ...rest);
     });
 
+    resetRemoteProbeState();
     const started = Date.now();
     const mkdirProbeTimeout = await handleFastTimeout('create_directory', {
       parentDir: '\\\\offline-nas\\share',
@@ -1184,6 +1186,8 @@ test('create_directory and rename_entry bound stalled remote/network existence p
     assert.equal(mkdirWriteTimeout.isError, true);
     assert.match(mkdirWriteTimeout.content[0].text, /新建文件夹超时（网络路径暂不可达）：stall-mkdir/);
 
+    // Reset remote probe state between independent never-resolving mock sub-cases.
+    resetRemoteProbeState();
     const renameProbeTimeout = await handleFastTimeout('rename_entry', {
       path: '\\\\offline-nas\\share\\src.txt',
       newName: 'stall-target.txt',
@@ -1200,6 +1204,7 @@ test('create_directory and rename_entry bound stalled remote/network existence p
 
     assert.ok(Date.now() - started < 1500, 'bounded remote write operations should time out quickly');
   } finally {
+    resetRemoteProbeState();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

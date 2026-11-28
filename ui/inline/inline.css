@@ -142,7 +142,6 @@
 }
 
 .filter-chip:focus-visible {
-  outline: 2px solid var(--ring-primary);
   outline-offset: -2px;
   border-radius: 4px;
 }
@@ -197,7 +196,6 @@
 }
 
 .list:focus-visible {
-  outline: 2px solid var(--ring-primary);
   outline-offset: -2px;
 }
 
@@ -512,5 +510,13 @@
     inset-block: 2px;
     background: Canvas;
     padding-left: 6px;
+  }
+
+  @container inline-card (min-width: 660px) {
+    .actions {
+      inset-block: auto;
+      background: transparent;
+      padding-left: 0;
+    }
   }
 }

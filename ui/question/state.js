@@ -32,9 +32,13 @@ const state = {
   thumbCache: new Map(),
   lightboxItem: null,
   invalidQuestionIds: new Set(),
+  filesTruncated: false,
+  filesOmittedCount: 0,
   renderedRefCardId: null,
   renderedRefFiles: null,
   renderedRefCanPreview: null,
+  renderedRefTruncated: null,
+  renderedRefOmittedCount: null,
   renderedEditCardId: null,
   renderedExtraKey: null,
 };
@@ -56,6 +60,9 @@ const elBtnEditAnswer = document.getElementById('btn-edit-answer');
 const elBtnCopyAnswer = document.getElementById('btn-copy-answer');
 const elSubtitle = document.getElementById('q-subtitle');
 const elRefBar = document.getElementById('ref-files-bar');
+const elRefLabel =
+  document.getElementById('ref-files-label') ||
+  (elRefBar && typeof elRefBar.querySelector === 'function' ? elRefBar.querySelector('.ref-files-label') : null);
 const elRefList = document.getElementById('ref-files-list');
 const elBody = document.getElementById('q-body');
 const elExtraBar = document.getElementById('extra-files-bar');
@@ -189,11 +196,40 @@ const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
   }
 });
 
+function measureFileBarOverflow(barEl, maxCssH) {
+  if (!barEl || barEl.style.display === 'none') return 0;
+  const clientH = typeof barEl.clientHeight === 'number' ? barEl.clientHeight : 0;
+  const scrollH = typeof barEl.scrollHeight === 'number' ? barEl.scrollHeight : 0;
+  if (clientH <= 0 || scrollH <= clientH) return 0;
+  const borderY = typeof barEl.offsetHeight === 'number'
+    ? Math.max(0, barEl.offsetHeight - clientH)
+    : 0;
+  const targetH = Math.min(scrollH, Math.max(0, maxCssH - borderY));
+  return Math.max(0, targetH - clientH);
+}
+
 sizeReporter = rpc.createSizeReporter({
   observeEl: elCard,
   scrollEl: elBody,
   minHeight: 110,
   fallbackMaxHeight: 800,
+  measureHeight: ({ measureFlexCardHeight, maxHeight }) => {
+    const baseH = measureFlexCardHeight();
+    const cardW = elCard.clientWidth || elCard.offsetWidth || 0;
+    const barMaxH = cardW > 0 && cardW <= 420 ? 180 : 120;
+    const totalH =
+      baseH +
+      measureFileBarOverflow(elRefBar, barMaxH) +
+      measureFileBarOverflow(elExtraBar, barMaxH);
+    if (elCard && typeof elCard.setAttribute === 'function' && typeof elCard.removeAttribute === 'function') {
+      if (totalH > maxHeight) {
+        elCard.setAttribute('data-height-constrained', '');
+      } else {
+        elCard.removeAttribute('data-height-constrained');
+      }
+    }
+    return totalH;
+  },
 });
 
 const actions = window.WinExplorerActions.createActions({
@@ -523,6 +559,10 @@ function applyPayload(sc, { skipHydrate = false } = {}) {
   state.renderedEditCardId = null;
   state.renderedExtraKey = null;
   state.card = sc.card;
+  state.filesTruncated = Boolean(sc.filesTruncated);
+  state.filesOmittedCount = Number.isInteger(sc.filesOmittedCount) && sc.filesOmittedCount > 0
+    ? sc.filesOmittedCount
+    : 0;
   state.submission = sc.submission || null;
   state.savedSubmission = null;
   state.isEditingResubmit = false;

@@ -2845,3 +2845,85 @@ test('browser inline rename blur and unchanged Enter restore only the renamed ro
   assert.equal(rowsAfterEnter[1].querySelector('.inline-rename-input'), null);
   assert.equal(rowsAfterEnter[1].querySelector('.file-name')?.textContent, 'beta.txt');
 });
+
+test('browser rapid tab switch cancels in-flight tab request and restores focus on tab-switch failure', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { openFile: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        mode: 'directory',
+        prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [], sortBy: 'name', sortDir: 'asc' },
+        roots: [],
+        listing: {
+          currentPath: 'D:\\demo',
+          parentPath: 'D:\\',
+          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'demo', path: 'D:\\demo' }],
+          entries: [
+            { name: 'alpha.txt', path: 'D:\\demo\\alpha.txt', isDirectory: false, size: 10, mtimeMs: 1700000000000, ext: '.txt' },
+          ],
+          totalCount: 1,
+          filteredCount: 1,
+        },
+      },
+    },
+  });
+
+  const tabDir = env.elements.get('tab-dir');
+  const tabArtifacts = env.elements.get('tab-artifacts');
+  const pathRow = env.elements.get('path-row');
+
+  // 1) ArrowRight starts get_recent_artifacts; ArrowLeft before response cancels in-flight switch without redundant list_directory.
+  tabDir.focus();
+  tabDir.dispatch('keydown', { key: 'ArrowRight', preventDefault() {}, stopPropagation() {} });
+  const artReq1 = env.posted.filter((m) => m.params?.name === 'get_recent_artifacts').at(-1);
+  assert.ok(artReq1, 'ArrowRight should request recent artifacts');
+  const listCallsBeforeBack = env.posted.filter((m) => m.params?.name === 'list_directory').length;
+
+  tabArtifacts.dispatch('keydown', { key: 'ArrowLeft', preventDefault() {}, stopPropagation() {} });
+  assert.equal(env.posted.filter((m) => m.params?.name === 'list_directory').length, listCallsBeforeBack);
+  assert.equal(tabDir.getAttribute('aria-selected'), 'true');
+  assert.equal(tabDir.tabIndex, 0);
+  assert.equal(tabArtifacts.tabIndex, -1);
+  assert.strictEqual(env.sandbox.document.activeElement, tabDir);
+
+  // Stale artifacts response arrives late -> must be ignored; directory tab stays selected & focused.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: artReq1.id,
+    result: {
+      structuredContent: {
+        mode: 'artifacts',
+        artifacts: [{ name: 'out.md', path: 'C:\\brain\\out.md', size: 8, mtimeMs: 1700000000000, ext: '.md' }],
+      },
+    },
+  });
+  await flush();
+  assert.equal(tabDir.getAttribute('aria-selected'), 'true');
+  assert.equal(tabDir.tabIndex, 0);
+  assert.equal(pathRow.style.display, 'flex');
+  assert.strictEqual(env.sandbox.document.activeElement, tabDir);
+
+  // 2) If get_recent_artifacts fails after ArrowRight moved focus onto tabArtifacts, rollback restores roving tabindex and focus to tabDir.
+  tabDir.dispatch('keydown', { key: 'ArrowRight', preventDefault() {}, stopPropagation() {} });
+  const artReq2 = env.posted.filter((m) => m.params?.name === 'get_recent_artifacts').at(-1);
+  assert.ok(artReq2 && artReq2.id !== artReq1.id);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: artReq2.id,
+    result: { isError: true, content: [{ type: 'text', text: '扫描最近产出失败' }] },
+  });
+  await flush();
+  assert.equal(tabDir.getAttribute('aria-selected'), 'true');
+  assert.equal(tabDir.tabIndex, 0);
+  assert.equal(tabArtifacts.tabIndex, -1);
+  assert.strictEqual(env.sandbox.document.activeElement, tabDir);
+});

@@ -305,7 +305,15 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.match(questionCss, /\.file-chip-btn\s*\{[^}]*white-space:\s*nowrap/);
   assert.match(questionCss, /\.q-textarea\s*\{[^}]*field-sizing:\s*content/);
   assert.equal(questionCss.includes('min-height: 54px;'), false);
-  assert.equal(questionCss.includes('max-height: 180px;'), false);
+  assert.equal(/\.q-textarea\s*\{[^}]*max-height:\s*180px/.test(questionCss), false);
+  assert.match(questionCss, /\.qcard\[data-height-constrained\]\s+\.ref-files-bar/);
+  assert.match(questionCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*\.q-input-box:has\(\.q-textarea:focus-visible\)\s*\{[^}]*outline-color:\s*Highlight/);
+  assert.match(inlineCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*@container\s+inline-card\s*\(min-width:\s*660px\)[\s\S]*\.actions\s*\{[^}]*background:\s*transparent/);
+  assert.equal(/\.search-field-input:focus-visible\s*\{[^}]*outline:\s*2px/.test(themeCss), false);
+  assert.equal(/\.filter-chip:focus-visible\s*\{[^}]*outline:\s*2px/.test(inlineCss), false);
+  assert.equal(/\.list:focus-visible\s*\{[^}]*outline:\s*2px/.test(inlineCss), false);
+  assert.equal(/\.path-input:focus-visible\s*\{[^}]*outline:\s*2px/.test(browserCss), false);
+  assert.equal(/\.list-container:focus-visible\s*\{[^}]*outline:\s*2px/.test(browserCss), false);
   assert.match(questionCss, /\.q-input-box:focus-within/);
   assert.equal(questionCss.includes('.q-input-box.focused'), false);
   assert.match(browserCss, /\.icon-btn:hover:not\(:disabled\),\s*\.pill-btn:hover:not\(:disabled\)/);

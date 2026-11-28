@@ -14,14 +14,15 @@ import {
   normalizePathValue,
   parsePathReferenceLexical,
   pathExistsAsync,
+  runRemoteIo,
   samePath,
-  withTimeout,
 } from '../paths.mjs';
 import { inspectPastedImagesCache, prunePastedImages } from '../questions.mjs';
 import { VALID_SORT_BY, VALID_TERMINAL_APPS } from '../state.mjs';
 import {
   REMOTE_ACTION_TIMEOUT_MS,
   REMOTE_FALLBACK_TIMEOUT_MS,
+  collectRawInputPaths,
   errorResult,
   requireExistingPath,
   resolveBatchExistingPaths,
@@ -288,9 +289,7 @@ async function handleCreateDirectory(args, { shell, remoteTimeoutMs = REMOTE_ACT
   if (!nameCheck.ok) return errorResult(nameCheck.error);
   const targetPath = normalizePathValue(path.join(check.targetPath, nameCheck.name));
   const ioTimeoutMs = getRemoteProbeTimeoutMs(targetPath, initialDrives, remoteTimeoutMs);
-  const existsRes = ioTimeoutMs > 0
-    ? await withTimeout(pathExistsAsync(targetPath), ioTimeoutMs, TIMEOUT_SENTINEL)
-    : await pathExistsAsync(targetPath);
+  const existsRes = await runRemoteIo(targetPath, ioTimeoutMs, () => pathExistsAsync(targetPath));
   if (existsRes === TIMEOUT_SENTINEL) {
     return errorResult(`新建文件夹超时（网络路径暂不可达）：${nameCheck.name}`);
   }
@@ -298,9 +297,7 @@ async function handleCreateDirectory(args, { shell, remoteTimeoutMs = REMOTE_ACT
     return errorResult(`同名文件或文件夹已存在：${nameCheck.name}`);
   }
   try {
-    const mkdirRes = ioTimeoutMs > 0
-      ? await withTimeout(fs.promises.mkdir(targetPath), ioTimeoutMs, TIMEOUT_SENTINEL)
-      : await fs.promises.mkdir(targetPath);
+    const mkdirRes = await runRemoteIo(targetPath, ioTimeoutMs, () => fs.promises.mkdir(targetPath));
     if (mkdirRes === TIMEOUT_SENTINEL) {
       return errorResult(`新建文件夹超时（网络路径暂不可达）：${nameCheck.name}`);
     }
@@ -338,9 +335,7 @@ async function handleRenameEntry(args, { shell, remoteTimeoutMs = REMOTE_ACTION_
   const ioTimeoutMs = getRemoteProbeTimeoutMs(check.targetPath, initialDrives, remoteTimeoutMs);
   const caseOnlyChange = samePath(check.targetPath, nextPath);
   if (!caseOnlyChange) {
-    const existsRes = ioTimeoutMs > 0
-      ? await withTimeout(pathExistsAsync(nextPath), ioTimeoutMs, TIMEOUT_SENTINEL)
-      : await pathExistsAsync(nextPath);
+    const existsRes = await runRemoteIo(nextPath, ioTimeoutMs, () => pathExistsAsync(nextPath));
     if (existsRes === TIMEOUT_SENTINEL) {
       return errorResult(`重命名超时（网络路径暂不可达）：${nameCheck.name}`);
     }
@@ -349,9 +344,7 @@ async function handleRenameEntry(args, { shell, remoteTimeoutMs = REMOTE_ACTION_
     }
   }
   try {
-    const renameRes = ioTimeoutMs > 0
-      ? await withTimeout(fs.promises.rename(check.targetPath, nextPath), ioTimeoutMs, TIMEOUT_SENTINEL)
-      : await fs.promises.rename(check.targetPath, nextPath);
+    const renameRes = await runRemoteIo(check.targetPath, ioTimeoutMs, () => fs.promises.rename(check.targetPath, nextPath));
     if (renameRes === TIMEOUT_SENTINEL) {
       return errorResult(`重命名超时（网络路径暂不可达）：${nameCheck.name}`);
     }
@@ -376,10 +369,7 @@ function getUnsupportedRecycleReason(targetPath, knownDrives = []) {
 }
 
 async function handleTrashEntries(args, { shell }) {
-  const rawCandidates = [
-    ...(Array.isArray(args.paths) ? args.paths : []),
-    ...(typeof args.path === 'string' && args.path.trim() ? [args.path] : []),
-  ].filter((p) => typeof p === 'string' && p.trim());
+  const rawCandidates = collectRawInputPaths(args);
   const knownDrives = await resolveDrivesForPaths(rawCandidates, shell);
   for (const raw of rawCandidates) {
     const parsed = parsePathReferenceLexical(raw).literal || raw;

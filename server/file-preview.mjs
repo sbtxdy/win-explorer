@@ -5,7 +5,7 @@ import {
   getRemoteProbeTimeoutMs,
   isRemoteOrNetworkPath,
 } from './fs-browse.mjs';
-import { TIMEOUT_SENTINEL, inspectFilePathAsync, withTimeout } from './paths.mjs';
+import { TIMEOUT_SENTINEL, inspectFilePathAsync, runRemoteIo } from './paths.mjs';
 
 const IMAGE_MIME_MAP = new Map([
   ['.png', 'image/png'],
@@ -133,9 +133,7 @@ export async function readImagePreviewDataUrl(
   }
 
   try {
-    const buf = timeoutMs > 0
-      ? await withTimeout(fs.promises.readFile(targetPath), timeoutMs, TIMEOUT_SENTINEL)
-      : await fs.promises.readFile(targetPath);
+    const buf = await runRemoteIo(targetPath, timeoutMs, () => fs.promises.readFile(targetPath));
     if (buf === TIMEOUT_SENTINEL) {
       return { ok: false, error: '读取网络图片超时，请稍后重试或用默认程序查看' };
     }
@@ -250,9 +248,7 @@ export async function readQuickLookPreview(
   if (meta.isDirectory) {
     let childCount = null;
     try {
-      const dirEntries = timeoutMs > 0
-        ? await withTimeout(fs.promises.readdir(meta.path), timeoutMs, TIMEOUT_SENTINEL)
-        : await fs.promises.readdir(meta.path);
+      const dirEntries = await runRemoteIo(meta.path, timeoutMs, () => fs.promises.readdir(meta.path));
       childCount = dirEntries === TIMEOUT_SENTINEL ? null : dirEntries.length;
     } catch {
       childCount = null;
@@ -311,32 +307,31 @@ export async function readQuickLookPreview(
   let handle;
   let timedOutIo = false;
   try {
-    if (timeoutMs > 0) {
-      const openPromise = fs.promises.open(meta.path, 'r');
-      const opened = await withTimeout(openPromise, timeoutMs, TIMEOUT_SENTINEL);
-      if (opened === TIMEOUT_SENTINEL) {
-        timedOutIo = true;
+    let openPromise = null;
+    const opened = await runRemoteIo(meta.path, timeoutMs, () => {
+      openPromise = fs.promises.open(meta.path, 'r');
+      return openPromise;
+    });
+    if (opened === TIMEOUT_SENTINEL) {
+      timedOutIo = true;
+      if (openPromise) {
         openPromise.then((h) => h.close().catch(() => {})).catch(() => {});
-        return {
-          ok: true,
-          preview: {
-            kind: 'binary',
-            meta,
-            reason: '读取网络文件内容超时，请稍后重试或用系统默认程序打开',
-          },
-        };
       }
-      handle = opened;
-    } else {
-      handle = await fs.promises.open(meta.path, 'r');
+      return {
+        ok: true,
+        preview: {
+          kind: 'binary',
+          meta,
+          reason: '读取网络文件内容超时，请稍后重试或用系统默认程序打开',
+        },
+      };
     }
+    handle = opened;
     const readLen = Math.min(meta.size, maxBytes);
     const buf = Buffer.allocUnsafe(readLen);
     let bytesRead = 0;
     if (readLen > 0) {
-      const readRes = timeoutMs > 0
-        ? await withTimeout(handle.read(buf, 0, readLen, 0), timeoutMs, TIMEOUT_SENTINEL)
-        : await handle.read(buf, 0, readLen, 0);
+      const readRes = await runRemoteIo(meta.path, timeoutMs, () => handle.read(buf, 0, readLen, 0));
       if (readRes === TIMEOUT_SENTINEL) {
         timedOutIo = true;
         return {
