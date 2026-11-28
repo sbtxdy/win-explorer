@@ -208,7 +208,6 @@ html[data-host-ready] body {
 [data-icon="link"] { --icon: var(--icon-link); }
 [data-icon="folder-up"] { --icon: var(--icon-folder-up); }
 [data-icon="chevron-d"] { --icon: var(--icon-chevron-d); }
-[data-icon="check"] { --icon: var(--icon-check); }
 
 [data-icon-start="folder"] { --icon-start: var(--icon-folder); }
 [data-icon-start="locate"] { --icon-start: var(--icon-locate); }
@@ -225,8 +224,6 @@ html[data-host-ready] body {
 [data-icon-start="trash"] { --icon-start: var(--icon-trash); }
 [data-icon-start="link"] { --icon-start: var(--icon-link); }
 [data-icon-start="warn"] { --icon-start: var(--icon-warn); }
-[data-icon-start="check"] { --icon-start: var(--icon-check); }
-[data-icon-start="chevron-d"] { --icon-start: var(--icon-chevron-d); }
 
 @container style(--icon-start) {
   ::before {
@@ -459,6 +456,15 @@ html[data-host-ready] body {
   background: var(--bg-success);
   color: var(--text-success);
   border-color: var(--text-success);
+}
+
+:is(.mini-btn, .hdr-btn, .hdr-btn.subtle-fill).is-copied,
+:is(.mini-btn, .hdr-btn, .hdr-btn.subtle-fill).is-copied:hover:not(:disabled) {
+  --icon: var(--icon-check);
+  --icon-start: var(--icon-check);
+  color: var(--text-success);
+  border-color: color-mix(in oklab, var(--text-success) 38%, var(--border-primary));
+  background: var(--bg-success);
 }
 
 .missing-tag {
@@ -1053,12 +1059,6 @@ dialog.win-modal[open]::backdrop {
   box-shadow: var(--surface-highlight);
   border-top: 2px solid transparent;
   transition: border-top-color var(--dur-base) var(--ease-out);
-}
-
-.qcard.settled,
-.qcard.receipt-warning,
-.qcard.receipt-failed {
-  border-top: 2px solid transparent;
 }
 
 .qcard.settled {
@@ -3174,13 +3174,13 @@ function createStatusNotifier(statusEl, { durationMs = 2800, onToggle = null } =
   return showStatus;
 }
 
-function createActions({ rpc, notify }) {
-  let attachInFlight = false;
-  const attachWaiters = [];
+function createAsyncQueue() {
+  let inFlight = false;
+  const waiters = [];
 
-  function enqueueAttachOp(fn) {
+  function enqueue(fn) {
     const start = () => {
-      attachInFlight = true;
+      inFlight = true;
       let p;
       try {
         p = Promise.resolve(fn());
@@ -3188,20 +3188,27 @@ function createActions({ rpc, notify }) {
         p = Promise.reject(err);
       }
       return p.finally(() => {
-        const next = attachWaiters.shift();
+        const next = waiters.shift();
         if (next) next();
-        else attachInFlight = false;
+        else inFlight = false;
       });
     };
-    if (!attachInFlight) {
+    if (!inFlight) {
       return start();
     }
     return new Promise((resolve, reject) => {
-      attachWaiters.push(() => {
+      waiters.push(() => {
         start().then(resolve, reject);
       });
     });
   }
+
+  enqueue.isBusy = () => inFlight;
+  return enqueue;
+}
+
+function createActions({ rpc, notify }) {
+  const enqueueAttachOp = createAsyncQueue();
 
   async function pushModelContext(items, sourceLabel) {
     const text = items.length === 1
@@ -3450,6 +3457,7 @@ window.WinExplorerUtils = {
   flashButtonCopied,
   setEmptyMessage,
   createStatusNotifier,
+  createAsyncQueue,
 };
 window.WinExplorerActions = { createActions };
 })();
@@ -3644,18 +3652,20 @@ function createContextMenu({
       menuEl.appendChild(btn);
     }
 
+    menuEl.style.transition = 'none';
     menuEl.style.visibility = 'hidden';
+    menuEl.style.display = 'block';
+    menuEl.style.transform = 'none';
     menuEl.style.left = '0px';
     menuEl.style.top = '0px';
     menuEl.style.maxHeight = 'none';
     menuEl.inert = false;
-    menuEl.classList.add('open');
     menuOpen = true;
     menuFocusIdx = -1;
 
     const rect = menuEl.getBoundingClientRect();
-    const menuW = rect.width || 216;
-    const naturalH = rect.height || 180;
+    const menuW = Math.ceil(Math.max(menuEl.offsetWidth || 0, rect.width || 0)) || 216;
+    const naturalH = Math.ceil(Math.max(menuEl.offsetHeight || 0, rect.height || 0)) || 180;
     const viewW = document.documentElement.clientWidth || window.innerWidth || 400;
     const initialViewH = window.innerHeight || document.documentElement.clientHeight || 300;
     let viewH = initialViewH;
@@ -3700,7 +3710,12 @@ function createContextMenu({
     menuEl.style.left = `${leftPx}px`;
     menuEl.style.top = `${topPx}px`;
     menuEl.style.maxHeight = `calc(100vh - ${topPx + 6}px)`;
+    menuEl.style.transform = '';
+    menuEl.style.display = '';
+    void menuEl.offsetWidth;
+    menuEl.style.transition = '';
     menuEl.style.visibility = 'visible';
+    menuEl.classList.add('open');
     menuEl.focus({ preventScroll: true });
     if (focusFirst) {
       updateFocus(0, { keyboard: true });
@@ -5059,6 +5074,7 @@ async function pasteClipboardFiles({
       if (q && q.type === 'text') state.drafts[questionId].text = liveTa.value;
       else state.drafts[questionId].custom = liveTa.value;
       clearQuestionInvalid(questionId, { syncDom: true });
+      syncQuestionProgressUi();
       scheduleDraftSave();
     }
     if (truncated) {
@@ -5275,6 +5291,42 @@ function buildFileListKey(files, canPreview) {
     .join('\n')}`;
 }
 
+function removeAttachmentWithUndo(target, { questionId = null } = {}) {
+  const getFiles = () => (questionId ? state.drafts[questionId]?.files : state.extraFiles);
+  const files = getFiles();
+  if (!files) return;
+  const removedIdx = files.findIndex((it) => samePath(it.path, target.path));
+  if (removedIdx < 0) return;
+  const removedItem = files[removedIdx];
+  const targetCard = state.card;
+  files.splice(removedIdx, 1);
+  scheduleDraftSave();
+  render();
+  focusAfterChipRemove(questionId ? { questionId, removedIdx } : { removedIdx });
+  const fallbackLabel = questionId ? '附件' : '附带文件';
+  showStatus(`已移除「${removedItem.name || removedItem.relativePath || fallbackLabel}」`, false, {
+    duration: 4200,
+    actionLabel: '撤销',
+    onAction: () => {
+      if (state.disposed || state.submitting || state.submission || state.card !== targetCard) return;
+      const liveFiles = getFiles();
+      if (!liveFiles || liveFiles.some((it) => samePath(it.path, removedItem.path))) return;
+      liveFiles.splice(Math.min(removedIdx, liveFiles.length), 0, removedItem);
+      if (questionId) {
+        const liveDraft = state.drafts[questionId];
+        const q = (state.card.questions || []).find((it) => it.id === questionId);
+        if (q && q.type !== 'text') {
+          if (q.type === 'single') liveDraft.selected = [];
+          liveDraft.customOpen = true;
+        }
+        state.invalidQuestionIds.delete(questionId);
+      }
+      scheduleDraftSave();
+      render();
+    },
+  });
+}
+
 function syncQuestionChips(box, questionId, files, canPreview) {
   const chipList = box?.querySelector('.file-chip-list');
   if (!chipList) return;
@@ -5291,33 +5343,7 @@ function syncQuestionChips(box, questionId, files, canPreview) {
     frag.appendChild(
       createFileChip(f, {
         removable: true,
-        onRemove: (target) => {
-          const draft = state.drafts[questionId];
-          if (!draft) return;
-          const removedIdx = draft.files.findIndex((it) => samePath(it.path, target.path));
-          if (removedIdx < 0) return;
-          const removedItem = draft.files[removedIdx];
-          const targetCard = state.card;
-          draft.files = draft.files.filter((_, idx) => idx !== removedIdx);
-          scheduleDraftSave();
-          render();
-          focusAfterChipRemove({ questionId, removedIdx });
-          showStatus(`已移除「${removedItem.name || removedItem.relativePath || '附件'}」`, false, {
-            duration: 4200,
-            actionLabel: '撤销',
-            onAction: () => {
-              if (state.disposed || state.submitting || state.submission || state.card !== targetCard) return;
-              const liveDraft = state.drafts[questionId];
-              if (!liveDraft) return;
-              if (liveDraft.files.some((it) => samePath(it.path, removedItem.path))) return;
-              const insertAt = Math.min(removedIdx, liveDraft.files.length);
-              liveDraft.files.splice(insertAt, 0, removedItem);
-              if (liveDraft.customOpen === false) liveDraft.customOpen = true;
-              scheduleDraftSave();
-              render();
-            },
-          });
-        },
+        onRemove: (target) => removeAttachmentWithUndo(target, { questionId }),
       })
     );
   }
@@ -5992,28 +6018,7 @@ function render() {
           elExtraList.appendChild(
             createFileChip(f, {
               removable: true,
-              onRemove: (target) => {
-                const removedIdx = state.extraFiles.findIndex((it) => samePath(it.path, target.path));
-                if (removedIdx < 0) return;
-                const removedItem = state.extraFiles[removedIdx];
-                const targetCard = state.card;
-                state.extraFiles = state.extraFiles.filter((_, idx) => idx !== removedIdx);
-                scheduleDraftSave();
-                render();
-                focusAfterChipRemove({ removedIdx });
-                showStatus(`已移除「${removedItem.name || removedItem.relativePath || '附带文件'}」`, false, {
-                  duration: 4200,
-                  actionLabel: '撤销',
-                  onAction: () => {
-                    if (state.disposed || state.submitting || state.submission || state.card !== targetCard) return;
-                    if (state.extraFiles.some((it) => samePath(it.path, removedItem.path))) return;
-                    const insertAt = Math.min(removedIdx, state.extraFiles.length);
-                    state.extraFiles.splice(insertAt, 0, removedItem);
-                    scheduleDraftSave();
-                    render();
-                  },
-                });
-              },
+              onRemove: (target) => removeAttachmentWithUndo(target),
             })
           );
         }

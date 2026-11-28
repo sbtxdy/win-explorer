@@ -208,7 +208,6 @@ html[data-host-ready] body {
 [data-icon="link"] { --icon: var(--icon-link); }
 [data-icon="folder-up"] { --icon: var(--icon-folder-up); }
 [data-icon="chevron-d"] { --icon: var(--icon-chevron-d); }
-[data-icon="check"] { --icon: var(--icon-check); }
 
 [data-icon-start="folder"] { --icon-start: var(--icon-folder); }
 [data-icon-start="locate"] { --icon-start: var(--icon-locate); }
@@ -225,8 +224,6 @@ html[data-host-ready] body {
 [data-icon-start="trash"] { --icon-start: var(--icon-trash); }
 [data-icon-start="link"] { --icon-start: var(--icon-link); }
 [data-icon-start="warn"] { --icon-start: var(--icon-warn); }
-[data-icon-start="check"] { --icon-start: var(--icon-check); }
-[data-icon-start="chevron-d"] { --icon-start: var(--icon-chevron-d); }
 
 @container style(--icon-start) {
   ::before {
@@ -459,6 +456,15 @@ html[data-host-ready] body {
   background: var(--bg-success);
   color: var(--text-success);
   border-color: var(--text-success);
+}
+
+:is(.mini-btn, .hdr-btn, .hdr-btn.subtle-fill).is-copied,
+:is(.mini-btn, .hdr-btn, .hdr-btn.subtle-fill).is-copied:hover:not(:disabled) {
+  --icon: var(--icon-check);
+  --icon-start: var(--icon-check);
+  color: var(--text-success);
+  border-color: color-mix(in oklab, var(--text-success) 38%, var(--border-primary));
+  background: var(--bg-success);
 }
 
 .missing-tag {
@@ -1085,7 +1091,7 @@ html, body {
   bottom: 2px;
   left: 0;
   border-radius: 6px;
-  background: light-dark(#ffffff, #2c313d);
+  background: light-dark(var(--bg-primary), color-mix(in oklab, var(--bg-secondary) 88%, var(--text-primary) 12%));
   border: 1px solid light-dark(rgba(15, 23, 42, 0.06), rgba(255, 255, 255, 0.09));
   box-shadow: var(--surface-highlight), 0 1px 3px var(--shadow-menu-sm);
   opacity: 0;
@@ -1125,7 +1131,7 @@ html, body {
 }
 
 .tab-btn.active {
-  background: light-dark(#ffffff, #2c313d);
+  background: light-dark(var(--bg-primary), color-mix(in oklab, var(--bg-secondary) 88%, var(--text-primary) 12%));
   color: var(--text-primary);
   font-weight: 600;
   box-shadow: var(--surface-highlight), 0 1px 2px var(--shadow-menu-sm);
@@ -1240,6 +1246,15 @@ html, body {
 .icon-btn.active:hover:not(:disabled) {
   background: var(--bg-info);
   color: var(--text-info);
+}
+
+:is(.icon-btn, .pill-btn, .pill-btn.primary).is-copied,
+:is(.icon-btn, .pill-btn, .pill-btn.primary).is-copied:hover:not(:disabled) {
+  --icon: var(--icon-check);
+  --icon-start: var(--icon-check);
+  color: var(--text-success);
+  border-color: color-mix(in oklab, var(--text-success) 38%, var(--border-primary));
+  background: var(--bg-success);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -1376,11 +1391,13 @@ html, body {
 
 /* Prefs drawer */
 .prefs-bar {
+  --prefs-pad-x: 14px;
+  --prefs-pad-y: 8px;
   display: none;
   align-items: center;
   flex-wrap: wrap;
   gap: 10px 14px;
-  padding: 0 14px;
+  padding: 0 var(--prefs-pad-x);
   block-size: 0;
   opacity: 0;
   overflow: hidden;
@@ -1399,7 +1416,7 @@ html, body {
 .prefs-bar.open {
   display: flex;
   block-size: auto;
-  padding: 8px 14px;
+  padding: var(--prefs-pad-y) var(--prefs-pad-x);
   opacity: 1;
   border-bottom-width: 1px;
   max-height: min(220px, 40vh);
@@ -1864,8 +1881,9 @@ html, body {
   }
 
   .prefs-bar {
+    --prefs-pad-x: 10px;
+    --prefs-pad-y: 6px;
     gap: 6px 10px;
-    padding: 6px 10px;
   }
 
   .header-actions {
@@ -1918,12 +1936,14 @@ html, body {
 @container browser-app (min-width: 660px) {
   .row-actions {
     position: static;
+    right: auto;
     inset-block: auto;
     min-width: 176px;
     justify-content: flex-end;
     padding: 0;
     border-radius: 0;
     background: none;
+    transform: none;
   }
 }
 
@@ -2102,6 +2122,10 @@ html, body {
     padding: 3px 7px;
     min-block-size: 24px;
     --icon-start: initial;
+  }
+
+  .batch-bar .pill-btn.is-copied {
+    --icon-start: var(--icon-check);
   }
 
   .batch-bar .pill-btn.danger-btn {
@@ -3522,13 +3546,13 @@ function createStatusNotifier(statusEl, { durationMs = 2800, onToggle = null } =
   return showStatus;
 }
 
-function createActions({ rpc, notify }) {
-  let attachInFlight = false;
-  const attachWaiters = [];
+function createAsyncQueue() {
+  let inFlight = false;
+  const waiters = [];
 
-  function enqueueAttachOp(fn) {
+  function enqueue(fn) {
     const start = () => {
-      attachInFlight = true;
+      inFlight = true;
       let p;
       try {
         p = Promise.resolve(fn());
@@ -3536,20 +3560,27 @@ function createActions({ rpc, notify }) {
         p = Promise.reject(err);
       }
       return p.finally(() => {
-        const next = attachWaiters.shift();
+        const next = waiters.shift();
         if (next) next();
-        else attachInFlight = false;
+        else inFlight = false;
       });
     };
-    if (!attachInFlight) {
+    if (!inFlight) {
       return start();
     }
     return new Promise((resolve, reject) => {
-      attachWaiters.push(() => {
+      waiters.push(() => {
         start().then(resolve, reject);
       });
     });
   }
+
+  enqueue.isBusy = () => inFlight;
+  return enqueue;
+}
+
+function createActions({ rpc, notify }) {
+  const enqueueAttachOp = createAsyncQueue();
 
   async function pushModelContext(items, sourceLabel) {
     const text = items.length === 1
@@ -3798,6 +3829,7 @@ window.WinExplorerUtils = {
   flashButtonCopied,
   setEmptyMessage,
   createStatusNotifier,
+  createAsyncQueue,
 };
 window.WinExplorerActions = { createActions };
 })();
@@ -3992,18 +4024,20 @@ function createContextMenu({
       menuEl.appendChild(btn);
     }
 
+    menuEl.style.transition = 'none';
     menuEl.style.visibility = 'hidden';
+    menuEl.style.display = 'block';
+    menuEl.style.transform = 'none';
     menuEl.style.left = '0px';
     menuEl.style.top = '0px';
     menuEl.style.maxHeight = 'none';
     menuEl.inert = false;
-    menuEl.classList.add('open');
     menuOpen = true;
     menuFocusIdx = -1;
 
     const rect = menuEl.getBoundingClientRect();
-    const menuW = rect.width || 216;
-    const naturalH = rect.height || 180;
+    const menuW = Math.ceil(Math.max(menuEl.offsetWidth || 0, rect.width || 0)) || 216;
+    const naturalH = Math.ceil(Math.max(menuEl.offsetHeight || 0, rect.height || 0)) || 180;
     const viewW = document.documentElement.clientWidth || window.innerWidth || 400;
     const initialViewH = window.innerHeight || document.documentElement.clientHeight || 300;
     let viewH = initialViewH;
@@ -4048,7 +4082,12 @@ function createContextMenu({
     menuEl.style.left = `${leftPx}px`;
     menuEl.style.top = `${topPx}px`;
     menuEl.style.maxHeight = `calc(100vh - ${topPx + 6}px)`;
+    menuEl.style.transform = '';
+    menuEl.style.display = '';
+    void menuEl.offsetWidth;
+    menuEl.style.transition = '';
     menuEl.style.visibility = 'visible';
+    menuEl.classList.add('open');
     menuEl.focus({ preventScroll: true });
     if (focusFirst) {
       updateFocus(0, { keyboard: true });
@@ -4503,6 +4542,7 @@ const {
   triggerShake,
   flashButtonCopied,
   setEmptyMessage,
+  createAsyncQueue,
 } = window.WinExplorerUtils;
 const {
   compactMenuSeparators,
@@ -4560,8 +4600,7 @@ let listReqSeq = 0;
 let quickLookReqSeq = 0;
 let actionDialogReqSeq = 0;
 let inlineRenameSeq = 0;
-let pinMutationInFlight = false;
-const pinMutationWaiters = [];
+const enqueuePinMutation = createAsyncQueue();
 const prefBaseline = new Map();
 let inlineRenameNeedsRefreshDir = null;
 let viewIntent = { mode: 'directory', path: '', historyIdx: null };
@@ -4572,31 +4611,6 @@ let searchTimer = null;
 let loadingBarTimer = null;
 let pendingNavDirection = 'none';
 let lastBatchCount = 0;
-
-function enqueuePinMutation(fn) {
-  const start = () => {
-    pinMutationInFlight = true;
-    let p;
-    try {
-      p = Promise.resolve(fn());
-    } catch (err) {
-      p = Promise.reject(err);
-    }
-    return p.finally(() => {
-      const next = pinMutationWaiters.shift();
-      if (next) next();
-      else pinMutationInFlight = false;
-    });
-  };
-  if (!pinMutationInFlight) {
-    return start();
-  }
-  return new Promise((resolve, reject) => {
-    pinMutationWaiters.push(() => {
-      start().then(resolve, reject);
-    });
-  });
-}
 
 function resetInlineRenameState({ clearPendingRefresh = true } = {}) {
   if (state.renamingPath || state.renamingSubmitting) {
@@ -5014,10 +5028,10 @@ function handleStructuredPayload(
   const prevPath = state.currentPath;
   const nextMode = sc.mode || mode;
   if (nextMode) state.mode = nextMode;
-  if (Array.isArray(sc.roots) && !pinMutationInFlight) state.roots = sc.roots;
+  if (Array.isArray(sc.roots) && !enqueuePinMutation.isBusy()) state.roots = sc.roots;
   if (sc.prefs) {
     for (const [k, v] of Object.entries(sc.prefs)) {
-      if (k === 'pinnedPaths' && pinMutationInFlight) continue;
+      if (k === 'pinnedPaths' && enqueuePinMutation.isBusy()) continue;
       if (prefBaseline.has(k)) continue;
       state.prefs[k] = v;
     }

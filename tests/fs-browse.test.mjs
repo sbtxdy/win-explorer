@@ -673,3 +673,56 @@ test('findDriveByPath, isRemoteOrNetworkPath, and resolveDrivesForPaths handle W
   assert.equal(resolvedForExtUnc.length, 0);
   assert.equal(driveCalls, 1);
 });
+
+test('readDirectoryEntries serializes remote metadata reads and skips tail lstat without poisoning remoteNegativeCache', async (t) => {
+  const dir = makeTempDir();
+  resetRemoteProbeState();
+  try {
+    for (let i = 0; i < 12; i += 1) {
+      fs.writeFileSync(path.join(dir, `item-${String(i).padStart(2, '0')}.txt`), `payload-${i}`, 'utf8');
+    }
+    const rootDrive = path.parse(dir).root.replace(/\\$/, '').replace(/:$/, '').toUpperCase();
+    const fakeRemoteDrives = [{ letter: rootDrive, path: `${rootDrive}:\\`, driveType: 'network' }];
+
+    let activeLstats = 0;
+    let maxConcurrentLstats = 0;
+    let lstatCalls = 0;
+    const origLstat = fs.promises.lstat;
+    t.mock.method(fs.promises, 'lstat', async (target, ...rest) => {
+      const targetStr = String(target);
+      if (targetStr.toLowerCase().startsWith(dir.toLowerCase()) && !samePath(targetStr, dir)) {
+        lstatCalls += 1;
+        activeLstats += 1;
+        maxConcurrentLstats = Math.max(maxConcurrentLstats, activeLstats);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+          return await origLstat(target, ...rest);
+        } finally {
+          activeLstats -= 1;
+        }
+      }
+      return origLstat(target, ...rest);
+    });
+
+    const listing = await readDirectoryEntries(dir, {
+      knownDrives: fakeRemoteDrives,
+      remoteTimeoutMs: 180,
+    });
+
+    assert.equal(listing.entries.length, 12);
+    assert.equal(maxConcurrentLstats, 1, 'remote metadata scan must match REMOTE_PER_ROOT_MAX_CONCURRENCY = 1');
+    assert.ok(lstatCalls > 0 && lstatCalls < 12, `tail budget should gracefully skip remaining lstats (got ${lstatCalls}/12)`);
+    assert.ok(listing.entries.some((e) => e.mtimeMs > 0), 'head entries must retain full metadata');
+    assert.ok(listing.entries.some((e) => e.mtimeMs === 0), 'tail entries should degrade to dirent fallback');
+
+    // Immediately probing the same remote root afterwards must succeed (proving remoteNegativeCache was NOT poisoned).
+    const probed = await resolveExplicitPath(dir, {
+      knownDrives: fakeRemoteDrives,
+      remoteTimeoutMs: 500,
+    });
+    assert.equal(samePath(probed.dirPath, dir), true);
+  } finally {
+    resetRemoteProbeState();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

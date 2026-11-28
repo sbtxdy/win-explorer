@@ -159,6 +159,42 @@ function buildFileListKey(files, canPreview) {
     .join('\n')}`;
 }
 
+function removeAttachmentWithUndo(target, { questionId = null } = {}) {
+  const getFiles = () => (questionId ? state.drafts[questionId]?.files : state.extraFiles);
+  const files = getFiles();
+  if (!files) return;
+  const removedIdx = files.findIndex((it) => samePath(it.path, target.path));
+  if (removedIdx < 0) return;
+  const removedItem = files[removedIdx];
+  const targetCard = state.card;
+  files.splice(removedIdx, 1);
+  scheduleDraftSave();
+  render();
+  focusAfterChipRemove(questionId ? { questionId, removedIdx } : { removedIdx });
+  const fallbackLabel = questionId ? '附件' : '附带文件';
+  showStatus(`已移除「${removedItem.name || removedItem.relativePath || fallbackLabel}」`, false, {
+    duration: 4200,
+    actionLabel: '撤销',
+    onAction: () => {
+      if (state.disposed || state.submitting || state.submission || state.card !== targetCard) return;
+      const liveFiles = getFiles();
+      if (!liveFiles || liveFiles.some((it) => samePath(it.path, removedItem.path))) return;
+      liveFiles.splice(Math.min(removedIdx, liveFiles.length), 0, removedItem);
+      if (questionId) {
+        const liveDraft = state.drafts[questionId];
+        const q = (state.card.questions || []).find((it) => it.id === questionId);
+        if (q && q.type !== 'text') {
+          if (q.type === 'single') liveDraft.selected = [];
+          liveDraft.customOpen = true;
+        }
+        state.invalidQuestionIds.delete(questionId);
+      }
+      scheduleDraftSave();
+      render();
+    },
+  });
+}
+
 function syncQuestionChips(box, questionId, files, canPreview) {
   const chipList = box?.querySelector('.file-chip-list');
   if (!chipList) return;
@@ -175,33 +211,7 @@ function syncQuestionChips(box, questionId, files, canPreview) {
     frag.appendChild(
       createFileChip(f, {
         removable: true,
-        onRemove: (target) => {
-          const draft = state.drafts[questionId];
-          if (!draft) return;
-          const removedIdx = draft.files.findIndex((it) => samePath(it.path, target.path));
-          if (removedIdx < 0) return;
-          const removedItem = draft.files[removedIdx];
-          const targetCard = state.card;
-          draft.files = draft.files.filter((_, idx) => idx !== removedIdx);
-          scheduleDraftSave();
-          render();
-          focusAfterChipRemove({ questionId, removedIdx });
-          showStatus(`已移除「${removedItem.name || removedItem.relativePath || '附件'}」`, false, {
-            duration: 4200,
-            actionLabel: '撤销',
-            onAction: () => {
-              if (state.disposed || state.submitting || state.submission || state.card !== targetCard) return;
-              const liveDraft = state.drafts[questionId];
-              if (!liveDraft) return;
-              if (liveDraft.files.some((it) => samePath(it.path, removedItem.path))) return;
-              const insertAt = Math.min(removedIdx, liveDraft.files.length);
-              liveDraft.files.splice(insertAt, 0, removedItem);
-              if (liveDraft.customOpen === false) liveDraft.customOpen = true;
-              scheduleDraftSave();
-              render();
-            },
-          });
-        },
+        onRemove: (target) => removeAttachmentWithUndo(target, { questionId }),
       })
     );
   }
@@ -876,28 +886,7 @@ function render() {
           elExtraList.appendChild(
             createFileChip(f, {
               removable: true,
-              onRemove: (target) => {
-                const removedIdx = state.extraFiles.findIndex((it) => samePath(it.path, target.path));
-                if (removedIdx < 0) return;
-                const removedItem = state.extraFiles[removedIdx];
-                const targetCard = state.card;
-                state.extraFiles = state.extraFiles.filter((_, idx) => idx !== removedIdx);
-                scheduleDraftSave();
-                render();
-                focusAfterChipRemove({ removedIdx });
-                showStatus(`已移除「${removedItem.name || removedItem.relativePath || '附带文件'}」`, false, {
-                  duration: 4200,
-                  actionLabel: '撤销',
-                  onAction: () => {
-                    if (state.disposed || state.submitting || state.submission || state.card !== targetCard) return;
-                    if (state.extraFiles.some((it) => samePath(it.path, removedItem.path))) return;
-                    const insertAt = Math.min(removedIdx, state.extraFiles.length);
-                    state.extraFiles.splice(insertAt, 0, removedItem);
-                    scheduleDraftSave();
-                    render();
-                  },
-                });
-              },
+              onRemove: (target) => removeAttachmentWithUndo(target),
             })
           );
         }

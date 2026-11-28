@@ -668,3 +668,79 @@ test('rpc bridge prevents dark-host white flash with data-host-ready and infers 
   readyTimer.fn();
   assert.equal(rootFb.getAttribute('data-host-ready'), '');
 });
+
+test('context menu measures untransformed offset size, sets upward placement before .open, and createAsyncQueue serializes work', async () => {
+  const env = createBrowserSandbox(['menu']);
+  env.loadScript('ui/shared/actions.js');
+  env.loadScript('ui/shared/context-menu.js');
+
+  const menuEl = env.elements.get('menu');
+  const openEvents = [];
+  const origAdd = menuEl.classList.add.bind(menuEl.classList);
+  menuEl.classList.add = (...tokens) => {
+    if (tokens.includes('open')) {
+      openEvents.push({
+        placement: menuEl.getAttribute('data-placement'),
+        display: menuEl.style.display,
+        transform: menuEl.style.transform,
+        transition: menuEl.style.transition,
+      });
+    }
+    return origAdd(...tokens);
+  };
+  menuEl.offsetWidth = 224;
+  menuEl.offsetHeight = 237;
+  // Simulate a transformed 0.96x bounding rect; open() must honor untransformed offset dimensions.
+  menuEl.getBoundingClientRect = () => ({ width: 215.04, height: 227.37, left: 0, top: 0, bottom: 227.37 });
+
+  env.sandbox.window.innerWidth = 340;
+  env.sandbox.document.documentElement.clientWidth = 340;
+  env.sandbox.window.innerHeight = 320;
+  env.sandbox.document.documentElement.clientHeight = 320;
+
+  let expandedNeeded = null;
+  const menu = env.sandbox.window.WinExplorerMenu.createContextMenu({
+    menuEl,
+    rowSelector: '.row',
+    onExpandHeight: (h) => {
+      expandedNeeded = h;
+      return h;
+    },
+  });
+
+  // Near bottom-right corner: flips upward, uses true width 224 (340 - 224 - 8 = 108px, no 1px right overflow),
+  // and applies data-placement="top" before adding .open so @starting-style enters from bottom->top.
+  menu.open(330, 300, [{ label: '定位', action() {} }]);
+  assert.equal(menuEl.style.left, '108px');
+  assert.equal(menuEl.getAttribute('data-placement'), 'top');
+  assert.deepEqual(openEvents, [
+    { placement: 'top', display: '', transform: '', transition: '' },
+  ]);
+
+  // Short viewport triggers onExpandHeight using true height 237 (+16 = 253), not shrunk 227.37 (+16 = 244).
+  env.sandbox.window.innerHeight = 160;
+  env.sandbox.document.documentElement.clientHeight = 160;
+  menu.open(40, 40, [{ label: '定位', action() {} }]);
+  assert.equal(expandedNeeded, 253);
+
+  // Shared createAsyncQueue runs tasks strictly sequentially, exposes isBusy(), and recovers after rejection.
+  const queue = env.sandbox.window.WinExplorerUtils.createAsyncQueue();
+  assert.equal(queue.isBusy(), false);
+  const order = [];
+  let releaseFirst;
+  const first = queue(() => new Promise((_, reject) => {
+    order.push('start-1');
+    releaseFirst = () => reject(new Error('fail-1'));
+  }));
+  const second = queue(() => {
+    order.push('start-2');
+    return 'ok-2';
+  });
+  assert.equal(queue.isBusy(), true);
+  assert.deepEqual(order, ['start-1']);
+  releaseFirst();
+  await assert.rejects(first, /fail-1/);
+  assert.equal(await second, 'ok-2');
+  assert.equal(queue.isBusy(), false);
+  assert.deepEqual(order, ['start-1', 'start-2']);
+});

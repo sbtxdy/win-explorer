@@ -529,4 +529,23 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.match(themeCss, /html:not\(\[data-host-ready\]\)\s+body\s*\{[^}]*opacity:\s*0/);
   const qRender = fs.readFileSync(path.join(PLUGIN_ROOT, 'ui/question/render.js'), 'utf8');
   assert.equal((qRender.match(/（其他补充说明）/g) || []).length, 1, 'question custom input box should be built via single helper');
+
+  // Reduced-motion .is-copied specificity, narrow prefs-bar drawer padding, wide row-actions reset,
+  // dynamic dark-mode active tab contrast, and dead CSS/queue cleanups.
+  assert.match(themeCss, /:is\(\.mini-btn,\s*\.hdr-btn,\s*\.hdr-btn\.subtle-fill\)\.is-copied/);
+  assert.match(browserCss, /:is\(\.icon-btn,\s*\.pill-btn,\s*\.pill-btn\.primary\)\.is-copied/);
+  assert.match(browserCss, /@container\s+browser-app\s*\(max-width:\s*420px\)[\s\S]*\.batch-bar\s+\.pill-btn\.is-copied\s*\{[^}]*--icon-start:\s*var\(--icon-check\)/);
+  assert.match(browserCss, /\.prefs-bar\s*\{[^}]*--prefs-pad-x:\s*14px;[^}]*--prefs-pad-y:\s*8px;[^}]*padding:\s*0\s+var\(--prefs-pad-x\)/);
+  assert.match(browserCss, /@container\s+browser-app\s*\(max-width:\s*380px\)[\s\S]*\.prefs-bar\s*\{[^}]*--prefs-pad-y:\s*6px/);
+  assert.equal(/@container\s+browser-app\s*\(max-width:\s*380px\)[\s\S]*\.prefs-bar\s*\{[^}]*padding:\s*6px\s+10px/.test(browserCss), false);
+  assert.match(browserCss, /@container\s+browser-app\s*\(min-width:\s*660px\)[\s\S]*\.row-actions\s*\{[^}]*right:\s*auto;[\s\S]*transform:\s*none/);
+  assert.equal(browserCss.includes('#2c313d'), false, 'browser active tab surface must derive from host tokens rather than hardcoded #2c313d');
+  assert.match(browserCss, /\.tabs-indicator\s*\{[^}]*color-mix\(in oklab,\s*var\(--bg-secondary\)/);
+  assert.equal(themeCss.includes('[data-icon="check"]'), false);
+  assert.equal(themeCss.includes('[data-icon-start="check"]'), false);
+  assert.equal(themeCss.includes('[data-icon-start="chevron-d"]'), false);
+  assert.match(themeCss, /--icon-check:\s*url\(/);
+  assert.match(themeCss, /--icon-chevron-d:\s*url\(/);
+  assert.equal((questionCss.match(/border-top:\s*2px\s+solid\s+transparent/g) || []).length, 1);
+  assert.equal(inlineCss.includes('box-shadow: inset 0 -2px 0 Highlight'), false);
 });

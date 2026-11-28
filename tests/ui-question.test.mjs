@@ -2811,3 +2811,111 @@ test('question UX polish: multi-question progress, attachment undo submit guard,
   lightbox.dispatch('keydown', { key: ' ', target: lightbox });
   assert.equal(lightbox.open, false);
 });
+
+test('question single-choice attachment undo preserves mutual exclusion and paste text fallback updates progress count', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  const timers = [];
+  env.sandbox.setTimeout = (fn, ms) => {
+    const entry = { fn, ms, cleared: false };
+    timers.push(entry);
+    return timers.length;
+  };
+  env.sandbox.clearTimeout = (id) => {
+    if (timers[id - 1]) timers[id - 1].cleared = true;
+  };
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: {
+      hostCapabilities: { message: {}, updateModelContext: {} },
+      hostContext: { theme: 'light' },
+    },
+  });
+  await flush();
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: {
+      structuredContent: {
+        card: {
+          cardId: 'q-undo-progress-1',
+          title: '单选撤销互斥与粘贴进度同步',
+          questions: [
+            {
+              id: 'q1',
+              prompt: '单选含附件',
+              type: 'single',
+              options: [{ value: 'a', label: '选项 A' }, { value: 'b', label: '选项 B' }],
+            },
+            { id: 'q2', prompt: '纯文本题', type: 'text' },
+          ],
+        },
+        draft: {
+          answers: {
+            q1: {
+              selected: [],
+              customOpen: true,
+              custom: '',
+              files: [{ name: 'shot.png', path: 'D:\\repo\\shot.png', exists: true, size: 120, ext: '.png' }],
+            },
+          },
+          extraFiles: [],
+        },
+        submission: null,
+      },
+    },
+  });
+  await flush();
+
+  const bodyEl = env.elements.get('q-body');
+  const qCount = env.elements.get('q-count');
+  const statusBar = env.elements.get('status-bar');
+  const q1Block = () => bodyEl.querySelectorAll('.q-item')[0];
+  assert.equal(qCount.textContent, '已答 1 / 2 题');
+
+  // Remove attachment in q1 custom box -> select preset A -> click "撤销" within undo window.
+  q1Block().querySelector('.file-chip-btn.remove').click();
+  assert.equal(qCount.textContent, '已答 0 / 2 题');
+  q1Block().querySelectorAll('.q-opt')[0].dispatch('click');
+  assert.equal(q1Block().querySelectorAll('.q-opt')[0].classList.contains('selected'), true);
+  assert.equal(qCount.textContent, '已答 1 / 2 题');
+
+  const undoBtn = statusBar.querySelector('.status-bar-action');
+  assert.ok(undoBtn);
+  undoBtn.click();
+
+  // Single-choice mutual exclusion must hold: preset A is deselected, "其他" is selected, and attachment is restored.
+  const q1Opts = q1Block().querySelectorAll('.q-opt');
+  assert.equal(q1Opts[0].classList.contains('selected'), false, 'undoing single-choice attachment must clear preset selection');
+  assert.equal(q1Opts[2].classList.contains('selected'), true, 'undoing single-choice attachment must highlight custom option');
+  assert.equal(q1Block().querySelectorAll('.file-chip').length, 1);
+
+  const draftTimer = timers.findLast((t) => t.ms === 500 && !t.cleared);
+  assert.ok(draftTimer);
+  draftTimer.fn();
+  await flush();
+  const saveReq = env.posted.findLast((m) => m.params?.name === 'save_question_draft');
+  assert.ok(saveReq);
+  assert.deepEqual(Array.from(saveReq.params.arguments.answers.q1.selected), []);
+  assert.equal(saveReq.params.arguments.answers.q1.customOpen, true);
+  assert.equal(saveReq.params.arguments.answers.q1.files.length, 1);
+
+  // Paste text fallback into q2 textarea (read_clipboard_files returns text) must immediately update progress indicator.
+  const q2Ta = bodyEl.querySelectorAll('.q-item')[1].querySelector('.q-textarea');
+  q2Ta.dispatch('paste', {
+    clipboardData: { getData: () => 'D:\\repo\\notes.md', files: [], types: ['text/plain'] },
+  });
+  const clipReq = env.posted.findLast((m) => m.params?.name === 'read_clipboard_files');
+  assert.ok(clipReq);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: clipReq.id,
+    result: { structuredContent: { kind: 'text', text: 'D:\\repo\\notes.md', items: [] } },
+  });
+  await flush();
+  assert.equal(q2Ta.value, 'D:\\repo\\notes.md');
+  assert.equal(qCount.textContent, '已答 2 / 2 题');
+  assert.equal(qCount.classList.contains('is-complete'), true);
+});

@@ -43,7 +43,7 @@ html, body {
   bottom: 2px;
   left: 0;
   border-radius: 6px;
-  background: light-dark(#ffffff, #2c313d);
+  background: light-dark(var(--bg-primary), color-mix(in oklab, var(--bg-secondary) 88%, var(--text-primary) 12%));
   border: 1px solid light-dark(rgba(15, 23, 42, 0.06), rgba(255, 255, 255, 0.09));
   box-shadow: var(--surface-highlight), 0 1px 3px var(--shadow-menu-sm);
   opacity: 0;
@@ -83,7 +83,7 @@ html, body {
 }
 
 .tab-btn.active {
-  background: light-dark(#ffffff, #2c313d);
+  background: light-dark(var(--bg-primary), color-mix(in oklab, var(--bg-secondary) 88%, var(--text-primary) 12%));
   color: var(--text-primary);
   font-weight: 600;
   box-shadow: var(--surface-highlight), 0 1px 2px var(--shadow-menu-sm);
@@ -198,6 +198,15 @@ html, body {
 .icon-btn.active:hover:not(:disabled) {
   background: var(--bg-info);
   color: var(--text-info);
+}
+
+:is(.icon-btn, .pill-btn, .pill-btn.primary).is-copied,
+:is(.icon-btn, .pill-btn, .pill-btn.primary).is-copied:hover:not(:disabled) {
+  --icon: var(--icon-check);
+  --icon-start: var(--icon-check);
+  color: var(--text-success);
+  border-color: color-mix(in oklab, var(--text-success) 38%, var(--border-primary));
+  background: var(--bg-success);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -334,11 +343,13 @@ html, body {
 
 /* Prefs drawer */
 .prefs-bar {
+  --prefs-pad-x: 14px;
+  --prefs-pad-y: 8px;
   display: none;
   align-items: center;
   flex-wrap: wrap;
   gap: 10px 14px;
-  padding: 0 14px;
+  padding: 0 var(--prefs-pad-x);
   block-size: 0;
   opacity: 0;
   overflow: hidden;
@@ -357,7 +368,7 @@ html, body {
 .prefs-bar.open {
   display: flex;
   block-size: auto;
-  padding: 8px 14px;
+  padding: var(--prefs-pad-y) var(--prefs-pad-x);
   opacity: 1;
   border-bottom-width: 1px;
   max-height: min(220px, 40vh);
@@ -822,8 +833,9 @@ html, body {
   }
 
   .prefs-bar {
+    --prefs-pad-x: 10px;
+    --prefs-pad-y: 6px;
     gap: 6px 10px;
-    padding: 6px 10px;
   }
 
   .header-actions {
@@ -876,12 +888,14 @@ html, body {
 @container browser-app (min-width: 660px) {
   .row-actions {
     position: static;
+    right: auto;
     inset-block: auto;
     min-width: 176px;
     justify-content: flex-end;
     padding: 0;
     border-radius: 0;
     background: none;
+    transform: none;
   }
 }
 
@@ -1060,6 +1074,10 @@ html, body {
     padding: 3px 7px;
     min-block-size: 24px;
     --icon-start: initial;
+  }
+
+  .batch-bar .pill-btn.is-copied {
+    --icon-start: var(--icon-check);
   }
 
   .batch-bar .pill-btn.danger-btn {

@@ -431,13 +431,13 @@ function createStatusNotifier(statusEl, { durationMs = 2800, onToggle = null } =
   return showStatus;
 }
 
-function createActions({ rpc, notify }) {
-  let attachInFlight = false;
-  const attachWaiters = [];
+function createAsyncQueue() {
+  let inFlight = false;
+  const waiters = [];
 
-  function enqueueAttachOp(fn) {
+  function enqueue(fn) {
     const start = () => {
-      attachInFlight = true;
+      inFlight = true;
       let p;
       try {
         p = Promise.resolve(fn());
@@ -445,20 +445,27 @@ function createActions({ rpc, notify }) {
         p = Promise.reject(err);
       }
       return p.finally(() => {
-        const next = attachWaiters.shift();
+        const next = waiters.shift();
         if (next) next();
-        else attachInFlight = false;
+        else inFlight = false;
       });
     };
-    if (!attachInFlight) {
+    if (!inFlight) {
       return start();
     }
     return new Promise((resolve, reject) => {
-      attachWaiters.push(() => {
+      waiters.push(() => {
         start().then(resolve, reject);
       });
     });
   }
+
+  enqueue.isBusy = () => inFlight;
+  return enqueue;
+}
+
+function createActions({ rpc, notify }) {
+  const enqueueAttachOp = createAsyncQueue();
 
   async function pushModelContext(items, sourceLabel) {
     const text = items.length === 1
@@ -707,5 +714,6 @@ window.WinExplorerUtils = {
   flashButtonCopied,
   setEmptyMessage,
   createStatusNotifier,
+  createAsyncQueue,
 };
 window.WinExplorerActions = { createActions };

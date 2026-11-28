@@ -199,7 +199,6 @@ html[data-host-ready] body {
 [data-icon="link"] { --icon: var(--icon-link); }
 [data-icon="folder-up"] { --icon: var(--icon-folder-up); }
 [data-icon="chevron-d"] { --icon: var(--icon-chevron-d); }
-[data-icon="check"] { --icon: var(--icon-check); }
 
 [data-icon-start="folder"] { --icon-start: var(--icon-folder); }
 [data-icon-start="locate"] { --icon-start: var(--icon-locate); }
@@ -216,8 +215,6 @@ html[data-host-ready] body {
 [data-icon-start="trash"] { --icon-start: var(--icon-trash); }
 [data-icon-start="link"] { --icon-start: var(--icon-link); }
 [data-icon-start="warn"] { --icon-start: var(--icon-warn); }
-[data-icon-start="check"] { --icon-start: var(--icon-check); }
-[data-icon-start="chevron-d"] { --icon-start: var(--icon-chevron-d); }
 
 @container style(--icon-start) {
   ::before {
@@ -450,6 +447,15 @@ html[data-host-ready] body {
   background: var(--bg-success);
   color: var(--text-success);
   border-color: var(--text-success);
+}
+
+:is(.mini-btn, .hdr-btn, .hdr-btn.subtle-fill).is-copied,
+:is(.mini-btn, .hdr-btn, .hdr-btn.subtle-fill).is-copied:hover:not(:disabled) {
+  --icon: var(--icon-check);
+  --icon-start: var(--icon-check);
+  color: var(--text-success);
+  border-color: color-mix(in oklab, var(--text-success) 38%, var(--border-primary));
+  background: var(--bg-success);
 }
 
 .missing-tag {

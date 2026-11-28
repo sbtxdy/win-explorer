@@ -13,12 +13,6 @@
   transition: border-top-color var(--dur-base) var(--ease-out);
 }
 
-.qcard.settled,
-.qcard.receipt-warning,
-.qcard.receipt-failed {
-  border-top: 2px solid transparent;
-}
-
 .qcard.settled {
   border-top-color: var(--text-success);
 }

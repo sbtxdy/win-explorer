@@ -186,18 +186,20 @@ function createContextMenu({
       menuEl.appendChild(btn);
     }
 
+    menuEl.style.transition = 'none';
     menuEl.style.visibility = 'hidden';
+    menuEl.style.display = 'block';
+    menuEl.style.transform = 'none';
     menuEl.style.left = '0px';
     menuEl.style.top = '0px';
     menuEl.style.maxHeight = 'none';
     menuEl.inert = false;
-    menuEl.classList.add('open');
     menuOpen = true;
     menuFocusIdx = -1;
 
     const rect = menuEl.getBoundingClientRect();
-    const menuW = rect.width || 216;
-    const naturalH = rect.height || 180;
+    const menuW = Math.ceil(Math.max(menuEl.offsetWidth || 0, rect.width || 0)) || 216;
+    const naturalH = Math.ceil(Math.max(menuEl.offsetHeight || 0, rect.height || 0)) || 180;
     const viewW = document.documentElement.clientWidth || window.innerWidth || 400;
     const initialViewH = window.innerHeight || document.documentElement.clientHeight || 300;
     let viewH = initialViewH;
@@ -242,7 +244,12 @@ function createContextMenu({
     menuEl.style.left = `${leftPx}px`;
     menuEl.style.top = `${topPx}px`;
     menuEl.style.maxHeight = `calc(100vh - ${topPx + 6}px)`;
+    menuEl.style.transform = '';
+    menuEl.style.display = '';
+    void menuEl.offsetWidth;
+    menuEl.style.transition = '';
     menuEl.style.visibility = 'visible';
+    menuEl.classList.add('open');
     menuEl.focus({ preventScroll: true });
     if (focusFirst) {
       updateFocus(0, { keyboard: true });

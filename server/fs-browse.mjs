@@ -457,14 +457,15 @@ export async function readDirectoryEntries(dirPath, options = {}) {
   const normalizedQuery = query.trim().toLowerCase();
   const useRecursive = Boolean(recursive && normalizedQuery);
   const ioTimeoutMs = getRemoteProbeTimeoutMs(resolvedDir, knownDrives, remoteTimeoutMs);
-  const metaConcurrency = ioTimeoutMs > 0 ? 2 : 32;
+  const metaConcurrency = ioTimeoutMs > 0 ? 1 : 32;
 
   const createMetaReader = () => {
     const metaDeadline = ioTimeoutMs > 0 ? Date.now() + ioTimeoutMs : 0;
+    const minTailBudgetMs = ioTimeoutMs > 0 ? Math.min(150, Math.floor(ioTimeoutMs / 4)) : 0;
     return (fullPath, dirent) => {
       if (ioTimeoutMs > 0) {
         const remaining = metaDeadline - Date.now();
-        if (remaining <= 0) {
+        if (remaining <= minTailBudgetMs) {
           const isSymlink = dirent?.isSymbolicLink?.() ?? false;
           const isDirectory = dirent?.isDirectory?.() ?? false;
           return Promise.resolve({ isDirectory, isSymlink, isBrokenLink: false, size: 0, mtimeMs: 0 });

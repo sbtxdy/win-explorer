@@ -919,6 +919,7 @@ async function pasteClipboardFiles({
       if (q && q.type === 'text') state.drafts[questionId].text = liveTa.value;
       else state.drafts[questionId].custom = liveTa.value;
       clearQuestionInvalid(questionId, { syncDom: true });
+      syncQuestionProgressUi();
       scheduleDraftSave();
     }
     if (truncated) {

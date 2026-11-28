@@ -15,6 +15,7 @@ const {
   triggerShake,
   flashButtonCopied,
   setEmptyMessage,
+  createAsyncQueue,
 } = window.WinExplorerUtils;
 const {
   compactMenuSeparators,
@@ -72,8 +73,7 @@ let listReqSeq = 0;
 let quickLookReqSeq = 0;
 let actionDialogReqSeq = 0;
 let inlineRenameSeq = 0;
-let pinMutationInFlight = false;
-const pinMutationWaiters = [];
+const enqueuePinMutation = createAsyncQueue();
 const prefBaseline = new Map();
 let inlineRenameNeedsRefreshDir = null;
 let viewIntent = { mode: 'directory', path: '', historyIdx: null };
@@ -84,31 +84,6 @@ let searchTimer = null;
 let loadingBarTimer = null;
 let pendingNavDirection = 'none';
 let lastBatchCount = 0;
-
-function enqueuePinMutation(fn) {
-  const start = () => {
-    pinMutationInFlight = true;
-    let p;
-    try {
-      p = Promise.resolve(fn());
-    } catch (err) {
-      p = Promise.reject(err);
-    }
-    return p.finally(() => {
-      const next = pinMutationWaiters.shift();
-      if (next) next();
-      else pinMutationInFlight = false;
-    });
-  };
-  if (!pinMutationInFlight) {
-    return start();
-  }
-  return new Promise((resolve, reject) => {
-    pinMutationWaiters.push(() => {
-      start().then(resolve, reject);
-    });
-  });
-}
 
 function resetInlineRenameState({ clearPendingRefresh = true } = {}) {
   if (state.renamingPath || state.renamingSubmitting) {
@@ -526,10 +501,10 @@ function handleStructuredPayload(
   const prevPath = state.currentPath;
   const nextMode = sc.mode || mode;
   if (nextMode) state.mode = nextMode;
-  if (Array.isArray(sc.roots) && !pinMutationInFlight) state.roots = sc.roots;
+  if (Array.isArray(sc.roots) && !enqueuePinMutation.isBusy()) state.roots = sc.roots;
   if (sc.prefs) {
     for (const [k, v] of Object.entries(sc.prefs)) {
-      if (k === 'pinnedPaths' && pinMutationInFlight) continue;
+      if (k === 'pinnedPaths' && enqueuePinMutation.isBusy()) continue;
       if (prefBaseline.has(k)) continue;
       state.prefs[k] = v;
     }
