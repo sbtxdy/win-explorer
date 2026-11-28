@@ -239,11 +239,12 @@ function syncQuestionChips(box, questionId, files, canPreview) {
 
 function openTextareaContextMenu(ta, questionId, clientX, clientY, options) {
   if (!ta || state.submission || state.submitting || !state.card) return;
-  const start = typeof ta.selectionStart === 'number' ? ta.selectionStart : ta.value.length;
+  const beforeValue = ta.value;
+  const start = typeof ta.selectionStart === 'number' ? ta.selectionStart : beforeValue.length;
   const end = typeof ta.selectionEnd === 'number' ? ta.selectionEnd : start;
   const selStart = Math.min(start, end);
   const selEnd = Math.max(start, end);
-  const selectedText = selEnd > selStart ? ta.value.slice(selStart, selEnd) : '';
+  const selectedText = selEnd > selStart ? beforeValue.slice(selStart, selEnd) : '';
 
   const entries = [
     {
@@ -271,12 +272,17 @@ function openTextareaContextMenu(ta, questionId, clientX, clientY, options) {
         },
       },
       {
+        icon: 'cut',
         label: '剪切',
         hint: 'Ctrl+X',
         action: async () => {
           const ok = await actions.copyText(selectedText, '已剪切选中文本');
           if (!ok || state.disposed || state.submission || state.submitting || ta.isConnected === false) return;
-          ta.value = ta.value.slice(0, selStart) + ta.value.slice(selEnd);
+          if (ta.value !== beforeValue) {
+            showStatus('内容已变动，已复制选中文本但未删除');
+            return;
+          }
+          ta.value = beforeValue.slice(0, selStart) + beforeValue.slice(selEnd);
           if (typeof ta.setSelectionRange === 'function') {
             ta.setSelectionRange(selStart, selStart);
           }
@@ -287,10 +293,11 @@ function openTextareaContextMenu(ta, questionId, clientX, clientY, options) {
       }
     );
   }
-  if (ta.value.length > 0) {
+  if (beforeValue.length > 0) {
     entries.push(
       { type: 'sep' },
       {
+        icon: 'select-all',
         label: '全选',
         hint: 'Ctrl+A',
         action: () => {

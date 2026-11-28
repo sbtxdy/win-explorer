@@ -98,6 +98,8 @@
   --icon-terminal: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2' y='2.8' width='12' height='10.4' rx='1.6'/%3E%3Cpath d='m5 6.4 2.2 1.8L5 10M8.5 10h2.5'/%3E%3C/svg%3E");
   --icon-copy: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='5.5' y='5.5' width='8' height='8' rx='1.4'/%3E%3Cpath d='M3.5 10.5h-.8a1.2 1.2 0 0 1-1.2-1.2V3.7a1.2 1.2 0 0 1 1.2-1.2h5.6a1.2 1.2 0 0 1 1.2 1.2v.8'/%3E%3C/svg%3E");
   --icon-clip: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M11.6 7.4 6.9 12a2.6 2.6 0 1 1-3.7-3.7l5.7-5.7a1.7 1.7 0 1 1 2.4 2.4L5.9 10.4a.85.85 0 1 1-1.2-1.2l4.5-4.5'/%3E%3C/svg%3E");
+  --icon-cut: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='4.4' cy='4.4' r='1.7'/%3E%3Ccircle cx='4.4' cy='11.6' r='1.7'/%3E%3Cpath d='M5.7 5.5 13.4 12M5.7 10.5 13.4 4'/%3E%3C/svg%3E");
+  --icon-select-all: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 5V3.5a1 1 0 0 1 1-1H5M11 2.5h1.5a1 1 0 0 1 1 1V5M13.5 11v1.5a1 1 0 0 1-1 1H11M5 13.5H3.5a1 1 0 0 1-1-1V11'/%3E%3Crect x='5.4' y='5.4' width='5.2' height='5.2' rx='.8'/%3E%3C/svg%3E");
   --icon-search: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round'%3E%3Ccircle cx='7.2' cy='7.2' r='4.6'/%3E%3Cpath d='m10.7 10.7 3 3'/%3E%3C/svg%3E");
   --icon-star: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='black'%3E%3Cpath d='m8 2.1 1.8 3.6 4 .6-2.9 2.8.7 4L8 11.2 4.4 13.1l.7-4-2.9-2.8 4-.6L8 2.1Z'/%3E%3C/svg%3E");
   --icon-star-outline: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m8 2.3 1.75 3.55 3.92.57-2.84 2.76.67 3.9L8 11.24 4.5 13.08l.67-3.9-2.84-2.76 3.92-.57L8 2.3Z'/%3E%3C/svg%3E");
@@ -193,6 +195,9 @@ html[data-host-ready] body {
 [data-icon="external"] { --icon: var(--icon-external); }
 [data-icon="terminal"] { --icon: var(--icon-terminal); }
 [data-icon="copy"] { --icon: var(--icon-copy); }
+[data-icon="clip"] { --icon: var(--icon-clip); }
+[data-icon="cut"] { --icon: var(--icon-cut); }
+[data-icon="select-all"] { --icon: var(--icon-select-all); }
 [data-icon="star"] { --icon: var(--icon-star); }
 [data-icon="star-outline"] { --icon: var(--icon-star-outline); }
 [data-icon="refresh"] { --icon: var(--icon-refresh); }
@@ -1852,6 +1857,10 @@ html, body {
 .file-row.selected .file-sub,
 .file-row.selected .file-meta {
   color: var(--text-secondary);
+}
+
+.list-container:not(:has(.file-row.selected ~ .file-row.selected)) .row-actions:has(button[tabindex="0"]) {
+  visibility: visible;
 }
 
 .file-row:hover .row-actions,
@@ -4592,7 +4601,11 @@ let inlineRenameSeq = 0;
 const enqueuePinMutation = createAsyncQueue();
 const prefBaseline = new Map();
 let inlineRenameNeedsRefreshDir = null;
-let viewIntent = { mode: 'directory', path: '', historyIdx: null };
+let viewIntent = { mode: 'directory', path: '', historyIdx: null, recordHistory: false, clearSearch: false };
+
+function resetViewIntent(mode = state.mode, path = mode === 'directory' ? state.currentPath : '') {
+  viewIntent = { mode, path, historyIdx: null, recordHistory: false, clearSearch: false };
+}
 let cacheStatsPending = false;
 let cleanCachePending = false;
 let toastTimer = null;
@@ -4815,7 +4828,7 @@ const rpc = window.WinExplorerRpc.createBridge({
       state.receivedInitialResult = true;
       recovery.cancel();
       state.hasPayload = false;
-      viewIntent = { mode: state.mode, path: state.currentPath, historyIdx: null };
+      resetViewIntent();
       setEmptyMessage(el.listContainer, `加载失败：${errMsg}`, 'empty-state');
       reportBrowserSize();
       return;
@@ -4974,7 +4987,7 @@ const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
   } catch (err) {
     if (isCurrent()) {
       cancelInFlightListLoad();
-      viewIntent = { mode: state.mode, path: state.currentPath, historyIdx: null };
+      resetViewIntent();
       setEmptyMessage(el.listContainer, `加载失败：${err.message}`, 'empty-state');
       reportBrowserSize();
     }
@@ -5098,7 +5111,7 @@ function handleStructuredPayload(
   if (sc.artifacts) {
     state.artifacts = sc.artifacts.items || [];
   }
-  viewIntent = { mode: state.mode, path: state.currentPath, historyIdx: null };
+  resetViewIntent();
   const locationChanged = state.mode !== prevMode || (sc.listing && !samePath(prevPath, state.currentPath));
   if (locationChanged) {
     el.listContainer.scrollTop = 0;
@@ -5173,6 +5186,8 @@ async function loadDirectory(targetPath, options = {}) {
     mode: 'directory',
     path: nextPath,
     historyIdx: typeof targetHistoryIdx === 'number' ? targetHistoryIdx : null,
+    recordHistory: Boolean(recordHistory),
+    clearSearch: shouldClearSearch,
   };
   const seq = ++listReqSeq;
   beginListLoading({ spinRefresh: forceRefresh });
@@ -5206,7 +5221,7 @@ async function loadDirectory(targetPath, options = {}) {
     endListLoading();
     pendingNavDirection = 'none';
     const wasFocusOnTabs = document.activeElement === el.tabDir || document.activeElement === el.tabArtifacts;
-    viewIntent = { mode: state.mode, path: state.currentPath, historyIdx: null };
+    resetViewIntent();
     renderTabsAndToolbar();
     if (wasFocusOnTabs) {
       focusIfAvailable(state.mode === 'directory' ? el.tabDir : el.tabArtifacts);
@@ -5215,7 +5230,7 @@ async function loadDirectory(targetPath, options = {}) {
   }
 }
 
-async function loadArtifacts({ forceRefresh = false } = {}) {
+async function loadArtifacts({ forceRefresh = false, preserveQuery = false } = {}) {
   ctxMenu.close();
   cancelSearchTimer();
   resetInlineRenameState();
@@ -5224,11 +5239,17 @@ async function loadArtifacts({ forceRefresh = false } = {}) {
     if (state.mode === 'directory') renderBreadcrumbs();
   }
 
-  const shouldClearSearch = state.mode !== 'artifacts';
+  const shouldClearSearch = !preserveQuery && state.mode !== 'artifacts';
   const requestQuery = shouldClearSearch ? '' : state.query;
   pendingNavDirection = state.mode !== 'artifacts' ? 'tab-right' : 'none';
 
-  viewIntent = { mode: 'artifacts', path: '', historyIdx: null };
+  viewIntent = {
+    mode: 'artifacts',
+    path: '',
+    historyIdx: null,
+    recordHistory: false,
+    clearSearch: shouldClearSearch,
+  };
   const seq = ++listReqSeq;
   beginListLoading({ spinRefresh: forceRefresh });
   try {
@@ -5248,7 +5269,7 @@ async function loadArtifacts({ forceRefresh = false } = {}) {
     endListLoading();
     pendingNavDirection = 'none';
     const wasFocusOnTabs = document.activeElement === el.tabDir || document.activeElement === el.tabArtifacts;
-    viewIntent = { mode: state.mode, path: state.currentPath, historyIdx: null };
+    resetViewIntent();
     renderTabsAndToolbar();
     if (wasFocusOnTabs) {
       focusIfAvailable(state.mode === 'directory' ? el.tabDir : el.tabArtifacts);
@@ -5257,11 +5278,45 @@ async function loadArtifacts({ forceRefresh = false } = {}) {
   }
 }
 
+function reloadIntendedView({
+  preserveQuery,
+  forceRefresh = false,
+  saveSort = false,
+  directoryOnly = false,
+} = {}) {
+  const targetMode = viewIntent.mode || state.mode;
+  if (targetMode === 'directory') {
+    const targetPath = viewIntent.path || state.currentPath;
+    const isInFlightNav =
+      state.mode !== 'directory' ||
+      (Boolean(targetPath) && !samePath(targetPath, state.currentPath)) ||
+      typeof viewIntent.historyIdx === 'number';
+    const keepQuery =
+      typeof preserveQuery === 'boolean'
+        ? preserveQuery
+        : !(isInFlightNav && viewIntent.clearSearch);
+    loadDirectory(targetPath, {
+      recordHistory: isInFlightNav ? Boolean(viewIntent.recordHistory) : false,
+      targetHistoryIdx: isInFlightNav ? viewIntent.historyIdx : null,
+      preserveQuery: keepQuery,
+      forceRefresh,
+      saveSort,
+    });
+  } else if (!directoryOnly) {
+    const isInFlightNav = state.mode !== 'artifacts';
+    const keepQuery =
+      typeof preserveQuery === 'boolean'
+        ? preserveQuery
+        : !(isInFlightNav && viewIntent.clearSearch);
+    loadArtifacts({ forceRefresh, preserveQuery: keepQuery });
+  }
+}
+
 function switchBrowserTab(targetMode) {
   if (viewIntent.mode === targetMode) return;
   if (state.mode === targetMode) {
     cancelInFlightListLoad();
-    viewIntent = { mode: state.mode, path: state.mode === 'directory' ? state.currentPath : '', historyIdx: null };
+    resetViewIntent();
     renderTabsAndToolbar();
     return;
   }
@@ -6483,7 +6538,7 @@ async function applySortChange(nextBy, nextDir) {
   state.sortBy = nextBy;
   state.sortDir = nextDir;
   syncSortControls();
-  loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true, saveSort: true });
+  reloadIntendedView({ saveSort: true, directoryOnly: true });
 }
 
 async function submitActionDialog() {
@@ -6632,11 +6687,7 @@ function bindToolbarEvents() {
   });
 
   el.btnRefresh.addEventListener('click', () => {
-    if (state.mode === 'directory') {
-      loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true, forceRefresh: true });
-    } else {
-      loadArtifacts({ forceRefresh: true });
-    }
+    reloadIntendedView({ forceRefresh: true });
   });
 
   el.btnClearInvalidPins.addEventListener('click', async () => {
@@ -6730,9 +6781,7 @@ function bindToolbarEvents() {
         el.chkHidden.checked = Boolean(state.prefs.showHidden);
       },
       onSuccess: () => {
-        if (state.mode === 'directory') {
-          loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
-        }
+        reloadIntendedView({ directoryOnly: true });
       },
     });
   });
@@ -6761,7 +6810,7 @@ function bindToolbarEvents() {
 
   el.chkInternal.addEventListener('change', () => {
     state.includeInternal = el.chkInternal.checked;
-    loadArtifacts();
+    loadArtifacts({ preserveQuery: true });
   });
 
   el.btnBack.addEventListener('click', () => navigateHistory(-1));
@@ -6840,11 +6889,7 @@ function bindToolbarEvents() {
     cancelSearchTimer();
     searchTimer = setTimeout(() => {
       searchTimer = null;
-      if (state.mode === 'directory') {
-        loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
-      } else {
-        loadArtifacts();
-      }
+      reloadIntendedView({ preserveQuery: true });
     }, 160);
   });
 
@@ -6854,30 +6899,22 @@ function bindToolbarEvents() {
       e.preventDefault();
       e.stopPropagation();
       clearSearchState();
-      if (state.mode === 'directory') {
-        loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
-      } else {
-        loadArtifacts();
-      }
+      reloadIntendedView({ preserveQuery: true });
     }
   });
 
   el.btnClearSearch.addEventListener('click', () => {
     clearSearchState();
     el.searchInput.focus();
-    if (state.mode === 'directory') {
-      loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
-    } else {
-      loadArtifacts();
-    }
+    reloadIntendedView({ preserveQuery: true });
   });
 
   el.btnRecursive.addEventListener('click', () => {
     state.recursiveSearch = !state.recursiveSearch;
     el.btnRecursive.setAttribute('aria-pressed', String(state.recursiveSearch));
     syncSearchPlaceholder();
-    if (state.mode === 'directory' && state.query.trim()) {
-      loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
+    if ((viewIntent.mode || state.mode) === 'directory' && state.query.trim()) {
+      reloadIntendedView({ preserveQuery: true, directoryOnly: true });
     } else if (state.recursiveSearch) {
       focusIfAvailable(el.searchInput);
     }
@@ -7048,11 +7085,7 @@ function handleGlobalKeydown(e) {
 
   if (e.key === 'F5') {
     e.preventDefault();
-    if (state.mode === 'directory') {
-      loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true, forceRefresh: true });
-    } else {
-      loadArtifacts({ forceRefresh: true });
-    }
+    reloadIntendedView({ forceRefresh: true });
     return;
   }
 

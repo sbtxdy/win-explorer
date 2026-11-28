@@ -3668,3 +3668,174 @@ test('browser empty-state reload actions keep focus in list-container and cancel
   await flush();
   assert.equal(fakeBtn.classList.contains('is-copied'), false, 'canceled copy animation must remove .is-copied');
 });
+
+test('browser search, sort, refresh, and showHidden honor in-flight viewIntent instead of reverting to stale state', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const timers = [];
+  env.sandbox.setTimeout = (fn, ms) => {
+    const entry = { fn, ms, cleared: false };
+    timers.push(entry);
+    return timers.length;
+  };
+  env.sandbox.clearTimeout = (id) => {
+    if (timers[id - 1]) timers[id - 1].cleared = true;
+  };
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: env.posted[0].id,
+    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
+  });
+  await flush();
+
+  const makeDirPayload = (dirPath, names) => ({
+    mode: 'directory',
+    listing: {
+      currentPath: dirPath,
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:', path: 'D:\\' }, { name: dirPath.split('\\').pop(), path: dirPath }],
+      entries: names.map((name) => ({
+        name,
+        path: `${dirPath}\\${name}`,
+        isDirectory: !name.includes('.'),
+        size: 16,
+        mtimeMs: 1000,
+        ext: name.includes('.') ? `.${name.split('.').pop()}` : '',
+      })),
+      totalCount: names.length,
+      truncated: false,
+    },
+    roots: [{ label: 'slow-b', path: 'D:\\slow-b', category: 'pinned', badge: '收藏' }],
+    prefs: { showHidden: false, sortBy: 'name', sortDir: 'asc' },
+  });
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { structuredContent: makeDirPayload('D:\\slow-a', ['a.md', 'sub']) },
+  });
+  await flush();
+
+  const listCalls = () => env.posted.filter((m) => m.params?.name === 'list_directory');
+  const artCalls = () => env.posted.filter((m) => m.params?.name === 'get_recent_artifacts');
+
+  // 1) Click Artifacts tab (in-flight; state.mode is still 'directory'), then immediately type a search query.
+  env.elements.get('tab-artifacts').click();
+  assert.equal(artCalls().length, 1);
+  const listCountBefore = listCalls().length;
+
+  const searchInput = env.elements.get('search-input');
+  searchInput.value = 'plan';
+  searchInput.dispatch('input');
+  timers.findLast((t) => t.ms === 160 && !t.cleared).fn();
+
+  assert.equal(listCalls().length, listCountBefore, 'searching during in-flight artifacts switch must not call list_directory');
+  assert.equal(artCalls().length, 2);
+  assert.equal(artCalls().at(-1).params.arguments.query, 'plan');
+
+  // Refreshing and toggling showHidden during in-flight artifacts switch must stay on artifacts and not revert to directory.
+  env.elements.get('btn-refresh').click();
+  assert.equal(listCalls().length, listCountBefore);
+  assert.equal(artCalls().length, 3);
+  assert.equal(artCalls().at(-1).params.arguments.forceRefresh, true);
+  assert.equal(artCalls().at(-1).params.arguments.query, 'plan');
+
+  const chkHidden = env.elements.get('chk-hidden');
+  chkHidden.checked = true;
+  chkHidden.dispatch('change');
+  const prefReq = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: prefReq.id,
+    result: { structuredContent: { prefs: { showHidden: true, sortBy: 'name', sortDir: 'asc' } } },
+  });
+  await flush();
+  assert.equal(listCalls().length, listCountBefore, 'showHidden change during in-flight artifacts load must not cancel artifacts');
+
+  // Final artifacts response arrives and preserves the user's in-flight search query (also drain superseded requests).
+  for (const stale of artCalls().slice(0, -1)) {
+    env.emitWindowMessage({
+      jsonrpc: '2.0',
+      id: stale.id,
+      result: { structuredContent: { mode: 'artifacts', artifacts: { items: [] } } },
+    });
+  }
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: artCalls().at(-1).id,
+    result: {
+      structuredContent: {
+        mode: 'artifacts',
+        artifacts: { items: [{ name: 'plan.md', path: 'D:\\plan.md', exists: true, isDirectory: false }] },
+      },
+    },
+  });
+  await flush();
+  assert.equal(searchInput.value, 'plan', 'in-flight search query must not be cleared on artifacts arrival');
+  assert.equal(env.elements.get('tab-artifacts').classList.contains('active'), true);
+
+  // 2) Switch back to directory D:\slow-a, then start navigating to slow directory D:\slow-b (in-flight).
+  env.elements.get('tab-dir').click();
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: listCalls().at(-1).id,
+    result: { structuredContent: makeDirPayload('D:\\slow-a', ['a.md']) },
+  });
+  await flush();
+
+  const slowBChip = Array.from(env.elements.get('roots-bar').querySelectorAll('.root-chip')).find((c) =>
+    c.textContent.includes('slow-b')
+  );
+  assert.ok(slowBChip);
+  slowBChip.click();
+  assert.equal(listCalls().at(-1).params.arguments.path, 'D:\\slow-b');
+
+  // While D:\slow-b is still loading (state.currentPath is still D:\slow-a), change sort and then search.
+  const selSort = env.elements.get('sel-sort');
+  selSort.value = 'mtime:desc';
+  selSort.dispatch('change');
+  assert.equal(listCalls().at(-1).params.arguments.path, 'D:\\slow-b', 'sort during slow nav must target viewIntent.path');
+  assert.equal(listCalls().at(-1).params.arguments.sortBy, 'mtime');
+
+  searchInput.value = 'report';
+  searchInput.dispatch('input');
+  timers.findLast((t) => t.ms === 160 && !t.cleared).fn();
+  const reqSearchB = listCalls().at(-1);
+  assert.equal(reqSearchB.params.arguments.path, 'D:\\slow-b', 'search during slow nav must target viewIntent.path');
+  assert.equal(reqSearchB.params.arguments.query, 'report');
+
+  for (const stale of listCalls().slice(-3, -1)) {
+    env.emitWindowMessage({
+      jsonrpc: '2.0',
+      id: stale.id,
+      result: { structuredContent: makeDirPayload('D:\\slow-b', []) },
+    });
+  }
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: reqSearchB.id,
+    result: { structuredContent: makeDirPayload('D:\\slow-b', ['report.md']) },
+  });
+  await flush();
+  assert.equal(env.elements.get('btn-back').disabled, false, 'history entry for D:\\slow-b must be preserved across in-flight search');
+
+  // 3) Navigating back (historyIdx=0) and pressing F5 while in-flight must target D:\slow-a and still update historyIdx.
+  env.elements.get('btn-back').click();
+  const reqBack = listCalls().at(-1);
+  assert.equal(reqBack.params.arguments.path, 'D:\\slow-a');
+  env.emitWindowEvent('keydown', { key: 'F5', target: env.elements.get('list-container'), preventDefault() {} });
+  const reqF5Back = listCalls().at(-1);
+  assert.equal(reqF5Back.params.arguments.path, 'D:\\slow-a');
+  assert.equal(reqF5Back.params.arguments.forceRefresh, true);
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: reqBack.id,
+    result: { structuredContent: makeDirPayload('D:\\slow-a', []) },
+  });
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: reqF5Back.id,
+    result: { structuredContent: makeDirPayload('D:\\slow-a', ['a.md']) },
+  });
+  await flush();
+  assert.equal(env.elements.get('btn-forward').disabled, false, 'historyIdx must still advance on F5 during in-flight history nav');
+});

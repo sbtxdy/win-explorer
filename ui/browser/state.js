@@ -76,7 +76,11 @@ let inlineRenameSeq = 0;
 const enqueuePinMutation = createAsyncQueue();
 const prefBaseline = new Map();
 let inlineRenameNeedsRefreshDir = null;
-let viewIntent = { mode: 'directory', path: '', historyIdx: null };
+let viewIntent = { mode: 'directory', path: '', historyIdx: null, recordHistory: false, clearSearch: false };
+
+function resetViewIntent(mode = state.mode, path = mode === 'directory' ? state.currentPath : '') {
+  viewIntent = { mode, path, historyIdx: null, recordHistory: false, clearSearch: false };
+}
 let cacheStatsPending = false;
 let cleanCachePending = false;
 let toastTimer = null;
@@ -299,7 +303,7 @@ const rpc = window.WinExplorerRpc.createBridge({
       state.receivedInitialResult = true;
       recovery.cancel();
       state.hasPayload = false;
-      viewIntent = { mode: state.mode, path: state.currentPath, historyIdx: null };
+      resetViewIntent();
       setEmptyMessage(el.listContainer, `加载失败：${errMsg}`, 'empty-state');
       reportBrowserSize();
       return;
@@ -458,7 +462,7 @@ const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
   } catch (err) {
     if (isCurrent()) {
       cancelInFlightListLoad();
-      viewIntent = { mode: state.mode, path: state.currentPath, historyIdx: null };
+      resetViewIntent();
       setEmptyMessage(el.listContainer, `加载失败：${err.message}`, 'empty-state');
       reportBrowserSize();
     }
@@ -582,7 +586,7 @@ function handleStructuredPayload(
   if (sc.artifacts) {
     state.artifacts = sc.artifacts.items || [];
   }
-  viewIntent = { mode: state.mode, path: state.currentPath, historyIdx: null };
+  resetViewIntent();
   const locationChanged = state.mode !== prevMode || (sc.listing && !samePath(prevPath, state.currentPath));
   if (locationChanged) {
     el.listContainer.scrollTop = 0;
@@ -657,6 +661,8 @@ async function loadDirectory(targetPath, options = {}) {
     mode: 'directory',
     path: nextPath,
     historyIdx: typeof targetHistoryIdx === 'number' ? targetHistoryIdx : null,
+    recordHistory: Boolean(recordHistory),
+    clearSearch: shouldClearSearch,
   };
   const seq = ++listReqSeq;
   beginListLoading({ spinRefresh: forceRefresh });
@@ -690,7 +696,7 @@ async function loadDirectory(targetPath, options = {}) {
     endListLoading();
     pendingNavDirection = 'none';
     const wasFocusOnTabs = document.activeElement === el.tabDir || document.activeElement === el.tabArtifacts;
-    viewIntent = { mode: state.mode, path: state.currentPath, historyIdx: null };
+    resetViewIntent();
     renderTabsAndToolbar();
     if (wasFocusOnTabs) {
       focusIfAvailable(state.mode === 'directory' ? el.tabDir : el.tabArtifacts);
@@ -699,7 +705,7 @@ async function loadDirectory(targetPath, options = {}) {
   }
 }
 
-async function loadArtifacts({ forceRefresh = false } = {}) {
+async function loadArtifacts({ forceRefresh = false, preserveQuery = false } = {}) {
   ctxMenu.close();
   cancelSearchTimer();
   resetInlineRenameState();
@@ -708,11 +714,17 @@ async function loadArtifacts({ forceRefresh = false } = {}) {
     if (state.mode === 'directory') renderBreadcrumbs();
   }
 
-  const shouldClearSearch = state.mode !== 'artifacts';
+  const shouldClearSearch = !preserveQuery && state.mode !== 'artifacts';
   const requestQuery = shouldClearSearch ? '' : state.query;
   pendingNavDirection = state.mode !== 'artifacts' ? 'tab-right' : 'none';
 
-  viewIntent = { mode: 'artifacts', path: '', historyIdx: null };
+  viewIntent = {
+    mode: 'artifacts',
+    path: '',
+    historyIdx: null,
+    recordHistory: false,
+    clearSearch: shouldClearSearch,
+  };
   const seq = ++listReqSeq;
   beginListLoading({ spinRefresh: forceRefresh });
   try {
@@ -732,7 +744,7 @@ async function loadArtifacts({ forceRefresh = false } = {}) {
     endListLoading();
     pendingNavDirection = 'none';
     const wasFocusOnTabs = document.activeElement === el.tabDir || document.activeElement === el.tabArtifacts;
-    viewIntent = { mode: state.mode, path: state.currentPath, historyIdx: null };
+    resetViewIntent();
     renderTabsAndToolbar();
     if (wasFocusOnTabs) {
       focusIfAvailable(state.mode === 'directory' ? el.tabDir : el.tabArtifacts);
@@ -741,11 +753,45 @@ async function loadArtifacts({ forceRefresh = false } = {}) {
   }
 }
 
+function reloadIntendedView({
+  preserveQuery,
+  forceRefresh = false,
+  saveSort = false,
+  directoryOnly = false,
+} = {}) {
+  const targetMode = viewIntent.mode || state.mode;
+  if (targetMode === 'directory') {
+    const targetPath = viewIntent.path || state.currentPath;
+    const isInFlightNav =
+      state.mode !== 'directory' ||
+      (Boolean(targetPath) && !samePath(targetPath, state.currentPath)) ||
+      typeof viewIntent.historyIdx === 'number';
+    const keepQuery =
+      typeof preserveQuery === 'boolean'
+        ? preserveQuery
+        : !(isInFlightNav && viewIntent.clearSearch);
+    loadDirectory(targetPath, {
+      recordHistory: isInFlightNav ? Boolean(viewIntent.recordHistory) : false,
+      targetHistoryIdx: isInFlightNav ? viewIntent.historyIdx : null,
+      preserveQuery: keepQuery,
+      forceRefresh,
+      saveSort,
+    });
+  } else if (!directoryOnly) {
+    const isInFlightNav = state.mode !== 'artifacts';
+    const keepQuery =
+      typeof preserveQuery === 'boolean'
+        ? preserveQuery
+        : !(isInFlightNav && viewIntent.clearSearch);
+    loadArtifacts({ forceRefresh, preserveQuery: keepQuery });
+  }
+}
+
 function switchBrowserTab(targetMode) {
   if (viewIntent.mode === targetMode) return;
   if (state.mode === targetMode) {
     cancelInFlightListLoad();
-    viewIntent = { mode: state.mode, path: state.mode === 'directory' ? state.currentPath : '', historyIdx: null };
+    resetViewIntent();
     renderTabsAndToolbar();
     return;
   }

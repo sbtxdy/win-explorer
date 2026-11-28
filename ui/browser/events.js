@@ -59,7 +59,7 @@ async function applySortChange(nextBy, nextDir) {
   state.sortBy = nextBy;
   state.sortDir = nextDir;
   syncSortControls();
-  loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true, saveSort: true });
+  reloadIntendedView({ saveSort: true, directoryOnly: true });
 }
 
 async function submitActionDialog() {
@@ -208,11 +208,7 @@ function bindToolbarEvents() {
   });
 
   el.btnRefresh.addEventListener('click', () => {
-    if (state.mode === 'directory') {
-      loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true, forceRefresh: true });
-    } else {
-      loadArtifacts({ forceRefresh: true });
-    }
+    reloadIntendedView({ forceRefresh: true });
   });
 
   el.btnClearInvalidPins.addEventListener('click', async () => {
@@ -306,9 +302,7 @@ function bindToolbarEvents() {
         el.chkHidden.checked = Boolean(state.prefs.showHidden);
       },
       onSuccess: () => {
-        if (state.mode === 'directory') {
-          loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
-        }
+        reloadIntendedView({ directoryOnly: true });
       },
     });
   });
@@ -337,7 +331,7 @@ function bindToolbarEvents() {
 
   el.chkInternal.addEventListener('change', () => {
     state.includeInternal = el.chkInternal.checked;
-    loadArtifacts();
+    loadArtifacts({ preserveQuery: true });
   });
 
   el.btnBack.addEventListener('click', () => navigateHistory(-1));
@@ -416,11 +410,7 @@ function bindToolbarEvents() {
     cancelSearchTimer();
     searchTimer = setTimeout(() => {
       searchTimer = null;
-      if (state.mode === 'directory') {
-        loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
-      } else {
-        loadArtifacts();
-      }
+      reloadIntendedView({ preserveQuery: true });
     }, 160);
   });
 
@@ -430,30 +420,22 @@ function bindToolbarEvents() {
       e.preventDefault();
       e.stopPropagation();
       clearSearchState();
-      if (state.mode === 'directory') {
-        loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
-      } else {
-        loadArtifacts();
-      }
+      reloadIntendedView({ preserveQuery: true });
     }
   });
 
   el.btnClearSearch.addEventListener('click', () => {
     clearSearchState();
     el.searchInput.focus();
-    if (state.mode === 'directory') {
-      loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
-    } else {
-      loadArtifacts();
-    }
+    reloadIntendedView({ preserveQuery: true });
   });
 
   el.btnRecursive.addEventListener('click', () => {
     state.recursiveSearch = !state.recursiveSearch;
     el.btnRecursive.setAttribute('aria-pressed', String(state.recursiveSearch));
     syncSearchPlaceholder();
-    if (state.mode === 'directory' && state.query.trim()) {
-      loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
+    if ((viewIntent.mode || state.mode) === 'directory' && state.query.trim()) {
+      reloadIntendedView({ preserveQuery: true, directoryOnly: true });
     } else if (state.recursiveSearch) {
       focusIfAvailable(el.searchInput);
     }
@@ -624,11 +606,7 @@ function handleGlobalKeydown(e) {
 
   if (e.key === 'F5') {
     e.preventDefault();
-    if (state.mode === 'directory') {
-      loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true, forceRefresh: true });
-    } else {
-      loadArtifacts({ forceRefresh: true });
-    }
+    reloadIntendedView({ forceRefresh: true });
     return;
   }
 

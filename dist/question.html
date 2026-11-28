@@ -98,6 +98,8 @@
   --icon-terminal: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2' y='2.8' width='12' height='10.4' rx='1.6'/%3E%3Cpath d='m5 6.4 2.2 1.8L5 10M8.5 10h2.5'/%3E%3C/svg%3E");
   --icon-copy: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='5.5' y='5.5' width='8' height='8' rx='1.4'/%3E%3Cpath d='M3.5 10.5h-.8a1.2 1.2 0 0 1-1.2-1.2V3.7a1.2 1.2 0 0 1 1.2-1.2h5.6a1.2 1.2 0 0 1 1.2 1.2v.8'/%3E%3C/svg%3E");
   --icon-clip: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M11.6 7.4 6.9 12a2.6 2.6 0 1 1-3.7-3.7l5.7-5.7a1.7 1.7 0 1 1 2.4 2.4L5.9 10.4a.85.85 0 1 1-1.2-1.2l4.5-4.5'/%3E%3C/svg%3E");
+  --icon-cut: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='4.4' cy='4.4' r='1.7'/%3E%3Ccircle cx='4.4' cy='11.6' r='1.7'/%3E%3Cpath d='M5.7 5.5 13.4 12M5.7 10.5 13.4 4'/%3E%3C/svg%3E");
+  --icon-select-all: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 5V3.5a1 1 0 0 1 1-1H5M11 2.5h1.5a1 1 0 0 1 1 1V5M13.5 11v1.5a1 1 0 0 1-1 1H11M5 13.5H3.5a1 1 0 0 1-1-1V11'/%3E%3Crect x='5.4' y='5.4' width='5.2' height='5.2' rx='.8'/%3E%3C/svg%3E");
   --icon-search: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round'%3E%3Ccircle cx='7.2' cy='7.2' r='4.6'/%3E%3Cpath d='m10.7 10.7 3 3'/%3E%3C/svg%3E");
   --icon-star: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='black'%3E%3Cpath d='m8 2.1 1.8 3.6 4 .6-2.9 2.8.7 4L8 11.2 4.4 13.1l.7-4-2.9-2.8 4-.6L8 2.1Z'/%3E%3C/svg%3E");
   --icon-star-outline: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m8 2.3 1.75 3.55 3.92.57-2.84 2.76.67 3.9L8 11.24 4.5 13.08l.67-3.9-2.84-2.76 3.92-.57L8 2.3Z'/%3E%3C/svg%3E");
@@ -193,6 +195,9 @@ html[data-host-ready] body {
 [data-icon="external"] { --icon: var(--icon-external); }
 [data-icon="terminal"] { --icon: var(--icon-terminal); }
 [data-icon="copy"] { --icon: var(--icon-copy); }
+[data-icon="clip"] { --icon: var(--icon-clip); }
+[data-icon="cut"] { --icon: var(--icon-cut); }
+[data-icon="select-all"] { --icon: var(--icon-select-all); }
 [data-icon="star"] { --icon: var(--icon-star); }
 [data-icon="star-outline"] { --icon: var(--icon-star-outline); }
 [data-icon="refresh"] { --icon: var(--icon-refresh); }
@@ -5150,10 +5155,10 @@ async function pasteClipboardFiles({
   state.pasting = true;
   syncSubmitDisabled();
   try {
-    const res = await rpc.callServerTool(
-      'read_clipboard_files',
-      parseTextPaths ? { parseTextPaths: true } : {}
-    );
+    const clipboardArgs = {};
+    if (parseTextPaths) clipboardArgs.parseTextPaths = true;
+    if (textareaEl) clipboardArgs.preferText = true;
+    const res = await rpc.callServerTool('read_clipboard_files', clipboardArgs);
     if (!targetGuard.isActive()) return;
     const sc = (res && res.structuredContent) || {};
     const items = Array.isArray(sc.items) ? sc.items : [];
@@ -5438,11 +5443,12 @@ function syncQuestionChips(box, questionId, files, canPreview) {
 
 function openTextareaContextMenu(ta, questionId, clientX, clientY, options) {
   if (!ta || state.submission || state.submitting || !state.card) return;
-  const start = typeof ta.selectionStart === 'number' ? ta.selectionStart : ta.value.length;
+  const beforeValue = ta.value;
+  const start = typeof ta.selectionStart === 'number' ? ta.selectionStart : beforeValue.length;
   const end = typeof ta.selectionEnd === 'number' ? ta.selectionEnd : start;
   const selStart = Math.min(start, end);
   const selEnd = Math.max(start, end);
-  const selectedText = selEnd > selStart ? ta.value.slice(selStart, selEnd) : '';
+  const selectedText = selEnd > selStart ? beforeValue.slice(selStart, selEnd) : '';
 
   const entries = [
     {
@@ -5470,12 +5476,17 @@ function openTextareaContextMenu(ta, questionId, clientX, clientY, options) {
         },
       },
       {
+        icon: 'cut',
         label: '剪切',
         hint: 'Ctrl+X',
         action: async () => {
           const ok = await actions.copyText(selectedText, '已剪切选中文本');
           if (!ok || state.disposed || state.submission || state.submitting || ta.isConnected === false) return;
-          ta.value = ta.value.slice(0, selStart) + ta.value.slice(selEnd);
+          if (ta.value !== beforeValue) {
+            showStatus('内容已变动，已复制选中文本但未删除');
+            return;
+          }
+          ta.value = beforeValue.slice(0, selStart) + beforeValue.slice(selEnd);
           if (typeof ta.setSelectionRange === 'function') {
             ta.setSelectionRange(selStart, selStart);
           }
@@ -5486,10 +5497,11 @@ function openTextareaContextMenu(ta, questionId, clientX, clientY, options) {
       }
     );
   }
-  if (ta.value.length > 0) {
+  if (beforeValue.length > 0) {
     entries.push(
       { type: 'sep' },
       {
+        icon: 'select-all',
         label: '全选',
         hint: 'Ctrl+A',
         action: () => {

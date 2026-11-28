@@ -971,10 +971,10 @@ async function pasteClipboardFiles({
   state.pasting = true;
   syncSubmitDisabled();
   try {
-    const res = await rpc.callServerTool(
-      'read_clipboard_files',
-      parseTextPaths ? { parseTextPaths: true } : {}
-    );
+    const clipboardArgs = {};
+    if (parseTextPaths) clipboardArgs.parseTextPaths = true;
+    if (textareaEl) clipboardArgs.preferText = true;
+    const res = await rpc.callServerTool('read_clipboard_files', clipboardArgs);
     if (!targetGuard.isActive()) return;
     const sc = (res && res.structuredContent) || {};
     const items = Array.isArray(sc.items) ? sc.items : [];

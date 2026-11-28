@@ -3185,6 +3185,7 @@ test('question card supports Ctrl+V keydown fallback, textarea context menu, ric
 
   const clipReq1 = env.posted.filter((m) => m.params?.name === 'read_clipboard_files').at(-1);
   assert.ok(clipReq1);
+  assert.equal(clipReq1.params.arguments.preferText, true, 'textarea keydown fallback must pass preferText=true');
   env.emitWindowMessage({
     jsonrpc: '2.0',
     id: clipReq1.id,
@@ -3194,7 +3195,30 @@ test('question card supports Ctrl+V keydown fallback, textarea context menu, ric
   assert.equal(ta1.value, '前缀 剪贴板文字');
   assert.strictEqual(env.sandbox.document.activeElement, ta1, 'fallback text paste must focus textarea');
 
-  // 5) Right-click context menu on textarea exposes Paste / Copy / Cut / Select All and works via Win32 clipboard RPC.
+  // 4b) Per-question toolbar Paste button passes preferText=true, while global Paste keeps image priority (no preferText).
+  q1PasteBtn.click();
+  const clipReqBtn = env.posted.filter((m) => m.params?.name === 'read_clipboard_files').at(-1);
+  assert.ok(clipReqBtn && clipReqBtn.id !== clipReq1.id);
+  assert.equal(clipReqBtn.params.arguments.preferText, true, 'per-question paste button must pass preferText=true');
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: clipReqBtn.id,
+    result: { structuredContent: { kind: 'empty', items: [], text: '', truncated: false } },
+  });
+  await flush();
+
+  env.elements.get('btn-paste-global').click();
+  const clipReqGlobal = env.posted.filter((m) => m.params?.name === 'read_clipboard_files').at(-1);
+  assert.ok(clipReqGlobal && clipReqGlobal.id !== clipReqBtn.id);
+  assert.equal(clipReqGlobal.params.arguments.preferText, undefined, 'global paste button must keep image priority');
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: clipReqGlobal.id,
+    result: { structuredContent: { kind: 'empty', items: [], text: '', truncated: false } },
+  });
+  await flush();
+
+  // 5) Right-click context menu on textarea exposes Paste / Copy / Cut / Select All with aligned icons and works via Win32 clipboard RPC.
   ta1.setSelectionRange(0, 2);
   let ctxPrevented = false;
   ta1.dispatch('contextmenu', {
@@ -3211,11 +3235,14 @@ test('question card supports Ctrl+V keydown fallback, textarea context menu, ric
   assert.ok(menuLabels.some((l) => l.includes('复制')));
   assert.ok(menuLabels.some((l) => l.includes('剪切')));
   assert.ok(menuLabels.some((l) => l.includes('全选')));
+  const menuIcons = menuItems.map((b) => b.querySelector('.ctx-item-ico')?.dataset?.icon || null);
+  assert.deepEqual(menuIcons, ['clip', 'copy', 'cut', 'select-all'], 'all textarea context-menu items must carry mapped icons');
 
-  // Click Paste menu item to replace selected "前缀" with clipboard text.
+  // Click Paste menu item to replace selected "前缀" with clipboard text (with preferText=true).
   menuItems.find((b) => b.textContent.includes('粘贴')).click();
   const clipReq2 = env.posted.filter((m) => m.params?.name === 'read_clipboard_files').at(-1);
-  assert.ok(clipReq2 && clipReq2.id !== clipReq1.id);
+  assert.ok(clipReq2 && clipReq2.id !== clipReqGlobal.id);
+  assert.equal(clipReq2.params.arguments.preferText, true, 'textarea context-menu paste must pass preferText=true');
   env.emitWindowMessage({
     jsonrpc: '2.0',
     id: clipReq2.id,
@@ -3223,4 +3250,53 @@ test('question card supports Ctrl+V keydown fallback, textarea context menu, ric
   });
   await flush();
   assert.equal(ta1.value, '替换 剪贴板文字');
+
+  // 6) Context-menu Cut skips slicing when textarea value changed while async copy_text_to_clipboard was in flight.
+  ta1.setSelectionRange(0, 2);
+  ta1.dispatch('contextmenu', {
+    target: ta1,
+    clientX: 40,
+    clientY: 60,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  const cutBtn1 = Array.from(env.elements.get('ctx-menu').querySelectorAll('.ctx-menuitem')).find((b) =>
+    b.textContent.includes('剪切')
+  );
+  assert.ok(cutBtn1);
+  cutBtn1.click();
+  const copyReq1 = env.posted.filter((m) => m.params?.name === 'copy_text_to_clipboard').at(-1);
+  assert.ok(copyReq1 && copyReq1.params.arguments.text === '替换');
+  ta1.value = '用户新输入的完整句子';
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: copyReq1.id,
+    result: { structuredContent: { ok: true } },
+  });
+  await flush();
+  assert.equal(ta1.value, '用户新输入的完整句子', 'cut must not slice modified textarea after async copy resolves');
+  assert.match(env.elements.get('status-bar').textContent, /未删除/);
+
+  // 7) Context-menu Cut deletes selection normally when textarea value is unchanged.
+  ta1.setSelectionRange(0, 2);
+  ta1.dispatch('contextmenu', {
+    target: ta1,
+    clientX: 40,
+    clientY: 60,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  const cutBtn2 = Array.from(env.elements.get('ctx-menu').querySelectorAll('.ctx-menuitem')).find((b) =>
+    b.textContent.includes('剪切')
+  );
+  cutBtn2.click();
+  const copyReq2 = env.posted.filter((m) => m.params?.name === 'copy_text_to_clipboard').at(-1);
+  assert.ok(copyReq2 && copyReq2.id !== copyReq1.id && copyReq2.params.arguments.text === '用户');
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    id: copyReq2.id,
+    result: { structuredContent: { ok: true } },
+  });
+  await flush();
+  assert.equal(ta1.value, '新输入的完整句子');
 });

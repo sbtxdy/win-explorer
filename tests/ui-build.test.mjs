@@ -604,4 +604,60 @@ test('light and dark primary/danger buttons and scrollbar thumbs meet WCAG contr
   assert.match(browserCss, /@keyframes\s+uiStarPop\b/);
   assert.match(browserCss, /@keyframes\s+uiProgressSlide\b/);
   assert.match(browserCss, /\.ui-star-pop::before\s*\{[^}]*animation:\s*uiStarPop/);
+
+  // Browser first-row action Tab reachability without breaking theme.css base visibility contract.
+  assert.match(
+    browserCss,
+    /\.list-container:not\(:has\(\.file-row\.selected\s*~\s*\.file-row\.selected\)\)\s+\.row-actions:has\(button\[tabindex="0"\]\)\s*\{[^}]*visibility:\s*visible/
+  );
+
+  // Every data-icon / data-icon-start referenced in UI templates & scripts must be mapped in theme.css to a defined token.
+  const definedIconTokens = new Set([...rootBlock.matchAll(/(--icon-[a-z0-9-]+)\s*:/g)].map((m) => m[1]));
+  const mappedDataIcons = new Map(
+    [...themeCss.matchAll(/\[data-icon="([a-z0-9-]+)"\]\s*\{\s*--icon:\s*var\((--icon-[a-z0-9-]+)\);?\s*\}/g)].map(
+      (m) => [m[1], m[2]]
+    )
+  );
+  const mappedDataIconStarts = new Map(
+    [...themeCss.matchAll(/\[data-icon-start="([a-z0-9-]+)"\]\s*\{\s*--icon-start:\s*var\((--icon-[a-z0-9-]+)\);?\s*\}/g)].map(
+      (m) => [m[1], m[2]]
+    )
+  );
+  for (const [name, token] of mappedDataIcons) {
+    assert.ok(definedIconTokens.has(token), `[data-icon="${name}"] references undefined token ${token}`);
+  }
+  for (const [name, token] of mappedDataIconStarts) {
+    assert.ok(definedIconTokens.has(token), `[data-icon-start="${name}"] references undefined token ${token}`);
+  }
+  const usedIcons = new Set();
+  const usedIconStarts = new Set();
+  const uiDir = path.join(PLUGIN_ROOT, 'ui');
+  for (const sub of ['shared', 'inline', 'browser', 'question']) {
+    const dirPath = path.join(uiDir, sub);
+    for (const ent of fs.readdirSync(dirPath, { withFileTypes: true })) {
+      if (!ent.isFile() || (!ent.name.endsWith('.html') && !ent.name.endsWith('.js'))) continue;
+      const src = fs.readFileSync(path.join(dirPath, ent.name), 'utf8');
+      for (const m of src.matchAll(/\bdata-icon="([a-z0-9-]+)"/g)) usedIcons.add(m[1]);
+      for (const m of src.matchAll(/\bdata-icon-start="([a-z0-9-]+)"/g)) usedIconStarts.add(m[1]);
+      for (const m of src.matchAll(/\bdataset\.icon\s*=\s*([^;\n]+)/g)) {
+        for (const lit of m[1].matchAll(/'([a-z0-9-]+)'/g)) usedIcons.add(lit[1]);
+      }
+      for (const m of src.matchAll(/\bdataset\.iconStart\s*=\s*([^;\n]+)/g)) {
+        for (const lit of m[1].matchAll(/'([a-z0-9-]+)'/g)) usedIconStarts.add(lit[1]);
+      }
+      for (const m of src.matchAll(/\bicon:\s*([^,\n}]+)/g)) {
+        for (const lit of m[1].matchAll(/'([a-z0-9-]+)'/g)) usedIcons.add(lit[1]);
+      }
+    }
+  }
+  const actionsJs = fs.readFileSync(path.join(PLUGIN_ROOT, 'ui', 'shared', 'actions.js'), 'utf8');
+  const getIconBody = actionsJs.match(/function getIconName\([\s\S]*?\n\}/)?.[0] || '';
+  for (const m of getIconBody.matchAll(/return\s+'([a-z0-9-]+)'/g)) usedIcons.add(m[1]);
+  assert.ok(usedIcons.has('clip') && usedIcons.has('cut') && usedIcons.has('select-all'));
+  for (const name of usedIcons) {
+    assert.ok(mappedDataIcons.has(name), `missing [data-icon="${name}"] mapping in ui/shared/theme.css`);
+  }
+  for (const name of usedIconStarts) {
+    assert.ok(mappedDataIconStarts.has(name), `missing [data-icon-start="${name}"] mapping in ui/shared/theme.css`);
+  }
 });

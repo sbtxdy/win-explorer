@@ -782,6 +782,10 @@ html, body {
   color: var(--text-secondary);
 }
 
+.list-container:not(:has(.file-row.selected ~ .file-row.selected)) .row-actions:has(button[tabindex="0"]) {
+  visibility: visible;
+}
+
 .file-row:hover .row-actions,
 .list-container:not(:has(.file-row.selected ~ .file-row.selected)) .file-row.selected .row-actions,
 .file-row:focus-within .row-actions {
