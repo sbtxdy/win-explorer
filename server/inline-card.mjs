@@ -9,6 +9,7 @@ import {
   resolveExplicitPath,
   resolveUniquePathEntries,
 } from './fs-browse.mjs';
+import { annotateItemsWithGit, listGitChanges } from './git.mjs';
 import {
   computeCommonDir,
   computeRelativePath,
@@ -31,7 +32,44 @@ const STATUS_BADGE_MAP = {
   generated: { key: 'generated', label: '产物' },
   artifact: { key: 'generated', label: '产物' },
   exported: { key: 'exported', label: '导出' },
+  untracked: { key: 'untracked', label: '未跟踪' },
+  conflict: { key: 'conflict', label: '冲突' },
 };
+
+function applyGitDefaults(items) {
+  for (const item of items) {
+    if (!item.git) continue;
+    if (!item.status && item.git.badge) {
+      item.status = item.git.badge;
+      item.statusFromGit = true;
+    }
+    if (!item.note && item.git.note) {
+      item.note = item.git.note;
+      item.noteFromGit = true;
+    }
+  }
+  return items;
+}
+
+async function buildGitInlineItems(args, explicitBaseDir, { knownDrives, directoryTimeoutMs, maxVisible }) {
+  const rawTarget = args.git.trim();
+  const target = explicitBaseDir && !path.isAbsolute(rawTarget) ? path.join(explicitBaseDir, rawTarget) : rawTarget;
+  const { dirPath } = await resolveExplicitPath(target, { knownDrives, remoteTimeoutMs: directoryTimeoutMs });
+  const base = typeof args.gitBase === 'string' ? args.gitBase.trim() : '';
+  const result = await listGitChanges(dirPath, { base });
+  const repoName = path.basename(result.root) || result.root;
+  const label = `${repoName}${result.branch && result.branch !== '(detached)' ? `@${result.branch}` : ''}`;
+  return {
+    title: args.title || `Git 改动：${label}${base ? `（对比 ${base}）` : ''}`,
+    sourceDir: result.root,
+    sourceMode: 'git',
+    maxVisible,
+    items: result.items,
+    git: { root: result.root, scope: result.scope, base: result.base, branch: result.branch },
+    totalCount: result.totalCount,
+    ...(result.omittedCount > 0 ? { omittedCount: result.omittedCount } : {}),
+  };
+}
 
 export function normalizeStatusBadge(rawStatus) {
   if (typeof rawStatus !== 'string') return null;
@@ -61,6 +99,7 @@ export async function buildInlineItems(
 ) {
   const hasExplicitList = Array.isArray(args.items) || Array.isArray(args.paths);
   const hasDirectory = typeof args.directory === 'string' && Boolean(args.directory.trim());
+  const hasGit = typeof args.git === 'string' && Boolean(args.git.trim());
   const baseInfo = await resolveBaseDirAsync(args.baseDir, { knownDrives, remoteTimeoutMs });
   const explicitBaseDir = baseInfo?.path || null;
 
@@ -91,6 +130,10 @@ export async function buildInlineItems(
     ? Math.min(50, args.maxVisible)
     : 5;
 
+  if (hasGit && richEntries.length === 0) {
+    return buildGitInlineItems(args, explicitBaseDir, { knownDrives, directoryTimeoutMs, maxVisible });
+  }
+
   if (richEntries.length > 0 || (hasExplicitList && !hasDirectory)) {
     const { entries: resolvedEntries, truncated, omittedCount } = await resolveUniquePathEntries(richEntries, {
       baseDir: explicitBaseDir,
@@ -114,6 +157,11 @@ export async function buildInlineItems(
         };
       }
     );
+    await annotateItemsWithGit(items, {
+      base: typeof args.gitBase === 'string' ? args.gitBase.trim() : '',
+      knownDrives,
+    });
+    applyGitDefaults(items);
 
     const existingDirs = items
       .filter((it) => it.exists)

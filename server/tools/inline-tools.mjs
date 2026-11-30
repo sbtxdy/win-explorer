@@ -4,6 +4,7 @@ import {
   collectInlineArtifactItems,
   mapDirectoryEntriesToInlineItems,
 } from '../inline-card.mjs';
+import { GitError, annotateItemsWithGit, readGitDiff } from '../git.mjs';
 import {
   INLINE_URI,
   clearRemoteNegativeCache,
@@ -11,13 +12,14 @@ import {
   inspectFilePathAsync,
   mapWithConcurrency,
 } from '../paths.mjs';
-import { REMOTE_ACTION_TIMEOUT_MS, REMOTE_PROBE_TIMEOUT_MS, resolveDrivesForPaths } from './common.mjs';
+import { REMOTE_ACTION_TIMEOUT_MS, REMOTE_PROBE_TIMEOUT_MS, errorResult, resolveDrivesForPaths } from './common.mjs';
 
 async function handleShowFilesInline(args, { stateStore, shell }) {
   shell.warmUp();
   const pathCandidates = [
     args.baseDir,
     args.directory,
+    args.git,
     ...(Array.isArray(args.items) ? args.items : []),
     ...(Array.isArray(args.paths) ? args.paths : []),
   ];
@@ -40,19 +42,35 @@ async function handleShowFilesInline(args, { stateStore, shell }) {
   const missingNotice = missingItems.length > 0
     ? `（注意：${missingItems.length} 个路径不存在：${missingItems.slice(0, 5).map((it) => it.name).join('、')}${missingItems.length > 5 ? ' 等' : ''}）`
     : '';
+  const gitNotice = inlineData.sourceMode === 'git' && inlineData.items.length === 0 ? '（没有 git 改动）' : '';
 
   return {
     content: [
       {
         type: 'text',
-        text: `已在消息中展示 ${inlineData.items.length} 个文件（${inlineData.title}）。${truncatedNotice}${missingNotice}（卡片已渲染在当前位置，请仅用简短一句收尾，勿在卡片下方重复长篇汇报）`,
+        text: `已在消息中展示 ${inlineData.items.length} 个文件（${inlineData.title}）。${gitNotice}${truncatedNotice}${missingNotice}（卡片已渲染在当前位置，请仅用简短一句收尾，勿在卡片下方重复长篇汇报）`,
       },
     ],
     structuredContent: inlineData,
   };
 }
 
-async function refreshInlineFiles({ paths, directory, mode }, { shell, stateStore } = {}) {
+async function refreshInlineFiles({ paths, directory, mode, git, gitBase }, { shell, stateStore } = {}) {
+  if (mode === 'git') {
+    const knownDrives = await resolveDrivesForPaths([git], shell);
+    const data = await buildInlineItems({ git, gitBase }, stateStore, { knownDrives, remoteTimeoutMs: REMOTE_PROBE_TIMEOUT_MS });
+    return {
+      content: [{ type: 'text', text: `已重新读取 git 改动（共 ${data.items.length} 项）` }],
+      structuredContent: {
+        mode: 'git',
+        sourceDir: data.sourceDir,
+        items: data.items,
+        git: data.git,
+        totalCount: data.totalCount,
+        ...(data.omittedCount > 0 ? { omittedCount: data.omittedCount } : {}),
+      },
+    };
+  }
   if (mode === 'artifacts') {
     const recent = await collectInlineArtifactItems({ forceRefresh: true, limit: 30 });
     return {
@@ -101,6 +119,7 @@ async function refreshInlineFiles({ paths, directory, mode }, { shell, stateStor
     const timeoutMs = getRemoteProbeTimeoutMs(p, knownDrives, REMOTE_PROBE_TIMEOUT_MS);
     return inspectFilePathAsync(p, { timeoutMs });
   });
+  await annotateItemsWithGit(items, { base: typeof gitBase === 'string' ? gitBase.trim() : '', knownDrives });
   return {
     content: [{ type: 'text', text: `已刷新 ${items.length} 项文件信息` }],
     structuredContent: { items },
@@ -137,6 +156,8 @@ export const INLINE_TOOLS = [
           },
           baseDir: { type: 'string', description: '解析相对路径的基准目录' },
           directory: { type: 'string', description: '未传 paths/items 时列出该目录；均不传则列出最近产出' },
+          git: { type: 'string', description: '未传 paths/items 时列出该仓库或子目录的 git 改动' },
+          gitBase: { type: 'string', description: '可选 git 比较基准，如 HEAD~3、main...HEAD；不传则看工作区' },
           title: { type: 'string', description: '卡片标题' },
           maxVisible: { type: 'integer', description: '折叠默认条数（默认 5）' },
         },
@@ -155,11 +176,50 @@ export const INLINE_TOOLS = [
         properties: {
           paths: { type: 'array', items: { type: 'string' } },
           directory: { type: 'string' },
-          mode: { type: 'string', enum: ['artifacts'] },
+          mode: { type: 'string', enum: ['artifacts', 'git'] },
+          git: { type: 'string' },
+          gitBase: { type: 'string' },
         },
       },
       _meta: { ui: { visibility: ['app'] } },
     },
     handler: refreshInlineFiles,
   },
+  {
+    schema: {
+      name: 'get_git_diff',
+      title: '读取 git 差异',
+      description: '读取卡片内单个文件的 git 差异。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          oldPath: { type: 'string' },
+          base: { type: 'string' },
+        },
+        required: ['path'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleGetGitDiff,
+  },
 ];
+
+async function handleGetGitDiff({ path: targetPath, oldPath, base } = {}) {
+  try {
+    const diff = await readGitDiff({
+      path: targetPath,
+      oldPath: typeof oldPath === 'string' ? oldPath : '',
+      base: typeof base === 'string' ? base.trim() : '',
+    });
+    const added = diff.sections.reduce((sum, s) => sum + s.added, 0);
+    const deleted = diff.sections.reduce((sum, s) => sum + s.deleted, 0);
+    return {
+      content: [{ type: 'text', text: diff.clean ? `${diff.rel} 没有 git 改动` : `${diff.rel}：+${added} -${deleted}` }],
+      structuredContent: diff,
+    };
+  } catch (err) {
+    if (err instanceof GitError) return errorResult(err.message);
+    throw err;
+  }
+}

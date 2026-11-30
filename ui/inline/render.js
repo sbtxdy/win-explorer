@@ -218,6 +218,26 @@ function createInlineRow(item) {
     nameLine.appendChild(badge);
   }
 
+  const git = item.git;
+  if (git && (git.binary || git.added || git.deleted)) {
+    const stat = document.createElement('span');
+    stat.className = 'diffstat';
+    if (git.binary) {
+      stat.textContent = '二进制';
+      stat.title = 'git：二进制文件有改动';
+    } else {
+      for (const [cls, text] of [['add', git.added ? `+${git.added}` : ''], ['del', git.deleted ? `−${git.deleted}` : '']]) {
+        if (!text) continue;
+        const part = document.createElement('span');
+        part.className = cls;
+        part.textContent = text;
+        stat.appendChild(part);
+      }
+      stat.title = `git：新增 ${git.added || 0} 行，删除 ${git.deleted || 0} 行`;
+    }
+    nameLine.appendChild(stat);
+  }
+
   if (!exists && (!item.status || item.status.key !== 'deleted')) {
     const miss = document.createElement('span');
     miss.className = 'missing-tag';
@@ -286,6 +306,7 @@ function createInlineRow(item) {
       canPreview: rpc.canPreview(),
       actions,
       className: 'actions',
+      ...getDiffMenuOptions(item),
     })
   );
 
@@ -320,10 +341,95 @@ function createInlineRow(item) {
     e.preventDefault();
     e.stopPropagation();
     selectInlineRowByPath(item.path, false);
-    openItemContextMenu({ ctxMenu, rpc, actions, item, rowEl: row, clientX: e.clientX, clientY: e.clientY });
+    openItemContextMenu({ ctxMenu, rpc, actions, item, rowEl: row, clientX: e.clientX, clientY: e.clientY, ...getDiffMenuOptions(item) });
   });
 
   return row;
+}
+
+function appendDiffNote(parent, text, tone = '') {
+  const note = document.createElement('div');
+  note.className = `diff-note${tone ? ` ${tone}` : ''}`;
+  note.textContent = text;
+  parent.appendChild(note);
+}
+
+function createDiffLine(line) {
+  const el = document.createElement('div');
+  const kind = line.t === '+' ? 'add' : line.t === '-' ? 'del' : line.t === '\\' ? 'meta' : 'ctx';
+  el.className = `diff-line ${kind}`;
+  const oldNo = document.createElement('span');
+  oldNo.className = 'diff-ln';
+  oldNo.textContent = line.o != null ? String(line.o) : '';
+  const newNo = document.createElement('span');
+  newNo.className = 'diff-ln';
+  newNo.textContent = line.n != null ? String(line.n) : '';
+  const code = document.createElement('span');
+  code.className = 'diff-code';
+  code.textContent = kind === 'meta' ? line.s : `${line.t}${line.s}`;
+  el.appendChild(oldNo);
+  el.appendChild(newNo);
+  el.appendChild(code);
+  return el;
+}
+
+function createDiffPanel(item, entry) {
+  const panel = document.createElement('div');
+  panel.className = 'diff-panel';
+  panel.dataset.diffFor = item.path;
+  panel.setAttribute('role', 'region');
+  panel.setAttribute('aria-label', `${item.name} 的 git 差异`);
+  if (entry.status === 'loading') {
+    appendDiffNote(panel, '正在读取差异…');
+    return panel;
+  }
+  if (entry.status === 'error') {
+    appendDiffNote(panel, `读取差异失败：${entry.error}`, 'is-error');
+    return panel;
+  }
+  const sections = entry.data?.sections || [];
+  if (!sections.length) {
+    appendDiffNote(panel, '当前没有 git 改动');
+    return panel;
+  }
+  for (const section of sections) {
+    const head = document.createElement('div');
+    head.className = 'diff-section-head';
+    const label = document.createElement('span');
+    label.textContent = section.label;
+    head.appendChild(label);
+    if (section.added || section.deleted) {
+      const add = document.createElement('span');
+      add.className = 'add';
+      add.textContent = `+${section.added}`;
+      const del = document.createElement('span');
+      del.className = 'del';
+      del.textContent = `−${section.deleted}`;
+      head.appendChild(add);
+      head.appendChild(del);
+    }
+    panel.appendChild(head);
+    if (section.binary) {
+      appendDiffNote(panel, '二进制文件，无法显示文本差异');
+      continue;
+    }
+    if (!section.hunks.length) {
+      appendDiffNote(panel, section.truncated ? '差异过长，已省略' : '没有文本差异（可能仅重命名或权限变更）');
+      continue;
+    }
+    const body = document.createElement('div');
+    body.className = 'diff-body';
+    for (const hunk of section.hunks) {
+      const hunkHead = document.createElement('div');
+      hunkHead.className = 'diff-hunk';
+      hunkHead.textContent = hunk.header;
+      body.appendChild(hunkHead);
+      for (const line of hunk.lines) body.appendChild(createDiffLine(line));
+    }
+    panel.appendChild(body);
+    if (section.truncated) appendDiffNote(panel, '差异过长，仅显示前一部分', 'is-warn');
+  }
+  return panel;
 }
 
 function setScopedButtonLabel(btn, visibleLabel, scopeSuffix = '') {
@@ -368,6 +474,7 @@ function render() {
   const caps = rpc.getHostCapabilities();
   const canRescanDir = state.sourceMode === 'directory' && Boolean(state.sourceDirectory);
   const canRescanArtifacts = state.sourceMode === 'artifacts';
+  const canRescanGit = state.sourceMode === 'git' && Boolean(state.git?.scope || state.git?.root);
 
   elTitle.textContent = state.title || '产出文件列表';
   elCountPill.classList.toggle('is-checked', checkedCount > 0);
@@ -423,12 +530,14 @@ function render() {
     setScopedButtonLabel(elBtnCopyAll, '复制路径', isSingleUnchecked ? '' : `（${scopeLabel}）`);
   }
   elBtnCopyAll.style.display = actionScope.length > 0 ? 'inline-block' : 'none';
-  elBtnRefresh.style.display = totalAll || canRescanDir || canRescanArtifacts ? 'inline-block' : 'none';
-  elBtnRefresh.title = canRescanDir
+  elBtnRefresh.style.display = totalAll || canRescanDir || canRescanArtifacts || canRescanGit ? 'inline-block' : 'none';
+  elBtnRefresh.title = canRescanGit
+    ? '重新读取 git 改动列表与行数统计'
+    : canRescanDir
     ? '重新扫描当前目录的最新文件列表、大小和修改时间'
     : canRescanArtifacts
       ? '重新扫描最近 Antigravity 产出文件列表、大小和修改时间'
-      : '重新检查文件是否存在、大小和修改时间';
+      : '重新检查文件是否存在、大小、修改时间和 git 状态';
   elBtnDir.title = state.sourceDir || '';
   elBtnDir.style.display = state.sourceDir ? 'inline-block' : 'none';
   const focusInFilterBar = Boolean(
@@ -444,7 +553,7 @@ function render() {
 
   if (totalAll === 0) {
     renderCollapseBar(false, 0, limit);
-    setEmptyMessage(elList, '暂无文件', 'empty');
+    setEmptyMessage(elList, state.sourceMode === 'git' ? '没有 git 改动' : '暂无文件', 'empty');
     if (listFocusSnapshot && isFocusLost()) focusIfAvailable(elList);
     reportSize();
     return;
@@ -485,6 +594,11 @@ function render() {
       }
     }
     frag.appendChild(row);
+    const diffEntry = state.diffs.get(normalizeUiPath(item.path));
+    if (diffEntry && canShowDiff(item)) {
+      row.classList.add('diff-open');
+      frag.appendChild(createDiffPanel(item, diffEntry));
+    }
   });
   elList.replaceChildren(frag);
   syncInlineRowActionTabIndex();

@@ -1543,6 +1543,142 @@ dialog.win-modal[open]::backdrop {
   background: var(--dot-renamed);
 }
 
+.status-dot.untracked,
+.status-badge.untracked::before {
+  background: var(--dot-added);
+}
+
+.status-dot.conflict,
+.status-badge.conflict::before {
+  background: var(--dot-deleted);
+}
+
+.status-badge.conflict {
+  color: var(--text-danger);
+}
+
+.diffstat {
+  display: inline-flex;
+  gap: 4px;
+  flex-shrink: 0;
+  font-family: var(--font-mono-ui);
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.diffstat .add,
+.diff-section-head .add {
+  color: var(--text-success);
+}
+
+.diffstat .del,
+.diff-section-head .del {
+  color: var(--text-danger);
+}
+
+.mini-btn.diff[aria-expanded="true"] {
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+}
+
+.diff-panel {
+  margin: 2px 4px 6px 33px;
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--radius-item);
+  background: var(--bg-secondary);
+  overflow: hidden;
+  user-select: text;
+}
+
+.diff-section-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border-secondary);
+}
+
+.diff-section-head .add,
+.diff-section-head .del {
+  font-family: var(--font-mono-ui);
+  font-weight: 400;
+}
+
+.diff-body {
+  max-height: 260px;
+  overflow: auto;
+  font-family: var(--font-mono-ui);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.diff-hunk {
+  padding: 2px 8px;
+  color: var(--text-info);
+  background: var(--bg-info);
+  white-space: pre;
+}
+
+.diff-line {
+  display: grid;
+  grid-template-columns: 3.2em 3.2em max-content;
+  min-width: max-content;
+}
+
+.diff-ln {
+  padding: 0 6px 0 0;
+  text-align: right;
+  color: var(--text-tertiary);
+  opacity: 0.75;
+  user-select: none;
+}
+
+.diff-code {
+  padding: 0 10px 0 4px;
+  white-space: pre;
+  color: var(--text-primary);
+}
+
+.diff-line.add {
+  background: var(--bg-success);
+}
+
+.diff-line.add .diff-code {
+  color: var(--text-success);
+}
+
+.diff-line.del {
+  background: var(--bg-danger);
+}
+
+.diff-line.del .diff-code {
+  color: var(--text-danger);
+}
+
+.diff-line.meta .diff-code {
+  color: var(--text-tertiary);
+  font-style: italic;
+}
+
+.diff-note {
+  padding: 6px 8px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.diff-note.is-error {
+  color: var(--text-danger);
+}
+
+.diff-note.is-warn {
+  color: var(--text-warning);
+}
+
 .status-dot.generated,
 .status-dot.exported,
 .status-badge.generated::before,
@@ -3364,6 +3500,8 @@ function buildItemContextMenu({
   onQuickLook = null,
   onRename = null,
   onTrash = null,
+  onDiff = null,
+  diffOpen = false,
 }) {
   const entries = [];
   const exists = item.exists !== false;
@@ -3423,6 +3561,16 @@ function buildItemContextMenu({
       icon: 'eye',
       hint: 'Space',
       action: () => onQuickLook(item, rowEl),
+    });
+    entries.push({ type: 'sep' });
+  }
+
+  if (typeof onDiff === 'function') {
+    entries.push({
+      label: diffOpen ? '收起 git 差异' : '查看 git 差异',
+      icon: 'code',
+      hint: 'D',
+      action: () => onDiff(item, rowEl),
     });
     entries.push({ type: 'sep' });
   }
@@ -3521,6 +3669,8 @@ function createItemRowActions({
   actions,
   onQuickLook = null,
   className = 'actions',
+  onDiff = null,
+  diffOpen = false,
 }) {
   const exists = item.exists !== false;
   const broken = Boolean(item.isBrokenLink);
@@ -3587,6 +3737,22 @@ function createItemRowActions({
       });
       wrap.appendChild(btnQuickLook);
     }
+  }
+
+  if (typeof onDiff === 'function') {
+    const btnDiff = document.createElement('button');
+    btnDiff.type = 'button';
+    btnDiff.className = 'mini-btn diff';
+    btnDiff.dataset.rowAction = 'diff';
+    btnDiff.textContent = diffOpen ? '收起' : '差异';
+    btnDiff.title = diffOpen ? '收起 git 差异 (D)' : '在卡片内展开 git 差异 (D)';
+    btnDiff.setAttribute('aria-expanded', diffOpen ? 'true' : 'false');
+    if (targetName) btnDiff.setAttribute('aria-label', `${diffOpen ? '收起' : '查看'} ${targetName} 的 git 差异`);
+    btnDiff.addEventListener('click', (e) => {
+      e.stopPropagation();
+      onDiff(item, rowEl);
+    });
+    wrap.appendChild(btnDiff);
   }
 
   if (!item.isDirectory && exists && !broken) {
@@ -3704,6 +3870,8 @@ const state = {
   hasPayload: false,
   receivedToolInput: false,
   lastToolInputArgs: null,
+  git: null,
+  diffs: new Map(),
 };
 
 const elTitle = document.getElementById('title');
@@ -3828,6 +3996,8 @@ function applyPayload(sc) {
   state.sourceMode = sc.sourceMode || 'list';
   state.sourceDirectory = sc.sourceDirectory || (state.sourceMode === 'directory' ? state.sourceDir : null);
   state.items = Array.isArray(sc.items) ? sc.items : [];
+  state.git = sc.git && typeof sc.git === 'object' ? sc.git : null;
+  state.diffs.clear();
   state.truncated = Boolean(sc.truncated);
   state.omittedCount = Number.isInteger(sc.omittedCount) && sc.omittedCount > 0 ? sc.omittedCount : 0;
   state.totalCount = Number.isInteger(sc.totalCount) && sc.totalCount >= state.items.length ? sc.totalCount : null;
@@ -3924,7 +4094,8 @@ function computeViewState() {
 async function refreshFiles() {
   const canRescanDir = state.sourceMode === 'directory' && Boolean(state.sourceDirectory);
   const canRescanArtifacts = state.sourceMode === 'artifacts';
-  if (elBtnRefresh.disabled || (!state.items.length && !canRescanDir && !canRescanArtifacts)) return;
+  const canRescanGit = state.sourceMode === 'git' && Boolean(state.git?.scope || state.git?.root);
+  if (elBtnRefresh.disabled || (!state.items.length && !canRescanDir && !canRescanArtifacts && !canRescanGit)) return;
   const generation = refreshGeneration;
   const hadFocus = document.activeElement === elBtnRefresh;
   elBtnRefresh.disabled = true;
@@ -3939,11 +4110,14 @@ async function refreshFiles() {
     }
   }, 160);
   try {
-    const args = canRescanDir
-      ? { directory: state.sourceDirectory }
-      : canRescanArtifacts
-        ? { mode: 'artifacts' }
-        : { paths: state.items.map((item) => item.path) };
+    const listGitBase = state.items.find((item) => item.git?.base)?.git.base;
+    const args = canRescanGit
+      ? { mode: 'git', git: state.git.scope || state.git.root, ...(state.git.base ? { gitBase: state.git.base } : {}) }
+      : canRescanDir
+        ? { directory: state.sourceDirectory }
+        : canRescanArtifacts
+          ? { mode: 'artifacts' }
+          : { paths: state.items.map((item) => item.path), ...(listGitBase ? { gitBase: listGitBase } : {}) };
     const res = await rpc.callServerTool('refresh_inline_files', args);
     if (generation !== refreshGeneration) return;
     const updates = res?.structuredContent?.items;
@@ -3951,12 +4125,14 @@ async function refreshFiles() {
     const rescanMode = res?.structuredContent?.mode;
     if (
       (canRescanDir && rescanMode === 'directory') ||
-      (canRescanArtifacts && rescanMode === 'artifacts')
+      (canRescanArtifacts && rescanMode === 'artifacts') ||
+      (canRescanGit && rescanMode === 'git')
     ) {
       const rescanSc = res.structuredContent;
       if (canRescanArtifacts && rescanSc?.sourceDir) {
         state.sourceDir = rescanSc.sourceDir;
       }
+      if (canRescanGit && rescanSc?.git) state.git = rescanSc.git;
       state.items = updates;
       state.truncated = Boolean(rescanSc?.truncated);
       state.omittedCount = Number.isInteger(rescanSc?.omittedCount) && rescanSc.omittedCount > 0
@@ -3973,7 +4149,10 @@ async function refreshFiles() {
         state.selectedPath = null;
       }
       render();
-      if (canRescanArtifacts) {
+      reloadOpenDiffs();
+      if (canRescanGit) {
+        showStatus(`已重新读取 git 改动（共 ${state.totalCount ?? updates.length} 项）`);
+      } else if (canRescanArtifacts) {
         showStatus(`已重新扫描最近产出（共 ${updates.length} 项）`);
       } else if (state.omittedCount > 0 && state.totalCount != null) {
         showStatus(`已重新扫描目录（共 ${state.totalCount} 项，已展示 ${updates.length} 项，省略 ${state.omittedCount} 项）`);
@@ -3988,9 +4167,10 @@ async function refreshFiles() {
     }
     state.items = state.items.map((item) => {
       const update = updates.find((entry) => samePath(entry.path, item.path));
-      return update ? { ...item, ...update } : item;
+      return update ? mergeRefreshedItem(item, update) : item;
     });
     render();
+    reloadOpenDiffs();
     showStatus(`已刷新 ${updates.length} 项文件信息`);
   } catch (err) {
     if (generation === refreshGeneration) showStatus(`刷新失败：${err.message}`, true);
@@ -4005,6 +4185,79 @@ async function refreshFiles() {
         focusIfAvailable(elBtnRefresh);
       }
     }
+  }
+}
+
+function mergeRefreshedItem(item, update) {
+  const merged = { ...item, ...update };
+  const git = update.git || null;
+  merged.git = git;
+  if (item.statusFromGit || (!item.status && git?.badge)) {
+    merged.status = git?.badge || null;
+    merged.statusFromGit = true;
+  }
+  if (item.noteFromGit || (!item.note && git?.note)) {
+    merged.note = git?.note || null;
+    merged.noteFromGit = true;
+  }
+  return merged;
+}
+
+function diffKey(item) {
+  return normalizeUiPath(item.path);
+}
+
+function canShowDiff(item) {
+  return Boolean(item && item.git && !item.isDirectory);
+}
+
+function getDiffMenuOptions(item) {
+  return canShowDiff(item) ? { onDiff: () => toggleDiff(item), diffOpen: state.diffs.has(diffKey(item)) } : {};
+}
+
+let diffToken = 0;
+
+async function loadDiff(item) {
+  const key = diffKey(item);
+  const token = ++diffToken;
+  state.diffs.set(key, { status: 'loading', token });
+  render();
+  const isCurrent = () => state.diffs.get(key)?.token === token;
+  try {
+    const res = await rpc.callServerTool('get_git_diff', {
+      path: item.path,
+      ...(item.git?.oldPath ? { oldPath: item.git.oldPath } : {}),
+      ...(item.git?.base ? { base: item.git.base } : {}),
+    });
+    if (!isCurrent()) return;
+    const data = res?.structuredContent;
+    if (!data || !Array.isArray(data.sections)) throw new Error('缺少差异数据');
+    state.diffs.set(key, { status: 'ready', token, data });
+  } catch (err) {
+    if (!isCurrent()) return;
+    state.diffs.set(key, { status: 'error', token, error: err.message });
+  }
+  render();
+}
+
+function toggleDiff(item) {
+  if (!canShowDiff(item)) return;
+  const key = diffKey(item);
+  if (state.diffs.has(key)) {
+    state.diffs.delete(key);
+    render();
+    announceAria(`已收起 ${item.name} 的差异`);
+    return;
+  }
+  state.selectedPath = item.path;
+  loadDiff(item);
+}
+
+function reloadOpenDiffs() {
+  for (const key of [...state.diffs.keys()]) {
+    const item = state.items.find((it) => normalizeUiPath(it.path) === key);
+    if (canShowDiff(item)) loadDiff(item);
+    else state.diffs.delete(key);
   }
 }
 
@@ -4229,6 +4482,26 @@ function createInlineRow(item) {
     nameLine.appendChild(badge);
   }
 
+  const git = item.git;
+  if (git && (git.binary || git.added || git.deleted)) {
+    const stat = document.createElement('span');
+    stat.className = 'diffstat';
+    if (git.binary) {
+      stat.textContent = '二进制';
+      stat.title = 'git：二进制文件有改动';
+    } else {
+      for (const [cls, text] of [['add', git.added ? `+${git.added}` : ''], ['del', git.deleted ? `−${git.deleted}` : '']]) {
+        if (!text) continue;
+        const part = document.createElement('span');
+        part.className = cls;
+        part.textContent = text;
+        stat.appendChild(part);
+      }
+      stat.title = `git：新增 ${git.added || 0} 行，删除 ${git.deleted || 0} 行`;
+    }
+    nameLine.appendChild(stat);
+  }
+
   if (!exists && (!item.status || item.status.key !== 'deleted')) {
     const miss = document.createElement('span');
     miss.className = 'missing-tag';
@@ -4297,6 +4570,7 @@ function createInlineRow(item) {
       canPreview: rpc.canPreview(),
       actions,
       className: 'actions',
+      ...getDiffMenuOptions(item),
     })
   );
 
@@ -4331,10 +4605,95 @@ function createInlineRow(item) {
     e.preventDefault();
     e.stopPropagation();
     selectInlineRowByPath(item.path, false);
-    openItemContextMenu({ ctxMenu, rpc, actions, item, rowEl: row, clientX: e.clientX, clientY: e.clientY });
+    openItemContextMenu({ ctxMenu, rpc, actions, item, rowEl: row, clientX: e.clientX, clientY: e.clientY, ...getDiffMenuOptions(item) });
   });
 
   return row;
+}
+
+function appendDiffNote(parent, text, tone = '') {
+  const note = document.createElement('div');
+  note.className = `diff-note${tone ? ` ${tone}` : ''}`;
+  note.textContent = text;
+  parent.appendChild(note);
+}
+
+function createDiffLine(line) {
+  const el = document.createElement('div');
+  const kind = line.t === '+' ? 'add' : line.t === '-' ? 'del' : line.t === '\\' ? 'meta' : 'ctx';
+  el.className = `diff-line ${kind}`;
+  const oldNo = document.createElement('span');
+  oldNo.className = 'diff-ln';
+  oldNo.textContent = line.o != null ? String(line.o) : '';
+  const newNo = document.createElement('span');
+  newNo.className = 'diff-ln';
+  newNo.textContent = line.n != null ? String(line.n) : '';
+  const code = document.createElement('span');
+  code.className = 'diff-code';
+  code.textContent = kind === 'meta' ? line.s : `${line.t}${line.s}`;
+  el.appendChild(oldNo);
+  el.appendChild(newNo);
+  el.appendChild(code);
+  return el;
+}
+
+function createDiffPanel(item, entry) {
+  const panel = document.createElement('div');
+  panel.className = 'diff-panel';
+  panel.dataset.diffFor = item.path;
+  panel.setAttribute('role', 'region');
+  panel.setAttribute('aria-label', `${item.name} 的 git 差异`);
+  if (entry.status === 'loading') {
+    appendDiffNote(panel, '正在读取差异…');
+    return panel;
+  }
+  if (entry.status === 'error') {
+    appendDiffNote(panel, `读取差异失败：${entry.error}`, 'is-error');
+    return panel;
+  }
+  const sections = entry.data?.sections || [];
+  if (!sections.length) {
+    appendDiffNote(panel, '当前没有 git 改动');
+    return panel;
+  }
+  for (const section of sections) {
+    const head = document.createElement('div');
+    head.className = 'diff-section-head';
+    const label = document.createElement('span');
+    label.textContent = section.label;
+    head.appendChild(label);
+    if (section.added || section.deleted) {
+      const add = document.createElement('span');
+      add.className = 'add';
+      add.textContent = `+${section.added}`;
+      const del = document.createElement('span');
+      del.className = 'del';
+      del.textContent = `−${section.deleted}`;
+      head.appendChild(add);
+      head.appendChild(del);
+    }
+    panel.appendChild(head);
+    if (section.binary) {
+      appendDiffNote(panel, '二进制文件，无法显示文本差异');
+      continue;
+    }
+    if (!section.hunks.length) {
+      appendDiffNote(panel, section.truncated ? '差异过长，已省略' : '没有文本差异（可能仅重命名或权限变更）');
+      continue;
+    }
+    const body = document.createElement('div');
+    body.className = 'diff-body';
+    for (const hunk of section.hunks) {
+      const hunkHead = document.createElement('div');
+      hunkHead.className = 'diff-hunk';
+      hunkHead.textContent = hunk.header;
+      body.appendChild(hunkHead);
+      for (const line of hunk.lines) body.appendChild(createDiffLine(line));
+    }
+    panel.appendChild(body);
+    if (section.truncated) appendDiffNote(panel, '差异过长，仅显示前一部分', 'is-warn');
+  }
+  return panel;
 }
 
 function setScopedButtonLabel(btn, visibleLabel, scopeSuffix = '') {
@@ -4379,6 +4738,7 @@ function render() {
   const caps = rpc.getHostCapabilities();
   const canRescanDir = state.sourceMode === 'directory' && Boolean(state.sourceDirectory);
   const canRescanArtifacts = state.sourceMode === 'artifacts';
+  const canRescanGit = state.sourceMode === 'git' && Boolean(state.git?.scope || state.git?.root);
 
   elTitle.textContent = state.title || '产出文件列表';
   elCountPill.classList.toggle('is-checked', checkedCount > 0);
@@ -4434,12 +4794,14 @@ function render() {
     setScopedButtonLabel(elBtnCopyAll, '复制路径', isSingleUnchecked ? '' : `（${scopeLabel}）`);
   }
   elBtnCopyAll.style.display = actionScope.length > 0 ? 'inline-block' : 'none';
-  elBtnRefresh.style.display = totalAll || canRescanDir || canRescanArtifacts ? 'inline-block' : 'none';
-  elBtnRefresh.title = canRescanDir
+  elBtnRefresh.style.display = totalAll || canRescanDir || canRescanArtifacts || canRescanGit ? 'inline-block' : 'none';
+  elBtnRefresh.title = canRescanGit
+    ? '重新读取 git 改动列表与行数统计'
+    : canRescanDir
     ? '重新扫描当前目录的最新文件列表、大小和修改时间'
     : canRescanArtifacts
       ? '重新扫描最近 Antigravity 产出文件列表、大小和修改时间'
-      : '重新检查文件是否存在、大小和修改时间';
+      : '重新检查文件是否存在、大小、修改时间和 git 状态';
   elBtnDir.title = state.sourceDir || '';
   elBtnDir.style.display = state.sourceDir ? 'inline-block' : 'none';
   const focusInFilterBar = Boolean(
@@ -4455,7 +4817,7 @@ function render() {
 
   if (totalAll === 0) {
     renderCollapseBar(false, 0, limit);
-    setEmptyMessage(elList, '暂无文件', 'empty');
+    setEmptyMessage(elList, state.sourceMode === 'git' ? '没有 git 改动' : '暂无文件', 'empty');
     if (listFocusSnapshot && isFocusLost()) focusIfAvailable(elList);
     reportSize();
     return;
@@ -4496,6 +4858,11 @@ function render() {
       }
     }
     frag.appendChild(row);
+    const diffEntry = state.diffs.get(normalizeUiPath(item.path));
+    if (diffEntry && canShowDiff(item)) {
+      row.classList.add('diff-open');
+      frag.appendChild(createDiffPanel(item, diffEntry));
+    }
   });
   elList.replaceChildren(frag);
   syncInlineRowActionTabIndex();
@@ -4708,7 +5075,7 @@ window.addEventListener('keydown', (e) => {
       e.preventDefault();
       openAnchoredMenu(
         menuRow,
-        (x, y, options) => openItemContextMenu({ ctxMenu, rpc, actions, item: menuItem, rowEl: menuRow, clientX: x, clientY: y, options }),
+        (x, y, options) => openItemContextMenu({ ctxMenu, rpc, actions, item: menuItem, rowEl: menuRow, clientX: x, clientY: y, options, ...getDiffMenuOptions(menuItem) }),
         { offsetX: 48, offsetY: -4 }
       );
     }
@@ -4718,6 +5085,12 @@ window.addEventListener('keydown', (e) => {
   if (curIdx < 0) return;
   const selectedItem = visibleItems[curIdx];
   const selectedRow = elList.querySelector('.row.selected');
+
+  if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'd' && canShowDiff(selectedItem)) {
+    e.preventDefault();
+    toggleDiff(selectedItem);
+    return;
+  }
 
   if (e.key === 'Enter') {
     if (

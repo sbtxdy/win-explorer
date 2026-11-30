@@ -1,0 +1,633 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import { win32 as path } from 'node:path';
+import { isRemoteOrNetworkPath } from './fs-browse.mjs';
+import {
+  computeRelativePath,
+  inspectFilePathAsync,
+  mapWithConcurrency,
+  normalizePathValue,
+  pathKey,
+} from './paths.mjs';
+
+const GIT_TIMEOUT_MS = 8000;
+const GIT_LIST_LIMIT = 200;
+const DIFF_MAX_BYTES = 2 * 1024 * 1024;
+const DIFF_MAX_LINES = 2000;
+const DIFF_MAX_LINE_CHARS = 500;
+const UNTRACKED_COUNT_MAX_BYTES = 512 * 1024;
+const UNTRACKED_DIFF_MAX_BYTES = 1024 * 1024;
+const PATHSPEC_MAX_COUNT = 40;
+const PATHSPEC_MAX_CHARS = 6000;
+const REPO_CACHE_TTL_MS = 15000;
+const REF_PATTERN = /^(?!-)[A-Za-z0-9_./~^@{}:+-]{1,200}$/;
+
+const BADGES = {
+  added: { key: 'added', label: '新增' },
+  modified: { key: 'modified', label: '修改' },
+  deleted: { key: 'deleted', label: '删除' },
+  renamed: { key: 'renamed', label: '重命名' },
+  copied: { key: 'renamed', label: '复制' },
+  untracked: { key: 'untracked', label: '未跟踪' },
+  conflict: { key: 'conflict', label: '冲突' },
+};
+const STAGE_LABELS = { staged: '已暂存', unstaged: '未暂存', partial: '部分暂存' };
+
+export class GitError extends Error {
+  constructor(message, code = 'EGIT') {
+    super(message);
+    this.code = code;
+  }
+}
+
+function firstLine(text) {
+  return String(text || '').split(/\r?\n/).map((line) => line.trim()).find(Boolean) || '';
+}
+
+export function runGit(args, { cwd, timeoutMs = GIT_TIMEOUT_MS, maxBytes = 8 * 1024 * 1024 } = {}) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      fn(value);
+    };
+    let child;
+    try {
+      child = spawn('git', ['-c', 'core.quotepath=false', '-c', 'color.ui=false', ...args], {
+        cwd,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        // Literal pathspecs keep file names with * ? [ from being treated as globs;
+        // optional locks off so status never rewrites the index behind the user's back.
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1' },
+      });
+    } catch (err) {
+      finish(reject, toGitError(err));
+      return;
+    }
+    const chunks = [];
+    let size = 0;
+    let truncated = false;
+    let timedOut = false;
+    let stderr = '';
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, timeoutMs);
+    child.stdout.on('data', (chunk) => {
+      if (truncated) return;
+      if (size + chunk.length > maxBytes) {
+        chunks.push(chunk.subarray(0, maxBytes - size));
+        size = maxBytes;
+        truncated = true;
+        child.kill();
+        return;
+      }
+      chunks.push(chunk);
+      size += chunk.length;
+    });
+    child.stderr.on('data', (chunk) => {
+      if (stderr.length < 4000) stderr += chunk.toString('utf8');
+    });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      finish(reject, toGitError(err));
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (timedOut) {
+        finish(reject, new GitError('git 命令超时', 'ETIMEDOUT'));
+        return;
+      }
+      if (!truncated && code !== 0) {
+        finish(reject, new GitError(firstLine(stderr) || `git 退出码 ${code}`, 'EGIT'));
+        return;
+      }
+      finish(resolve, { stdout: Buffer.concat(chunks), truncated });
+    });
+  });
+}
+
+function toGitError(err) {
+  if (err?.code === 'ENOENT') return new GitError('未找到 git 命令，请确认已安装 Git 并加入 PATH', 'ENOGIT');
+  return new GitError(err?.message || String(err), 'EGIT');
+}
+
+function decodeText(buf) {
+  let text;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+  } catch {
+    try {
+      text = new TextDecoder('gb18030').decode(buf);
+    } catch {
+      text = buf.toString('latin1');
+    }
+  }
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
+const repoCache = new Map();
+
+export async function findRepoRoot(startPath) {
+  let dir = normalizePathValue(startPath);
+  if (!dir) return null;
+  try {
+    if (!(await fs.stat(dir)).isDirectory()) dir = path.dirname(dir);
+  } catch {
+    dir = path.dirname(dir);
+  }
+  const now = Date.now();
+  const visited = [];
+  let root = null;
+  for (let depth = 0; depth < 64; depth += 1) {
+    const key = pathKey(dir);
+    const cached = repoCache.get(key);
+    if (cached && now - cached.at < REPO_CACHE_TTL_MS) {
+      root = cached.root;
+      break;
+    }
+    visited.push(key);
+    try {
+      await fs.lstat(path.join(dir, '.git'));
+      root = dir;
+      break;
+    } catch {
+      // keep walking up
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  for (const key of visited) repoCache.set(key, { root, at: now });
+  return root;
+}
+
+function toAbs(root, rel) {
+  return normalizePathValue(path.join(root, rel.replace(/\//g, '\\')));
+}
+
+function toRel(root, absPath) {
+  const rel = path.relative(root, normalizePathValue(absPath));
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return '';
+  return rel.replace(/\\/g, '/');
+}
+
+export function assertGitRef(base) {
+  if (typeof base !== 'string' || !REF_PATTERN.test(base)) {
+    throw new GitError(`比较基准格式无效：${String(base).slice(0, 60)}`, 'EREF');
+  }
+}
+
+function afterFields(record, count) {
+  let idx = -1;
+  for (let k = 0; k < count; k += 1) {
+    idx = record.indexOf(' ', idx + 1);
+    if (idx < 0) return '';
+  }
+  return record.slice(idx + 1);
+}
+
+export function parsePorcelainV2(text) {
+  const records = String(text || '').split('\0');
+  const entries = [];
+  let branch = null;
+  for (let i = 0; i < records.length; i += 1) {
+    const record = records[i];
+    if (!record) continue;
+    const kind = record[0];
+    if (kind === '#') {
+      const match = /^# branch\.head (.+)$/.exec(record);
+      if (match) branch = match[1];
+    } else if (kind === '?') {
+      entries.push({ type: 'untracked', xy: '??', rel: record.slice(2) });
+    } else if (kind === '1') {
+      entries.push({ type: 'changed', xy: record.slice(2, 4), rel: afterFields(record, 8) });
+    } else if (kind === '2') {
+      const score = record.split(' ')[8] || '';
+      const oldRel = records[i + 1] || '';
+      i += 1;
+      entries.push({
+        type: 'renamed',
+        xy: record.slice(2, 4),
+        rel: afterFields(record, 9),
+        oldRel,
+        copy: score.startsWith('C'),
+      });
+    } else if (kind === 'u') {
+      entries.push({ type: 'conflict', xy: record.slice(2, 4), rel: afterFields(record, 10) });
+    }
+  }
+  return { branch, entries };
+}
+
+export function parseNumstat(text) {
+  const stats = new Map();
+  const records = String(text || '').split('\0');
+  for (let i = 0; i < records.length; i += 1) {
+    const match = /^(-|\d+)\t(-|\d+)\t([\s\S]*)$/.exec(records[i]);
+    if (!match) continue;
+    let rel = match[3];
+    if (rel === '') {
+      rel = records[i + 2] || '';
+      i += 2;
+    }
+    if (!rel) continue;
+    const binary = match[1] === '-';
+    stats.set(rel, {
+      added: binary ? 0 : Number(match[1]),
+      deleted: binary ? 0 : Number(match[2]),
+      binary,
+    });
+  }
+  return stats;
+}
+
+export function parseNameStatus(text) {
+  const records = String(text || '').split('\0');
+  const entries = [];
+  for (let i = 0; i < records.length; i += 1) {
+    const code = records[i];
+    if (!code) continue;
+    const letter = code[0];
+    if (letter === 'R' || letter === 'C') {
+      entries.push({ letter, oldRel: records[i + 1] || '', rel: records[i + 2] || '' });
+      i += 2;
+    } else {
+      entries.push({ letter, rel: records[i + 1] || '' });
+      i += 1;
+    }
+  }
+  return entries.filter((entry) => entry.rel);
+}
+
+function describeWorkingEntry(entry) {
+  if (entry.type === 'untracked') {
+    return { badge: BADGES.untracked, stage: 'untracked', index: '?', worktree: '?' };
+  }
+  const [x, y] = entry.xy;
+  if (entry.type === 'conflict') return { badge: BADGES.conflict, stage: 'conflict', index: x, worktree: y };
+  let badge = BADGES.modified;
+  if (entry.type === 'renamed') badge = entry.copy ? BADGES.copied : BADGES.renamed;
+  else if (x === 'D' || y === 'D') badge = BADGES.deleted;
+  else if (x === 'A') badge = BADGES.added;
+  const stage = x !== '.' && y !== '.' ? 'partial' : x !== '.' ? 'staged' : 'unstaged';
+  return { badge, stage, index: x, worktree: y };
+}
+
+function badgeForLetter(letter) {
+  switch (letter) {
+    case 'A': return BADGES.added;
+    case 'D': return BADGES.deleted;
+    case 'R': return BADGES.renamed;
+    case 'C': return BADGES.copied;
+    case 'U': return BADGES.conflict;
+    default: return BADGES.modified;
+  }
+}
+
+function buildNote(stage, oldRel, badge) {
+  const parts = [];
+  if (STAGE_LABELS[stage]) parts.push(STAGE_LABELS[stage]);
+  if (oldRel) parts.push(`由 ${oldRel} ${badge === BADGES.copied ? '复制' : '重命名'}`);
+  return parts.length ? parts.join(' · ') : null;
+}
+
+async function countFileLines(absPath) {
+  try {
+    const stat = await fs.stat(absPath);
+    if (!stat.isFile() || stat.size > UNTRACKED_COUNT_MAX_BYTES) return null;
+    const buf = await fs.readFile(absPath);
+    if (buf.subarray(0, 8000).includes(0)) return { added: 0, deleted: 0, binary: true };
+    let lines = 0;
+    for (const byte of buf) if (byte === 10) lines += 1;
+    if (buf.length > 0 && buf[buf.length - 1] !== 10) lines += 1;
+    return { added: lines, deleted: 0, binary: false };
+  } catch {
+    return null;
+  }
+}
+
+function pathspecArgs(pathspecs) {
+  return Array.isArray(pathspecs) && pathspecs.length ? ['--', ...pathspecs] : [];
+}
+
+export async function collectWorkingChanges(root, { pathspecs = null, branch = false, countUntracked = true } = {}) {
+  const spec = pathspecArgs(pathspecs);
+  const [statusRes, unstagedRes, stagedRes] = await Promise.all([
+    runGit(['status', '--porcelain=v2', '-z', '--untracked-files=all', ...(branch ? ['--branch'] : []), ...spec], { cwd: root }),
+    runGit(['diff', '--numstat', '-z', ...spec], { cwd: root }).catch(() => null),
+    runGit(['diff', '--cached', '--numstat', '-z', '-M', ...spec], { cwd: root }).catch(() => null),
+  ]);
+  const parsed = parsePorcelainV2(statusRes.stdout.toString('utf8'));
+  const unstaged = parseNumstat(unstagedRes?.stdout.toString('utf8'));
+  const staged = parseNumstat(stagedRes?.stdout.toString('utf8'));
+  const changes = await mapWithConcurrency(parsed.entries, 8, async (entry) => {
+    const info = describeWorkingEntry(entry);
+    let stat = null;
+    if (entry.type === 'untracked') {
+      stat = countUntracked ? await countFileLines(toAbs(root, entry.rel)) : null;
+    } else {
+      const parts = [staged.get(entry.rel), unstaged.get(entry.rel)].filter(Boolean);
+      if (parts.length) {
+        stat = parts.reduce(
+          (acc, part) => ({
+            added: acc.added + part.added,
+            deleted: acc.deleted + part.deleted,
+            binary: acc.binary || part.binary,
+          }),
+          { added: 0, deleted: 0, binary: false }
+        );
+      }
+    }
+    return {
+      rel: entry.rel,
+      oldRel: entry.oldRel || null,
+      ...info,
+      note: buildNote(info.stage, entry.oldRel, info.badge),
+      ...(stat || {}),
+    };
+  });
+  return { branch: parsed.branch, changes };
+}
+
+export async function collectRangeChanges(root, base, { pathspecs = null } = {}) {
+  assertGitRef(base);
+  const spec = Array.isArray(pathspecs) && pathspecs.length ? pathspecs : [];
+  const [nameRes, numRes] = await Promise.all([
+    runGit(['diff', '--name-status', '-z', '-M', base, '--', ...spec], { cwd: root }),
+    runGit(['diff', '--numstat', '-z', '-M', base, '--', ...spec], { cwd: root }).catch(() => null),
+  ]);
+  const stats = parseNumstat(numRes?.stdout.toString('utf8'));
+  const changes = parseNameStatus(nameRes.stdout.toString('utf8')).map((entry) => {
+    const badge = badgeForLetter(entry.letter);
+    return {
+      rel: entry.rel,
+      oldRel: entry.oldRel || null,
+      badge,
+      stage: 'range',
+      index: entry.letter,
+      worktree: null,
+      note: buildNote('range', entry.oldRel, badge),
+      ...(stats.get(entry.rel) || {}),
+    };
+  });
+  return { branch: null, changes };
+}
+
+function toGitInfo(root, change, base) {
+  return {
+    root,
+    rel: change.rel,
+    ...(change.oldRel ? { oldRel: change.oldRel, oldPath: toAbs(root, change.oldRel) } : {}),
+    ...(base ? { base } : {}),
+    stage: change.stage,
+    index: change.index,
+    worktree: change.worktree,
+    badge: change.badge,
+    note: change.note,
+    ...(Number.isFinite(change.added) ? { added: change.added, deleted: change.deleted } : {}),
+    ...(change.binary ? { binary: true } : {}),
+  };
+}
+
+export async function listGitChanges(targetPath, { base = '' } = {}) {
+  const target = normalizePathValue(targetPath);
+  const root = await findRepoRoot(target);
+  if (!root) throw new GitError(`不是 git 仓库：${targetPath}`, 'ENOREPO');
+  const scope = toRel(root, target);
+  const pathspecs = scope ? [scope] : null;
+  const result = base
+    ? await collectRangeChanges(root, base, { pathspecs })
+    : await collectWorkingChanges(root, { pathspecs, branch: true });
+  const totalCount = result.changes.length;
+  const items = await mapWithConcurrency(result.changes.slice(0, GIT_LIST_LIMIT), 16, async (change) => {
+    const absPath = toAbs(root, change.rel);
+    const meta = await inspectFilePathAsync(absPath);
+    return {
+      ...meta,
+      relativePath: computeRelativePath(absPath, root) || change.rel,
+      location: null,
+      status: change.badge,
+      note: change.note,
+      statusFromGit: true,
+      noteFromGit: true,
+      git: toGitInfo(root, change, base),
+    };
+  });
+  return {
+    root,
+    scope: scope ? target : root,
+    branch: result.branch,
+    base: base || null,
+    items,
+    totalCount,
+    omittedCount: Math.max(0, totalCount - items.length),
+  };
+}
+
+export async function annotateItemsWithGit(items, { base = '', knownDrives = [] } = {}) {
+  if (!Array.isArray(items) || items.length === 0) return items;
+  if (base) {
+    try {
+      assertGitRef(base);
+    } catch {
+      return items;
+    }
+  }
+  const groups = new Map();
+  await mapWithConcurrency(items, 16, async (item) => {
+    if (!item?.path || item.isDirectory || isRemoteOrNetworkPath(item.path, knownDrives)) return;
+    const root = await findRepoRoot(item.path);
+    if (!root) return;
+    const rel = toRel(root, item.path);
+    if (!rel) return;
+    const key = pathKey(root);
+    if (!groups.has(key)) groups.set(key, { root, members: [] });
+    groups.get(key).members.push({ item, rel });
+  });
+  await Promise.all(
+    [...groups.values()].map(async ({ root, members }) => {
+      const rels = [...new Set(members.map((m) => m.rel))];
+      const pathspecs =
+        rels.length <= PATHSPEC_MAX_COUNT && rels.join(' ').length <= PATHSPEC_MAX_CHARS ? rels : null;
+      let result;
+      try {
+        result = base
+          ? await collectRangeChanges(root, base, { pathspecs })
+          : await collectWorkingChanges(root, { pathspecs });
+      } catch {
+        return;
+      }
+      const byRel = new Map(result.changes.map((change) => [change.rel.toLowerCase(), change]));
+      for (const { item, rel } of members) {
+        const change = byRel.get(rel.toLowerCase());
+        item.git = change ? toGitInfo(root, change, base) : null;
+      }
+    })
+  );
+  return items;
+}
+
+export function parseUnifiedDiff(text, { maxLines = DIFF_MAX_LINES } = {}) {
+  const hunks = [];
+  let current = null;
+  let binary = false;
+  let truncated = false;
+  let count = 0;
+  let width = 1;
+  let oldNo = 0;
+  let newNo = 0;
+  const lines = String(text || '').split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  for (const rawLine of lines) {
+    const raw = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    if (raw.startsWith('@@')) {
+      const match = /^(@@+) -(\d+)(?:,\d+)? .*?\+(\d+)(?:,\d+)? @@+/.exec(raw);
+      if (match) {
+        if (count >= maxLines) {
+          truncated = true;
+          break;
+        }
+        current = { header: raw.slice(0, DIFF_MAX_LINE_CHARS), lines: [] };
+        hunks.push(current);
+        width = match[1].length - 1;
+        oldNo = Number(match[2]);
+        newNo = Number(match[3]);
+        count += 1;
+        continue;
+      }
+    }
+    if (!current) {
+      if (/^Binary files .* differ$/.test(raw) || raw === 'GIT binary patch') binary = true;
+      continue;
+    }
+    if (raw.startsWith('\\')) {
+      current.lines.push({ t: '\\', s: raw.slice(2) });
+      continue;
+    }
+    const prefix = raw.slice(0, width);
+    let type = null;
+    if (width === 1) type = prefix === '+' ? '+' : prefix === '-' ? '-' : prefix === ' ' ? ' ' : null;
+    else if (/^[ +-]+$/.test(prefix) && prefix.length === width) type = prefix.includes('+') ? '+' : prefix.includes('-') ? '-' : ' ';
+    if (!type) {
+      current = null;
+      if (/^Binary files .* differ$/.test(raw)) binary = true;
+      continue;
+    }
+    if (count >= maxLines) {
+      truncated = true;
+      break;
+    }
+    const body = raw.slice(width);
+    const s = body.length > DIFF_MAX_LINE_CHARS ? `${body.slice(0, DIFF_MAX_LINE_CHARS)}…` : body;
+    if (type === '+') current.lines.push({ t: '+', n: newNo++, s });
+    else if (type === '-') current.lines.push({ t: '-', o: oldNo++, s });
+    else current.lines.push({ t: ' ', o: oldNo++, n: newNo++, s });
+    count += 1;
+  }
+  return { hunks, binary, truncated, lineCount: count };
+}
+
+function summarizeSection(label, parsed, extraTruncated = false) {
+  let added = 0;
+  let deleted = 0;
+  for (const hunk of parsed.hunks) {
+    for (const line of hunk.lines) {
+      if (line.t === '+') added += 1;
+      else if (line.t === '-') deleted += 1;
+    }
+  }
+  return {
+    label,
+    hunks: parsed.hunks,
+    binary: parsed.binary,
+    truncated: parsed.truncated || extraTruncated,
+    added,
+    deleted,
+    lineCount: parsed.lineCount,
+  };
+}
+
+async function readUntrackedSection(absPath, maxLines) {
+  let buf;
+  let truncated = false;
+  const handle = await fs.open(absPath, 'r');
+  try {
+    const { size } = await handle.stat();
+    const length = Math.min(size, UNTRACKED_DIFF_MAX_BYTES);
+    buf = Buffer.alloc(length);
+    if (length > 0) await handle.read(buf, 0, length, 0);
+    truncated = size > length;
+  } finally {
+    await handle.close();
+  }
+  if (buf.subarray(0, 8000).includes(0)) {
+    return summarizeSection('未跟踪的新文件', { hunks: [], binary: true, truncated: false, lineCount: 0 });
+  }
+  const lines = decodeText(buf).split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  const shown = lines.slice(0, maxLines);
+  const hunk = {
+    header: `@@ -0,0 +1,${lines.length} @@`,
+    lines: shown.map((line, index) => {
+      const s = line.endsWith('\r') ? line.slice(0, -1) : line;
+      return { t: '+', n: index + 1, s: s.length > DIFF_MAX_LINE_CHARS ? `${s.slice(0, DIFF_MAX_LINE_CHARS)}…` : s };
+    }),
+  };
+  return summarizeSection('未跟踪的新文件', {
+    hunks: shown.length ? [hunk] : [],
+    binary: false,
+    truncated: truncated || shown.length < lines.length,
+    lineCount: shown.length,
+  });
+}
+
+export async function readGitDiff({ path: targetPath, oldPath = '', base = '' } = {}) {
+  const absPath = normalizePathValue(targetPath);
+  if (!absPath) throw new GitError('路径不能为空', 'EARG');
+  const root = await findRepoRoot(absPath);
+  if (!root) throw new GitError(`不在 git 仓库内：${targetPath}`, 'ENOREPO');
+  const rel = toRel(root, absPath);
+  if (!rel) throw new GitError('路径不在仓库内', 'EARG');
+  const oldRel = oldPath ? toRel(root, oldPath) : '';
+  const specs = oldRel && oldRel !== rel ? [rel, oldRel] : [rel];
+  const diffArgs = ['diff', '--no-color', '--no-ext-diff', '-M', '-U3'];
+  let remaining = DIFF_MAX_LINES;
+  const sections = [];
+  const pushGitSection = async (label, args) => {
+    if (remaining <= 0) {
+      sections.push(summarizeSection(label, { hunks: [], binary: false, truncated: true, lineCount: 0 }));
+      return;
+    }
+    const res = await runGit(args, { cwd: root, maxBytes: DIFF_MAX_BYTES });
+    const section = summarizeSection(label, parseUnifiedDiff(decodeText(res.stdout), { maxLines: remaining }), res.truncated);
+    remaining -= section.lineCount;
+    sections.push(section);
+  };
+
+  if (base) {
+    assertGitRef(base);
+    await pushGitSection(`对比 ${base}`, [...diffArgs, base, '--', ...specs]);
+  } else {
+    const { changes } = await collectWorkingChanges(root, { pathspecs: specs, countUntracked: false });
+    const change = changes.find((c) => c.rel.toLowerCase() === rel.toLowerCase()) || changes[0];
+    if (change?.stage === 'untracked') {
+      sections.push(await readUntrackedSection(absPath, remaining));
+    } else if (change?.stage === 'conflict') {
+      await pushGitSection('冲突', [...diffArgs, '--', rel]);
+    } else if (change) {
+      if (change.index && change.index !== '.') await pushGitSection('已暂存', [...diffArgs, '--cached', '--', ...specs]);
+      if (change.worktree && change.worktree !== '.') await pushGitSection('未暂存', [...diffArgs, '--', rel]);
+    }
+  }
+  return {
+    root,
+    rel,
+    path: absPath,
+    base: base || null,
+    clean: sections.length === 0,
+    sections: sections.map(({ lineCount, ...section }) => section),
+  };
+}

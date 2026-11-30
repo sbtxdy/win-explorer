@@ -4228,6 +4228,8 @@ function buildItemContextMenu({
   onQuickLook = null,
   onRename = null,
   onTrash = null,
+  onDiff = null,
+  diffOpen = false,
 }) {
   const entries = [];
   const exists = item.exists !== false;
@@ -4287,6 +4289,16 @@ function buildItemContextMenu({
       icon: 'eye',
       hint: 'Space',
       action: () => onQuickLook(item, rowEl),
+    });
+    entries.push({ type: 'sep' });
+  }
+
+  if (typeof onDiff === 'function') {
+    entries.push({
+      label: diffOpen ? '收起 git 差异' : '查看 git 差异',
+      icon: 'code',
+      hint: 'D',
+      action: () => onDiff(item, rowEl),
     });
     entries.push({ type: 'sep' });
   }
@@ -4385,6 +4397,8 @@ function createItemRowActions({
   actions,
   onQuickLook = null,
   className = 'actions',
+  onDiff = null,
+  diffOpen = false,
 }) {
   const exists = item.exists !== false;
   const broken = Boolean(item.isBrokenLink);
@@ -4451,6 +4465,22 @@ function createItemRowActions({
       });
       wrap.appendChild(btnQuickLook);
     }
+  }
+
+  if (typeof onDiff === 'function') {
+    const btnDiff = document.createElement('button');
+    btnDiff.type = 'button';
+    btnDiff.className = 'mini-btn diff';
+    btnDiff.dataset.rowAction = 'diff';
+    btnDiff.textContent = diffOpen ? '收起' : '差异';
+    btnDiff.title = diffOpen ? '收起 git 差异 (D)' : '在卡片内展开 git 差异 (D)';
+    btnDiff.setAttribute('aria-expanded', diffOpen ? 'true' : 'false');
+    if (targetName) btnDiff.setAttribute('aria-label', `${diffOpen ? '收起' : '查看'} ${targetName} 的 git 差异`);
+    btnDiff.addEventListener('click', (e) => {
+      e.stopPropagation();
+      onDiff(item, rowEl);
+    });
+    wrap.appendChild(btnDiff);
   }
 
   if (!item.isDirectory && exists && !broken) {

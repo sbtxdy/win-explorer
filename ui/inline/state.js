@@ -43,6 +43,8 @@ const state = {
   hasPayload: false,
   receivedToolInput: false,
   lastToolInputArgs: null,
+  git: null,
+  diffs: new Map(),
 };
 
 const elTitle = document.getElementById('title');
@@ -167,6 +169,8 @@ function applyPayload(sc) {
   state.sourceMode = sc.sourceMode || 'list';
   state.sourceDirectory = sc.sourceDirectory || (state.sourceMode === 'directory' ? state.sourceDir : null);
   state.items = Array.isArray(sc.items) ? sc.items : [];
+  state.git = sc.git && typeof sc.git === 'object' ? sc.git : null;
+  state.diffs.clear();
   state.truncated = Boolean(sc.truncated);
   state.omittedCount = Number.isInteger(sc.omittedCount) && sc.omittedCount > 0 ? sc.omittedCount : 0;
   state.totalCount = Number.isInteger(sc.totalCount) && sc.totalCount >= state.items.length ? sc.totalCount : null;
@@ -263,7 +267,8 @@ function computeViewState() {
 async function refreshFiles() {
   const canRescanDir = state.sourceMode === 'directory' && Boolean(state.sourceDirectory);
   const canRescanArtifacts = state.sourceMode === 'artifacts';
-  if (elBtnRefresh.disabled || (!state.items.length && !canRescanDir && !canRescanArtifacts)) return;
+  const canRescanGit = state.sourceMode === 'git' && Boolean(state.git?.scope || state.git?.root);
+  if (elBtnRefresh.disabled || (!state.items.length && !canRescanDir && !canRescanArtifacts && !canRescanGit)) return;
   const generation = refreshGeneration;
   const hadFocus = document.activeElement === elBtnRefresh;
   elBtnRefresh.disabled = true;
@@ -278,11 +283,14 @@ async function refreshFiles() {
     }
   }, 160);
   try {
-    const args = canRescanDir
-      ? { directory: state.sourceDirectory }
-      : canRescanArtifacts
-        ? { mode: 'artifacts' }
-        : { paths: state.items.map((item) => item.path) };
+    const listGitBase = state.items.find((item) => item.git?.base)?.git.base;
+    const args = canRescanGit
+      ? { mode: 'git', git: state.git.scope || state.git.root, ...(state.git.base ? { gitBase: state.git.base } : {}) }
+      : canRescanDir
+        ? { directory: state.sourceDirectory }
+        : canRescanArtifacts
+          ? { mode: 'artifacts' }
+          : { paths: state.items.map((item) => item.path), ...(listGitBase ? { gitBase: listGitBase } : {}) };
     const res = await rpc.callServerTool('refresh_inline_files', args);
     if (generation !== refreshGeneration) return;
     const updates = res?.structuredContent?.items;
@@ -290,12 +298,14 @@ async function refreshFiles() {
     const rescanMode = res?.structuredContent?.mode;
     if (
       (canRescanDir && rescanMode === 'directory') ||
-      (canRescanArtifacts && rescanMode === 'artifacts')
+      (canRescanArtifacts && rescanMode === 'artifacts') ||
+      (canRescanGit && rescanMode === 'git')
     ) {
       const rescanSc = res.structuredContent;
       if (canRescanArtifacts && rescanSc?.sourceDir) {
         state.sourceDir = rescanSc.sourceDir;
       }
+      if (canRescanGit && rescanSc?.git) state.git = rescanSc.git;
       state.items = updates;
       state.truncated = Boolean(rescanSc?.truncated);
       state.omittedCount = Number.isInteger(rescanSc?.omittedCount) && rescanSc.omittedCount > 0
@@ -312,7 +322,10 @@ async function refreshFiles() {
         state.selectedPath = null;
       }
       render();
-      if (canRescanArtifacts) {
+      reloadOpenDiffs();
+      if (canRescanGit) {
+        showStatus(`已重新读取 git 改动（共 ${state.totalCount ?? updates.length} 项）`);
+      } else if (canRescanArtifacts) {
         showStatus(`已重新扫描最近产出（共 ${updates.length} 项）`);
       } else if (state.omittedCount > 0 && state.totalCount != null) {
         showStatus(`已重新扫描目录（共 ${state.totalCount} 项，已展示 ${updates.length} 项，省略 ${state.omittedCount} 项）`);
@@ -327,9 +340,10 @@ async function refreshFiles() {
     }
     state.items = state.items.map((item) => {
       const update = updates.find((entry) => samePath(entry.path, item.path));
-      return update ? { ...item, ...update } : item;
+      return update ? mergeRefreshedItem(item, update) : item;
     });
     render();
+    reloadOpenDiffs();
     showStatus(`已刷新 ${updates.length} 项文件信息`);
   } catch (err) {
     if (generation === refreshGeneration) showStatus(`刷新失败：${err.message}`, true);
@@ -344,5 +358,78 @@ async function refreshFiles() {
         focusIfAvailable(elBtnRefresh);
       }
     }
+  }
+}
+
+function mergeRefreshedItem(item, update) {
+  const merged = { ...item, ...update };
+  const git = update.git || null;
+  merged.git = git;
+  if (item.statusFromGit || (!item.status && git?.badge)) {
+    merged.status = git?.badge || null;
+    merged.statusFromGit = true;
+  }
+  if (item.noteFromGit || (!item.note && git?.note)) {
+    merged.note = git?.note || null;
+    merged.noteFromGit = true;
+  }
+  return merged;
+}
+
+function diffKey(item) {
+  return normalizeUiPath(item.path);
+}
+
+function canShowDiff(item) {
+  return Boolean(item && item.git && !item.isDirectory);
+}
+
+function getDiffMenuOptions(item) {
+  return canShowDiff(item) ? { onDiff: () => toggleDiff(item), diffOpen: state.diffs.has(diffKey(item)) } : {};
+}
+
+let diffToken = 0;
+
+async function loadDiff(item) {
+  const key = diffKey(item);
+  const token = ++diffToken;
+  state.diffs.set(key, { status: 'loading', token });
+  render();
+  const isCurrent = () => state.diffs.get(key)?.token === token;
+  try {
+    const res = await rpc.callServerTool('get_git_diff', {
+      path: item.path,
+      ...(item.git?.oldPath ? { oldPath: item.git.oldPath } : {}),
+      ...(item.git?.base ? { base: item.git.base } : {}),
+    });
+    if (!isCurrent()) return;
+    const data = res?.structuredContent;
+    if (!data || !Array.isArray(data.sections)) throw new Error('缺少差异数据');
+    state.diffs.set(key, { status: 'ready', token, data });
+  } catch (err) {
+    if (!isCurrent()) return;
+    state.diffs.set(key, { status: 'error', token, error: err.message });
+  }
+  render();
+}
+
+function toggleDiff(item) {
+  if (!canShowDiff(item)) return;
+  const key = diffKey(item);
+  if (state.diffs.has(key)) {
+    state.diffs.delete(key);
+    render();
+    announceAria(`已收起 ${item.name} 的差异`);
+    return;
+  }
+  state.selectedPath = item.path;
+  loadDiff(item);
+}
+
+function reloadOpenDiffs() {
+  for (const key of [...state.diffs.keys()]) {
+    const item = state.items.find((it) => normalizeUiPath(it.path) === key);
+    if (canShowDiff(item)) loadDiff(item);
+    else state.diffs.delete(key);
   }
 }

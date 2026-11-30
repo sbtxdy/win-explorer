@@ -74,6 +74,7 @@ npm run deploy:test
 
 - **消息流内嵌文件卡片（`show_files_inline`）**：
   - 支持 `paths` 极简路径列表、`items: [{ path, status, note, line }]` 富状态条目（`added`/`modified`/`deleted`/`renamed`/`generated`/`exported`）、可选 `baseDir` 基准目录，以及 `directory` 目录快照模式（刷新时重扫目录最新文件）。卡片会在路径旁显示 `#L10-L20` / `:45` 等行号，也可用 `items[].line` 指定起始行。
+  - **Git 改动集成**：传 `git`（仓库或子目录路径）且不传 `paths`/`items` 时直接列出工作区改动（新增/修改/删除/重命名/未跟踪/冲突，备注区分「已暂存」「未暂存」「部分暂存」），可选 `gitBase`（如 `HEAD~3`、`main...HEAD`）对比提交范围；普通 `paths`/`items` 落在仓库内且未给 `status` 时自动补 git 状态。行尾显示 `+N −M` 增删行数，行内「差异」按钮、右键「查看 git 差异」或 `D` 键在卡片内展开红绿 diff（暂存/未暂存分段，单段上限 2000 行），刷新会重读 git 列表并同步已展开的差异。只读调用 `git status/diff`（`GIT_OPTIONAL_LOCKS=0`，8s 超时），比较基准做格式校验防参数注入。
   - 自动去重（先去重再限 200 项）、计算公共祖先目录、超过 5 项默认折叠（展开后多状态自动显示带滑动下划线的状态筛选条，超 8 项开启 `Ctrl+F` 搜索过滤与空过滤一键重置），支持行复选框与键盘多选（`Space` / `Ctrl+A` / `Esc`），单文件自动去除冗余「全部」文案，顶部一键「引用」「复制文件（多文件 `CF_HDROP`）」「复制路径（含行号）」「打开目录」和「刷新」，窄容器（`<=420px`）自动紧凑化避免抖动。
   - 未标 `deleted` 但实际不存在的路径会在工具回执中附带缺失提醒；卡片内自动降级为「打开上级目录」；超短卡片（1–3 项）打开右键菜单时按需临时撑开 iframe 高度避免裁切。
 - **自定义右键上下文菜单**：
@@ -129,13 +130,14 @@ server/
 ├── shell.mjs              # WinShellWorker 串行队列常驻引擎 + 独立 STA 文件选择器 + Windows 降级兜底与盘符探测
 ├── artifacts.mjs          # 全异步 brain 产物目录扫描（常规 20 / 搜索 80 会话上限）
 ├── inline-card.mjs        # show_files_inline 卡片条目组装、目录模式快照、状态徽标与公共目录计算
+├── git.mjs                # 只读 git 集成：status/numstat/range 解析、条目自动补状态、unified diff 解析与比较基准校验
 ├── fs-browse.mjs          # 目录读取、递归子目录搜索（4 层 / 2s 超时）、网络盘/UNC 阻塞防护与快捷根目录缓存
 ├── win-shell-helper.ps1   # 严格纯 ASCII 的 Win32 STA PowerShell Helper（含 IFileOperation 静默回收站）
 └── tools/                 # 按域拆分的 24 个 MCP 工具（仅 4 个模型可见、2 个 eager）
     ├── index.mjs          # 汇总 TOOLS 与 createToolHandler
     ├── common.mjs         # 公共参数校验、网络盘探测与错误包装
     ├── browser-tools.mjs  # open_explorer_browser / list_directory / get_recent_artifacts / update_browser_prefs / create_directory / rename_entry / trash_entries / preview_file_content / manage_pasted_cache
-    ├── inline-tools.mjs   # show_files_inline 与仅供卡片调用的 refresh_inline_files
+    ├── inline-tools.mjs   # show_files_inline 与仅供卡片调用的 refresh_inline_files / get_git_diff
     ├── shell-tools.mjs    # reveal / open_folder / open_in_system / open_terminal / copy_file / copy_text
     └── question-tools.mjs # ask_card / get_question_state / submit_question_answer / read_clipboard_files / save_question_draft / get_image_preview / pick_local_files
 ui/

@@ -466,6 +466,142 @@
   background: var(--dot-renamed);
 }
 
+.status-dot.untracked,
+.status-badge.untracked::before {
+  background: var(--dot-added);
+}
+
+.status-dot.conflict,
+.status-badge.conflict::before {
+  background: var(--dot-deleted);
+}
+
+.status-badge.conflict {
+  color: var(--text-danger);
+}
+
+.diffstat {
+  display: inline-flex;
+  gap: 4px;
+  flex-shrink: 0;
+  font-family: var(--font-mono-ui);
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.diffstat .add,
+.diff-section-head .add {
+  color: var(--text-success);
+}
+
+.diffstat .del,
+.diff-section-head .del {
+  color: var(--text-danger);
+}
+
+.mini-btn.diff[aria-expanded="true"] {
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+}
+
+.diff-panel {
+  margin: 2px 4px 6px 33px;
+  border: 1px solid var(--border-secondary);
+  border-radius: var(--radius-item);
+  background: var(--bg-secondary);
+  overflow: hidden;
+  user-select: text;
+}
+
+.diff-section-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border-secondary);
+}
+
+.diff-section-head .add,
+.diff-section-head .del {
+  font-family: var(--font-mono-ui);
+  font-weight: 400;
+}
+
+.diff-body {
+  max-height: 260px;
+  overflow: auto;
+  font-family: var(--font-mono-ui);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.diff-hunk {
+  padding: 2px 8px;
+  color: var(--text-info);
+  background: var(--bg-info);
+  white-space: pre;
+}
+
+.diff-line {
+  display: grid;
+  grid-template-columns: 3.2em 3.2em max-content;
+  min-width: max-content;
+}
+
+.diff-ln {
+  padding: 0 6px 0 0;
+  text-align: right;
+  color: var(--text-tertiary);
+  opacity: 0.75;
+  user-select: none;
+}
+
+.diff-code {
+  padding: 0 10px 0 4px;
+  white-space: pre;
+  color: var(--text-primary);
+}
+
+.diff-line.add {
+  background: var(--bg-success);
+}
+
+.diff-line.add .diff-code {
+  color: var(--text-success);
+}
+
+.diff-line.del {
+  background: var(--bg-danger);
+}
+
+.diff-line.del .diff-code {
+  color: var(--text-danger);
+}
+
+.diff-line.meta .diff-code {
+  color: var(--text-tertiary);
+  font-style: italic;
+}
+
+.diff-note {
+  padding: 6px 8px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.diff-note.is-error {
+  color: var(--text-danger);
+}
+
+.diff-note.is-warn {
+  color: var(--text-warning);
+}
+
 .status-dot.generated,
 .status-dot.exported,
 .status-badge.generated::before,

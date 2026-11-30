@@ -179,7 +179,7 @@ window.addEventListener('keydown', (e) => {
       e.preventDefault();
       openAnchoredMenu(
         menuRow,
-        (x, y, options) => openItemContextMenu({ ctxMenu, rpc, actions, item: menuItem, rowEl: menuRow, clientX: x, clientY: y, options }),
+        (x, y, options) => openItemContextMenu({ ctxMenu, rpc, actions, item: menuItem, rowEl: menuRow, clientX: x, clientY: y, options, ...getDiffMenuOptions(menuItem) }),
         { offsetX: 48, offsetY: -4 }
       );
     }
@@ -189,6 +189,12 @@ window.addEventListener('keydown', (e) => {
   if (curIdx < 0) return;
   const selectedItem = visibleItems[curIdx];
   const selectedRow = elList.querySelector('.row.selected');
+
+  if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'd' && canShowDiff(selectedItem)) {
+    e.preventDefault();
+    toggleDiff(selectedItem);
+    return;
+  }
 
   if (e.key === 'Enter') {
     if (
