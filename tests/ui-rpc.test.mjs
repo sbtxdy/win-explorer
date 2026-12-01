@@ -704,3 +704,151 @@ test('context menu measures untransformed offset size, sets upward placement bef
   assert.equal(queue.isBusy(), false);
   assert.deepEqual(order, ['start-1', 'start-2']);
 });
+
+test('createSizeReporter coalesces same-frame ResizeObserver bursts, latches A->B->A oscillation, and clears hold on explicit report or teardown', async () => {
+  const env = createBrowserSandbox();
+  let now = 1000;
+  env.sandbox.Date = class extends Date {
+    static now() {
+      return now;
+    }
+  };
+  const rafQueue = new Map();
+  let nextRafId = 1;
+  let cancelledRafIds = [];
+  env.sandbox.requestAnimationFrame = (cb) => {
+    const id = nextRafId++;
+    rafQueue.set(id, cb);
+    return id;
+  };
+  env.sandbox.cancelAnimationFrame = (id) => {
+    cancelledRafIds.push(id);
+    rafQueue.delete(id);
+  };
+  const runNextFrame = () => {
+    const entries = Array.from(rafQueue.entries());
+    rafQueue.clear();
+    for (const [, cb] of entries) cb();
+  };
+
+  let observerCb = null;
+  env.sandbox.ResizeObserver = class {
+    constructor(cb) {
+      observerCb = cb;
+    }
+    observe() {}
+    disconnect() {}
+  };
+
+  env.loadScript('ui/shared/rpc.js');
+  const rpc = env.sandbox.window.WinExplorerRpc.createBridge();
+  const connected = rpc.connect();
+  env.emitWindowMessage({ id: env.posted[0].id, result: {} });
+  await connected;
+
+  const cardEl = env.sandbox.document.createElement('div');
+  const scrollEl = env.sandbox.document.createElement('div');
+  const setHeight = (h) => {
+    cardEl.scrollHeight = h;
+    scrollEl.clientHeight = Math.max(0, h - 100);
+    scrollEl.scrollHeight = Math.max(0, h - 100);
+  };
+  const sizeHeights = () =>
+    env.posted.filter((m) => m.method === 'ui/notifications/size-changed').map((m) => m.params.height);
+
+  const reporter = rpc.createSizeReporter({ observeEl: cardEl, scrollEl, fallbackMaxHeight: 800 });
+
+  // 1) Explicit initial report -> leading ResizeObserver fires synchronously -> same-frame bursts coalesce into rAF.
+  setHeight(520);
+  reporter.report();
+  assert.deepEqual(sizeHeights(), [520]);
+
+  now += 16;
+  setHeight(542);
+  observerCb();
+  assert.deepEqual(sizeHeights(), [520, 542], 'leading observed change must report synchronously');
+
+  // Same-frame burst changes are coalesced until rAF runs.
+  setHeight(560);
+  observerCb();
+  setHeight(550);
+  observerCb();
+  assert.deepEqual(sizeHeights(), [520, 542], 'same-frame bursts must not emit synchronously');
+  now += 16;
+  runNextFrame();
+  assert.deepEqual(sizeHeights(), [520, 542, 550], 'coalesced rAF flushes latest observed height once');
+
+  // 2) Short-window direction reversal (542 -> 550 -> 520) latches at taller bound (550) and stops bouncing.
+  now += 16;
+  setHeight(520);
+  observerCb();
+  runNextFrame();
+  assert.deepEqual(sizeHeights(), [520, 542, 550], 'reversing within 600ms must latch at taller bound 550');
+
+  for (let i = 0; i < 4; i += 1) {
+    now += 16;
+    setHeight(520);
+    observerCb();
+    runNextFrame();
+  }
+  assert.deepEqual(sizeHeights(), [520, 542, 550], 'repeated shrinking ticks during hold must emit zero oscillation');
+
+  // 3) Genuine growth past hold height still expands smoothly, while shrinking stays latched.
+  now += 50;
+  setHeight(590);
+  observerCb();
+  runNextFrame();
+  assert.deepEqual(sizeHeights(), [520, 542, 550, 590]);
+
+  now += 50;
+  setHeight(520);
+  observerCb();
+  runNextFrame();
+  assert.deepEqual(sizeHeights(), [520, 542, 550, 590]);
+
+  // 4) Explicit report() clears hold immediately and allows shrinking (e.g. receipt view / collapsed custom input).
+  now += 50;
+  setHeight(400);
+  reporter.report();
+  assert.deepEqual(sizeHeights(), [520, 542, 550, 590, 400]);
+
+  // 5) Reverse direction oscillation (shrink then grow: 400 -> 380 -> 405 -> 380) also latches at taller bound 405.
+  now += 16;
+  setHeight(380);
+  observerCb();
+  runNextFrame();
+  assert.equal(sizeHeights().at(-1), 380);
+
+  now += 16;
+  setHeight(405);
+  observerCb();
+  runNextFrame();
+  assert.equal(sizeHeights().at(-1), 405);
+
+  const countAtLatch = sizeHeights().length;
+  now += 16;
+  setHeight(380);
+  observerCb();
+  runNextFrame();
+  assert.equal(sizeHeights().length, countAtLatch, 'shrink after shrink->grow reversal must stay latched at 405');
+
+  // 6) After hold expires (> 1500ms), observed shrinking works again.
+  now += 1600;
+  setHeight(360);
+  observerCb();
+  runNextFrame();
+  assert.equal(sizeHeights().at(-1), 360);
+
+  // 7) Teardown cancels any pending rAF cleanly.
+  now += 16;
+  setHeight(370);
+  observerCb();
+  setHeight(375);
+  observerCb();
+  assert.equal(rafQueue.size, 1);
+  const countBeforeTeardown = sizeHeights().length;
+  env.emitWindowMessage({ id: 901, method: 'ui/resource-teardown' });
+  assert.ok(cancelledRafIds.length > 0, 'teardown must cancel pending observed rAF');
+  runNextFrame();
+  assert.equal(sizeHeights().length, countBeforeTeardown);
+});

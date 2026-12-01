@@ -108,6 +108,9 @@ let sizeReporter = null;
 function reportSize() {
   if (sizeReporter) sizeReporter.report();
 }
+function reportObservedSize() {
+  if (sizeReporter) sizeReporter.reportObserved();
+}
 
 const showStatus = createStatusNotifier(elStatus, { durationMs: 3200, onToggle: reportSize });
 

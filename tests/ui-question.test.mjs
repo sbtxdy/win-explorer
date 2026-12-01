@@ -2925,4 +2925,89 @@ test('question option clicks keep reference chips and file picking disables per-
   await flush();
   assert.equal(perQPickBtn.disabled, false);
   assert.equal(perQPasteBtn.disabled, false);
-  assert.equal(env.elements.get('status-bar').classList.contains('show'), false);});
+  assert.equal(env.elements.get('status-bar').classList.contains('show'), false);
+});
+
+test('question card latches textarea ResizeObserver oscillation at taller bound and shrinks immediately on explicit render', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  let now = 2000;
+  env.sandbox.Date = class extends Date {
+    static now() {
+      return now;
+    }
+  };
+  let textareaCallback = null;
+  env.sandbox.ResizeObserver = class {
+    constructor(cb) {
+      textareaCallback = cb;
+    }
+    observe() {}
+    disconnect() {}
+  };
+
+  answerInitialize(env, { message: {} }, { theme: 'light', containerDimensions: { maxHeight: 700 } });
+  await flush();
+
+  const cardEl = env.elements.get('qcard');
+  const bodyEl = env.elements.get('q-body');
+  const setCardMetrics = (cardH, bodyClientH, bodyScrollH) => {
+    cardEl.scrollHeight = cardH;
+    bodyEl.clientHeight = bodyClientH;
+    bodyEl.scrollHeight = bodyScrollH;
+  };
+  const sizeHeights = () =>
+    env.posted.filter((m) => m.method === 'ui/notifications/size-changed').map((m) => m.params.height);
+
+  setCardMetrics(280, 160, 160);
+  emitToolResult(env, {
+    card: {
+      cardId: 'qcard_osc_01',
+      title: '防抽动测试',
+      questions: [
+        {
+          id: 'q1',
+          prompt: '请选择方案',
+          type: 'single',
+          options: [
+            { value: 'a', label: '方案 A', hint: '标准实现' },
+            { value: 'b', label: '方案 B', hint: '备选实现' },
+          ],
+        },
+      ],
+    },
+    submission: null,
+  });
+
+  // Expanding "Other" custom input triggers explicit render() and attaches textarea ResizeObserver.
+  setCardMetrics(340, 220, 220);
+  const customBtn = Array.from(bodyEl.querySelectorAll('.q-opt')).find((b) => b.dataset?.optKind === 'custom');
+  assert.ok(customBtn);
+  customBtn.click();
+  assert.equal(typeof textareaCallback, 'function');
+  assert.equal(sizeHeights().at(-1), 340);
+
+  // Simulate scrollbar-induced A -> B -> A -> B oscillation on textarea ResizeObserver.
+  now += 16;
+  setCardMetrics(340, 220, 244); // +24px wrap -> 364
+  textareaCallback();
+  assert.equal(sizeHeights().at(-1), 364);
+
+  const countAfterGrow = sizeHeights().length;
+  for (let i = 0; i < 4; i += 1) {
+    now += 16;
+    setCardMetrics(340, 220, 220); // scrollbar gone -> tries to drop back to 340
+    textareaCallback();
+  }
+  assert.equal(
+    sizeHeights().length,
+    countAfterGrow,
+    'textarea ResizeObserver reversal must latch at 364 instead of bouncing between 340 and 364'
+  );
+
+  // Clicking a preset option collapses the custom box via explicit render(), clearing the hold immediately.
+  now += 16;
+  setCardMetrics(280, 160, 160);
+  const presetBtn = Array.from(bodyEl.querySelectorAll('.q-opt')).find((b) => b.dataset?.optKind === 'preset');
+  presetBtn.click();
+  assert.equal(sizeHeights().at(-1), 280, 'explicit render() must clear oscillation hold and shrink immediately');
+});

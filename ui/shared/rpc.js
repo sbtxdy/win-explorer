@@ -490,9 +490,35 @@ function createBridge(options = {}) {
     fallbackMaxHeight = 800,
     observeEl = null,
   } = {}) {
+    const OSC_WINDOW_MS = 600;
+    const OSC_HOLD_MS = 1500;
     let menuMinHeight = 0;
-    function report() {
-      if (disposed) return;
+    let lastReportedH = -1;
+    let lastObservedDir = 0;
+    let lastObservedAt = 0;
+    let holdHeight = 0;
+    let holdUntil = 0;
+    let observedRafId = 0;
+    let observedRafSeq = 0;
+    let observedDirty = false;
+
+    function cancelObservedFrame() {
+      observedRafSeq += 1;
+      observedDirty = false;
+      if (observedRafId && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(observedRafId);
+      }
+      observedRafId = 0;
+    }
+
+    function clearOscillationHold() {
+      lastObservedDir = 0;
+      lastObservedAt = 0;
+      holdHeight = 0;
+      holdUntil = 0;
+    }
+
+    function measureTarget() {
       const maxH = getMaxInlineHeight(fallbackMaxHeight);
       const effectiveMin = Math.min(minHeight, maxH);
       const measured = typeof measureHeight === 'function'
@@ -501,16 +527,86 @@ function createBridge(options = {}) {
             maxHeight: maxH,
           })
         : measureFlexCardHeight(observeEl, scrollEl, maxScrollHeight);
-      const h = Math.min(maxH, Math.max(effectiveMin, measured || 0, menuMinHeight));
+      const h = Math.round(Math.min(maxH, Math.max(effectiveMin, measured || 0, menuMinHeight)));
+      return { maxH, h };
+    }
+
+    function report() {
+      if (disposed) return;
+      cancelObservedFrame();
+      clearOscillationHold();
+      const { h } = measureTarget();
+      if (connected) {
+        lastReportedH = h;
+      }
       reportSize(document.documentElement.scrollWidth, h);
     }
+
+    function flushObserved() {
+      if (disposed) return;
+      const { maxH, h: rawH } = measureTarget();
+      if (!connected) return;
+      let h = rawH;
+      const now = Date.now();
+      if (holdHeight > 0 && now >= holdUntil) {
+        holdHeight = 0;
+        holdUntil = 0;
+      }
+      if (holdHeight > 0) {
+        const clampedHold = Math.min(maxH, holdHeight);
+        if (h < clampedHold) {
+          h = clampedHold;
+        } else if (h > clampedHold) {
+          holdHeight = h;
+          holdUntil = now + OSC_HOLD_MS;
+        }
+      } else if (lastReportedH >= 0 && h !== lastReportedH) {
+        const dir = h > lastReportedH ? 1 : -1;
+        if (lastObservedDir !== 0 && dir !== lastObservedDir && now - lastObservedAt <= OSC_WINDOW_MS) {
+          // Break ResizeObserver <-> host-iframe feedback loops by holding the taller bound briefly.
+          holdHeight = Math.max(lastReportedH, h);
+          holdUntil = now + OSC_HOLD_MS;
+          h = Math.min(maxH, Math.max(h, holdHeight));
+          lastObservedDir = 0;
+          lastObservedAt = now;
+        } else {
+          lastObservedDir = dir;
+          lastObservedAt = now;
+        }
+      }
+      lastReportedH = h;
+      reportSize(document.documentElement.scrollWidth, h);
+    }
+
+    function reportObserved() {
+      if (disposed) return;
+      if (observedRafId) {
+        observedDirty = true;
+        return;
+      }
+      flushObserved();
+      if (typeof requestAnimationFrame === 'function' && !disposed) {
+        const seq = ++observedRafSeq;
+        observedRafId = requestAnimationFrame(() => {
+          if (seq !== observedRafSeq) return;
+          observedRafId = 0;
+          if (!observedDirty || disposed) return;
+          observedDirty = false;
+          flushObserved();
+        });
+      }
+    }
+
     if (observeEl && typeof ResizeObserver !== 'undefined') {
-      const observer = new ResizeObserver(report);
+      const observer = new ResizeObserver(reportObserved);
       observer.observe(observeEl);
       onTeardown(() => observer.disconnect());
     }
+    onTeardown(cancelObservedFrame);
+
     return {
       report,
+      reportObserved,
       getMaxHeight: () => getMaxInlineHeight(fallbackMaxHeight),
       expandForMenu(neededH) {
         const maxH = getMaxInlineHeight(fallbackMaxHeight);

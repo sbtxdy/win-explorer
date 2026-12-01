@@ -809,7 +809,7 @@ function syncTextareaResizeObserver() {
   if (textareaResizeObserver) {
     textareaResizeObserver.disconnect();
   } else if (typeof ResizeObserver !== 'undefined') {
-    textareaResizeObserver = new ResizeObserver(reportSize);
+    textareaResizeObserver = new ResizeObserver(reportObservedSize);
   }
   if (!textareaResizeObserver) return;
   for (const ta of elBody.querySelectorAll('.q-textarea')) {
