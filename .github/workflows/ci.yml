@@ -31,5 +31,5 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
 
-      - name: Run full verification (UI build check, test suite & doctor)
+      - name: Run full verification (UI build, test suite & doctor)
         run: npm run check:all

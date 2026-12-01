@@ -12,4 +12,4 @@
 
 - `npm run test:fast -- ui-question` 按文件名运行相关测试。`npm test` 运行完整套件，包含 Windows Helper 实测。
 - `npm run check:all` 校验构建产物、UI 与工具契约、完整测试及 doctor。`npm run check:sync -- --strict` 检查本机安装目录与工作区的差异。
-- 本机同步使用 `npm run deploy:test`。部署脚本先在同级临时目录验证副本，再切换到真实安装目录。Windows 锁定安装根目录时逐项替换，失败会按相反顺序恢复旧文件。插件数据由宿主通过 `--data_dir` 指定，独立于安装目录。
+- 本机同步使用 `npm run deploy:test`（需触发 Antigravity MCP 热刷新时在宿主终端 / `run_command` 运行，外部 shell 如 `gitbash` MCP 无 `ANTIGRAVITY_CSRF_TOKEN` 会跳过热刷新）。部署脚本先在同级临时目录验证副本，再切换到真实安装目录。Windows 锁定安装根目录时逐项替换，失败会按相反顺序恢复旧文件。插件数据由宿主通过 `--data_dir` 指定，独立于安装目录。

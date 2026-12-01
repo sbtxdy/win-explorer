@@ -110,26 +110,37 @@ export function diffRuntimeSync(sourceRoot = ROOT, destDir = null) {
   };
 }
 
+// Prints the sync status and returns a problem description, or null when in sync.
+export function reportRuntimeSync(report, { listFiles = false } = {}) {
+  const write = (line) => process.stdout.write(`${line}\n`);
+  if (!report.installed) {
+    write(`[WARN] Plugin not installed at ${report.targetDir}`);
+    return `Plugin not installed at ${report.targetDir}`;
+  }
+  if (report.isSymlink) {
+    write(`[DRIFT] Installed plugin path is a symlink/junction (expected real directory): ${report.targetDir}`);
+    return `Installed plugin path is a symlink/junction: ${report.targetDir}`;
+  }
+  if (report.inSync) {
+    write(`[OK] Installed plugin in sync (${report.targetDir})`);
+    return null;
+  }
+  write(
+    `[DRIFT] Installed plugin differs (${report.targetDir}): M=${report.modified.length}, +=${report.missing.length}, -=${report.extra.length}`
+  );
+  if (listFiles) {
+    for (const f of report.modified) write(`  M ${f}`);
+    for (const f of report.missing) write(`  + ${f} (missing in installed)`);
+    for (const f of report.extra) write(`  - ${f} (extra in installed)`);
+  }
+  return 'Installed plugin is out of sync with workspace';
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   const strict = process.argv.includes('--strict');
   const version = getSyncedVersion();
   buildAll({ checkOnly: true });
-  const report = diffRuntimeSync(ROOT);
-
   process.stdout.write(`[OK] Version synced (v${version}) and dist/ matches ui/\n`);
-  if (!report.installed) {
-    process.stdout.write(`[WARN] Plugin not installed at ${report.targetDir}\n`);
-    if (strict) process.exit(1);
-  } else if (report.isSymlink) {
-    process.stdout.write(`[DRIFT] Installed plugin path is a symlink/junction (expected real directory): ${report.targetDir}\n`);
-    if (strict) process.exit(1);
-  } else if (report.inSync) {
-    process.stdout.write(`[OK] Installed plugin matches workspace (${report.targetDir})\n`);
-  } else {
-    process.stdout.write(`[DRIFT] Installed plugin differs from workspace (${report.targetDir}):\n`);
-    for (const f of report.modified) process.stdout.write(`  M ${f}\n`);
-    for (const f of report.missing) process.stdout.write(`  + ${f} (missing in installed)\n`);
-    for (const f of report.extra) process.stdout.write(`  - ${f} (extra in installed)\n`);
-    if (strict) process.exit(1);
-  }
+  const problem = reportRuntimeSync(diffRuntimeSync(ROOT), { listFiles: true });
+  if (problem && strict) process.exit(1);
 }

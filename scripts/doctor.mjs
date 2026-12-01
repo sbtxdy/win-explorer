@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildAll, getSyncedVersion } from './build-ui.mjs';
-import { diffRuntimeSync } from './check-sync.mjs';
+import { diffRuntimeSync, reportRuntimeSync } from './check-sync.mjs';
 import { IS_WIN, getAppDataDir } from '../server/paths.mjs';
 import { TOOLS } from '../server/tools/index.mjs';
 
@@ -184,23 +184,8 @@ export function runDoctor({ strict = false, skipPs = false, destDirOverride = nu
     errors.push(err instanceof Error ? err.message : String(err));
   }
 
-  const sync = diffRuntimeSync(ROOT, destDirOverride);
-  if (!sync.installed) {
-    process.stdout.write(`[WARN] Plugin not installed at ${sync.targetDir}\n`);
-    if (strict) errors.push(`Plugin not installed at ${sync.targetDir}`);
-  } else if (sync.isSymlink) {
-    process.stdout.write(
-      `[DRIFT] Installed plugin path is a symlink/junction (expected real directory): ${sync.targetDir}\n`
-    );
-    if (strict) errors.push(`Installed plugin path is a symlink/junction: ${sync.targetDir}`);
-  } else if (sync.inSync) {
-    process.stdout.write(`[OK] Installed plugin in sync (${sync.targetDir})\n`);
-  } else {
-    process.stdout.write(
-      `[DRIFT] Installed plugin differs (${sync.targetDir}): M=${sync.modified.length}, +=${sync.missing.length}, -=${sync.extra.length}\n`
-    );
-    if (strict) errors.push('Installed plugin is out of sync with workspace');
-  }
+  const syncProblem = reportRuntimeSync(diffRuntimeSync(ROOT, destDirOverride));
+  if (syncProblem && strict) errors.push(syncProblem);
 
   const dataStats = inspectPluginDataDir();
   if (dataStats) {

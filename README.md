@@ -115,65 +115,24 @@ npm run deploy:test
 
 ---
 
-## 维护与开发速查
+## 维护与开发
 
-### 目录结构
+开发约定、目录职责和验证流程以仓库根目录的 [`AGENTS.md`](./AGENTS.md) 为准，这里只列常用入口。
 
 ```text
-server/
-├── index.mjs              # MCP stdio JSON-RPC 入口、EOF 排空退出与进程生命周期
-├── paths.mjs              # Windows 路径规范化、resolvePathAsync（含行号后缀容错）、inspectFilePathAsync、面包屑、公共祖先目录
-├── json-store.mjs         # 通用原子 JSON 持久化引擎（跨进程锁 + mtime/size 外部同步 + Windows rename 重试）
-├── state.mjs              # state.json 浏览器状态存储（单一真相源白名单与字段清洗）
-├── questions.mjs          # 提问卡片规范化、草稿与答案校验、回执格式化、截图缓存统计/清理与持久化
-├── file-preview.mjs       # Windows 文件名校验、图片缩略图/预览（含远程超时与 WebP 保护）、Quick Look 文本/目录读取
-├── shell.mjs              # WinShellWorker 串行队列常驻引擎 + 独立 STA 文件选择器 + Windows 降级兜底与盘符探测
-├── artifacts.mjs          # 全异步 brain 产物目录扫描（常规 20 / 搜索 80 会话上限）
-├── inline-card.mjs        # show_files_inline 卡片条目组装、目录模式快照、状态徽标与公共目录计算
-├── git.mjs                # 只读 git 集成：status/numstat/range 解析、条目自动补状态、unified diff 解析与比较基准校验
-├── fs-browse.mjs          # 目录读取、递归子目录搜索（4 层 / 2s 超时）、网络盘/UNC 阻塞防护与快捷根目录缓存
-├── win-shell-helper.ps1   # 严格纯 ASCII 的 Win32 STA PowerShell Helper（含 IFileOperation 静默回收站）
-└── tools/                 # 按域拆分的 24 个 MCP 工具（仅 4 个模型可见、2 个 eager）
-    ├── index.mjs          # 汇总 TOOLS 与 createToolHandler
-    ├── common.mjs         # 公共参数校验、网络盘探测与错误包装
-    ├── browser-tools.mjs  # open_explorer_browser / list_directory / get_recent_artifacts / update_browser_prefs / create_directory / rename_entry / trash_entries / preview_file_content / manage_pasted_cache
-    ├── inline-tools.mjs   # show_files_inline 与仅供卡片调用的 refresh_inline_files / get_git_diff
-    ├── shell-tools.mjs    # reveal / open_folder / open_in_system / open_terminal / copy_file / copy_text
-    └── question-tools.mjs # ask_card / get_question_state / submit_question_answer / read_clipboard_files / save_question_draft / get_image_preview / pick_local_files
-ui/
-├── shared/                # theme.css、rpc.js（含 createSizeReporter）、actions.js（串行引用队列与状态提示）、context-menu.js、item-ui.js
-├── inline/                # 消息内嵌文件卡片源码（template.html / inline.css / state.js / render.js / events.js）
-├── question/              # 消息内嵌提问卡片源码（template.html / question.css / state.js / render.js / events.js）
-└── browser/               # 完整浏览器面板源码（template.html / browser.css / state.js / render.js / events.js）
-dist/                      # 由 scripts/build-ui.mjs 自动生成的单文件产物，严禁手改（.ignore 屏蔽搜索，.gitattributes 静默 diff）
-scripts/
-├── run-tests.mjs          # 跨 shell 测试入口，支持 --fast 及文件名筛选
-├── build-ui.mjs           # 零依赖单文件 HTML 打包器（导出 TARGETS + DOM ID/共享导出/工具调用静态契约校验 + vm.Script 语法校验）
-├── check-sync.mjs         # 校验版本号、dist/ 最新，以及工作区与已安装插件副本的漂移差异
-├── deploy.mjs             # 零依赖 Node 一键构建、测试、先校验临时副本，再切换目录或逐项替换；失败回滚，成功后请求热刷新
-└── doctor.mjs             # 一键体检（版本/dist+UI契约/配置与规则双向校验/PS1 ASCII+AST/同步漂移/数据统计）
-tests/                     # 零依赖 node:test 自动化测试套件 + tests/helpers/dom-sandbox.mjs
+server/   MCP stdio 入口与路径、存储、预览、Git、Shell 等服务模块；tools/ 下按功能拆分 MCP 工具
+ui/       三张卡片的源码：shared/ 为公共代码，inline/、question/、browser/ 各自包含模板、样式与脚本
+scripts/  构建、测试、体检、同步检查与部署脚本
+tests/    零依赖 node:test 测试套件
+dist/     npm run build 生成的单文件卡片，不纳入 git
 ```
 
-### 维护铁律
-
-1. **严禁手改 `dist/*.html`**：只改 `ui/` 源码，改完跑 `npm run build`。`ui/**/*.js` 保持顶层函数写法（不要手写外层 IIFE），由 `scripts/build-ui.mjs` 在构建时统一包裹并校验 DOM ID 与共享导出契约。
-2. **`server/win-shell-helper.ps1` 必须严格纯 ASCII**：禁止写入中文注释或非 ASCII 字符（Windows PowerShell 5.1 在不同系统代码页下会解析错乱），由 `tests/win-shell-helper.test.mjs` 与 `npm run doctor` 强守。
-3. **版本号单一真相**：同步修改 `plugin.json` 和 `package.json` 的 `version`，`build-ui.mjs` 会校验两者一致并自动注入到 `dist/*.html`。
-4. **改完必跑门禁再同步**：迭代期用 `npm run test:fast`（~0.4s 秒级反馈），交付前跑 `npm run check:all`（含 PowerShell 实测 + `doctor` 自检），确认无误再执行 `npm run deploy:test`。
-5. **保持 `show_files_inline` 与 `ask_card` Schema 精简且严格合规**：两者都是 `eager: true` 工具，会注入每轮对话上下文；所有 `type: 'array'` 必须声明具象 `type` 的 `items`，所有字段必须声明具象 `type` 并禁止 `anyOf`/`oneOf`/`allOf`（避免被 Gemini 宿主剥离，由 `tests/tools.test.mjs` 与 `doctor` 递归门禁强守）。
-
-### 常用命令
-
 ```bash
-npm run build       # 从 ui/ 重新构建 dist/inline.html、dist/app.html 和 dist/question.html（含 DOM、共享导出与 UI 工具调用契约校验）
-npm run test:fast   # 快速运行非 PowerShell 单测（~0.4s，适合高频改-测循环）
-npm run test        # 运行 tests/*.test.mjs 完整自动化测试（含 PowerShell 实测）
-npm run check       # 校验版本号与 dist/ 一致 + 运行全部单测
-npm run doctor      # 一键全项体检（版本/产物与UI契约/配置规则双向对齐/PS1 AST/安装同步/插件数据）
-npm run check:all   # check + doctor 全量验收
-npm run check:sync  # 比对工作区与 ~/.gemini/config/plugins/win-explorer 的文件差异
-npm run deploy:test # 构建 + 跑全测 + 校验临时副本 + 切换本机安装目录 + 请求热刷新
+npm run build                    # 从 ui/ 生成 dist/*.html
+npm run test:fast -- ui-question # 按文件名快速跑相关测试
+npm test                         # 完整测试（含 Windows PowerShell Helper 实测）
+npm run check:all                # 构建 + 完整测试 + doctor 体检
+npm run deploy:test              # 构建、测试、校验临时副本后安装到本机并请求热刷新
 ```
 
 ### 调试热加载环境变量
