@@ -14,22 +14,7 @@ function syncFilterIndicator() {
   const activeChip = Array.from(elStatusFilters.querySelectorAll('.filter-chip')).find(
     (c) => c.getAttribute('aria-pressed') === 'true'
   );
-  if (!indicator || !activeChip) {
-    elStatusFilters.classList.remove('has-indicator');
-    return;
-  }
-  const w = typeof activeChip.offsetWidth === 'number' ? activeChip.offsetWidth : 0;
-  const x = typeof activeChip.offsetLeft === 'number' ? activeChip.offsetLeft : 0;
-  const y = typeof activeChip.offsetTop === 'number' && typeof activeChip.offsetHeight === 'number'
-    ? activeChip.offsetTop + activeChip.offsetHeight - 2
-    : 0;
-  if (w > 0) {
-    elStatusFilters.classList.add('has-indicator');
-    indicator.style.width = `${w}px`;
-    indicator.style.transform = `translate(${x}px, ${y}px)`;
-  } else {
-    elStatusFilters.classList.remove('has-indicator');
-  }
+  positionSlidingIndicator(elStatusFilters, indicator, activeChip, { followY: true });
 }
 
 function renderStatusFilters(showFilter) {
@@ -325,16 +310,7 @@ function createInlineRow(item) {
     if (e.target?.closest?.('button') || e.target?.closest?.('input')) return;
     e.preventDefault();
     ctxMenu.close();
-    if (!exists) {
-      if (canOpenParent) actions.openFolder(item.parentDir, row);
-      else showStatus('文件与所在目录均不存在', true);
-      return;
-    }
-    if (item.isDirectory) {
-      actions.openFolder(item.path, row);
-    } else {
-      actions.reveal(item.path, row);
-    }
+    openItemDefault(item, row, actions, { onUnreachable: () => showStatus('文件与所在目录均不存在', true) });
   });
 
   row.addEventListener('contextmenu', (e) => {
@@ -472,9 +448,7 @@ function render() {
   const isFiltered = Boolean(state.filterQuery.trim() || state.statusFilter);
   const scopeLabel = isFiltered ? '筛选' : '全部';
   const caps = rpc.getHostCapabilities();
-  const canRescanDir = state.sourceMode === 'directory' && Boolean(state.sourceDirectory);
-  const canRescanArtifacts = state.sourceMode === 'artifacts';
-  const canRescanGit = state.sourceMode === 'git' && Boolean(state.git?.scope || state.git?.root);
+  const { canRescanDir, canRescanArtifacts, canRescanGit } = getRescanCapabilities();
 
   elTitle.textContent = state.title || '产出文件列表';
   elCountPill.classList.toggle('is-checked', checkedCount > 0);
@@ -566,10 +540,7 @@ function render() {
         label: '重置筛选',
         className: 'mini-btn',
         onClick: () => {
-          state.filterQuery = '';
-          state.statusFilter = null;
-          elFilterInput.value = '';
-          elClearFilter.style.display = 'none';
+          resetInlineFilters();
           render();
           focusIfAvailable(elList);
         },
@@ -605,21 +576,16 @@ function render() {
   elList.scrollTop = prevScrollTop;
 
   if (listFocusSnapshot) {
-    const targetRow = Array.from(elList.querySelectorAll('.row')).find((r) =>
-      samePath(r.dataset.path, listFocusSnapshot.path)
-    );
+    const targetRow = findRowByPath(elList, '.row', listFocusSnapshot.path);
     const candidates = [];
     if (targetRow) {
       if (listFocusSnapshot.kind === 'check') {
         candidates.push(targetRow.querySelector('.row-check'));
       } else if (listFocusSnapshot.kind === 'action') {
-        const rowBtns = Array.from(targetRow.querySelectorAll('.actions button'));
-        const preferred = rowBtns.find((b) => b.dataset?.rowAction === listFocusSnapshot.action && !b.disabled);
-        if (preferred) candidates.push(preferred);
-        for (const b of rowBtns) {
-          if (b !== preferred && !b.disabled) candidates.push(b);
-        }
-        candidates.push(targetRow.querySelector('.row-check'));
+        candidates.push(
+          ...getRowActionFocusCandidates(targetRow, '.actions button', listFocusSnapshot.action),
+          targetRow.querySelector('.row-check')
+        );
       }
     }
     if (!candidates.some((node) => focusIfAvailable(node)) && isFocusLost()) {

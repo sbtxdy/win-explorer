@@ -1,4 +1,4 @@
-const { formatItemRef, formatMarkdownLink, flashButtonCopied } = window.WinExplorerUtils;
+const { formatItemRef, formatMarkdownLink, flashButtonCopied, samePath } = window.WinExplorerUtils;
 
 function compactMenuSeparators(entries) {
   const out = [];
@@ -190,6 +190,48 @@ function buildItemContextMenu({
   return compactMenuSeparators(entries);
 }
 
+function createActionButton({ className, label = '', title = '', ariaLabel = '', rowAction = '', disabled, onClick }) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = className;
+  if (rowAction) btn.dataset.rowAction = rowAction;
+  if (label) btn.textContent = label;
+  if (disabled !== undefined) btn.disabled = disabled;
+  if (title) btn.title = title;
+  if (ariaLabel) btn.setAttribute('aria-label', ariaLabel);
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    onClick(btn);
+  });
+  return btn;
+}
+
+function openItemDefault(item, rowEl, actions, { onUnreachable = null } = {}) {
+  if (item.exists === false) {
+    if (item.parentDir && item.parentExists !== false) {
+      actions.openFolder(item.parentDir, rowEl);
+      return;
+    }
+    if (onUnreachable) {
+      onUnreachable();
+      return;
+    }
+  }
+  if (item.isDirectory) actions.openFolder(item.path, rowEl);
+  else actions.reveal(item.path, rowEl);
+}
+
+function findRowByPath(container, rowSelector, targetPath) {
+  return Array.from(container.querySelectorAll(rowSelector)).find((r) => samePath(r.dataset.path, targetPath));
+}
+
+function getRowActionFocusCandidates(row, buttonSelector, preferredAction) {
+  if (!row) return [];
+  const buttons = Array.from(row.querySelectorAll(buttonSelector)).filter((b) => !b.disabled);
+  const preferred = buttons.find((b) => b.dataset?.rowAction === preferredAction);
+  return preferred ? [preferred, ...buttons.filter((b) => b !== preferred)] : buttons;
+}
+
 function createItemRowActions({
   item,
   rowEl,
@@ -204,116 +246,94 @@ function createItemRowActions({
   const broken = Boolean(item.isBrokenLink);
   const canOpenParent = !exists && item.parentDir && item.parentExists !== false;
   const targetName = item.name || item.relativePath || item.path || '';
+  const named = (prefix) => (targetName ? `${prefix} ${targetName}` : '');
 
   const wrap = document.createElement('div');
   wrap.className = className;
 
   if (exists) {
-    const btnReveal = document.createElement('button');
-    btnReveal.type = 'button';
-    btnReveal.className = 'mini-btn explorer';
-    btnReveal.dataset.rowAction = 'reveal';
-    btnReveal.textContent = '定位';
-    btnReveal.title = '在资源管理器中定位并高亮显示';
-    if (targetName) btnReveal.setAttribute('aria-label', `定位 ${targetName}`);
-    btnReveal.addEventListener('click', (e) => {
-      e.stopPropagation();
-      actions.reveal(item.path, rowEl);
-    });
-    wrap.appendChild(btnReveal);
+    wrap.appendChild(createActionButton({
+      className: 'mini-btn explorer',
+      rowAction: 'reveal',
+      label: '定位',
+      title: '在资源管理器中定位并高亮显示',
+      ariaLabel: named('定位'),
+      onClick: () => actions.reveal(item.path, rowEl),
+    }));
   } else {
-    const btnParent = document.createElement('button');
-    btnParent.type = 'button';
-    btnParent.className = 'mini-btn explorer';
-    btnParent.dataset.rowAction = 'parent';
-    btnParent.textContent = '上级目录';
-    btnParent.disabled = !canOpenParent;
-    btnParent.title = canOpenParent ? `打开所在目录：${item.parentDir}` : '所在目录亦不存在';
-    if (targetName) btnParent.setAttribute('aria-label', `上级目录 ${targetName}`);
-    btnParent.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (canOpenParent) actions.openFolder(item.parentDir, rowEl);
-    });
-    wrap.appendChild(btnParent);
+    wrap.appendChild(createActionButton({
+      className: 'mini-btn explorer',
+      rowAction: 'parent',
+      label: '上级目录',
+      disabled: !canOpenParent,
+      title: canOpenParent ? `打开所在目录：${item.parentDir}` : '所在目录亦不存在',
+      ariaLabel: named('上级目录'),
+      onClick: () => {
+        if (canOpenParent) actions.openFolder(item.parentDir, rowEl);
+      },
+    }));
   }
 
   if (!item.isDirectory && exists && !broken) {
     if (canPreview && item.fileUri) {
-      const btnPreview = document.createElement('button');
-      btnPreview.type = 'button';
-      btnPreview.className = 'mini-btn preview';
-      btnPreview.dataset.rowAction = 'preview';
-      btnPreview.textContent = '预览';
-      btnPreview.title = '在侧栏直接预览此文件';
-      if (targetName) btnPreview.setAttribute('aria-label', `预览 ${targetName}`);
-      btnPreview.addEventListener('click', (e) => {
-        e.stopPropagation();
-        actions.previewInAuxPane(item, rowEl);
-      });
-      wrap.appendChild(btnPreview);
+      wrap.appendChild(createActionButton({
+        className: 'mini-btn preview',
+        rowAction: 'preview',
+        label: '预览',
+        title: '在侧栏直接预览此文件',
+        ariaLabel: named('预览'),
+        onClick: () => actions.previewInAuxPane(item, rowEl),
+      }));
     } else if (typeof onQuickLook === 'function') {
-      const btnQuickLook = document.createElement('button');
-      btnQuickLook.type = 'button';
-      btnQuickLook.className = 'mini-btn preview';
-      btnQuickLook.dataset.rowAction = 'preview';
-      btnQuickLook.textContent = '预览';
-      btnQuickLook.title = '快速预览此文件 (Space)';
-      if (targetName) btnQuickLook.setAttribute('aria-label', `预览 ${targetName}`);
-      btnQuickLook.addEventListener('click', (e) => {
-        e.stopPropagation();
-        onQuickLook(item, rowEl);
-      });
-      wrap.appendChild(btnQuickLook);
+      wrap.appendChild(createActionButton({
+        className: 'mini-btn preview',
+        rowAction: 'preview',
+        label: '预览',
+        title: '快速预览此文件 (Space)',
+        ariaLabel: named('预览'),
+        onClick: () => onQuickLook(item, rowEl),
+      }));
     }
   }
 
   if (typeof onDiff === 'function') {
-    const btnDiff = document.createElement('button');
-    btnDiff.type = 'button';
-    btnDiff.className = 'mini-btn diff';
-    btnDiff.dataset.rowAction = 'diff';
-    btnDiff.textContent = diffOpen ? '收起' : '差异';
-    btnDiff.title = diffOpen ? '收起 git 差异 (D)' : '在卡片内展开 git 差异 (D)';
-    btnDiff.setAttribute('aria-expanded', diffOpen ? 'true' : 'false');
-    if (targetName) btnDiff.setAttribute('aria-label', `${diffOpen ? '收起' : '查看'} ${targetName} 的 git 差异`);
-    btnDiff.addEventListener('click', (e) => {
-      e.stopPropagation();
-      onDiff(item, rowEl);
+    const btnDiff = createActionButton({
+      className: 'mini-btn diff',
+      rowAction: 'diff',
+      label: diffOpen ? '收起' : '差异',
+      title: diffOpen ? '收起 git 差异 (D)' : '在卡片内展开 git 差异 (D)',
+      ariaLabel: targetName ? `${diffOpen ? '收起' : '查看'} ${targetName} 的 git 差异` : '',
+      onClick: () => onDiff(item, rowEl),
     });
+    btnDiff.setAttribute('aria-expanded', diffOpen ? 'true' : 'false');
     wrap.appendChild(btnDiff);
   }
 
   if (!item.isDirectory && exists && !broken) {
-    const btnOpen = document.createElement('button');
-    btnOpen.type = 'button';
-    btnOpen.className = 'mini-btn secondary-action';
-    btnOpen.dataset.rowAction = 'open';
-    btnOpen.textContent = '打开';
-    btnOpen.title = '用系统默认程序打开';
-    if (targetName) btnOpen.setAttribute('aria-label', `打开 ${targetName}`);
-    btnOpen.addEventListener('click', (e) => {
-      e.stopPropagation();
-      actions.openDefault(item.path);
-    });
-    wrap.appendChild(btnOpen);
+    wrap.appendChild(createActionButton({
+      className: 'mini-btn secondary-action',
+      rowAction: 'open',
+      label: '打开',
+      title: '用系统默认程序打开',
+      ariaLabel: named('打开'),
+      onClick: () => actions.openDefault(item.path),
+    }));
   }
 
-  const btnCopy = document.createElement('button');
-  btnCopy.type = 'button';
-  btnCopy.className = 'mini-btn secondary-action';
-  btnCopy.dataset.rowAction = 'copy';
-  btnCopy.textContent = '路径';
-  btnCopy.title = item.location ? `复制路径（含行号 ${item.location}）` : '复制绝对路径';
-  if (targetName) btnCopy.setAttribute('aria-label', `复制路径 ${targetName}`);
-  btnCopy.addEventListener('click', async (e) => {
-    e.stopPropagation();
-    const ok = await actions.copyText(
-      formatItemRef(item),
-      item.location ? '已复制路径（含行号）' : '已复制完整路径'
-    );
-    if (ok) flashButtonCopied(btnCopy);
-  });
-  wrap.appendChild(btnCopy);
+  wrap.appendChild(createActionButton({
+    className: 'mini-btn secondary-action',
+    rowAction: 'copy',
+    label: '路径',
+    title: item.location ? `复制路径（含行号 ${item.location}）` : '复制绝对路径',
+    ariaLabel: named('复制路径'),
+    onClick: async (btn) => {
+      const ok = await actions.copyText(
+        formatItemRef(item),
+        item.location ? '已复制路径（含行号）' : '已复制完整路径'
+      );
+      if (ok) flashButtonCopied(btn);
+    },
+  }));
 
   return wrap;
 }
@@ -349,4 +369,8 @@ window.WinExplorerItemUi = {
   buildItemContextMenu,
   openItemContextMenu,
   createItemRowActions,
+  createActionButton,
+  openItemDefault,
+  findRowByPath,
+  getRowActionFocusCandidates,
 };

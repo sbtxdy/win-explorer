@@ -339,6 +339,11 @@ function isContextMenuShortcut(e) {
   return Boolean(e && ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu'));
 }
 
+function closestShortcutTarget(e, selector) {
+  const targetEl = e.target && typeof e.target.closest === 'function' ? e.target : document.activeElement;
+  return targetEl && typeof targetEl.closest === 'function' ? targetEl.closest(selector) : null;
+}
+
 function openAnchoredMenu(
   anchorEl,
   openFn,
@@ -356,5 +361,6 @@ function openAnchoredMenu(
 window.WinExplorerMenu = {
   createContextMenu,
   isContextMenuShortcut,
+  closestShortcutTarget,
   openAnchoredMenu,
 };

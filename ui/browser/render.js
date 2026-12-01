@@ -43,8 +43,7 @@ function openBrowserItemMenu(item, rowEl, clientX, clientY, options) {
     return;
   }
 
-  const pinned = Array.isArray(state.prefs.pinnedPaths)
-    && state.prefs.pinnedPaths.some((p) => samePath(p, item.path));
+  const pinned = isPinnedPath(item.path);
 
   openItemContextMenu({
     ctxMenu,
@@ -67,11 +66,7 @@ function openBrowserItemMenu(item, rowEl, clientX, clientY, options) {
 
 function openRootContextMenu(root, chipEl, clientX, clientY, options = {}) {
   const isInvalid = root.category === 'pinned-invalid';
-  const isPinned =
-    root.category === 'pinned' ||
-    isInvalid ||
-    (Array.isArray(state.prefs.pinnedPaths) &&
-      state.prefs.pinnedPaths.some((p) => samePath(p, root.path)));
+  const isPinned = root.category === 'pinned' || isInvalid || isPinnedPath(root.path);
 
   const entries = [];
   if (isInvalid) {
@@ -130,15 +125,7 @@ function syncSearchPlaceholder() {
 function syncTabsIndicator() {
   if (!el.tabs || !el.tabsIndicator) return;
   const activeTab = state.mode === 'directory' ? el.tabDir : el.tabArtifacts;
-  const w = activeTab && typeof activeTab.offsetWidth === 'number' ? activeTab.offsetWidth : 0;
-  const x = activeTab && typeof activeTab.offsetLeft === 'number' ? activeTab.offsetLeft : 0;
-  if (w > 0) {
-    el.tabs.classList.add('has-indicator');
-    el.tabsIndicator.style.width = `${w}px`;
-    el.tabsIndicator.style.transform = `translateX(${x}px)`;
-  } else {
-    el.tabs.classList.remove('has-indicator');
-  }
+  positionSlidingIndicator(el.tabs, el.tabsIndicator, activeTab);
 }
 
 function renderTabsAndToolbar() {
@@ -243,8 +230,7 @@ function renderRoots({ restoreChipFocus = false } = {}) {
 }
 
 function syncPinButton() {
-  const isPinned = Array.isArray(state.prefs.pinnedPaths)
-    && state.prefs.pinnedPaths.some((p) => samePath(p, state.currentPath));
+  const isPinned = isPinnedPath(state.currentPath);
   el.btnPin.textContent = '';
   el.btnPin.dataset.icon = isPinned ? 'star' : 'star-outline';
   el.btnPin.classList.toggle('active', isPinned);
@@ -311,8 +297,18 @@ function getVisibleBatchButtons() {
   return getAllBatchButtons().filter((b) => b.style.display !== 'none' && !b.disabled);
 }
 
+function hasNativeFocusGroup() {
+  return typeof HTMLElement !== 'undefined' && 'focusGroup' in HTMLElement.prototype;
+}
+
+function setBatchRovingTarget(target) {
+  for (const b of getAllBatchButtons()) {
+    b.tabIndex = b === target ? 0 : -1;
+  }
+}
+
 function syncBatchToolbarTabindex() {
-  if (typeof HTMLElement !== 'undefined' && 'focusGroup' in HTMLElement.prototype) return;
+  if (hasNativeFocusGroup()) return;
   const allBtns = getAllBatchButtons();
   const visible = getVisibleBatchButtons();
   if (!visible.length) return;
@@ -320,9 +316,7 @@ function syncBatchToolbarTabindex() {
   const activeWasInBar = Boolean(activeEl && allBtns.includes(activeEl));
   const currentZero = visible.find((b) => b.tabIndex === 0);
   const target = (activeWasInBar && visible.includes(activeEl) ? activeEl : currentZero) || visible[0];
-  for (const b of allBtns) {
-    b.tabIndex = b === target ? 0 : -1;
-  }
+  setBatchRovingTarget(target);
   if (activeWasInBar && !visible.includes(activeEl) && typeof target.focus === 'function') {
     target.focus({ preventScroll: true });
   }
@@ -428,6 +422,14 @@ function renderQuickLookBody(preview) {
     metaNodes.push(seg);
   }
   el.qlMeta.replaceChildren(...metaNodes);
+}
+
+function openBrowserItemDefault(item, rowEl) {
+  if (item.isDirectory && state.prefs.folderDoubleClick !== 'reveal') {
+    loadDirectory(item.path);
+  } else {
+    actions.reveal(item.path, rowEl);
+  }
 }
 
 function createBrowserRow(item, isDirMode) {
@@ -562,15 +564,7 @@ function createBrowserRow(item, isDirMode) {
     if (isRenaming || e.target?.closest?.('button') || e.target?.closest?.('input')) return;
     e.preventDefault();
     ctxMenu.close();
-    if (item.isDirectory) {
-      if (state.prefs.folderDoubleClick === 'reveal') {
-        actions.reveal(item.path, row);
-      } else {
-        loadDirectory(item.path);
-      }
-    } else {
-      actions.reveal(item.path, row);
-    }
+    openBrowserItemDefault(item, row);
   });
 
   row.addEventListener('contextmenu', (e) => {
@@ -683,14 +677,8 @@ function renderList() {
 
   if (listFocusSnapshot && !state.renamingPath && !isAnyModalOpen()) {
     if (listFocusSnapshot.kind === 'row') {
-      const targetRow = Array.from(container.querySelectorAll('.file-row')).find((r) =>
-        samePath(r.dataset.path, listFocusSnapshot.path)
-      );
-      const rowBtns = targetRow ? Array.from(targetRow.querySelectorAll('.row-actions button')) : [];
-      const preferred = rowBtns.find((b) => b.dataset?.rowAction === listFocusSnapshot.action && !b.disabled);
-      const candidates = preferred
-        ? [preferred, ...rowBtns.filter((b) => b !== preferred && !b.disabled)]
-        : rowBtns.filter((b) => !b.disabled);
+      const targetRow = findRowByPath(container, '.file-row', listFocusSnapshot.path);
+      const candidates = getRowActionFocusCandidates(targetRow, '.row-actions button', listFocusSnapshot.action);
       if (!candidates.some((node) => focusIfAvailable(node)) && isFocusLost()) {
         focusIfAvailable(container);
       }

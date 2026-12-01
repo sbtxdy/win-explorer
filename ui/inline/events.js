@@ -47,10 +47,7 @@ elCollapseBar.addEventListener('click', () => {
     pendingExpandRevealFrom = limit;
   } else {
     pendingExpandRevealFrom = -1;
-    state.filterQuery = '';
-    state.statusFilter = null;
-    elFilterInput.value = '';
-    elClearFilter.style.display = 'none';
+    resetInlineFilters();
   }
   render();
 });
@@ -63,9 +60,7 @@ elFilterInput.addEventListener('input', () => {
 
 elClearFilter.addEventListener('click', () => {
   const wasFocused = document.activeElement === elClearFilter;
-  state.filterQuery = '';
-  elFilterInput.value = '';
-  elClearFilter.style.display = 'none';
+  clearFilterQuery();
   render();
   if (elFilterBar.style.display !== 'none') {
     elFilterInput.focus();
@@ -88,9 +83,7 @@ window.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return;
     if (target === elFilterInput && e.key === 'Escape' && state.filterQuery) {
       e.preventDefault();
-      state.filterQuery = '';
-      elFilterInput.value = '';
-      elClearFilter.style.display = 'none';
+      clearFilterQuery();
       render();
     }
     return;
@@ -148,18 +141,11 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
-  if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowDown') {
+  if (!e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
     e.preventDefault();
-    const next = curIdx < 0 ? 0 : Math.min(visibleItems.length - 1, curIdx + 1);
-    selectInlineRowByPath(visibleItems[next].path, true);
-    if (document.activeElement !== elList) focusIfAvailable(elList);
-    announceInlineRowSelection(visibleItems[next], next, visibleItems.length);
-    return;
-  }
-
-  if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowUp') {
-    e.preventDefault();
-    const next = curIdx <= 0 ? 0 : curIdx - 1;
+    const next = e.key === 'ArrowDown'
+      ? (curIdx < 0 ? 0 : Math.min(visibleItems.length - 1, curIdx + 1))
+      : (curIdx <= 0 ? 0 : curIdx - 1);
     selectInlineRowByPath(visibleItems[next].path, true);
     if (document.activeElement !== elList) focusIfAvailable(elList);
     announceInlineRowSelection(visibleItems[next], next, visibleItems.length);
@@ -167,8 +153,7 @@ window.addEventListener('keydown', (e) => {
   }
 
   if (isContextMenuShortcut(e)) {
-    const focusTarget = target && typeof target.closest === 'function' ? target : document.activeElement;
-    const focusedRow = focusTarget && typeof focusTarget.closest === 'function' ? focusTarget.closest('.row') : null;
+    const focusedRow = closestShortcutTarget(e, '.row');
     const focusedItem =
       focusedRow && elList.contains(focusedRow)
         ? visibleItems.find((it) => samePath(it.path, focusedRow.dataset?.path))
@@ -206,16 +191,7 @@ window.addEventListener('keydown', (e) => {
       return;
     }
     e.preventDefault();
-    const exists = selectedItem.exists !== false;
-    const canOpenParent = !exists && selectedItem.parentDir && selectedItem.parentExists !== false;
-    if (!exists) {
-      if (canOpenParent) actions.openFolder(selectedItem.parentDir, selectedRow);
-      else showStatus('文件与所在目录均不存在', true);
-    } else if (selectedItem.isDirectory) {
-      actions.openFolder(selectedItem.path, selectedRow);
-    } else {
-      actions.reveal(selectedItem.path, selectedRow);
-    }
+    openItemDefault(selectedItem, selectedRow, actions, { onUnreachable: () => showStatus('文件与所在目录均不存在', true) });
     return;
   }
 

@@ -161,6 +161,25 @@ function getIconName(item) {
   return 'file';
 }
 
+function positionSlidingIndicator(hostEl, indicatorEl, activeEl, { followY = false } = {}) {
+  const w = indicatorEl && activeEl && typeof activeEl.offsetWidth === 'number' ? activeEl.offsetWidth : 0;
+  if (w <= 0) {
+    hostEl.classList.remove('has-indicator');
+    return;
+  }
+  const x = typeof activeEl.offsetLeft === 'number' ? activeEl.offsetLeft : 0;
+  hostEl.classList.add('has-indicator');
+  indicatorEl.style.width = `${w}px`;
+  if (followY) {
+    const y = typeof activeEl.offsetTop === 'number' && typeof activeEl.offsetHeight === 'number'
+      ? activeEl.offsetTop + activeEl.offsetHeight - 2
+      : 0;
+    indicatorEl.style.transform = `translate(${x}px, ${y}px)`;
+  } else {
+    indicatorEl.style.transform = `translateX(${x}px)`;
+  }
+}
+
 function flashRow(rowEl) {
   if (!rowEl) return;
   rowEl.classList.remove('flash');
@@ -461,6 +480,15 @@ function createAsyncQueue() {
   return enqueue;
 }
 
+function toContextEntry(item) {
+  return {
+    path: item.path,
+    location: item.location || null,
+    name: item.name || getBaseName(item.path),
+    isDirectory: Boolean(item.isDirectory),
+  };
+}
+
 function createActions({ rpc, notify }) {
   const enqueueAttachOp = createAsyncQueue();
 
@@ -596,12 +624,7 @@ function createActions({ rpc, notify }) {
 
   function attachToContext(item, rowEl, sourceLabel = '文件卡片') {
     if (!item || !item.path) return Promise.resolve();
-    const entry = {
-      path: item.path,
-      location: item.location || null,
-      name: item.name || getBaseName(item.path),
-      isDirectory: Boolean(item.isDirectory),
-    };
+    const entry = toContextEntry(item);
     return enqueueAttachOp(async () => {
       try {
         await pushModelContext([entry], sourceLabel);
@@ -618,12 +641,7 @@ function createActions({ rpc, notify }) {
     const entries = [];
     for (const it of raw) {
       if (!entries.some((ex) => samePath(ex.path, it.path) && (ex.location || '') === (it.location || ''))) {
-        entries.push({
-          path: it.path,
-          location: it.location || null,
-          name: it.name || getBaseName(it.path),
-          isDirectory: Boolean(it.isDirectory),
-        });
+        entries.push(toContextEntry(it));
       }
     }
     if (!entries.length) {
@@ -705,6 +723,7 @@ window.WinExplorerUtils = {
   isFocusLost,
   focusIfAvailable,
   getIconName,
+  positionSlidingIndicator,
   replayAnimClass,
   pulseCount,
   triggerShake,

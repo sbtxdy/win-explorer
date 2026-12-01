@@ -6,6 +6,7 @@ const {
   formatFullTime,
   formatItemRef,
   getIconName,
+  positionSlidingIndicator,
   replayAnimClass,
   pulseCount,
   flashButtonCopied,
@@ -18,9 +19,13 @@ const {
 const {
   openItemContextMenu,
   createItemRowActions,
+  openItemDefault,
+  findRowByPath,
+  getRowActionFocusCandidates,
 } = window.WinExplorerItemUi;
 const {
   isContextMenuShortcut,
+  closestShortcutTarget,
   openAnchoredMenu,
 } = window.WinExplorerMenu;
 
@@ -177,13 +182,21 @@ function applyPayload(sc) {
   state.maxVisible = Number.isInteger(sc.maxVisible) && sc.maxVisible > 0 ? sc.maxVisible : 5;
   state.selectedPath = null;
   state.checkedPaths.clear();
-  state.filterQuery = '';
-  state.statusFilter = null;
-  elFilterInput.value = '';
-  elClearFilter.style.display = 'none';
+  resetInlineFilters();
   state.collapsed = state.items.length > state.maxVisible;
   elList.scrollTop = 0;
   render();
+}
+
+function clearFilterQuery() {
+  state.filterQuery = '';
+  elFilterInput.value = '';
+  elClearFilter.style.display = 'none';
+}
+
+function resetInlineFilters() {
+  state.statusFilter = null;
+  clearFilterQuery();
 }
 
 function getCheckedItems() {
@@ -264,10 +277,16 @@ function computeViewState() {
   return { totalAll, limit, hasOverflow, filtered, showFilter, showStatusFilter, visibleItems };
 }
 
+function getRescanCapabilities() {
+  return {
+    canRescanDir: state.sourceMode === 'directory' && Boolean(state.sourceDirectory),
+    canRescanArtifacts: state.sourceMode === 'artifacts',
+    canRescanGit: state.sourceMode === 'git' && Boolean(state.git?.scope || state.git?.root),
+  };
+}
+
 async function refreshFiles() {
-  const canRescanDir = state.sourceMode === 'directory' && Boolean(state.sourceDirectory);
-  const canRescanArtifacts = state.sourceMode === 'artifacts';
-  const canRescanGit = state.sourceMode === 'git' && Boolean(state.git?.scope || state.git?.root);
+  const { canRescanDir, canRescanArtifacts, canRescanGit } = getRescanCapabilities();
   if (elBtnRefresh.disabled || (!state.items.length && !canRescanDir && !canRescanArtifacts && !canRescanGit)) return;
   const generation = refreshGeneration;
   const hadFocus = document.activeElement === elBtnRefresh;

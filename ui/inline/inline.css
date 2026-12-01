@@ -11,16 +11,7 @@
 }
 
 .header {
-  display: flex;
-  flex-wrap: wrap;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: space-between;
   gap: 8px 12px;
-  padding: 10px 14px;
-  background: var(--bg-primary);
-  box-shadow: var(--surface-highlight);
-  border-bottom: 1px solid var(--border-secondary);
 }
 
 .title-wrap {
@@ -298,17 +289,6 @@
   transform: rotate(180deg);
 }
 
-@keyframes inlineRowReveal {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 @media (prefers-reduced-motion: no-preference) {
   .filter-chip:active,
   .collapse-bar:active {
@@ -316,7 +296,7 @@
   }
 
   .row.row-reveal {
-    animation: inlineRowReveal 170ms var(--ease-out) both;
+    animation: uiFadeRise 170ms var(--ease-out) both;
     animation-delay: var(--reveal-delay, 0ms);
   }
 }

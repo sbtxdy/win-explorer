@@ -14,16 +14,7 @@ html, body {
 
 /* Header */
 .header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--border-secondary);
-  background: var(--bg-primary);
-  box-shadow: var(--surface-highlight);
-  flex-shrink: 0;
 }
 
 .tabs {
@@ -1071,20 +1062,9 @@ html, body {
   background: var(--bg-primary);
 }
 
-@keyframes qlFadeIn {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 @media (prefers-reduced-motion: no-preference) {
   .ql-content-enter {
-    animation: qlFadeIn 180ms var(--ease-out);
+    animation: uiFadeRise 180ms var(--ease-out);
   }
 }
 

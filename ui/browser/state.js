@@ -10,6 +10,7 @@ const {
   isFocusLost,
   focusIfAvailable,
   getIconName,
+  positionSlidingIndicator,
   replayAnimClass,
   pulseCount,
   triggerShake,
@@ -21,9 +22,12 @@ const {
   compactMenuSeparators,
   openItemContextMenu,
   createItemRowActions,
+  findRowByPath,
+  getRowActionFocusCandidates,
 } = window.WinExplorerItemUi;
 const {
   isContextMenuShortcut,
+  closestShortcutTarget,
   openAnchoredMenu,
 } = window.WinExplorerMenu;
 
@@ -621,6 +625,28 @@ function handleStructuredPayload(
   reportBrowserSize();
 }
 
+function prepareListLoad() {
+  ctxMenu.close();
+  cancelSearchTimer();
+  resetInlineRenameState();
+  if (state.editingPath) {
+    state.editingPath = false;
+    if (state.mode === 'directory') renderBreadcrumbs();
+  }
+}
+
+function handleListLoadError(err) {
+  endListLoading();
+  pendingNavDirection = 'none';
+  const wasFocusOnTabs = document.activeElement === el.tabDir || document.activeElement === el.tabArtifacts;
+  resetViewIntent();
+  renderTabsAndToolbar();
+  if (wasFocusOnTabs) {
+    focusIfAvailable(state.mode === 'directory' ? el.tabDir : el.tabArtifacts);
+  }
+  showToast(err.message, true);
+}
+
 async function loadDirectory(targetPath, options = {}) {
   const {
     recordHistory = true,
@@ -631,13 +657,7 @@ async function loadDirectory(targetPath, options = {}) {
     saveSort = false,
     navDirection = null,
   } = options;
-  ctxMenu.close();
-  cancelSearchTimer();
-  resetInlineRenameState();
-  if (state.editingPath) {
-    state.editingPath = false;
-    if (state.mode === 'directory') renderBreadcrumbs();
-  }
+  prepareListLoad();
 
   const nextPath = targetPath || state.currentPath;
   const shouldClearSearch =
@@ -693,26 +713,12 @@ async function loadDirectory(targetPath, options = {}) {
     });
   } catch (err) {
     if (seq !== listReqSeq) return;
-    endListLoading();
-    pendingNavDirection = 'none';
-    const wasFocusOnTabs = document.activeElement === el.tabDir || document.activeElement === el.tabArtifacts;
-    resetViewIntent();
-    renderTabsAndToolbar();
-    if (wasFocusOnTabs) {
-      focusIfAvailable(state.mode === 'directory' ? el.tabDir : el.tabArtifacts);
-    }
-    showToast(err.message, true);
+    handleListLoadError(err);
   }
 }
 
 async function loadArtifacts({ forceRefresh = false, preserveQuery = false } = {}) {
-  ctxMenu.close();
-  cancelSearchTimer();
-  resetInlineRenameState();
-  if (state.editingPath) {
-    state.editingPath = false;
-    if (state.mode === 'directory') renderBreadcrumbs();
-  }
+  prepareListLoad();
 
   const shouldClearSearch = !preserveQuery && state.mode !== 'artifacts';
   const requestQuery = shouldClearSearch ? '' : state.query;
@@ -741,15 +747,7 @@ async function loadArtifacts({ forceRefresh = false, preserveQuery = false } = {
     });
   } catch (err) {
     if (seq !== listReqSeq) return;
-    endListLoading();
-    pendingNavDirection = 'none';
-    const wasFocusOnTabs = document.activeElement === el.tabDir || document.activeElement === el.tabArtifacts;
-    resetViewIntent();
-    renderTabsAndToolbar();
-    if (wasFocusOnTabs) {
-      focusIfAvailable(state.mode === 'directory' ? el.tabDir : el.tabArtifacts);
-    }
-    showToast(err.message, true);
+    handleListLoadError(err);
   }
 }
 
@@ -826,36 +824,35 @@ function applyPinMutationPayload(sc) {
   reportBrowserSize();
 }
 
+function isPinnedPath(targetPath) {
+  return Array.isArray(state.prefs.pinnedPaths)
+    && state.prefs.pinnedPaths.some((p) => samePath(p, targetPath));
+}
+
+async function requestPinUpdate(args, onSuccess) {
+  try {
+    const res = await rpc.callServerTool('update_browser_prefs', args);
+    applyPinMutationPayload(res.structuredContent);
+    onSuccess();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
 function togglePinPath(targetPath) {
-  return enqueuePinMutation(async () => {
-    const isPinned = Array.isArray(state.prefs.pinnedPaths)
-      && state.prefs.pinnedPaths.some((p) => samePath(p, targetPath));
-    try {
-      const res = await rpc.callServerTool('update_browser_prefs', isPinned
-        ? { unpinPath: targetPath }
-        : { pinPath: targetPath }
-      );
-      applyPinMutationPayload(res.structuredContent);
+  return enqueuePinMutation(() => {
+    const isPinned = isPinnedPath(targetPath);
+    return requestPinUpdate(isPinned ? { unpinPath: targetPath } : { pinPath: targetPath }, () => {
       if (!isPinned && samePath(targetPath, state.currentPath)) {
         replayAnimClass(el.btnPin, 'ui-star-pop');
       }
       showToast(isPinned ? '已取消收藏目录' : '已收藏到快捷栏');
-    } catch (err) {
-      showToast(err.message, true);
-    }
+    });
   });
 }
 
 function unpinExplicitPath(targetPath) {
-  return enqueuePinMutation(async () => {
-    try {
-      const res = await rpc.callServerTool('update_browser_prefs', { unpinPath: targetPath });
-      applyPinMutationPayload(res.structuredContent);
-      showToast('已移除收藏');
-    } catch (err) {
-      showToast(err.message, true);
-    }
-  });
+  return enqueuePinMutation(() => requestPinUpdate({ unpinPath: targetPath }, () => showToast('已移除收藏')));
 }
 
 function syncRowActionsTabindex() {

@@ -17,15 +17,13 @@ function bindHorizontalWheel(container) {
 }
 
 function bindBatchToolbarRovingTabindex() {
-  if (typeof HTMLElement !== 'undefined' && 'focusGroup' in HTMLElement.prototype) return;
+  if (hasNativeFocusGroup()) return;
   syncBatchToolbarTabindex();
 
   el.batchBar.addEventListener('focusin', (e) => {
     const btns = getVisibleBatchButtons();
     if (!btns.includes(e.target)) return;
-    for (const b of getAllBatchButtons()) {
-      b.tabIndex = b === e.target ? 0 : -1;
-    }
+    setBatchRovingTarget(e.target);
   });
 
   el.batchBar.addEventListener('keydown', (e) => {
@@ -48,9 +46,7 @@ function bindBatchToolbarRovingTabindex() {
     }
     if (next < 0) return;
     e.preventDefault();
-    for (const b of getAllBatchButtons()) {
-      b.tabIndex = b === btns[next] ? 0 : -1;
-    }
+    setBatchRovingTarget(btns[next]);
     btns[next].focus();
   });
 }
@@ -67,6 +63,11 @@ async function submitActionDialog() {
   const pending = state.pendingDialogAction;
   if (!pending) return;
   const seq = actionDialogReqSeq;
+  const isCurrentRequest = () => seq === actionDialogReqSeq;
+  const closeAfterSubmit = () => {
+    el.btnActionConfirm.disabled = false;
+    closeModalDialog(el.actionDialog);
+  };
   if (pending.type === 'new_folder') {
     const name = el.actionDialogInput.value.trim();
     if (!name) {
@@ -82,10 +83,8 @@ async function submitActionDialog() {
         parentDir: pending.parentDir,
         name,
       });
-      const isCurrent = seq === actionDialogReqSeq;
-      if (isCurrent) {
-        el.btnActionConfirm.disabled = false;
-        closeModalDialog(el.actionDialog);
+      if (isCurrentRequest()) {
+        closeAfterSubmit();
         focusIfAvailable(el.listContainer);
       }
       showToast(`已新建文件夹：${name}`);
@@ -97,7 +96,7 @@ async function submitActionDialog() {
         });
       }
     } catch (err) {
-      if (seq === actionDialogReqSeq) {
+      if (isCurrentRequest()) {
         setActionDialogError(err?.message || '新建文件夹失败');
         triggerShake(el.actionDialogInput);
         el.actionDialogInput.focus();
@@ -105,7 +104,7 @@ async function submitActionDialog() {
         showToast(`新建文件夹失败：${err?.message || '未知错误'}`, true);
       }
     } finally {
-      if (seq === actionDialogReqSeq) {
+      if (isCurrentRequest()) {
         el.btnActionConfirm.disabled = false;
       }
     }
@@ -118,10 +117,8 @@ async function submitActionDialog() {
     el.btnActionConfirm.disabled = true;
     try {
       const res = await rpc.callServerTool('trash_entries', { paths }, { timeoutMs: 25000 });
-      const isCurrent = seq === actionDialogReqSeq;
-      if (isCurrent) {
-        el.btnActionConfirm.disabled = false;
-        closeModalDialog(el.actionDialog);
+      if (isCurrentRequest()) {
+        closeAfterSubmit();
         clearSelection();
         if (typeof el.listContainer.focus === 'function') {
           el.listContainer.focus({ preventScroll: true });
@@ -140,11 +137,8 @@ async function submitActionDialog() {
         await loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
       }
     } catch (err) {
-      const isCurrent = seq === actionDialogReqSeq;
-      if (isCurrent) {
-        el.btnActionConfirm.disabled = false;
-        closeModalDialog(el.actionDialog);
-      }
+      const isCurrent = isCurrentRequest();
+      if (isCurrent) closeAfterSubmit();
       showToast(`移入回收站失败：${err.message}`, true);
       if (isStillInDirectoryView(sourceDir)) {
         await loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
@@ -162,7 +156,7 @@ async function submitActionDialog() {
         }
       }
     } finally {
-      if (seq === actionDialogReqSeq) {
+      if (isCurrentRequest()) {
         el.btnActionConfirm.disabled = false;
       }
     }
@@ -611,8 +605,7 @@ function handleGlobalKeydown(e) {
   }
 
   if (isContextMenuShortcut(e)) {
-    const targetEl = e.target && typeof e.target.closest === 'function' ? e.target : document.activeElement;
-    const focusedChip = targetEl && typeof targetEl.closest === 'function' ? targetEl.closest('.root-chip') : null;
+    const focusedChip = closestShortcutTarget(e, '.root-chip');
     if (focusedChip && el.rootsBar.contains(focusedChip)) {
       const root = state.roots.find((r) => samePath(r.path, focusedChip.dataset?.path));
       if (root) {
@@ -645,19 +638,11 @@ function handleGlobalKeydown(e) {
 
   const curIdx = items.findIndex((it) => samePath(it.path, state.selectedPath));
 
-  if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowDown') {
+  if (!e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
     e.preventDefault();
-    const next = curIdx < 0 ? 0 : Math.min(items.length - 1, curIdx + 1);
-    if (e.shiftKey) selectRangeToPath(items[next].path, true);
-    else selectItemByPath(items[next].path, true);
-    if (document.activeElement !== el.listContainer) focusIfAvailable(el.listContainer);
-    announceBrowserRowSelection(items[next], next, items.length);
-    return;
-  }
-
-  if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowUp') {
-    e.preventDefault();
-    const next = curIdx <= 0 ? 0 : curIdx - 1;
+    const next = e.key === 'ArrowDown'
+      ? (curIdx < 0 ? 0 : Math.min(items.length - 1, curIdx + 1))
+      : (curIdx <= 0 ? 0 : curIdx - 1);
     if (e.shiftKey) selectRangeToPath(items[next].path, true);
     else selectItemByPath(items[next].path, true);
     if (document.activeElement !== el.listContainer) focusIfAvailable(el.listContainer);
@@ -666,8 +651,7 @@ function handleGlobalKeydown(e) {
   }
 
   if (isContextMenuShortcut(e)) {
-    const targetEl = e.target && typeof e.target.closest === 'function' ? e.target : document.activeElement;
-    const focusedRow = targetEl && typeof targetEl.closest === 'function' ? targetEl.closest('.file-row') : null;
+    const focusedRow = closestShortcutTarget(e, '.file-row');
     const focusedItem =
       focusedRow && el.listContainer.contains(focusedRow)
         ? items.find((it) => samePath(it.path, focusedRow.dataset?.path))
@@ -676,7 +660,7 @@ function handleGlobalKeydown(e) {
     const menuRow = focusedItem
       ? focusedRow
       : curIdx >= 0
-        ? Array.from(el.listContainer.querySelectorAll('.file-row')).find((r) => samePath(r.dataset.path, menuItem.path)) ||
+        ? findRowByPath(el.listContainer, '.file-row', menuItem.path) ||
           el.listContainer.querySelector('.file-row.selected')
         : null;
     if (menuItem && menuRow) {
@@ -693,7 +677,7 @@ function handleGlobalKeydown(e) {
   if (curIdx < 0) return;
   const selectedItem = items[curIdx];
   const selectedRow =
-    Array.from(el.listContainer.querySelectorAll('.file-row')).find((r) => samePath(r.dataset.path, selectedItem.path)) ||
+    findRowByPath(el.listContainer, '.file-row', selectedItem.path) ||
     el.listContainer.querySelector('.file-row.selected');
 
   const onInteractiveControl =
@@ -704,15 +688,7 @@ function handleGlobalKeydown(e) {
   if (e.key === 'Enter') {
     if (onInteractiveControl) return;
     e.preventDefault();
-    if (selectedItem.isDirectory) {
-      if (state.prefs.folderDoubleClick === 'reveal') {
-        actions.reveal(selectedItem.path, selectedRow);
-      } else {
-        loadDirectory(selectedItem.path);
-      }
-    } else {
-      actions.reveal(selectedItem.path, selectedRow);
-    }
+    openBrowserItemDefault(selectedItem, selectedRow);
     return;
   }
 

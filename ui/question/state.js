@@ -15,8 +15,8 @@ const {
   setEmptyMessage,
   createStatusNotifier,
 } = window.WinExplorerUtils;
-const { openItemContextMenu } = window.WinExplorerItemUi;
-const { isContextMenuShortcut, openAnchoredMenu } = window.WinExplorerMenu;
+const { openItemContextMenu, createActionButton, openItemDefault } = window.WinExplorerItemUi;
+const { isContextMenuShortcut, closestShortcutTarget, openAnchoredMenu } = window.WinExplorerMenu;
 
 const state = {
   card: null,
@@ -41,11 +41,7 @@ const state = {
   invalidQuestionIds: new Set(),
   filesTruncated: false,
   filesOmittedCount: 0,
-  renderedRefCardId: null,
-  renderedRefFiles: null,
-  renderedRefCanPreview: null,
-  renderedRefTruncated: null,
-  renderedRefOmittedCount: null,
+  renderedRefKey: null,
   renderedEditCardId: null,
   renderedExtraKey: null,
 };

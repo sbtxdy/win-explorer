@@ -462,8 +462,7 @@ window.addEventListener('keydown', (e) => {
   if (ctxMenu.handleKeydown(e)) return;
   if (isLightboxOpen()) return;
   if (isContextMenuShortcut(e)) {
-    const targetEl = e.target && typeof e.target.closest === 'function' ? e.target : document.activeElement;
-    const chip = targetEl && typeof targetEl.closest === 'function' ? targetEl.closest('.file-chip') : null;
+    const chip = closestShortcutTarget(e, '.file-chip');
     const fileItem = chip ? fileChipItems.get(chip) : null;
     if (chip && fileItem) {
       e.preventDefault();
@@ -474,7 +473,7 @@ window.addEventListener('keydown', (e) => {
       );
       return;
     }
-    const ta = targetEl && typeof targetEl.closest === 'function' ? targetEl.closest('.q-textarea') : null;
+    const ta = closestShortcutTarget(e, '.q-textarea');
     if (ta && ta.dataset?.qid && !state.submission && !state.submitting && state.card) {
       e.preventDefault();
       openAnchoredMenu(

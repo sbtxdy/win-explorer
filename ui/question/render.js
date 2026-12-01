@@ -52,74 +52,53 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
   }
 
   const targetName = fileItem.relativePath || fileItem.name || '';
+  const named = (prefix) => (targetName ? `${prefix} ${targetName}` : '');
   if (!exists) {
     const miss = document.createElement('span');
     miss.className = 'missing-tag';
     miss.textContent = '不存在';
     chip.appendChild(miss);
     if (fileItem.parentDir && fileItem.parentExists !== false) {
-      const btnParent = document.createElement('button');
-      btnParent.type = 'button';
-      btnParent.className = 'file-chip-btn';
-      btnParent.textContent = '上级目录';
-      btnParent.title = `打开所在目录：${fileItem.parentDir}`;
-      if (targetName) btnParent.setAttribute('aria-label', `上级目录 ${targetName}`);
-      btnParent.addEventListener('click', (e) => {
-        e.stopPropagation();
-        actions.openFolder(fileItem.parentDir, chip);
-      });
-      chip.appendChild(btnParent);
+      chip.appendChild(createActionButton({
+        className: 'file-chip-btn',
+        label: '上级目录',
+        title: `打开所在目录：${fileItem.parentDir}`,
+        ariaLabel: named('上级目录'),
+        onClick: () => actions.openFolder(fileItem.parentDir, chip),
+      }));
     }
   } else if (!fileItem.isDirectory && !fileItem.isBrokenLink && rpc.canPreview() && fileItem.fileUri) {
-    const btnPrev = document.createElement('button');
-    btnPrev.type = 'button';
-    btnPrev.className = 'file-chip-btn';
-    btnPrev.textContent = '预览';
-    btnPrev.title = '在侧栏直接预览';
-    if (targetName) btnPrev.setAttribute('aria-label', `预览 ${targetName}`);
-    btnPrev.addEventListener('click', (e) => {
-      e.stopPropagation();
-      actions.previewInAuxPane(fileItem, chip);
-    });
-    chip.appendChild(btnPrev);
+    chip.appendChild(createActionButton({
+      className: 'file-chip-btn',
+      label: '预览',
+      title: '在侧栏直接预览',
+      ariaLabel: named('预览'),
+      onClick: () => actions.previewInAuxPane(fileItem, chip),
+    }));
   } else {
-    const btnReveal = document.createElement('button');
-    btnReveal.type = 'button';
-    btnReveal.className = 'file-chip-btn';
-    btnReveal.textContent = '定位';
-    if (targetName) btnReveal.setAttribute('aria-label', `定位 ${targetName}`);
-    btnReveal.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (fileItem.isDirectory) actions.openFolder(fileItem.path, chip);
-      else actions.reveal(fileItem.path, chip);
-    });
-    chip.appendChild(btnReveal);
+    chip.appendChild(createActionButton({
+      className: 'file-chip-btn',
+      label: '定位',
+      ariaLabel: named('定位'),
+      onClick: () => openItemDefault(fileItem, chip, actions),
+    }));
   }
 
   if (removable && typeof onRemove === 'function') {
-    const btnRm = document.createElement('button');
-    btnRm.type = 'button';
-    btnRm.className = 'file-chip-btn remove ui-icon';
-    btnRm.dataset.icon = 'close';
-    btnRm.title = '移除此附件';
-    btnRm.setAttribute('aria-label', targetName ? `移除附件 ${targetName}` : '移除此附件');
-    btnRm.addEventListener('click', (e) => {
-      e.stopPropagation();
-      onRemove(fileItem);
+    const btnRm = createActionButton({
+      className: 'file-chip-btn remove ui-icon',
+      title: '移除此附件',
+      ariaLabel: targetName ? `移除附件 ${targetName}` : '移除此附件',
+      onClick: () => onRemove(fileItem),
     });
+    btnRm.dataset.icon = 'close';
     chip.appendChild(btnRm);
   }
 
   chip.addEventListener('dblclick', (e) => {
     if (e.target?.closest?.('button')) return;
     e.preventDefault();
-    if (!exists && fileItem.parentDir && fileItem.parentExists !== false) {
-      actions.openFolder(fileItem.parentDir, chip);
-    } else if (fileItem.isDirectory) {
-      actions.openFolder(fileItem.path, chip);
-    } else {
-      actions.reveal(fileItem.path, chip);
-    }
+    openItemDefault(fileItem, chip, actions);
   });
 
   if (!chip.querySelector('button')) {
@@ -871,6 +850,16 @@ function syncQuestionProgressUi() {
   elCount.style.display = 'inline-block';
 }
 
+function renderFileChipBar(listEl, barEl, files, chipOptions) {
+  listEl.replaceChildren();
+  for (const f of files) {
+    listEl.appendChild(createFileChip(f, chipOptions));
+  }
+  const visible = files.length > 0;
+  barEl.style.display = visible ? 'flex' : 'none';
+  barEl.classList.toggle('is-hidden', !visible);
+}
+
 function render() {
   ctxMenu.close();
   if (!state.card) {
@@ -933,18 +922,10 @@ function render() {
 
   const refFiles = Array.isArray(state.card.files) ? state.card.files : [];
   const refCanPreview = rpc.canPreview();
-  if (
-    state.renderedRefCardId !== state.card.cardId ||
-    state.renderedRefFiles !== refFiles ||
-    state.renderedRefCanPreview !== refCanPreview ||
-    state.renderedRefTruncated !== state.filesTruncated ||
-    state.renderedRefOmittedCount !== state.filesOmittedCount
-  ) {
-    state.renderedRefCardId = state.card.cardId;
-    state.renderedRefFiles = refFiles;
-    state.renderedRefCanPreview = refCanPreview;
-    state.renderedRefTruncated = state.filesTruncated;
-    state.renderedRefOmittedCount = state.filesOmittedCount;
+  const refKey = [state.card.cardId, refFiles, refCanPreview, state.filesTruncated, state.filesOmittedCount];
+  const prevRefKey = state.renderedRefKey;
+  if (!prevRefKey || refKey.some((value, idx) => value !== prevRefKey[idx])) {
+    state.renderedRefKey = refKey;
     if (elRefLabel) {
       if (state.filesOmittedCount > 0) {
         elRefLabel.textContent = `关联参考文件（已省略 ${state.filesOmittedCount} 项）`;
@@ -957,18 +938,7 @@ function render() {
         elRefLabel.title = '';
       }
     }
-    if (refFiles.length > 0) {
-      elRefList.replaceChildren();
-      for (const f of refFiles) {
-        elRefList.appendChild(createFileChip(f, { removable: false }));
-      }
-      elRefBar.style.display = 'flex';
-      elRefBar.classList.remove('is-hidden');
-    } else {
-      elRefList.replaceChildren();
-      elRefBar.style.display = 'none';
-      elRefBar.classList.add('is-hidden');
-    }
+    renderFileChipBar(elRefList, elRefBar, refFiles, { removable: false });
   }
 
   if (settled) {
@@ -1021,23 +991,10 @@ function render() {
     const extraKey = buildFileListKey(state.extraFiles, refCanPreview);
     if (state.renderedExtraKey !== extraKey) {
       state.renderedExtraKey = extraKey;
-      if (state.extraFiles.length > 0) {
-        elExtraList.replaceChildren();
-        for (const f of state.extraFiles) {
-          elExtraList.appendChild(
-            createFileChip(f, {
-              removable: true,
-              onRemove: (target) => removeAttachmentWithUndo(target),
-            })
-          );
-        }
-        elExtraBar.style.display = 'flex';
-        elExtraBar.classList.remove('is-hidden');
-      } else {
-        elExtraList.replaceChildren();
-        elExtraBar.style.display = 'none';
-        elExtraBar.classList.add('is-hidden');
-      }
+      renderFileChipBar(elExtraList, elExtraBar, state.extraFiles, {
+        removable: true,
+        onRemove: (target) => removeAttachmentWithUndo(target),
+      });
     }
 
     const caps = rpc.getHostCapabilities();
