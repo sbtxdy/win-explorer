@@ -203,6 +203,15 @@ async function handleGetRecentArtifacts(args, { browserService }) {
   };
 }
 
+const PREF_VALIDATORS = {
+  showHidden: (v) => typeof v === 'boolean',
+  folderDoubleClick: (v) => v === 'enter' || v === 'reveal',
+  sortBy: (v) => VALID_SORT_BY.has(v),
+  sortDir: (v) => v === 'asc' || v === 'desc',
+  terminalApp: (v) => VALID_TERMINAL_APPS.has(v),
+  wtMode: (v) => v === 'new_tab' || v === 'new_window',
+};
+
 export async function handleUpdateBrowserPrefs(args, { stateStore, shell, browserService }) {
   const pinInfo = args.pinPath
     ? await resolvePathWithRemoteTimeout(args.pinPath, {
@@ -239,32 +248,11 @@ export async function handleUpdateBrowserPrefs(args, { stateStore, shell, browse
     if (changed) {
       draft.pinnedPaths = nextPinned;
     }
-    if (typeof args.showHidden === 'boolean' && draft.showHidden !== args.showHidden) {
-      draft.showHidden = args.showHidden;
-      changed = true;
-    }
-    if (
-      (args.folderDoubleClick === 'enter' || args.folderDoubleClick === 'reveal') &&
-      draft.folderDoubleClick !== args.folderDoubleClick
-    ) {
-      draft.folderDoubleClick = args.folderDoubleClick;
-      changed = true;
-    }
-    if (VALID_SORT_BY.has(args.sortBy) && draft.sortBy !== args.sortBy) {
-      draft.sortBy = args.sortBy;
-      changed = true;
-    }
-    if ((args.sortDir === 'asc' || args.sortDir === 'desc') && draft.sortDir !== args.sortDir) {
-      draft.sortDir = args.sortDir;
-      changed = true;
-    }
-    if (VALID_TERMINAL_APPS.has(args.terminalApp) && draft.terminalApp !== args.terminalApp) {
-      draft.terminalApp = args.terminalApp;
-      changed = true;
-    }
-    if ((args.wtMode === 'new_tab' || args.wtMode === 'new_window') && draft.wtMode !== args.wtMode) {
-      draft.wtMode = args.wtMode;
-      changed = true;
+    for (const [key, isValid] of Object.entries(PREF_VALIDATORS)) {
+      if (isValid(args[key]) && draft[key] !== args[key]) {
+        draft[key] = args[key];
+        changed = true;
+      }
     }
     return changed;
   });
@@ -283,6 +271,21 @@ export async function handleUpdateBrowserPrefs(args, { stateStore, shell, browse
   };
 }
 
+async function writeNewEntryWithTimeout({ checkPath, ioPath, ioTimeoutMs, write, timeoutText, existsText, failPrefix }) {
+  if (checkPath) {
+    const existsRes = await runRemoteIo(checkPath, ioTimeoutMs, () => pathExistsAsync(checkPath));
+    if (existsRes === TIMEOUT_SENTINEL) return errorResult(timeoutText);
+    if (existsRes) return errorResult(existsText);
+  }
+  try {
+    const res = await runRemoteIo(ioPath, ioTimeoutMs, write);
+    if (res === TIMEOUT_SENTINEL) return errorResult(timeoutText);
+  } catch (err) {
+    return errorResult(`${failPrefix}：${err.code || err.message}`);
+  }
+  return null;
+}
+
 async function handleCreateDirectory(args, { shell, remoteTimeoutMs = REMOTE_ACTION_TIMEOUT_MS }) {
   const initialDrives = await resolveDrivesForPaths([args.parentDir], shell);
   const check = await requireExistingPath(args.parentDir, '父目录不存在', {
@@ -299,21 +302,16 @@ async function handleCreateDirectory(args, { shell, remoteTimeoutMs = REMOTE_ACT
   if (!nameCheck.ok) return errorResult(nameCheck.error);
   const targetPath = normalizePathValue(path.join(check.targetPath, nameCheck.name));
   const ioTimeoutMs = getRemoteProbeTimeoutMs(targetPath, initialDrives, remoteTimeoutMs);
-  const existsRes = await runRemoteIo(targetPath, ioTimeoutMs, () => pathExistsAsync(targetPath));
-  if (existsRes === TIMEOUT_SENTINEL) {
-    return errorResult(`新建文件夹超时（网络路径暂不可达）：${nameCheck.name}`);
-  }
-  if (existsRes) {
-    return errorResult(`同名文件或文件夹已存在：${nameCheck.name}`);
-  }
-  try {
-    const mkdirRes = await runRemoteIo(targetPath, ioTimeoutMs, () => fs.promises.mkdir(targetPath));
-    if (mkdirRes === TIMEOUT_SENTINEL) {
-      return errorResult(`新建文件夹超时（网络路径暂不可达）：${nameCheck.name}`);
-    }
-  } catch (err) {
-    return errorResult(`新建文件夹失败：${err.code || err.message}`);
-  }
+  const writeError = await writeNewEntryWithTimeout({
+    checkPath: targetPath,
+    ioPath: targetPath,
+    ioTimeoutMs,
+    write: () => fs.promises.mkdir(targetPath),
+    timeoutText: `新建文件夹超时（网络路径暂不可达）：${nameCheck.name}`,
+    existsText: `同名文件或文件夹已存在：${nameCheck.name}`,
+    failPrefix: '新建文件夹失败',
+  });
+  if (writeError) return writeError;
   return {
     content: [{ type: 'text', text: `已新建文件夹：${nameCheck.name}` }],
     structuredContent: { ok: true, path: targetPath, name: nameCheck.name },
@@ -344,23 +342,16 @@ async function handleRenameEntry(args, { shell, remoteTimeoutMs = REMOTE_ACTION_
   }
   const ioTimeoutMs = getRemoteProbeTimeoutMs(check.targetPath, initialDrives, remoteTimeoutMs);
   const caseOnlyChange = samePath(check.targetPath, nextPath);
-  if (!caseOnlyChange) {
-    const existsRes = await runRemoteIo(nextPath, ioTimeoutMs, () => pathExistsAsync(nextPath));
-    if (existsRes === TIMEOUT_SENTINEL) {
-      return errorResult(`重命名超时（网络路径暂不可达）：${nameCheck.name}`);
-    }
-    if (existsRes) {
-      return errorResult(`目标名称已存在：${nameCheck.name}`);
-    }
-  }
-  try {
-    const renameRes = await runRemoteIo(check.targetPath, ioTimeoutMs, () => fs.promises.rename(check.targetPath, nextPath));
-    if (renameRes === TIMEOUT_SENTINEL) {
-      return errorResult(`重命名超时（网络路径暂不可达）：${nameCheck.name}`);
-    }
-  } catch (err) {
-    return errorResult(`重命名失败：${err.code || err.message}`);
-  }
+  const writeError = await writeNewEntryWithTimeout({
+    checkPath: caseOnlyChange ? null : nextPath,
+    ioPath: check.targetPath,
+    ioTimeoutMs,
+    write: () => fs.promises.rename(check.targetPath, nextPath),
+    timeoutText: `重命名超时（网络路径暂不可达）：${nameCheck.name}`,
+    existsText: `目标名称已存在：${nameCheck.name}`,
+    failPrefix: '重命名失败',
+  });
+  if (writeError) return writeError;
   return {
     content: [{ type: 'text', text: `已重命名为：${nameCheck.name}` }],
     structuredContent: { ok: true, oldPath: check.targetPath, newPath: nextPath, name: nameCheck.name },

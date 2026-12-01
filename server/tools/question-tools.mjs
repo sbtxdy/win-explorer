@@ -14,6 +14,7 @@ import {
 import {
   REMOTE_PROBE_TIMEOUT_MS,
   errorResult,
+  formatMissingNotice,
   requireExistingPath,
   resolveDrivesForPaths,
   resolveKnownDrives,
@@ -93,9 +94,7 @@ async function handleAskCard(args, { shell, questionStore }) {
     : parsed.filesTruncated
       ? '（参考文件过多已截断，仅保留前 20 项去重结果）'
       : '';
-  const missingNotice = missingFiles.length > 0
-    ? `（注意：${missingFiles.length} 个参考路径不存在：${missingFiles.slice(0, 5).map((f) => f.name).join('、')}${missingFiles.length > 5 ? ' 等' : ''}）`
-    : '';
+  const missingNotice = formatMissingNotice(missingFiles, '参考路径');
   const refHint = parsed.card.files.length > 0 ? `，附 ${parsed.card.files.length} 个参考文件` : '';
   return {
     content: [
@@ -235,6 +234,15 @@ export async function handleSubmitQuestionAnswer(args, { questionStore, shell } 
   return submissionResult(submission);
 }
 
+async function attachImageThumb(item, options) {
+  try {
+    const thumb = await readImagePreviewDataUrl(item.path, { maxDim: 160, prefetchedMeta: item, ...options });
+    if (thumb.ok && thumb.dataUrl) item.thumbDataUrl = thumb.dataUrl;
+  } catch {
+    // Non-fatal thumbnail generation error.
+  }
+}
+
 async function handleReadClipboardFiles(args, { shell, questionStore, pastedImagesDir }) {
   const preferText = Boolean(args && args.preferText);
   const raw = typeof shell.readFilesFromSystemClipboard === 'function'
@@ -281,18 +289,7 @@ async function handleReadClipboardFiles(args, { shell, questionStore, pastedImag
   }
 
   if (kind === 'image' && items.length > 0 && items[0].exists) {
-    try {
-      const thumb = await readImagePreviewDataUrl(items[0].path, {
-        maxDim: 160,
-        shell,
-        prefetchedMeta: items[0],
-      });
-      if (thumb.ok && thumb.dataUrl) {
-        items[0].thumbDataUrl = thumb.dataUrl;
-      }
-    } catch {
-      // Non-fatal thumbnail generation error.
-    }
+    await attachImageThumb(items[0], { shell });
   }
 
   if (kind === 'image' && pastedImagesDir) {
@@ -411,18 +408,7 @@ async function handlePickLocalFiles(args, { shell } = {}) {
     if (item.exists && !item.isDirectory && isImageExt(item.ext)) {
       if (isRemoteOrNetworkPath(item.path, knownDrives)) continue;
       thumbCount += 1;
-      try {
-        const thumb = await readImagePreviewDataUrl(item.path, {
-          maxDim: 160,
-          shell,
-          knownDrives,
-          isRemote: false,
-          prefetchedMeta: item,
-        });
-        if (thumb.ok && thumb.dataUrl) item.thumbDataUrl = thumb.dataUrl;
-      } catch {
-        // Non-fatal thumbnail error.
-      }
+      await attachImageThumb(item, { shell, knownDrives, isRemote: false });
     }
   }
   return {

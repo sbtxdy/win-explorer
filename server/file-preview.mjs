@@ -249,6 +249,13 @@ function decodeTextPreviewBuffer(slice, truncated = false) {
   }
 }
 
+const BINARY_FILE_REASON = '二进制文件，请用系统默认程序打开';
+const REMOTE_READ_TIMEOUT_REASON = '读取网络文件内容超时，请稍后重试或用系统默认程序打开';
+
+function binaryPreview(meta, reason) {
+  return { ok: true, preview: { kind: 'binary', meta, reason } };
+}
+
 export async function readQuickLookPreview(
   targetPath,
   {
@@ -285,14 +292,7 @@ export async function readQuickLookPreview(
     };
   }
   if (meta.isBrokenLink) {
-    return {
-      ok: true,
-      preview: {
-        kind: 'binary',
-        meta,
-        reason: '符号链接目标已失效',
-      },
-    };
+    return binaryPreview(meta, '符号链接目标已失效');
   }
 
   if (isImageExt(meta.ext)) {
@@ -316,25 +316,11 @@ export async function readQuickLookPreview(
         },
       };
     }
-    return {
-      ok: true,
-      preview: {
-        kind: 'binary',
-        meta,
-        reason: img.error || '无法生成图片预览',
-      },
-    };
+    return binaryPreview(meta, img.error || '无法生成图片预览');
   }
 
   if (isBinaryExt(meta.ext)) {
-    return {
-      ok: true,
-      preview: {
-        kind: 'binary',
-        meta,
-        reason: '二进制文件，请用系统默认程序打开',
-      },
-    };
+    return binaryPreview(meta, BINARY_FILE_REASON);
   }
 
   let handle;
@@ -350,14 +336,7 @@ export async function readQuickLookPreview(
       if (openPromise) {
         openPromise.then((h) => h.close().catch(() => {})).catch(() => {});
       }
-      return {
-        ok: true,
-        preview: {
-          kind: 'binary',
-          meta,
-          reason: '读取网络文件内容超时，请稍后重试或用系统默认程序打开',
-        },
-      };
+      return binaryPreview(meta, REMOTE_READ_TIMEOUT_REASON);
     }
     handle = opened;
     const readLen = Math.min(meta.size, maxBytes);
@@ -367,28 +346,14 @@ export async function readQuickLookPreview(
       const readRes = await runRemoteIo(meta.path, timeoutMs, () => handle.read(buf, 0, readLen, 0));
       if (readRes === TIMEOUT_SENTINEL) {
         timedOutIo = true;
-        return {
-          ok: true,
-          preview: {
-            kind: 'binary',
-            meta,
-            reason: '读取网络文件内容超时，请稍后重试或用系统默认程序打开',
-          },
-        };
+        return binaryPreview(meta, REMOTE_READ_TIMEOUT_REASON);
       }
       bytesRead = readRes.bytesRead;
     }
     const slice = buf.subarray(0, bytesRead);
     const utf16 = decodeUtf16BomText(slice);
     if (utf16 ? utf16.isBinary : looksBinaryBuffer(slice)) {
-      return {
-        ok: true,
-        preview: {
-          kind: 'binary',
-          meta,
-          reason: '二进制文件，请用系统默认程序打开',
-        },
-      };
+      return binaryPreview(meta, BINARY_FILE_REASON);
     }
     const truncated = meta.size > bytesRead;
     const text = utf16 ? utf16.text : decodeTextPreviewBuffer(slice, truncated);
@@ -404,14 +369,7 @@ export async function readQuickLookPreview(
       },
     };
   } catch (err) {
-    return {
-      ok: true,
-      preview: {
-        kind: 'binary',
-        meta,
-        reason: `无法读取内容：${err.code || err.message}`,
-      },
-    };
+    return binaryPreview(meta, `无法读取内容：${err.code || err.message}`);
   } finally {
     if (handle) {
       if (timedOutIo) {

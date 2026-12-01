@@ -1,8 +1,8 @@
-import { getRemoteProbeTimeoutMs, readDirectoryEntries, resolveExplicitPath } from '../fs-browse.mjs';
+import { getRemoteProbeTimeoutMs, resolveExplicitPath } from '../fs-browse.mjs';
 import {
   buildInlineItems,
   collectInlineArtifactItems,
-  mapDirectoryEntriesToInlineItems,
+  readInlineDirectory,
 } from '../inline-card.mjs';
 import { GitError, annotateItemsWithGit, readGitDiff } from '../git.mjs';
 import {
@@ -12,7 +12,7 @@ import {
   inspectFilePathAsync,
   mapWithConcurrency,
 } from '../paths.mjs';
-import { REMOTE_ACTION_TIMEOUT_MS, REMOTE_PROBE_TIMEOUT_MS, errorResult, resolveDrivesForPaths } from './common.mjs';
+import { REMOTE_ACTION_TIMEOUT_MS, REMOTE_PROBE_TIMEOUT_MS, errorResult, formatMissingNotice, resolveDrivesForPaths } from './common.mjs';
 
 async function handleShowFilesInline(args, { stateStore, shell }) {
   shell.warmUp();
@@ -39,9 +39,7 @@ async function handleShowFilesInline(args, { stateStore, shell }) {
     : inlineData.truncated
       ? `（输入项过多已截断，仅展示前 ${limitCap} 项内去重结果）`
       : '';
-  const missingNotice = missingItems.length > 0
-    ? `（注意：${missingItems.length} 个路径不存在：${missingItems.slice(0, 5).map((it) => it.name).join('、')}${missingItems.length > 5 ? ' 等' : ''}）`
-    : '';
+  const missingNotice = formatMissingNotice(missingItems, '路径');
   const gitNotice = inlineData.sourceMode === 'git' && inlineData.items.length === 0 ? '（没有 git 改动）' : '';
 
   return {
@@ -89,17 +87,11 @@ async function refreshInlineFiles({ paths, directory, mode, git, gitBase }, { sh
       remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
       bypassRemoteCache: true,
     });
-    const listing = await readDirectoryEntries(dirPath, {
-      showHidden: Boolean(stateStore?.getState?.().showHidden),
-      sortBy: 'mtime',
-      sortDir: 'desc',
-      limit: 80,
+    const { listing, items, omittedCount } = await readInlineDirectory(dirPath, stateStore, {
       knownDrives,
       remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
       bypassRemoteCache: true,
     });
-    const items = mapDirectoryEntriesToInlineItems(listing);
-    const omittedCount = listing.truncated ? Math.max(0, listing.totalCount - items.length) : 0;
     const truncText = omittedCount > 0 ? `（共 ${listing.totalCount} 项，已截断省略 ${omittedCount} 项）` : '';
     return {
       content: [{ type: 'text', text: `已重新扫描目录（共 ${items.length} 项）${truncText}` }],

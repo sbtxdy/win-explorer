@@ -157,11 +157,7 @@ export class WinShellWorker {
         // Only clear pending requests if this child is still the active worker;
         // a stale disposed child exiting late must never clobber a replacement worker.
         if (this.proc === child) {
-          for (const [, entry] of this.pending.entries()) {
-            clearTimeout(entry.timer);
-            entry.reject(new Error(detail));
-          }
-          this.pending.clear();
+          this.rejectAllPending(detail);
           this.proc = null;
           this.rlOut = null;
           this.readyPromise = null;
@@ -264,14 +260,18 @@ export class WinShellWorker {
         // Ignore kill errors.
       }
     }
-    for (const [, entry] of this.pending.entries()) {
-      clearTimeout(entry.timer);
-      entry.reject(new Error(reason));
-    }
-    this.pending.clear();
+    this.rejectAllPending(reason);
     this.proc = null;
     this.readyPromise = null;
     this.isReady = false;
+  }
+
+  rejectAllPending(message) {
+    for (const [, entry] of this.pending.entries()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error(message));
+    }
+    this.pending.clear();
   }
 
   dispose() {
@@ -485,18 +485,29 @@ async function probeWindowsDrives() {
   return drives;
 }
 
-export async function revealInSystemExplorer(targetPath) {
-  assertWindows();
+async function sendWithSpawnFallback(action, payload, fallbackLabel, onSuccess, onFallback) {
   try {
-    const res = await winShell.send('reveal', { path: targetPath });
-    return { engine: res.mode || 'sh_select' };
+    return onSuccess(await winShell.send(action, payload));
   } catch (err) {
     if (err?.fromHelper || err?.timedOut) throw err;
-    logShellWarn(`reveal via winShell failed, using explorer.exe fallback: ${err.message}`);
-    const safe = targetPath.replace(/"/g, '');
-    spawnExplorerFallback([`/select,"${safe}"`]);
-    return { engine: 'explorer_fallback' };
+    logShellWarn(`${action} via winShell failed, ${fallbackLabel}: ${err.message}`);
+    return onFallback();
   }
+}
+
+export async function revealInSystemExplorer(targetPath) {
+  assertWindows();
+  return sendWithSpawnFallback(
+    'reveal',
+    { path: targetPath },
+    'using explorer.exe fallback',
+    (res) => ({ engine: res.mode || 'sh_select' }),
+    () => {
+      const safe = targetPath.replace(/"/g, '');
+      spawnExplorerFallback([`/select,"${safe}"`]);
+      return { engine: 'explorer_fallback' };
+    }
+  );
 }
 
 export async function openFolderInSystemExplorer(targetPath, { isDirectory } = {}) {
@@ -505,29 +516,31 @@ export async function openFolderInSystemExplorer(targetPath, { isDirectory } = {
     ? isDirectory
     : await isDirectoryPathAsync(targetPath);
   const folder = isTargetDir ? targetPath : path.dirname(targetPath);
-  try {
-    await winShell.send('open_folder', { path: folder });
-    return { engine: 'win_shell' };
-  } catch (err) {
-    if (err?.fromHelper || err?.timedOut) throw err;
-    logShellWarn(`open_folder via winShell failed, using explorer.exe fallback: ${err.message}`);
-    const safe = folder.replace(/"/g, '');
-    spawnExplorerFallback([`"${safe}"`]);
-    return { engine: 'explorer_fallback' };
-  }
+  return sendWithSpawnFallback(
+    'open_folder',
+    { path: folder },
+    'using explorer.exe fallback',
+    () => ({ engine: 'win_shell' }),
+    () => {
+      const safe = folder.replace(/"/g, '');
+      spawnExplorerFallback([`"${safe}"`]);
+      return { engine: 'explorer_fallback' };
+    }
+  );
 }
 
 export async function openWithDefaultApp(targetPath) {
   assertWindows();
-  try {
-    const res = await winShell.send('open', { path: targetPath });
-    return { engine: 'win_shell', mode: res.mode || 'shell_open' };
-  } catch (err) {
-    if (err?.fromHelper || err?.timedOut) throw err;
-    logShellWarn(`open via winShell failed, using ShellExecute fallback: ${err.message}`);
-    spawnStartProcessFallback(targetPath);
-    return { engine: 'start_process_fallback', mode: 'shell_open' };
-  }
+  return sendWithSpawnFallback(
+    'open',
+    { path: targetPath },
+    'using ShellExecute fallback',
+    (res) => ({ engine: 'win_shell', mode: res.mode || 'shell_open' }),
+    () => {
+      spawnStartProcessFallback(targetPath);
+      return { engine: 'start_process_fallback', mode: 'shell_open' };
+    }
+  );
 }
 
 export async function openTerminalInDir(
@@ -545,15 +558,13 @@ export async function openTerminalInDir(
   const payload = { path: dir };
   if (terminalApp) payload.terminalApp = terminalApp;
   if (wtMode) payload.wtMode = wtMode;
-  try {
-    const res = await winShell.send('open_terminal', payload);
-    return { engine: res.engine || 'wt', dir };
-  } catch (err) {
-    if (err?.fromHelper || err?.timedOut) throw err;
-    logShellWarn(`open_terminal via winShell failed, starting terminal directly: ${err.message}`);
-    const engine = await spawnTerminalFallbackWindows(dir, { terminalApp, wtMode });
-    return { engine, dir };
-  }
+  return sendWithSpawnFallback(
+    'open_terminal',
+    payload,
+    'starting terminal directly',
+    (res) => ({ engine: res.engine || 'wt', dir }),
+    async () => ({ engine: await spawnTerminalFallbackWindows(dir, { terminalApp, wtMode }), dir })
+  );
 }
 
 function formatClipboardHelperError(err) {
@@ -570,51 +581,47 @@ function formatClipboardHelperError(err) {
   return err;
 }
 
+async function sendClipboardAction(action, payload) {
+  try {
+    return await winShell.send(action, payload);
+  } catch (err) {
+    throw formatClipboardHelperError(err);
+  }
+}
+
 export async function copyFilesToSystemClipboard(paths) {
   assertWindows();
   const list = Array.isArray(paths) ? paths.filter((p) => typeof p === 'string' && p.trim()) : [];
   if (list.length === 0) {
     throw new Error('缺少可复制的文件路径');
   }
-  try {
-    const res = await winShell.send('copy_file', { paths: list });
-    return {
-      engine: 'win_cf_hdrop',
-      count: res.count || list.length,
-      paths: Array.isArray(res.paths) ? res.paths : list,
-      skipped: res.skipped || 0,
-    };
-  } catch (err) {
-    throw formatClipboardHelperError(err);
-  }
+  const res = await sendClipboardAction('copy_file', { paths: list });
+  return {
+    engine: 'win_cf_hdrop',
+    count: res.count || list.length,
+    paths: Array.isArray(res.paths) ? res.paths : list,
+    skipped: res.skipped || 0,
+  };
 }
 
 export async function copyTextToSystemClipboard(text) {
   assertWindows();
-  try {
-    await winShell.send('copy_text', { text });
-    return { engine: 'win_clipboard' };
-  } catch (err) {
-    throw formatClipboardHelperError(err);
-  }
+  await sendClipboardAction('copy_text', { text });
+  return { engine: 'win_clipboard' };
 }
 
 export async function readFilesFromSystemClipboard(imageDir = '', { preferText = false } = {}) {
   assertWindows();
-  try {
-    const payload = { imageDir: imageDir || '' };
-    if (preferText) payload.preferText = true;
-    const res = await winShell.send('get_clipboard_files', payload);
-    return {
-      engine: 'win_clipboard',
-      kind: res.kind || 'empty',
-      paths: Array.isArray(res.paths) ? res.paths.filter((p) => typeof p === 'string' && p.trim()) : [],
-      text: typeof res.text === 'string' ? res.text : '',
-      truncated: Boolean(res.truncated),
-    };
-  } catch (err) {
-    throw formatClipboardHelperError(err);
-  }
+  const payload = { imageDir: imageDir || '' };
+  if (preferText) payload.preferText = true;
+  const res = await sendClipboardAction('get_clipboard_files', payload);
+  return {
+    engine: 'win_clipboard',
+    kind: res.kind || 'empty',
+    paths: Array.isArray(res.paths) ? res.paths.filter((p) => typeof p === 'string' && p.trim()) : [],
+    text: typeof res.text === 'string' ? res.text : '',
+    truncated: Boolean(res.truncated),
+  };
 }
 
 export async function makeImageThumb(targetPath, { maxDim = 256 } = {}) {

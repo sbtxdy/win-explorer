@@ -16,6 +16,17 @@ function retrySleep(ms) {
   }
 }
 
+function withFsRetry(fn, attempts = 5) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return fn();
+    } catch (err) {
+      if (attempt >= attempts || !TRANSIENT_FS_CODES.has(err?.code)) throw err;
+      retrySleep(15 * (attempt + 1));
+    }
+  }
+}
+
 function isPidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
@@ -65,53 +76,42 @@ export function createJsonStore({
   let version = 0;
 
   function unlinkWithRetry(targetPath, maxAttempts = 5) {
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        fs.unlinkSync(targetPath);
-        return true;
-      } catch (err) {
-        if (err && err.code === 'ENOENT') return true;
-        if (attempt < maxAttempts && err && TRANSIENT_FS_CODES.has(err.code)) {
-          retrySleep(15 * (attempt + 1));
-          continue;
-        }
-        return false;
-      }
+    try {
+      withFsRetry(() => fs.unlinkSync(targetPath), maxAttempts);
+      return true;
+    } catch (err) {
+      return err?.code === 'ENOENT';
     }
   }
 
   function readFromDisk({ throwOnIoError = false } = {}) {
     if (!filePath) return { status: 'none' };
-    for (let attempt = 0; ; attempt += 1) {
-      try {
+    try {
+      return withFsRetry(() => {
         const stat = statFileMeta(filePath);
         const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
         const clean = sanitize(parsed);
         lastKnownStat = stat;
         return { status: 'ok', data: clean };
-      } catch (err) {
-        if (err && err.code === 'ENOENT') {
-          return { status: 'enoent' };
-        }
-        if (err instanceof SyntaxError) {
-          return { status: 'corrupt', error: err };
-        }
-        if (attempt < 5 && err && TRANSIENT_FS_CODES.has(err.code)) {
-          retrySleep(15 * (attempt + 1));
-          continue;
-        }
-        if (throwOnIoError) {
-          throw new Error(`[win-explorer:${logTag}] Failed to read ${filePath}: ${err.message}`, { cause: err });
-        }
-        return { status: 'error', error: err };
+      });
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        return { status: 'enoent' };
       }
+      if (err instanceof SyntaxError) {
+        return { status: 'corrupt', error: err };
+      }
+      if (throwOnIoError) {
+        throw new Error(`[win-explorer:${logTag}] Failed to read ${filePath}: ${err.message}`, { cause: err });
+      }
+      return { status: 'error', error: err };
     }
   }
 
   function sync({ strict = false } = {}) {
     if (!filePath) return false;
-    for (let attempt = 0; ; attempt += 1) {
-      try {
+    try {
+      return withFsRetry(() => {
         const stat = statFileMeta(filePath);
         if (!sameStat(stat, lastKnownStat)) {
           const disk = readFromDisk({ throwOnIoError: strict });
@@ -128,27 +128,23 @@ export function createJsonStore({
           }
         }
         return false;
-      } catch (err) {
-        if (err && err.code === 'ENOENT') {
-          if (lastKnownStat !== null) {
-            data = createDefault();
-            lastKnownStat = null;
-            version += 1;
-            return true;
-          }
-          return false;
-        }
-        if (attempt < 5 && err && TRANSIENT_FS_CODES.has(err.code)) {
-          retrySleep(15 * (attempt + 1));
-          continue;
-        }
-        if (strict) {
-          throw err instanceof Error && err.message.startsWith(`[win-explorer:${logTag}]`)
-            ? err
-            : new Error(`[win-explorer:${logTag}] Failed to sync ${filePath}: ${err.message}`, { cause: err });
+      });
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        if (lastKnownStat !== null) {
+          data = createDefault();
+          lastKnownStat = null;
+          version += 1;
+          return true;
         }
         return false;
       }
+      if (strict) {
+        throw err instanceof Error && err.message.startsWith(`[win-explorer:${logTag}]`)
+          ? err
+          : new Error(`[win-explorer:${logTag}] Failed to sync ${filePath}: ${err.message}`, { cause: err });
+      }
+      return false;
     }
   }
 
@@ -274,20 +270,13 @@ export function createJsonStore({
 
   function releaseFileLock(lockHandle) {
     if (!lockHandle || !lockHandle.lockPath) return;
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        const current = fs.readFileSync(lockHandle.lockPath, 'utf8').trim();
-        if (current !== lockHandle.token) return;
-        break;
-      } catch (err) {
-        if (err && err.code === 'ENOENT') return;
-        if (attempt < 5 && err && TRANSIENT_FS_CODES.has(err.code)) {
-          retrySleep(15 * (attempt + 1));
-          continue;
-        }
-        return;
-      }
+    let current;
+    try {
+      current = withFsRetry(() => fs.readFileSync(lockHandle.lockPath, 'utf8').trim());
+    } catch {
+      return;
     }
+    if (current !== lockHandle.token) return;
     unlinkWithRetry(lockHandle.lockPath, 5);
   }
 
@@ -303,15 +292,7 @@ export function createJsonStore({
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(tmpFile, payload, 'utf8');
       const stat = statFileMeta(tmpFile);
-      for (let attempt = 0; ; attempt += 1) {
-        try {
-          fs.renameSync(tmpFile, filePath);
-          break;
-        } catch (err) {
-          if (attempt >= 7 || !TRANSIENT_FS_CODES.has(err.code)) throw err;
-          retrySleep(15 * (attempt + 1));
-        }
-      }
+      withFsRetry(() => fs.renameSync(tmpFile, filePath), 7);
       lastKnownStat = stat;
     } catch (err) {
       throw new Error('[win-explorer:' + logTag + '] Failed to persist ' + filePath + ': ' + err.message, { cause: err });

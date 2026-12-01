@@ -32,6 +32,7 @@ import {
 } from './shell.mjs';
 import { createBrowserService } from './fs-browse.mjs';
 import { TOOLS, createToolHandler } from './tools/index.mjs';
+import { errorResult } from './tools/common.mjs';
 
 const SERVER_INFO = {
   name: 'win-explorer',
@@ -237,10 +238,7 @@ async function handleMessage(msg) {
     sendError(id, -32601, `Method not found: ${method}`);
   } catch (err) {
     if (method === 'tools/call') {
-      sendResponse(id, {
-        isError: true,
-        content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
-      });
+      sendResponse(id, errorResult(err instanceof Error ? err.message : String(err)));
       return;
     }
     sendError(id, -32603, err instanceof Error ? err.message : String(err));

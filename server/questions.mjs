@@ -2,15 +2,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  getRemoteProbeTimeoutMs,
+  inspectResolvedEntryMeta,
   resolveBaseDirAsync,
   resolveUniquePathEntries,
 } from './fs-browse.mjs';
 import { createJsonStore } from './json-store.mjs';
 import {
+  assignRelativePaths,
   computeCommonDir,
-  computeRelativePath,
-  inspectFilePathAsync,
   mapWithConcurrency,
   pathKey,
 } from './paths.mjs';
@@ -35,9 +34,7 @@ function clipText(val, maxLen) {
 }
 
 function trimAnswerText(val) {
-  if (typeof val === 'number' && Number.isFinite(val)) return String(val);
-  if (typeof val !== 'string') return '';
-  return val.trim();
+  return clipText(val, Infinity);
 }
 
 function nextUniqueKey(prefix, startIdx, usedSet) {
@@ -79,26 +76,17 @@ export async function resolveFileListWithMeta(
     getRawPath: (candidate) => candidate.rawPath,
   });
 
-  const out = await mapWithConcurrency(resolvedEntries, 16, async ({ entry, resolved, timedOut, meta }) => {
-    const timeoutMs = getRemoteProbeTimeoutMs(resolved, knownDrives, remoteTimeoutMs);
-    const resolvedMeta = meta || (await inspectFilePathAsync(resolved, { timeoutMs, timedOut }));
-    return {
-      ...resolvedMeta,
-      note: clipText(entry.note, 120) || null,
-    };
-  });
+  const out = await mapWithConcurrency(resolvedEntries, 16, async (resolvedEntry) => ({
+    ...(await inspectResolvedEntryMeta(resolvedEntry, { knownDrives, remoteTimeoutMs })),
+    note: clipText(resolvedEntry.entry.note, 120) || null,
+  }));
 
   const refBase =
     explicitBase && baseInfo?.isDirectory
       ? explicitBase
       : computeCommonDir(out.filter((f) => f.exists).map((f) => (f.isDirectory ? f.path : f.parentDir)));
 
-  if (refBase) {
-    for (const item of out) {
-      const rel = computeRelativePath(item.path, refBase);
-      if (rel) item.relativePath = rel;
-    }
-  }
+  if (refBase) assignRelativePaths(out, refBase);
   return { items: out, truncated, omittedCount };
 }
 
@@ -300,167 +288,138 @@ function extractRawSelected(raw, obj) {
   return [];
 }
 
-export async function validateAndNormalizeAnswers(
+async function normalizeAnswerSet(
   card,
-  rawAnswers = {},
-  rawExtraFiles = [],
-  { knownDrives = [], remoteTimeoutMs = 0 } = {}
+  rawAnswers,
+  rawExtraFiles,
+  { knownDrives = [], remoteTimeoutMs = 0 },
+  normalizeQuestion
 ) {
   if (!card || !Array.isArray(card.questions)) {
     return { ok: false, error: '无效的提问卡片定义' };
   }
-
-  const inputMap = rawAnswers && typeof rawAnswers === 'object' ? rawAnswers : {};
-  const normalized = {};
-
-  for (const q of card.questions) {
-    const raw = inputMap[q.id];
-    const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
-    const rawFiles = obj && Array.isArray(obj.files) ? obj.files : [];
-    const files = await resolveFileList(rawFiles, {
-      maxLen: MAX_ATTACHMENTS_PER_Q,
-      knownDrives,
-      remoteTimeoutMs,
-      literalOnly: true,
-    });
-
-    if (q.type === 'text') {
-      const textVal = trimAnswerText(typeof raw === 'string' ? raw : obj ? obj.text : '');
-      if (textVal.length > MAX_ANSWER_LEN) {
-        return {
-          ok: false,
-          error: `问题「${q.prompt}」回答过长（${textVal.length}/${MAX_ANSWER_LEN} 字），请精简或改为附带文件`,
-        };
-      }
-      if (!textVal && files.length === 0) {
-        if (!q.optional) {
-          return { ok: false, error: `请先回答必填问题：${q.prompt}` };
-        }
-        continue;
-      }
-      normalized[q.id] = { text: textVal, files };
-      continue;
-    }
-
-    const rawSelected = extractRawSelected(raw, obj);
-
-    const validValues = new Set((q.options || []).map((o) => o.value));
-    const selected = [];
-    for (const v of rawSelected) {
-      if (typeof v !== 'string' || !v.trim()) continue;
-      if (!validValues.has(v)) {
-        return { ok: false, error: `问题「${q.prompt}」包含无效选项：${v}` };
-      }
-      if (!selected.includes(v)) selected.push(v);
-    }
-
-    const custom = q.allowCustom !== false && obj ? trimAnswerText(obj.custom) : '';
-    if (custom.length > MAX_ANSWER_LEN) {
-      return {
-        ok: false,
-        error: `问题「${q.prompt}」自定义输入过长（${custom.length}/${MAX_ANSWER_LEN} 字），请精简或改为附带文件`,
-      };
-    }
-
-    if (q.type === 'single' && selected.length > 1) {
-      return { ok: false, error: `单选题「${q.prompt}」只能选择一项` };
-    }
-    if (q.type === 'single' && selected.length > 0 && custom) {
-      selected.length = 0;
-    }
-
-    const hasAnswer = selected.length > 0 || Boolean(custom) || files.length > 0;
-    if (!hasAnswer) {
-      if (!q.optional) {
-        return { ok: false, error: `请先回答必填问题：${q.prompt}` };
-      }
-      continue;
-    }
-
-    normalized[q.id] = {
-      selected,
-      custom,
-      files,
-    };
-  }
-
-  const extraFiles = await resolveFileList(rawExtraFiles, {
-    maxLen: MAX_CARD_ATTACHMENTS,
+  const resolveAttachments = (rawList, maxLen) => resolveFileList(rawList, {
+    maxLen,
     knownDrives,
     remoteTimeoutMs,
     literalOnly: true,
   });
-  return { ok: true, answers: normalized, extraFiles };
-}
 
-export async function normalizeDraftInput(
-  card,
-  rawAnswers = {},
-  rawExtraFiles = [],
-  { knownDrives = [], remoteTimeoutMs = 0 } = {}
-) {
-  if (!card || !Array.isArray(card.questions)) {
-    return { ok: false, error: '无效的提问卡片定义' };
-  }
   const inputMap = rawAnswers && typeof rawAnswers === 'object' ? rawAnswers : {};
-  const normalized = {};
+  const answers = {};
 
   for (const q of card.questions) {
     const raw = inputMap[q.id];
     const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
-    const rawFiles = obj && Array.isArray(obj.files) ? obj.files : [];
-    const files = await resolveFileList(rawFiles, {
-      maxLen: MAX_ATTACHMENTS_PER_Q,
-      knownDrives,
-      remoteTimeoutMs,
-      literalOnly: true,
-    });
+    const files = await resolveAttachments(obj && Array.isArray(obj.files) ? obj.files : [], MAX_ATTACHMENTS_PER_Q);
+    const result = normalizeQuestion(q, raw, obj, files);
+    if (result.error) return { ok: false, error: result.error };
+    if (result.answer) answers[q.id] = result.answer;
+  }
 
-    if (q.type === 'text') {
-      const textVal = (typeof raw === 'string' ? raw : obj && typeof obj.text === 'string' ? obj.text : '').slice(0, MAX_ANSWER_LEN);
-      normalized[q.id] = { text: textVal, files };
-      continue;
-    }
+  const extraFiles = await resolveAttachments(rawExtraFiles, MAX_CARD_ATTACHMENTS);
+  return { ok: true, answers, extraFiles };
+}
 
-    const rawSelected = extractRawSelected(raw, obj);
-    const validValues = new Set((q.options || []).map((o) => o.value));
-    const selected = [];
-    for (const v of rawSelected) {
-      if (typeof v === 'string' && validValues.has(v) && !selected.includes(v)) {
-        selected.push(v);
-        if (q.type === 'single') break;
-      }
+function normalizeSubmittedAnswer(q, raw, obj, files) {
+  const requiredError = () => (q.optional ? {} : { error: `请先回答必填问题：${q.prompt}` });
+
+  if (q.type === 'text') {
+    const textVal = trimAnswerText(typeof raw === 'string' ? raw : obj ? obj.text : '');
+    if (textVal.length > MAX_ANSWER_LEN) {
+      return {
+        error: `问题「${q.prompt}」回答过长（${textVal.length}/${MAX_ANSWER_LEN} 字），请精简或改为附带文件`,
+      };
     }
-    const rawCustom = q.allowCustom !== false && obj && typeof obj.custom === 'string'
-      ? obj.custom.slice(0, MAX_ANSWER_LEN)
-      : '';
-    const hasExplicitOpen = obj && typeof obj.customOpen === 'boolean';
-    let customOpen = q.allowCustom !== false && (
-      hasExplicitOpen ? obj.customOpen : Boolean(rawCustom || files.length > 0)
-    );
-    if (q.type === 'single' && selected.length > 0) {
-      customOpen = false;
+    if (!textVal && files.length === 0) return requiredError();
+    return { answer: { text: textVal, files } };
+  }
+
+  const rawSelected = extractRawSelected(raw, obj);
+
+  const validValues = new Set((q.options || []).map((o) => o.value));
+  const selected = [];
+  for (const v of rawSelected) {
+    if (typeof v !== 'string' || !v.trim()) continue;
+    if (!validValues.has(v)) {
+      return { error: `问题「${q.prompt}」包含无效选项：${v}` };
     }
-    normalized[q.id] = {
+    if (!selected.includes(v)) selected.push(v);
+  }
+
+  const custom = q.allowCustom !== false && obj ? trimAnswerText(obj.custom) : '';
+  if (custom.length > MAX_ANSWER_LEN) {
+    return {
+      error: `问题「${q.prompt}」自定义输入过长（${custom.length}/${MAX_ANSWER_LEN} 字），请精简或改为附带文件`,
+    };
+  }
+
+  if (q.type === 'single' && selected.length > 1) {
+    return { error: `单选题「${q.prompt}」只能选择一项` };
+  }
+  if (q.type === 'single' && selected.length > 0 && custom) {
+    selected.length = 0;
+  }
+
+  const hasAnswer = selected.length > 0 || Boolean(custom) || files.length > 0;
+  if (!hasAnswer) return requiredError();
+
+  return {
+    answer: {
+      selected,
+      custom,
+      files,
+    },
+  };
+}
+
+function normalizeDraftAnswer(q, raw, obj, files) {
+  if (q.type === 'text') {
+    const textVal = (typeof raw === 'string' ? raw : obj && typeof obj.text === 'string' ? obj.text : '').slice(0, MAX_ANSWER_LEN);
+    return { answer: { text: textVal, files } };
+  }
+
+  const rawSelected = extractRawSelected(raw, obj);
+  const validValues = new Set((q.options || []).map((o) => o.value));
+  const selected = [];
+  for (const v of rawSelected) {
+    if (typeof v === 'string' && validValues.has(v) && !selected.includes(v)) {
+      selected.push(v);
+      if (q.type === 'single') break;
+    }
+  }
+  const rawCustom = q.allowCustom !== false && obj && typeof obj.custom === 'string'
+    ? obj.custom.slice(0, MAX_ANSWER_LEN)
+    : '';
+  const hasExplicitOpen = obj && typeof obj.customOpen === 'boolean';
+  let customOpen = q.allowCustom !== false && (
+    hasExplicitOpen ? obj.customOpen : Boolean(rawCustom || files.length > 0)
+  );
+  if (q.type === 'single' && selected.length > 0) {
+    customOpen = false;
+  }
+  return {
+    answer: {
       selected,
       customOpen,
       custom: customOpen ? rawCustom : '',
       files: customOpen ? files : [],
-    };
-  }
+    },
+  };
+}
 
-  const extraFiles = await resolveFileList(rawExtraFiles, {
-    maxLen: MAX_CARD_ATTACHMENTS,
-    knownDrives,
-    remoteTimeoutMs,
-    literalOnly: true,
-  });
+export async function validateAndNormalizeAnswers(card, rawAnswers = {}, rawExtraFiles = [], options = {}) {
+  return normalizeAnswerSet(card, rawAnswers, rawExtraFiles, options, normalizeSubmittedAnswer);
+}
 
+export async function normalizeDraftInput(card, rawAnswers = {}, rawExtraFiles = [], options = {}) {
+  const result = await normalizeAnswerSet(card, rawAnswers, rawExtraFiles, options, normalizeDraftAnswer);
+  if (!result.ok) return result;
   return {
     ok: true,
     draft: {
-      answers: normalized,
-      extraFiles,
+      answers: result.answers,
+      extraFiles: result.extraFiles,
       updatedAt: Date.now(),
     },
   };
@@ -612,6 +571,17 @@ function sanitizeQuestionStore(parsed) {
   return { order: trimmedOrder, cards: kept };
 }
 
+function isStorableCardId(cardId) {
+  return Boolean(cardId) && typeof cardId === 'string' && cardId !== '__proto__';
+}
+
+function carriedFileFlags(existing) {
+  return {
+    ...(existing?.filesTruncated ? { filesTruncated: true } : {}),
+    ...(existing?.filesOmittedCount > 0 ? { filesOmittedCount: existing.filesOmittedCount } : {}),
+  };
+}
+
 export function createQuestionStore(storeFile) {
   const store = createJsonStore({
     filePath: storeFile,
@@ -620,15 +590,29 @@ export function createQuestionStore(storeFile) {
     sanitize: sanitizeQuestionStore,
   });
 
-  function saveCard(card, { filesTruncated = false, filesOmittedCount = 0 } = {}) {
-    if (!card || typeof card.cardId !== 'string' || !card.cardId || card.cardId === '__proto__') return;
+  function upsertRecord(cardId, buildRecord) {
+    let saved = null;
     store.mutate((draft) => {
-      const existing = Object.hasOwn(draft.cards, card.cardId) ? draft.cards[card.cardId] : null;
+      const existing = Object.hasOwn(draft.cards, cardId) ? draft.cards[cardId] : null;
+      const record = buildRecord(existing);
+      if (!record) return false;
+      draft.cards[cardId] = record;
+      draft.order = draft.order.filter((id) => id !== cardId);
+      draft.order.push(cardId);
+      saved = record;
+      return true;
+    });
+    return saved;
+  }
+
+  function saveCard(card, { filesTruncated = false, filesOmittedCount = 0 } = {}) {
+    if (!card || !isStorableCardId(card.cardId)) return;
+    upsertRecord(card.cardId, (existing) => {
       const truncated = Boolean(filesTruncated || existing?.filesTruncated);
       const omitted = Number.isInteger(filesOmittedCount) && filesOmittedCount > 0
         ? filesOmittedCount
         : (Number.isInteger(existing?.filesOmittedCount) && existing.filesOmittedCount > 0 ? existing.filesOmittedCount : 0);
-      draft.cards[card.cardId] = {
+      return {
         card,
         submission: existing ? existing.submission : null,
         ...(existing && existing.draft ? { draft: existing.draft } : {}),
@@ -636,14 +620,11 @@ export function createQuestionStore(storeFile) {
         ...(omitted > 0 ? { filesOmittedCount: omitted } : {}),
         updatedAt: Date.now(),
       };
-      draft.order = draft.order.filter((id) => id !== card.cardId);
-      draft.order.push(card.cardId);
-      return true;
     });
   }
 
   function getRecord(cardId) {
-    if (!cardId || typeof cardId !== 'string' || cardId === '__proto__') return null;
+    if (!isStorableCardId(cardId)) return null;
     const data = store.getData();
     return Object.hasOwn(data.cards, cardId) ? data.cards[cardId] : null;
   }
@@ -660,48 +641,32 @@ export function createQuestionStore(storeFile) {
   }
 
   function saveSubmission(cardId, cardSnapshot, submission, accept = () => true) {
-    if (!cardId || typeof cardId !== 'string' || cardId === '__proto__') return null;
-    let saved = null;
-    store.mutate((draft) => {
-      const existing = Object.hasOwn(draft.cards, cardId) ? draft.cards[cardId] : null;
+    if (!isStorableCardId(cardId)) return null;
+    return upsertRecord(cardId, (existing) => {
       const card = (existing && existing.card) || cardSnapshot;
-      if (!card || !accept(existing?.submission)) return false;
-      draft.cards[cardId] = {
+      if (!card || !accept(existing?.submission)) return null;
+      return {
         card,
         submission,
-        ...(existing?.filesTruncated ? { filesTruncated: true } : {}),
-        ...(existing?.filesOmittedCount > 0 ? { filesOmittedCount: existing.filesOmittedCount } : {}),
+        ...carriedFileFlags(existing),
         updatedAt: Date.now(),
       };
-      draft.order = draft.order.filter((id) => id !== cardId);
-      draft.order.push(cardId);
-      saved = draft.cards[cardId];
-      return true;
     });
-    return saved;
   }
 
   function saveDraft(cardId, cardSnapshot, draftPayload) {
-    if (!cardId || typeof cardId !== 'string' || cardId === '__proto__') return null;
-    let saved = null;
-    store.mutate((storeDraft) => {
-      const existing = Object.hasOwn(storeDraft.cards, cardId) ? storeDraft.cards[cardId] : null;
+    if (!isStorableCardId(cardId)) return null;
+    return upsertRecord(cardId, (existing) => {
       const card = (existing && existing.card) || cardSnapshot;
-      if (!card || existing?.submission) return false;
-      storeDraft.cards[cardId] = {
+      if (!card || existing?.submission) return null;
+      return {
         card,
         submission: null,
         draft: draftPayload || null,
-        ...(existing?.filesTruncated ? { filesTruncated: true } : {}),
-        ...(existing?.filesOmittedCount > 0 ? { filesOmittedCount: existing.filesOmittedCount } : {}),
+        ...carriedFileFlags(existing),
         updatedAt: Date.now(),
       };
-      storeDraft.order = storeDraft.order.filter((id) => id !== cardId);
-      storeDraft.order.push(cardId);
-      saved = storeDraft.cards[cardId];
-      return true;
     });
-    return saved;
   }
 
   function getReferencedFilePaths() {

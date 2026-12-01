@@ -4,7 +4,7 @@ import {
   REMOTE_PROBE_TIMEOUT_MS,
   resolvePathWithRemoteTimeout,
 } from '../fs-browse.mjs';
-import { mapWithConcurrency, pathKey } from '../paths.mjs';
+import { extractDriveLetter, mapWithConcurrency, pathKey } from '../paths.mjs';
 import { getCachedWindowsDrives } from '../shell.mjs';
 
 export { REMOTE_ACTION_TIMEOUT_MS, REMOTE_FALLBACK_TIMEOUT_MS, REMOTE_PROBE_TIMEOUT_MS };
@@ -16,7 +16,7 @@ function mayResolveToDrivePath(entries) {
     if (typeof p !== 'string') return false;
     const t = p.trim().replace(/^["']|["']$/g, '').trim();
     if (!t) return false;
-    if (/^(?:\\\\|\/\/)\?[\\/][a-zA-Z]:/.test(t)) return true;
+    if (extractDriveLetter(t)) return true;
     return !t.startsWith('\\\\') && !t.startsWith('//');
   });
 }
@@ -59,6 +59,12 @@ export function errorResult(text) {
     isError: true,
     content: [{ type: 'text', text }],
   };
+}
+
+export function formatMissingNotice(missingItems, label) {
+  if (missingItems.length === 0) return '';
+  const names = missingItems.slice(0, 5).map((it) => it.name).join('、');
+  return `（注意：${missingItems.length} 个${label}不存在：${names}${missingItems.length > 5 ? ' 等' : ''}）`;
 }
 
 export async function requireExistingPath(

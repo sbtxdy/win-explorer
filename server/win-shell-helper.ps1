@@ -808,18 +808,25 @@ function Focus-ExplorerFolderWithRetry([string]$folderPath, [int]$maxRetries = 3
     return $false
 }
 
+function Invoke-ShellOpen([string]$filePath, $arguments, [string]$workDir) {
+    return [WinExplorerNative]::ShellExecuteW([IntPtr]::Zero, 'open', $filePath, $arguments, $workDir, [WinExplorerNative]::SW_SHOWNORMAL).ToInt64()
+}
+
 function Open-ExplorerFolder([string]$folderPath) {
     # Give Explorer the target explicitly; multiple tabs may share the same HWND.
     [WinExplorerNative]::AllowSetForegroundWindow([WinExplorerNative]::ASFW_ANY) | Out-Null
-    $rc = [WinExplorerNative]::ShellExecuteW([IntPtr]::Zero, 'open', $folderPath, $null, $folderPath, [WinExplorerNative]::SW_SHOWNORMAL).ToInt64()
+    $rc = Invoke-ShellOpen $folderPath $null $folderPath
     if ($rc -le 32) { throw ("ShellExecuteW failed with code {0}" -f $rc) }
     Focus-ExplorerFolderWithRetry $folderPath | Out-Null
 }
 
+$MaxClipboardImageBytes = 33554432
+$MaxClipboardImagePixels = [int64]67108864
+
 function Read-ClipboardPngBytes($dataObj) {
     if ($null -eq $dataObj) { return $null }
-    $maxBytes = 33554432
-    $maxPixels = [int64]67108864
+    $maxBytes = $MaxClipboardImageBytes
+    $maxPixels = $MaxClipboardImagePixels
     foreach ($fmt in @('PNG', 'image/png')) {
         if (-not $dataObj.GetDataPresent($fmt, $false)) { continue }
         $raw = $dataObj.GetData($fmt, $false)
@@ -965,19 +972,12 @@ function Start-WtInDir([string]$dirPath, [string]$wtMode) {
     # Escape semicolons because wt.exe parses ';' as a subcommand delimiter even inside quotes.
     $wtDirEscaped = $wtDir.Replace(';', '\;')
     $argStr = if ($wtMode -eq 'new_tab') { '-w 0 nt -d "' + $wtDirEscaped + '"' } else { '-d "' + $wtDirEscaped + '"' }
-    $rc = [WinExplorerNative]::ShellExecuteW([IntPtr]::Zero, 'open', $wt.Source, $argStr, $dirPath, [WinExplorerNative]::SW_SHOWNORMAL).ToInt64()
+    $rc = Invoke-ShellOpen $wt.Source $argStr $dirPath
     return ($rc -gt 32)
 }
 
 function Start-LiteralProcess([string]$filePath, [string]$workDir) {
-    $rc = [WinExplorerNative]::ShellExecuteW(
-        [IntPtr]::Zero,
-        'open',
-        $filePath,
-        $null,
-        $workDir,
-        [WinExplorerNative]::SW_SHOWNORMAL
-    ).ToInt64()
+    $rc = Invoke-ShellOpen $filePath $null $workDir
     return ($rc -gt 32)
 }
 
@@ -999,7 +999,7 @@ function Start-GitBashInDir([string]$dirPath) {
     $gb = Find-GitBashExe
     if (-not $gb) { return $false }
     $argStr = Format-GitBashCdArg $dirPath
-    $rc = [WinExplorerNative]::ShellExecuteW([IntPtr]::Zero, 'open', $gb, $argStr, $dirPath, [WinExplorerNative]::SW_SHOWNORMAL).ToInt64()
+    $rc = Invoke-ShellOpen $gb $argStr $dirPath
     return ($rc -gt 32)
 }
 
@@ -1107,6 +1107,12 @@ function Write-B64Response($obj) {
     [Console]::Out.Flush()
 }
 
+function Write-TerminalOpened($reqId, [string]$engine, [string]$wtMode = '') {
+    $res = @{ id = $reqId; ok = $true; action = 'open_terminal'; engine = $engine }
+    if ($wtMode) { $res.wtMode = $wtMode }
+    Write-B64Response $res
+}
+
 Write-B64Response @{ ready = $true; pid = $PID }
 
 while ($true) {
@@ -1205,32 +1211,32 @@ while ($true) {
             [WinExplorerNative]::AllowSetForegroundWindow([WinExplorerNative]::ASFW_ANY) | Out-Null
 
             if ($termApp -eq 'gitbash' -and (Start-GitBashInDir $full)) {
-                Write-B64Response @{ id = $reqId; ok = $true; action = 'open_terminal'; engine = 'gitbash' }
+                Write-TerminalOpened $reqId 'gitbash'
                 continue
             }
             if ($termApp -eq 'pwsh' -and (Start-PwshInDir $full)) {
-                Write-B64Response @{ id = $reqId; ok = $true; action = 'open_terminal'; engine = 'pwsh' }
+                Write-TerminalOpened $reqId 'pwsh'
                 continue
             }
             if ($termApp -eq 'powershell') {
                 if (-not (Start-LiteralProcess 'powershell.exe' $full)) {
                     throw "Failed to start Windows PowerShell in: $full"
                 }
-                Write-B64Response @{ id = $reqId; ok = $true; action = 'open_terminal'; engine = 'powershell' }
+                Write-TerminalOpened $reqId 'powershell'
                 continue
             }
             if (($termApp -eq 'auto' -or $termApp -eq 'wt' -or $termApp -eq 'gitbash') -and (Start-WtInDir $full $wtMode)) {
-                Write-B64Response @{ id = $reqId; ok = $true; action = 'open_terminal'; engine = 'wt'; wtMode = $wtMode }
+                Write-TerminalOpened $reqId 'wt' $wtMode
                 continue
             }
             if ($termApp -ne 'pwsh' -and (Start-PwshInDir $full)) {
-                Write-B64Response @{ id = $reqId; ok = $true; action = 'open_terminal'; engine = 'pwsh' }
+                Write-TerminalOpened $reqId 'pwsh'
                 continue
             }
             if (-not (Start-LiteralProcess 'powershell.exe' $full)) {
                 throw "Failed to start terminal in: $full"
             }
-            Write-B64Response @{ id = $reqId; ok = $true; action = 'open_terminal'; engine = 'powershell' }
+            Write-TerminalOpened $reqId 'powershell'
             continue
         }
 
@@ -1388,7 +1394,7 @@ while ($true) {
                 $result.truncated = $truncated
             } elseif ($snapshot.kind -eq 'png_bytes' -and $null -ne $snapshot.bytes) {
                 $pngBytes = [byte[]]$snapshot.bytes
-                if ($pngBytes.Length -gt 33554432) { throw 'Clipboard image exceeds 32 MB limit' }
+                if ($pngBytes.Length -gt $MaxClipboardImageBytes) { throw 'Clipboard image exceeds 32 MB limit' }
                 $outFile = New-ClipboardPngPath $imageDir
                 [System.IO.File]::WriteAllBytes($outFile, $pngBytes)
                 $result.kind = 'image'
@@ -1396,8 +1402,8 @@ while ($true) {
             } elseif ($snapshot.kind -eq 'image' -and $null -ne $snapshot.image) {
                 $img = $snapshot.image
                 try {
-                    $maxClipPixels = [int64]67108864
-                    $maxClipBytes = 33554432
+                    $maxClipPixels = $MaxClipboardImagePixels
+                    $maxClipBytes = $MaxClipboardImageBytes
                     $imgW = [int64]$img.Width
                     $imgH = [int64]$img.Height
                     if ($imgW -le 0 -or $imgH -le 0 -or ($imgW * $imgH) -gt $maxClipPixels) {

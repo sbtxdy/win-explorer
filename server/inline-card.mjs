@@ -2,39 +2,43 @@ import { win32 as path } from 'node:path';
 import { collectRecentArtifacts } from './artifacts.mjs';
 import {
   REMOTE_ACTION_TIMEOUT_MS,
-  getRemoteProbeTimeoutMs,
+  inspectResolvedEntryMeta,
   isRemoteOrNetworkPath,
   readDirectoryEntries,
   resolveBaseDirAsync,
   resolveExplicitPath,
   resolveUniquePathEntries,
 } from './fs-browse.mjs';
-import { annotateItemsWithGit, listGitChanges } from './git.mjs';
+import { STATUS_BADGES, annotateItemsWithGit, listGitChanges } from './git.mjs';
 import {
+  assignRelativePaths,
   computeCommonDir,
-  computeRelativePath,
-  inspectFilePathAsync,
   mapWithConcurrency,
   normalizePathValue,
 } from './paths.mjs';
 
+const GENERATED_BADGE = { key: 'generated', label: '产物' };
 const STATUS_BADGE_MAP = {
-  added: { key: 'added', label: '新增' },
-  new: { key: 'added', label: '新增' },
-  created: { key: 'added', label: '新增' },
-  modified: { key: 'modified', label: '修改' },
-  updated: { key: 'modified', label: '修改' },
-  edited: { key: 'modified', label: '修改' },
-  deleted: { key: 'deleted', label: '删除' },
-  removed: { key: 'deleted', label: '删除' },
-  renamed: { key: 'renamed', label: '重命名' },
-  moved: { key: 'renamed', label: '重命名' },
-  generated: { key: 'generated', label: '产物' },
-  artifact: { key: 'generated', label: '产物' },
+  ...STATUS_BADGES,
+  new: STATUS_BADGES.added,
+  created: STATUS_BADGES.added,
+  updated: STATUS_BADGES.modified,
+  edited: STATUS_BADGES.modified,
+  removed: STATUS_BADGES.deleted,
+  moved: STATUS_BADGES.renamed,
+  generated: GENERATED_BADGE,
+  artifact: GENERATED_BADGE,
   exported: { key: 'exported', label: '导出' },
-  untracked: { key: 'untracked', label: '未跟踪' },
-  conflict: { key: 'conflict', label: '冲突' },
 };
+
+async function recordInlineRecentDir(stateStore, dirPath, knownDrives) {
+  if (isRemoteOrNetworkPath(dirPath, knownDrives)) return;
+  try {
+    await stateStore?.recordRecentDir(dirPath, { verified: true });
+  } catch (err) {
+    process.stderr.write(`[win-explorer:inline] Failed to record recent dir: ${err.message}\n`);
+  }
+}
 
 function applyGitDefaults(items) {
   for (const item of items) {
@@ -92,6 +96,21 @@ export function mapDirectoryEntriesToInlineItems(listing) {
   }));
 }
 
+export async function readInlineDirectory(dirPath, stateStore, { knownDrives, remoteTimeoutMs, bypassRemoteCache = false }) {
+  const listing = await readDirectoryEntries(dirPath, {
+    showHidden: Boolean(stateStore?.getState?.().showHidden),
+    sortBy: 'mtime',
+    sortDir: 'desc',
+    limit: 80,
+    knownDrives,
+    remoteTimeoutMs,
+    bypassRemoteCache,
+  });
+  const items = mapDirectoryEntriesToInlineItems(listing);
+  const omittedCount = listing.truncated ? Math.max(0, listing.totalCount - items.length) : 0;
+  return { listing, items, omittedCount };
+}
+
 export async function buildInlineItems(
   args = {},
   stateStore = null,
@@ -147,15 +166,12 @@ export async function buildInlineItems(
     const items = await mapWithConcurrency(
       resolvedEntries,
       16,
-      async ({ entry, resolved, location, timedOut, meta }) => {
-        const timeoutMs = getRemoteProbeTimeoutMs(resolved, knownDrives, remoteTimeoutMs);
-        return {
-          ...(meta || (await inspectFilePathAsync(resolved, { timeoutMs, timedOut }))),
-          location: location || (entry.line ? `L${entry.line}` : null),
-          status: entry.status,
-          note: entry.note,
-        };
-      }
+      async (resolvedEntry) => ({
+        ...(await inspectResolvedEntryMeta(resolvedEntry, { knownDrives, remoteTimeoutMs })),
+        location: resolvedEntry.location || (resolvedEntry.entry.line ? `L${resolvedEntry.entry.line}` : null),
+        status: resolvedEntry.entry.status,
+        note: resolvedEntry.entry.note,
+      })
     );
     await annotateItemsWithGit(items, {
       base: typeof args.gitBase === 'string' ? args.gitBase.trim() : '',
@@ -175,17 +191,8 @@ export async function buildInlineItems(
         : computeCommonDir(existingDirs.length ? existingDirs : fallbackDirs);
 
     if (sourceDir) {
-      for (const item of items) {
-        const rel = computeRelativePath(item.path, sourceDir);
-        if (rel) item.relativePath = rel;
-      }
-      if (!isRemoteOrNetworkPath(sourceDir, knownDrives)) {
-        try {
-          await stateStore?.recordRecentDir(sourceDir, { verified: true });
-        } catch (err) {
-          process.stderr.write(`[win-explorer:inline] Failed to record recent dir: ${err.message}\n`);
-        }
-      }
+      assignRelativePaths(items, sourceDir);
+      await recordInlineRecentDir(stateStore, sourceDir, knownDrives);
     }
 
     return {
@@ -204,23 +211,11 @@ export async function buildInlineItems(
       knownDrives,
       remoteTimeoutMs: directoryTimeoutMs,
     });
-    if (!isRemoteOrNetworkPath(targetDir, knownDrives)) {
-      try {
-        await stateStore?.recordRecentDir(targetDir, { verified: true });
-      } catch (err) {
-        process.stderr.write(`[win-explorer:inline] Failed to record recent dir: ${err.message}\n`);
-      }
-    }
-    const listing = await readDirectoryEntries(targetDir, {
-      showHidden: Boolean(stateStore?.getState().showHidden),
-      sortBy: 'mtime',
-      sortDir: 'desc',
-      limit: 80,
+    await recordInlineRecentDir(stateStore, targetDir, knownDrives);
+    const { listing, items, omittedCount } = await readInlineDirectory(targetDir, stateStore, {
       knownDrives,
       remoteTimeoutMs: directoryTimeoutMs,
     });
-    const items = mapDirectoryEntriesToInlineItems(listing);
-    const omittedCount = listing.truncated ? Math.max(0, listing.totalCount - items.length) : 0;
     return {
       title: args.title || `目录：${path.basename(listing.currentPath) || listing.currentPath}`,
       sourceDir: listing.currentPath,

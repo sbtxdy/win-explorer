@@ -9,6 +9,7 @@ import {
   buildBreadcrumbs,
   extractDriveLetter,
   getBrainDir,
+  inspectFilePathAsync,
   isFsRoot,
   isHiddenName,
   mapWithConcurrency,
@@ -17,7 +18,7 @@ import {
   pathKey,
   probeEntryMetadata,
   readEntryMetadata,
-  resolvePathAsync,
+  resolveParsedPathAsync,
   runRemoteIo,
   samePath,
   toSafeFileUri,
@@ -103,14 +104,10 @@ export async function resolvePathWithRemoteTimeout(
     bypassRemoteCache = false,
   } = {}
 ) {
-  const lexical = parsePathReferenceLexical(inputPath, baseDir);
-  if (!lexical.literal) {
-    return { path: '', location: null, exists: false, isDirectory: false, timedOut: false };
-  }
-  const timeoutMs = getRemoteProbeTimeoutMs(lexical.literal, knownDrives, remoteTimeoutMs);
-  return resolvePathAsync(inputPath, baseDir, {
+  const parsed = parsePathReferenceLexical(inputPath, baseDir);
+  return resolveParsedPathAsync(parsed, {
     allowMissing,
-    timeoutMs,
+    timeoutMs: getRemoteProbeTimeoutMs(parsed.literal, knownDrives, remoteTimeoutMs),
     includeMeta,
     literalOnly,
     bypassRemoteCache,
@@ -218,28 +215,31 @@ export async function resolveUniquePathEntries(
   return { entries: resolvedEntries, truncated, omittedCount };
 }
 
+export function inspectResolvedEntryMeta({ resolved, timedOut, meta }, { knownDrives = [], remoteTimeoutMs = 0 } = {}) {
+  if (meta) return meta;
+  const timeoutMs = getRemoteProbeTimeoutMs(resolved, knownDrives, remoteTimeoutMs);
+  return inspectFilePathAsync(resolved, { timeoutMs, timedOut });
+}
+
 async function probePinStatusAsync(
   targetPath,
   drives,
   { symlinkTimeoutMs = SYMLINK_TARGET_TIMEOUT_MS } = {}
 ) {
   if (isRemoteOrNetworkPath(targetPath, drives)) return 'valid';
-  const probe = await probeEntryMetadata(targetPath, null, {
+  const probeLocal = (p) => probeEntryMetadata(p, null, {
     symlinkTimeoutMs,
     ioTimeoutMs: symlinkTimeoutMs,
     isRemote: false,
   });
+  const probe = await probeLocal(targetPath);
   if (probe.timedOut) return 'valid';
   if (probe.metadata.exists && !probe.errorCode) {
     return probe.metadata.isDirectory ? 'valid' : 'invalid';
   }
   if (probe.errorCode !== 'ENOENT' && probe.errorCode !== 'ENOTDIR') return 'unavailable';
   // Keep pins on a disconnected or unavailable drive for the next time it is mounted.
-  const rootProbe = await probeEntryMetadata(path.parse(targetPath).root, null, {
-    symlinkTimeoutMs,
-    ioTimeoutMs: symlinkTimeoutMs,
-    isRemote: false,
-  });
+  const rootProbe = await probeLocal(path.parse(targetPath).root);
   if (rootProbe.timedOut) return 'unavailable';
   return rootProbe.metadata.exists && !rootProbe.errorCode && rootProbe.metadata.isDirectory
     ? 'invalid'
@@ -348,6 +348,35 @@ const RECURSIVE_IGNORED_DIRS = new Set([
   'system volume information',
 ]);
 
+async function readDirentsOrThrow(dirPath, ioTimeoutMs, bypassRemoteCache) {
+  try {
+    const res = await runRemoteIo(
+      dirPath,
+      ioTimeoutMs,
+      () => fs.promises.readdir(dirPath, { withFileTypes: true }),
+      { bypassRemoteCache }
+    );
+    if (res === TIMEOUT_SENTINEL) {
+      throw new Error(`读取目录超时 ${dirPath}`);
+    }
+    return res;
+  } catch (err) {
+    if (err?.message?.startsWith('读取目录超时 ')) throw err;
+    throw new Error(`读取目录失败 ${dirPath}：${err.code || err.message}`);
+  }
+}
+
+function buildDirEntry(name, fullPath, { isDirectory, isSymlink, isBrokenLink, size, mtimeMs }, relativePath) {
+  return {
+    name,
+    path: fullPath,
+    ...(relativePath === undefined ? {} : { relativePath }),
+    fileUri: isBrokenLink ? null : toSafeFileUri(fullPath),
+    isDirectory, isSymlink, isBrokenLink, size, mtimeMs,
+    ext: isDirectory ? '' : path.extname(name).toLowerCase(),
+  };
+}
+
 async function collectRecursiveMatches(
   rootDir,
   {
@@ -360,22 +389,7 @@ async function collectRecursiveMatches(
     bypassRemoteCache = false,
   }
 ) {
-  let rootDirents;
-  try {
-    const res = await runRemoteIo(
-      rootDir,
-      ioTimeoutMs,
-      () => fs.promises.readdir(rootDir, { withFileTypes: true }),
-      { bypassRemoteCache }
-    );
-    if (res === TIMEOUT_SENTINEL) {
-      throw new Error(`读取目录超时 ${rootDir}`);
-    }
-    rootDirents = res;
-  } catch (err) {
-    if (err?.message?.startsWith('读取目录超时 ')) throw err;
-    throw new Error(`读取目录失败 ${rootDir}：${err.code || err.message}`);
-  }
+  const rootDirents = await readDirentsOrThrow(rootDir, ioTimeoutMs, bypassRemoteCache);
 
   const effectiveBudgetMs = Math.max(200, timeBudgetMs);
   const deadline = Date.now() + effectiveBudgetMs;
@@ -532,34 +546,11 @@ export async function readDirectoryEntries(dirPath, options = {}) {
     });
     searchTimedOut = scanned.timedOut;
     const readMeta = createMetaReader();
-    entries = await mapWithConcurrency(scanned.matches, metaConcurrency, async ({ dirent, fullPath, relativePath }) => {
-      const { isDirectory, isSymlink, isBrokenLink, size, mtimeMs } = await readMeta(fullPath, dirent);
-      return {
-        name: dirent.name,
-        path: fullPath,
-        relativePath,
-        fileUri: isBrokenLink ? null : toSafeFileUri(fullPath),
-        isDirectory, isSymlink, isBrokenLink, size, mtimeMs,
-        ext: isDirectory ? '' : path.extname(dirent.name).toLowerCase(),
-      };
-    });
+    entries = await mapWithConcurrency(scanned.matches, metaConcurrency, async ({ dirent, fullPath, relativePath }) =>
+      buildDirEntry(dirent.name, fullPath, await readMeta(fullPath, dirent), relativePath)
+    );
   } else {
-    let dirents;
-    try {
-      const readRes = await runRemoteIo(
-        resolvedDir,
-        ioTimeoutMs,
-        () => fs.promises.readdir(resolvedDir, { withFileTypes: true }),
-        { bypassRemoteCache }
-      );
-      if (readRes === TIMEOUT_SENTINEL) {
-        throw new Error(`读取目录超时 ${resolvedDir}`);
-      }
-      dirents = readRes;
-    } catch (err) {
-      if (err?.message?.startsWith('读取目录超时 ')) throw err;
-      throw new Error(`读取目录失败 ${resolvedDir}：${err.code || err.message}`);
-    }
+    const dirents = await readDirentsOrThrow(resolvedDir, ioTimeoutMs, bypassRemoteCache);
 
     const visible = dirents.filter(({ name }) =>
       (showHidden || !isHiddenName(name)) && name.toLowerCase().includes(normalizedQuery)
@@ -600,27 +591,12 @@ export async function readDirectoryEntries(dirPath, options = {}) {
 
       sliced = await mapWithConcurrency(topCandidates, metaConcurrency, async (c) => {
         const fullPath = c.fullPath || normalizePathValue(path.join(resolvedDir, c.name));
-        const { isDirectory, isSymlink, isBrokenLink, size, mtimeMs } =
-          c.meta || (await readMeta(fullPath, c.dirent));
-        return {
-          name: c.name,
-          path: fullPath,
-          fileUri: isBrokenLink ? null : toSafeFileUri(fullPath),
-          isDirectory, isSymlink, isBrokenLink, size, mtimeMs,
-          ext: isDirectory ? '' : path.extname(c.name).toLowerCase(),
-        };
+        return buildDirEntry(c.name, fullPath, c.meta || (await readMeta(fullPath, c.dirent)));
       });
     } else {
       entries = await mapWithConcurrency(visible, metaConcurrency, async (dirent) => {
         const fullPath = normalizePathValue(path.join(resolvedDir, dirent.name));
-        const { isDirectory, isSymlink, isBrokenLink, size, mtimeMs } = await readMeta(fullPath, dirent);
-        return {
-          name: dirent.name,
-          path: fullPath,
-          fileUri: isBrokenLink ? null : toSafeFileUri(fullPath),
-          isDirectory, isSymlink, isBrokenLink, size, mtimeMs,
-          ext: isDirectory ? '' : path.extname(dirent.name).toLowerCase(),
-        };
+        return buildDirEntry(dirent.name, fullPath, await readMeta(fullPath, dirent));
       });
     }
   }

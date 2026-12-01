@@ -537,16 +537,19 @@ export function withTimeout(promise, timeoutMs, fallbackValue) {
   });
 }
 
-async function probePathAsync(targetPath, timeoutMs = 0, { bypassRemoteCache = false } = {}) {
-  if (!targetPath) return { exists: false, isDirectory: false, timedOut: false, metadata: null };
-  const symlinkTimeoutMs = timeoutMs > 0
-    ? Math.min(timeoutMs, SYMLINK_TARGET_TIMEOUT_MS)
-    : SYMLINK_TARGET_TIMEOUT_MS;
-  const probed = await probeEntryMetadata(targetPath, null, {
-    symlinkTimeoutMs,
+function probeWithIoTimeout(targetPath, timeoutMs, bypassRemoteCache) {
+  return probeEntryMetadata(targetPath, null, {
+    symlinkTimeoutMs: timeoutMs > 0
+      ? Math.min(timeoutMs, SYMLINK_TARGET_TIMEOUT_MS)
+      : SYMLINK_TARGET_TIMEOUT_MS,
     ioTimeoutMs: timeoutMs,
     bypassRemoteCache,
   });
+}
+
+async function probePathAsync(targetPath, timeoutMs = 0, { bypassRemoteCache = false } = {}) {
+  if (!targetPath) return { exists: false, isDirectory: false, timedOut: false, metadata: null };
+  const probed = await probeWithIoTimeout(targetPath, timeoutMs, bypassRemoteCache);
   if (probed.timedOut && !probed.metadata.exists) {
     return { exists: false, isDirectory: false, timedOut: true, metadata: null };
   }
@@ -564,9 +567,12 @@ function buildResolvedMeta(targetPath, metadata) {
   return formatFileMeta(resolved, metadata, parentDir, true);
 }
 
-export async function resolvePathAsync(
-  inputPath,
-  baseDir = null,
+export async function resolvePathAsync(inputPath, baseDir = null, options = {}) {
+  return resolveParsedPathAsync(parsePathReferenceLexical(inputPath, baseDir), options);
+}
+
+export async function resolveParsedPathAsync(
+  parsed,
   {
     allowMissing = false,
     timeoutMs = 0,
@@ -575,66 +581,36 @@ export async function resolvePathAsync(
     bypassRemoteCache = false,
   } = {}
 ) {
-  const parsed = parsePathReferenceLexical(inputPath, baseDir);
   if (!parsed.literal) {
     return { path: '', location: null, exists: false, isDirectory: false, timedOut: false };
   }
+  const resolvedAs = (resolvedPath, location, probe) => ({
+    path: resolvedPath,
+    location,
+    exists: probe.exists,
+    isDirectory: probe.isDirectory,
+    timedOut: probe.timedOut,
+    ...(includeMeta && probe.exists ? { meta: buildResolvedMeta(resolvedPath, probe.metadata) } : {}),
+  });
   if (literalOnly || !parsed.stripped) {
-    const probe = await probePathAsync(parsed.literal, timeoutMs, { bypassRemoteCache });
-    return {
-      path: parsed.literal,
-      location: null,
-      exists: probe.exists,
-      isDirectory: probe.isDirectory,
-      timedOut: probe.timedOut,
-      ...(includeMeta && probe.exists ? { meta: buildResolvedMeta(parsed.literal, probe.metadata) } : {}),
-    };
+    return resolvedAs(parsed.literal, null, await probePathAsync(parsed.literal, timeoutMs, { bypassRemoteCache }));
   }
   if (!parsed.uriFragment) {
     const literalProbe = await probePathAsync(parsed.literal, timeoutMs, { bypassRemoteCache });
     if (literalProbe.exists) {
-      return {
-        path: parsed.literal,
-        location: null,
-        exists: true,
-        isDirectory: literalProbe.isDirectory,
-        timedOut: false,
-        ...(includeMeta ? { meta: buildResolvedMeta(parsed.literal, literalProbe.metadata) } : {}),
-      };
+      return resolvedAs(parsed.literal, null, literalProbe);
     }
     if (literalProbe.timedOut) {
       return allowMissing
-        ? { path: parsed.stripped, location: parsed.location, exists: false, isDirectory: false, timedOut: true }
-        : { path: parsed.literal, location: null, exists: false, isDirectory: false, timedOut: true };
+        ? resolvedAs(parsed.stripped, parsed.location, literalProbe)
+        : resolvedAs(parsed.literal, null, literalProbe);
     }
   }
   const strippedProbe = await probePathAsync(parsed.stripped, timeoutMs, { bypassRemoteCache });
-  if (strippedProbe.exists) {
-    return {
-      path: parsed.stripped,
-      location: parsed.location,
-      exists: true,
-      isDirectory: strippedProbe.isDirectory,
-      timedOut: false,
-      ...(includeMeta ? { meta: buildResolvedMeta(parsed.stripped, strippedProbe.metadata) } : {}),
-    };
+  if (strippedProbe.exists || allowMissing || parsed.uriFragment) {
+    return resolvedAs(parsed.stripped, parsed.location, strippedProbe);
   }
-  if (allowMissing || parsed.uriFragment) {
-    return {
-      path: parsed.stripped,
-      location: parsed.location,
-      exists: false,
-      isDirectory: false,
-      timedOut: strippedProbe.timedOut,
-    };
-  }
-  return {
-    path: parsed.literal,
-    location: null,
-    exists: false,
-    isDirectory: false,
-    timedOut: strippedProbe.timedOut,
-  };
+  return resolvedAs(parsed.literal, null, strippedProbe);
 }
 
 export function getAppDataDir() {
@@ -775,25 +751,14 @@ export async function inspectFilePathAsync(
   if (presetTimedOut) {
     return formatFileMeta(resolved, pathMetadata(null, null), parentDir, false);
   }
-  const symlinkTimeoutMs = timeoutMs > 0
-    ? Math.min(timeoutMs, SYMLINK_TARGET_TIMEOUT_MS)
-    : SYMLINK_TARGET_TIMEOUT_MS;
-  const probed = await probeEntryMetadata(resolved, null, {
-    symlinkTimeoutMs,
-    ioTimeoutMs: timeoutMs,
-    bypassRemoteCache,
-  });
+  const probed = await probeWithIoTimeout(resolved, timeoutMs, bypassRemoteCache);
   const timedOut = probed.timedOut && !probed.metadata.exists;
   const metadata = timedOut ? pathMetadata(null, null) : probed.metadata;
   let parentExists = false;
   if (metadata.exists) {
     parentExists = true;
   } else if (!timedOut && parentDir) {
-    const parentProbe = await probeEntryMetadata(parentDir, null, {
-      symlinkTimeoutMs,
-      ioTimeoutMs: timeoutMs,
-      bypassRemoteCache,
-    });
+    const parentProbe = await probeWithIoTimeout(parentDir, timeoutMs, bypassRemoteCache);
     parentExists = !parentProbe.timedOut && Boolean(parentProbe.metadata.exists && parentProbe.metadata.isDirectory);
   }
   return formatFileMeta(resolved, metadata, parentDir, parentExists);
@@ -882,4 +847,11 @@ export function computeRelativePath(targetPath, baseDir) {
     return null;
   }
   return rel;
+}
+
+export function assignRelativePaths(items, baseDir) {
+  for (const item of items) {
+    const rel = computeRelativePath(item.path, baseDir);
+    if (rel) item.relativePath = rel;
+  }
 }

@@ -22,14 +22,17 @@ const PATHSPEC_MAX_CHARS = 6000;
 const REPO_CACHE_TTL_MS = 15000;
 const REF_PATTERN = /^(?!-)[A-Za-z0-9_./~^@{}:+-]{1,200}$/;
 
-const BADGES = {
+export const STATUS_BADGES = {
   added: { key: 'added', label: '新增' },
   modified: { key: 'modified', label: '修改' },
   deleted: { key: 'deleted', label: '删除' },
   renamed: { key: 'renamed', label: '重命名' },
-  copied: { key: 'renamed', label: '复制' },
   untracked: { key: 'untracked', label: '未跟踪' },
   conflict: { key: 'conflict', label: '冲突' },
+};
+const BADGES = {
+  ...STATUS_BADGES,
+  copied: { key: 'renamed', label: '复制' },
 };
 const STAGE_LABELS = { staged: '已暂存', unstaged: '未暂存', partial: '部分暂存' };
 
