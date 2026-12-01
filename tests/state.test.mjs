@@ -1,14 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { createJsonStore } from '../server/json-store.mjs';
 import { createStateStore } from '../server/state.mjs';
-
-function makeTempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-state-'));
-}
+import { makeTempDir } from './helpers/fixtures.mjs';
 
 test('createStateStore persists atomically and skips redundant lastPath writes', () => {
   const dir = makeTempDir();
@@ -252,6 +248,122 @@ test('json-store acquireFileLock bounds transient EPERM/EBUSY lock-stat errors w
       /Failed to inspect lock/
     );
     assert.equal(statCalls, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('json-store reclaims stale lock files and always removes lock after mutate', () => {
+  const dir = makeTempDir();
+  try {
+    const filePath = path.join(dir, 'store.json');
+    const lockPath = `${filePath}.lock`;
+    fs.writeFileSync(lockPath, '99999:0', 'utf8');
+    const staleDate = new Date(Date.now() - 20_000);
+    fs.utimesSync(lockPath, staleDate, staleDate);
+
+    const store = createJsonStore({
+      filePath,
+      createDefault: () => ({ count: 0 }),
+      sanitize: (v) => ({ count: Number(v?.count) || 0 }),
+    });
+    const res = store.mutate((draft) => {
+      draft.count = 42;
+      return true;
+    });
+    assert.equal(res.changed, true);
+    assert.equal(store.getData().count, 42);
+    assert.equal(fs.existsSync(lockPath), false, 'lock file must be removed after mutate');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('json-store fails closed on live lock timeout, reclaims dead-PID lock promptly, retries EBUSY, and detects same-size same-mtime replacement', (t) => {
+  const dir = makeTempDir();
+  try {
+    const filePath = path.join(dir, 'store.json');
+    const lockPath = `${filePath}.lock`;
+    const store = createJsonStore({
+      filePath,
+      createDefault: () => ({ count: 0 }),
+      sanitize: (v) => ({ count: Number(v?.count) || 0 }),
+      lockTimeoutMs: 90,
+      staleLockMs: 5000,
+    });
+    store.mutate((draft) => {
+      draft.count = 1;
+      return true;
+    });
+
+    // 1) Active lock owned by a live PID must fail closed instead of writing without a lock.
+    fs.writeFileSync(lockPath, `${process.pid}:${Date.now()}`, 'utf8');
+    assert.throws(
+      () => store.mutate((draft) => { draft.count = 99; return true; }),
+      /Timed out acquiring lock/
+    );
+    assert.equal(JSON.parse(fs.readFileSync(filePath, 'utf8')).count, 1);
+    assert.equal(store.getData().count, 1);
+    fs.unlinkSync(lockPath);
+
+    // 2) Fresh lock owned by a dead PID must be reclaimed immediately without waiting for staleLockMs.
+    const deadPid = [2147483000, 999999, 888888].find((pid) => {
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch (err) {
+        return err?.code === 'ESRCH';
+      }
+    });
+    assert.ok(deadPid, 'expected at least one unused PID for dead-lock test');
+    fs.writeFileSync(lockPath, `${deadPid}:${Date.now()}`, 'utf8');
+    const started = Date.now();
+    store.mutate((draft) => {
+      draft.count = 2;
+      return true;
+    });
+    assert.ok(Date.now() - started < 500, 'dead-PID lock should be reclaimed immediately');
+    assert.equal(store.getData().count, 2);
+    assert.equal(fs.existsSync(lockPath), false);
+
+    // 3) Atomic replacement preserving exact byte size & mtime (different ino) must be detected by sync().
+    const prevStat = fs.statSync(filePath);
+    const tmpSwap = path.join(dir, 'swap.tmp');
+    const sameLenPayload = JSON.stringify({ count: 3 }, null, 2);
+    assert.equal(Buffer.byteLength(sameLenPayload, 'utf8'), prevStat.size);
+    fs.writeFileSync(tmpSwap, sameLenPayload, 'utf8');
+    fs.utimesSync(tmpSwap, prevStat.atime, prevStat.mtime);
+    fs.renameSync(tmpSwap, filePath);
+    assert.equal(store.getData().count, 3);
+
+    // 4) Transient EBUSY on readFileSync retries; persistent EBUSY fails closed inside mutate().
+    const origReadFileSync = fs.readFileSync;
+    let remainingBusy = 2;
+    let failAllBusy = false;
+    t.mock.method(fs, 'readFileSync', (target, ...rest) => {
+      if (String(target) === filePath) {
+        if (failAllBusy || remainingBusy > 0) {
+          remainingBusy -= 1;
+          throw Object.assign(new Error('resource busy'), { code: 'EBUSY' });
+        }
+      }
+      return origReadFileSync(target, ...rest);
+    });
+    fs.writeFileSync(filePath, JSON.stringify({ count: 4 }, null, 2), 'utf8');
+    const future = new Date(Date.now() + 2000);
+    fs.utimesSync(filePath, future, future);
+    assert.equal(store.getData().count, 4);
+
+    fs.writeFileSync(filePath, JSON.stringify({ count: 5 }, null, 2), 'utf8');
+    const future2 = new Date(Date.now() + 4000);
+    fs.utimesSync(filePath, future2, future2);
+    failAllBusy = true;
+    assert.throws(
+      () => store.mutate((draft) => { draft.count = 6; return true; }),
+      /Failed to read/
+    );
+    failAllBusy = false;
+    assert.equal(JSON.parse(origReadFileSync(filePath, 'utf8')).count, 5, 'disk state must not be clobbered on read error');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

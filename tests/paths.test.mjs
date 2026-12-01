@@ -17,6 +17,7 @@ import {
   resolvePathAsync,
   samePath,
 } from '../server/paths.mjs';
+import { makeTempDir } from './helpers/fixtures.mjs';
 
 test('normalizePathValue and samePath handle Windows casing and trailing slashes', () => {
   assert.equal(normalizePathValue('d:\\foo\\bar\\'), 'D:\\foo\\bar');
@@ -44,7 +45,7 @@ test('resolvePathAsync supports quotes, file:// URIs, Git Bash paths, tilde, bas
   );
 
   // Tolerate line/range suffixes only when stripped path exists on disk unless allowMissing is set.
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-expand-'));
+  const tmpDir = makeTempDir('win-explorer-expand-');
   try {
     const targetFile = path.join(tmpDir, 'demo.mjs');
     fs.writeFileSync(targetFile, 'export {}\n', 'utf8');
@@ -117,7 +118,7 @@ test('computeRelativePath computes clean relative paths inside baseDir and allow
 });
 
 test('inspectFilePathAsync probes file, directory, and missing path metadata cleanly', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-inspect-'));
+  const dir = makeTempDir('win-explorer-inspect-');
   try {
     const file = path.join(dir, 'demo.md');
     fs.writeFileSync(file, '# hi', 'utf8');
@@ -157,7 +158,7 @@ test('isHiddenName and isInternalArtifactFile filter hidden and resolved snapsho
 });
 
 test('inspectFilePathAsync and resolvePathAsync probe asynchronously and honor timeout without sync stat/lstat', async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-inspect-async-'));
+  const dir = makeTempDir('win-explorer-inspect-async-');
   try {
     const file = path.join(dir, 'demo.ts');
     fs.writeFileSync(file, 'export const ok = true;\n', 'utf8');
@@ -365,7 +366,7 @@ test('readEntryMetadata bounds stalled symlink target stat and remote directory/
 });
 
 test('resolvePathAsync literalOnly prevents stripping #L/:line suffixes onto sibling entries', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-literal-only-'));
+  const tmpDir = makeTempDir('win-explorer-literal-only-');
   try {
     const sibling = path.join(tmpDir, 'spec');
     fs.writeFileSync(sibling, 'real sibling', 'utf8');
@@ -415,7 +416,7 @@ test('normalizePathValue and resolvePathAsync handle Windows extended paths and 
 
 test('remote probes enforce per-root and global concurrency limits, short-TTL negative cache, bypassRemoteCache, and symlink parentDir timeout', async (t) => {
   resetRemoteProbeState();
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-remote-guard-'));
+  const dir = makeTempDir('win-explorer-remote-guard-');
   try {
     const localFile = path.join(dir, 'local-ok.txt');
     fs.writeFileSync(localFile, 'local', 'utf8');

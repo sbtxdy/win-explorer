@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { TARGETS } from '../scripts/build-ui.mjs';
 import { createPageSandbox } from './helpers/dom-sandbox.mjs';
+import { flush, reply } from './helpers/ui-host.mjs';
 import { createQuestionStore, normalizeQuestionCardInput } from '../server/questions.mjs';
 import { handleGetQuestionState, handleSubmitQuestionAnswer } from '../server/tools/question-tools.mjs';
 
@@ -44,8 +45,7 @@ test('question UI retries a rejected send and can save its acknowledgement witho
   const { card } = await normalizeQuestionCardInput(cardInput);
   questionStore.saveCard(card);
   const env = createPageSandbox(TARGETS.find((t) => t.name === 'question'));
-  const flush = () => new Promise((resolve) => setImmediate(resolve));
-  const respond = (request, result) => env.emitWindowMessage({ jsonrpc: '2.0', id: request.id, result });
+  const respond = (request, result) => reply(env, request.id, result);
   const lastTool = (name) => env.posted.filter((m) => m.params?.name === name).at(-1);
   const lastHost = (method) => env.posted.filter((m) => m.method === method).at(-1);
   async function processAnswerCall() {
@@ -98,7 +98,6 @@ test('rejected context falls back to clipboard and exposes failed copying for a 
   for (const copied of [true, false]) {
     const { card } = await normalizeQuestionCardInput(cardInput);
     const env = createPageSandbox(TARGETS.find((t) => t.name === 'question'));
-    const flush = () => new Promise((resolve) => setImmediate(resolve));
     const respond = (request, result) => env.emitWindowMessage({ id: request.id, result });
     const lastTool = (name) => env.posted.filter((m) => m.params?.name === name).at(-1);
     const submission = { deliveryId: 'paste', deliveredVia: 'pending', formattedText: '回答',

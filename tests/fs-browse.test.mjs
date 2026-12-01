@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { collectRecentArtifacts } from '../server/artifacts.mjs';
 import {
@@ -18,10 +17,7 @@ import { resetRemoteProbeState, samePath } from '../server/paths.mjs';
 import { createStateStore } from '../server/state.mjs';
 import { handleUpdateBrowserPrefs } from '../server/tools/browser-tools.mjs';
 import { resolveDrivesForPaths } from '../server/tools/common.mjs';
-
-function makeTempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-browse-'));
-}
+import { makeTempDir } from './helpers/fixtures.mjs';
 
 test('resolveExplicitPath throws on missing path and highlights file path', async () => {
   const dir = makeTempDir();
@@ -848,5 +844,32 @@ test('readDirectoryEntries with sortBy name/ext sorts before lstat and only stat
     assert.equal(byExt.entries[2].ext, '.md');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('collectRecentArtifacts runs fully asynchronously without sync stat/readdir calls', async (t) => {
+  const brain = makeTempDir('win-explorer-brain-');
+  try {
+    const conv = path.join(brain, 'conv-async');
+    fs.mkdirSync(path.join(conv, 'scratch'), { recursive: true });
+    fs.writeFileSync(path.join(conv, 'report.md'), '# async', 'utf8');
+    fs.writeFileSync(path.join(conv, 'scratch', 'helper.js'), 'export {}', 'utf8');
+
+    const syncHits = [];
+    t.mock.method(fs, 'statSync', (target) => {
+      syncHits.push(['statSync', String(target)]);
+      throw new Error('unexpected statSync');
+    });
+    t.mock.method(fs, 'readdirSync', (target) => {
+      syncHits.push(['readdirSync', String(target)]);
+      throw new Error('unexpected readdirSync');
+    });
+
+    const res = await collectRecentArtifacts({ brainDirOverride: brain, forceRefresh: true });
+    assert.equal(syncHits.length, 0);
+    assert.equal(res.totalConversations, 1);
+    assert.equal(res.items.length, 2);
+  } finally {
+    fs.rmSync(brain, { recursive: true, force: true });
   }
 });

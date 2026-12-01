@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { TARGETS } from '../scripts/build-ui.mjs';
@@ -9,8 +8,9 @@ import { assertGitRef, parseNumstat, parsePorcelainV2, parseUnifiedDiff } from '
 import { buildInlineItems } from '../server/inline-card.mjs';
 import { createToolHandler } from '../server/tools/index.mjs';
 import { createPageSandbox } from './helpers/dom-sandbox.mjs';
+import { emitToolResult, flush, reply } from './helpers/ui-host.mjs';
+import { makeTempDir } from './helpers/fixtures.mjs';
 
-const flush = () => new Promise((resolve) => setImmediate(resolve));
 const hasGit = (() => {
   try {
     execFileSync('git', ['--version'], { stdio: 'ignore', windowsHide: true });
@@ -58,7 +58,7 @@ test('git parsers handle porcelain v2, -z numstat renames and unified diffs', ()
 });
 
 test('git list mode, auto annotation, diffs and range compare on a real repo', { skip: !hasGit && 'git not installed' }, async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-git-'));
+  const dir = makeTempDir('win-explorer-git-');
   const git = (...args) => execFileSync('git', [
     '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...args,
   ], { cwd: dir, stdio: 'pipe', windowsHide: true });
@@ -129,16 +129,16 @@ test('git list mode, auto annotation, diffs and range compare on a real repo', {
 
 test('inline card shows diffstat, toggles red/green diff panel and reloads it on git rescan', async () => {
   const env = createPageSandbox(TARGETS.find((target) => target.name === 'inline'));
-  const respond = (request, result) => env.emitWindowMessage({ jsonrpc: '2.0', id: request.id, result });
+  const respond = (request, result) => reply(env, request.id, result);
   const gitInfo = { root: 'D:/repo', scope: 'D:/repo', branch: 'main' };
   const fileA = {
     name: 'a.txt', path: 'D:/repo/a.txt', exists: true, size: 3, relativePath: 'a.txt',
     status: { key: 'modified', label: '修改' }, statusFromGit: true, note: '未暂存', noteFromGit: true,
     git: { root: 'D:/repo', rel: 'a.txt', added: 2, deleted: 1, note: '未暂存' },
   };
-  env.emitWindowMessage({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: {
+  emitToolResult(env, {
     sourceMode: 'git', sourceDir: 'D:/repo', git: gitInfo, maxVisible: 5, items: [fileA],
-  } } });
+  });
   respond(env.posted[0], { hostCapabilities: {} });
   await flush();
   const list = env.elements.get('list');

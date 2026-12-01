@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import {
   MAX_ANSWER_LEN,
@@ -15,10 +14,7 @@ import {
   validateAndNormalizeAnswers,
 } from '../server/questions.mjs';
 import { samePath } from '../server/paths.mjs';
-
-function makeTempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-qcard-'));
-}
+import { makeTempDir } from './helpers/fixtures.mjs';
 
 test('normalizeQuestionCardInput infers types, tolerates LLM quirks, and avoids auto-id/value collisions', async () => {
   const dir = makeTempDir();

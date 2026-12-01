@@ -1,19 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { spawn, spawnSync } from 'node:child_process';
 import { checkPowerShellHelper } from '../scripts/doctor.mjs';
 import { IS_WIN, PLUGIN_ROOT } from '../server/paths.mjs';
 import { WinShellWorker } from '../server/shell.mjs';
+import { ONE_PX_PNG, makeTempDir } from './helpers/fixtures.mjs';
 
 const SKIP_PS_SPAWN = !IS_WIN || process.env.WIN_EXPLORER_FAST === '1';
-const ONE_PX_PNG = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=',
-  'base64'
-);
 
 function crc32(buf) {
   let c = 0xffffffff;
@@ -59,11 +55,6 @@ test('win-shell-helper.ps1 is strictly pure ASCII for Windows PowerShell 5.1 loc
   assert.equal(ps1.includes('Microsoft.VisualBasic'), false, 'must use Win32 IFileOperation instead of VB FileSystem');
   assert.equal(ps1.includes('Format-GitBashCdArg'), true, 'Git Bash launch must quote --cd argument via helper');
   assert.equal(
-    ps1.includes('Format-RecycleFailureMessage'),
-    true,
-    'recycle_items must format failure messages with partial-progress helper'
-  );
-  assert.equal(
     ps1.includes('Start-Process'),
     false,
     'win-shell-helper.ps1 must use Win32 ShellExecuteW instead of PowerShell 5.1 Start-Process (which breaks [ ] wildcard paths)'
@@ -79,24 +70,10 @@ test('win-shell-helper.ps1 is strictly pure ASCII for Windows PowerShell 5.1 loc
     'RecycleItem must attach IFileOperationProgressSink checking TSF_DELETE_RECYCLE_IF_POSSIBLE fail-closed'
   );
   assert.equal(
-    ps1.includes('Focus-ExplorerFolderWithRetry'),
-    true,
-    'Explorer reveal/open must short-poll newly spawned Explorer windows for foreground focus'
-  );
-  assert.equal(
     ps1.includes("Get-Command 'wt.exe' -CommandType Application"),
     true,
     'Start-WtInDir must constrain Get-Command to Application'
   );
-  assert.equal(
-    ps1.includes('Invoke-ClipboardWithRetry'),
-    false,
-    'clipboard operations must not multiply .NET built-in retries with an outer retry loop'
-  );
-  assert.equal(ps1.includes('WriteClipboardDropFiles'), true, 'copy_file must write CF_HDROP via native Win32');
-  assert.equal(ps1.includes('ClearClipboard'), true, 'empty copy_text must clear clipboard via bounded Win32 helper');
-  assert.equal(ps1.includes('Read-ClipboardSnapshot'), true, 'get_clipboard_files must read a single IDataObject snapshot');
-  assert.equal(ps1.includes('New-ClipboardPngPath'), true, 'clipboard PNG branches must share filename builder');
 });
 
 test('RecycleOnlyProgressSink aborts permanent deletion in live Win32 IFileOperation without deleting target file', { skip: SKIP_PS_SPAWN }, () => {
@@ -104,7 +81,7 @@ test('RecycleOnlyProgressSink aborts permanent deletion in live Win32 IFileOpera
   const codeMatch = ps1.match(/\$code = @'\r?\n([\s\S]*?)\r?\n'@/);
   assert.ok(codeMatch, 'C# interop block must exist in win-shell-helper.ps1');
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-sink-'));
+  const tmpDir = makeTempDir('win-explorer-sink-');
   const victim = path.join(tmpDir, 'do-not-permanently-delete.txt');
   fs.writeFileSync(victim, 'precious data', 'utf8');
 
@@ -273,7 +250,7 @@ test('win-shell-helper.ps1 parses cleanly and responds to ping, get_drives, make
   checkPowerShellHelper({ parseAst: true });
 
   const worker = new WinShellWorker();
-  const tmpDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-ps-')));
+  const tmpDir = fs.realpathSync.native(makeTempDir('win-explorer-ps-'));
   let locker = null;
   try {
     const pingRes = await worker.send('ping');

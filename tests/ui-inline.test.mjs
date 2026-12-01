@@ -1,20 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { TARGETS } from '../scripts/build-ui.mjs';
 import { createPageSandbox } from './helpers/dom-sandbox.mjs';
-
-const flush = () => new Promise((resolve) => setImmediate(resolve));
-const getTarget = (name) => TARGETS.find((t) => t.name === name);
+import { answerInitialize, emitHostContext, emitToolResult, emitToolResultParams, flush, getTarget, reply } from './helpers/ui-host.mjs';
 
 test('inline card updates header labels, pushes stateless context, and preserves empty-filter UI invariants', async () => {
   const env = createPageSandbox(getTarget('inline'));
 
-  const initId = env.posted[0].id;
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: initId,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { updateModelContext: {} });
   await Promise.resolve();
 
   const items = Array.from({ length: 10 }, (_, i) => ({
@@ -27,17 +19,11 @@ test('inline card updates header labels, pushes stateless context, and preserves
     ext: '.mjs',
     fileUri: `file:///D:/repo/file-${i}.mjs`,
   }));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        title: '10 files',
-        sourceDir: 'D:\\repo',
-        maxVisible: 10,
-        items,
-      },
-    },
+  emitToolResult(env, {
+    title: '10 files',
+    sourceDir: 'D:\\repo',
+    maxVisible: 10,
+    items,
   });
 
   const filterBar = env.elements.get('filter-bar');
@@ -70,7 +56,7 @@ test('inline card updates header labels, pushes stateless context, and preserves
   const attachReq = env.posted.find((m) => m.method === 'ui/update-model-context');
   assert.ok(attachReq);
   assert.ok(attachReq.params.content[0].text.includes('file-1.mjs'));
-  env.emitWindowMessage({ jsonrpc: '2.0', id: attachReq.id, result: {} });
+  reply(env, attachReq.id, {});
   await flush();
   assert.equal(env.elements.get('btn-clear-attached'), undefined);
   assert.equal(env.elements.get('list').querySelector('.attached-tag'), null);
@@ -81,18 +67,14 @@ test('inline card updates header labels, pushes stateless context, and preserves
   const secondAttachReq = env.posted.filter((m) => m.method === 'ui/update-model-context')[1];
   assert.ok(secondAttachReq.params.content[0].text.includes('file-2.mjs'));
   assert.equal(secondAttachReq.params.content[0].text.includes('file-1.mjs'), false);
-  env.emitWindowMessage({ jsonrpc: '2.0', id: secondAttachReq.id, result: {} });
+  reply(env, secondAttachReq.id, {});
   await flush();
 
   // Natural height measurement expands past clamped 100vh viewport while respecting 360px list cap.
   env.elements.get('card').scrollHeight = 220;
   env.elements.get('list').clientHeight = 140;
   env.elements.get('list').scrollHeight = 900;
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/host-context-changed',
-    params: { containerDimensions: { maxHeight: 700 } },
-  });
+  emitHostContext(env, { containerDimensions: { maxHeight: 700 } });
   const lastSize = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').at(-1);
   assert.equal(lastSize.params.height, 440);
 
@@ -136,7 +118,7 @@ test('inline card updates header labels, pushes stateless context, and preserves
   env.elements.get('list').scrollTop = 180;
   btnAttachAll.dispatch('click');
   const preserveReq = env.posted.filter((m) => m.method === 'ui/update-model-context').at(-1);
-  env.emitWindowMessage({ jsonrpc: '2.0', id: preserveReq.id, result: {} });
+  reply(env, preserveReq.id, {});
   await flush();
   assert.equal(env.elements.get('list').scrollTop, 180);
 
@@ -152,22 +134,14 @@ test('inline card updates header labels, pushes stateless context, and preserves
 
 test('inline card renders tool-result isError and reports size instead of staying stuck loading', async () => {
   const env = createPageSandbox(getTarget('inline'));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { updateModelContext: {} });
   await flush();
 
   const sizeBefore = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').length;
   env.elements.get('card').scrollHeight = 132;
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      isError: true,
-      content: [{ type: 'text', text: '路径不存在：D:\\missing' }],
-    },
+  emitToolResultParams(env, {
+    isError: true,
+    content: [{ type: 'text', text: '路径不存在：D:\\missing' }],
   });
 
   const emptyEl = env.elements.get('list').querySelector('.empty');
@@ -194,22 +168,14 @@ test('inline card preserves early tool-result isError across rpc.connect without
 
   const initMsg = env.posted.find((m) => m.method === 'ui/initialize');
   assert.ok(initMsg);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      isError: true,
-      content: [{ type: 'text', text: '路径不存在：Z:\\missing' }],
-    },
+  emitToolResultParams(env, {
+    isError: true,
+    content: [{ type: 'text', text: '路径不存在：Z:\\missing' }],
   });
   assert.equal(env.elements.get('list').querySelector('.empty')?.textContent, '加载失败：路径不存在：Z:\\missing');
 
   env.elements.get('card').scrollHeight = 128;
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: initMsg.id,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  reply(env, initMsg.id, { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } });
   await flush();
 
   assert.equal(
@@ -227,11 +193,7 @@ test('inline card preserves early tool-result isError across rpc.connect without
 
 test('inline card restores keyboard focus to status filter chip after re-render', async () => {
   const env = createPageSandbox(getTarget('inline'));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { updateModelContext: {} });
   await flush();
 
   const items = Array.from({ length: 10 }, (_, i) => ({
@@ -245,11 +207,7 @@ test('inline card restores keyboard focus to status filter chip after re-render'
     status: i % 2 === 0 ? { key: 'added', label: '新增' } : { key: 'modified', label: '修改' },
     fileUri: `file:///D:/repo/file-${i}.mjs`,
   }));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: { structuredContent: { title: '状态筛选', sourceDir: 'D:\\repo', maxVisible: 10, items } },
-  });
+  emitToolResult(env, { title: '状态筛选', sourceDir: 'D:\\repo', maxVisible: 10, items });
 
   const rowIcons = env.elements.get('list').querySelectorAll('.icon');
   assert.equal(rowIcons.length, 10);
@@ -304,25 +262,15 @@ test('inline card restores keyboard focus to status filter chip after re-render'
 
 test('inline card rescans artifacts mode even when empty and preserves refresh button focus', async () => {
   const env = createPageSandbox(getTarget('inline'));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { updateModelContext: {} });
   await flush();
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        title: '最近 Antigravity 产出文件',
-        sourceDir: 'C:\\brain',
-        sourceMode: 'artifacts',
-        maxVisible: 5,
-        items: [],
-      },
-    },
+  emitToolResult(env, {
+    title: '最近 Antigravity 产出文件',
+    sourceDir: 'C:\\brain',
+    sourceMode: 'artifacts',
+    maxVisible: 5,
+    items: [],
   });
 
   const btnRefresh = env.elements.get('btn-refresh');
@@ -339,18 +287,14 @@ test('inline card rescans artifacts mode even when empty and preserves refresh b
 
   const req1 = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
   assert.deepEqual({ ...req1.params.arguments }, { mode: 'artifacts' });
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: req1.id,
-    result: {
-      structuredContent: {
-        mode: 'artifacts',
-        sourceDir: 'C:\\brain',
-        items: [
-          { name: 'plan.md', path: 'C:\\brain\\c1\\plan.md', relativePath: 'plan.md', exists: true, size: 42, ext: '.md' },
-          { name: 'diff.txt', path: 'C:\\brain\\c1\\diff.txt', relativePath: 'diff.txt', exists: true, size: 88, ext: '.txt' },
-        ],
-      },
+  reply(env, req1.id, {
+    structuredContent: {
+      mode: 'artifacts',
+      sourceDir: 'C:\\brain',
+      items: [
+        { name: 'plan.md', path: 'C:\\brain\\c1\\plan.md', relativePath: 'plan.md', exists: true, size: 42, ext: '.md' },
+        { name: 'diff.txt', path: 'C:\\brain\\c1\\diff.txt', relativePath: 'diff.txt', exists: true, size: 88, ext: '.txt' },
+      ],
     },
   });
   await flush();
@@ -366,11 +310,7 @@ test('inline card rescans artifacts mode even when empty and preserves refresh b
   // 2) Failed refresh also restores focus to btn-refresh instead of leaving it on body.
   btnRefresh.click();
   const req2 = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: req2.id,
-    result: { isError: true, content: [{ type: 'text', text: '扫描失败' }] },
-  });
+  reply(env, req2.id, { isError: true, content: [{ type: 'text', text: '扫描失败' }] });
   await flush();
   assert.equal(btnRefresh.disabled, false);
   assert.strictEqual(env.sandbox.document.activeElement, btnRefresh);
@@ -380,17 +320,13 @@ test('inline card rescans artifacts mode even when empty and preserves refresh b
   btnOpenDir.focus();
   assert.strictEqual(env.sandbox.document.activeElement, btnOpenDir);
   const req3 = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: req3.id,
-    result: {
-      structuredContent: {
-        mode: 'artifacts',
-        sourceDir: 'C:\\brain',
-        items: [
-          { name: 'plan.md', path: 'C:\\brain\\c1\\plan.md', relativePath: 'plan.md', exists: true, size: 42, ext: '.md' },
-        ],
-      },
+  reply(env, req3.id, {
+    structuredContent: {
+      mode: 'artifacts',
+      sourceDir: 'C:\\brain',
+      items: [
+        { name: 'plan.md', path: 'C:\\brain\\c1\\plan.md', relativePath: 'plan.md', exists: true, size: 42, ext: '.md' },
+      ],
     },
   });
   await flush();
@@ -399,11 +335,7 @@ test('inline card rescans artifacts mode even when empty and preserves refresh b
 
 test('inline card supports Ctrl+C for checkbox-only selection and returns focus to list on Arrow navigation', async () => {
   const env = createPageSandbox(getTarget('inline'));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { updateModelContext: {} });
   await flush();
 
   const items = Array.from({ length: 6 }, (_, i) => ({
@@ -416,11 +348,7 @@ test('inline card supports Ctrl+C for checkbox-only selection and returns focus 
     ext: '.ts',
     fileUri: `file:///D:/proj/item-${i}.ts`,
   }));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: { structuredContent: { title: '多选与焦点回归', sourceDir: 'D:\\proj', maxVisible: 5, items } },
-  });
+  emitToolResult(env, { title: '多选与焦点回归', sourceDir: 'D:\\proj', maxVisible: 5, items });
 
   const listEl = env.elements.get('list');
   const collapseBar = env.elements.get('collapse-bar');
@@ -505,11 +433,7 @@ test('inline card supports Ctrl+C for checkbox-only selection and returns focus 
 
 test('inline card filter input ignores Escape while IME is composing and clears on normal Escape', async () => {
   const env = createPageSandbox(getTarget('inline'));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { updateModelContext: {} });
   await flush();
 
   const items = Array.from({ length: 10 }, (_, i) => ({
@@ -522,11 +446,7 @@ test('inline card filter input ignores Escape while IME is composing and clears 
     ext: '.md',
     fileUri: `file:///D:/docs/doc-${i}.md`,
   }));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: { structuredContent: { title: 'IME筛选', sourceDir: 'D:\\docs', maxVisible: 10, items } },
-  });
+  emitToolResult(env, { title: 'IME筛选', sourceDir: 'D:\\docs', maxVisible: 10, items });
 
   const filterInput = env.elements.get('filter-input');
   const clearFilterBtn = env.elements.get('btn-clear-filter');
@@ -574,24 +494,14 @@ test('inline card filter input ignores Escape while IME is composing and clears 
 
 test('inline card Shift+F10 scrolls offscreen row into view and clamps negative context menu top coordinate', async () => {
   const env = createPageSandbox(getTarget('inline'));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { updateModelContext: {} });
   await flush();
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        title: '键盘菜单测试',
-        sourceDir: 'D:\\docs',
-        maxVisible: 5,
-        items: [{ name: 'a.md', path: 'D:\\docs\\a.md', exists: true, size: 12, ext: '.md' }],
-      },
-    },
+  emitToolResult(env, {
+    title: '键盘菜单测试',
+    sourceDir: 'D:\\docs',
+    maxVisible: 5,
+    items: [{ name: 'a.md', path: 'D:\\docs\\a.md', exists: true, size: 12, ext: '.md' }],
   });
 
   const listEl = env.elements.get('list');
@@ -622,11 +532,7 @@ test('inline card Shift+F10 scrolls offscreen row into view and clamps negative 
 
 test('inline card keeps filter bar visible after refresh shrinks items to <=8 with active filter query', async () => {
   const env = createPageSandbox(getTarget('inline'));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { updateModelContext: {} });
   await flush();
 
   const makeItems = (count) =>
@@ -639,19 +545,13 @@ test('inline card keeps filter bar visible after refresh shrinks items to <=8 wi
       ext: '.js',
     }));
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        title: '目录：proj',
-        sourceMode: 'directory',
-        sourceDir: 'D:\\proj',
-        sourceDirectory: 'D:\\proj',
-        maxVisible: 10,
-        items: makeItems(10),
-      },
-    },
+  emitToolResult(env, {
+    title: '目录：proj',
+    sourceMode: 'directory',
+    sourceDir: 'D:\\proj',
+    sourceDirectory: 'D:\\proj',
+    maxVisible: 10,
+    items: makeItems(10),
   });
 
   // With 10 items expanded, apply a filter query that will match 0 items after refresh shrinks to 3.
@@ -668,14 +568,10 @@ test('inline card keeps filter bar visible after refresh shrinks items to <=8 wi
   env.elements.get('btn-refresh').click();
   const refreshReq = env.posted.find((m) => m.params?.name === 'refresh_inline_files');
   assert.ok(refreshReq);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: refreshReq.id,
-    result: {
-      structuredContent: {
-        mode: 'directory',
-        items: makeItems(3),
-      },
+  reply(env, refreshReq.id, {
+    structuredContent: {
+      mode: 'directory',
+      items: makeItems(3),
     },
   });
   await flush();
@@ -704,26 +600,16 @@ test('inline card roves row action tabIndex only onto single selected row and cl
   for (const relPath of target.sharedScripts) env.loadScript(relPath);
   env.loadScriptsTogether(target.pageScripts);
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { updateModelContext: {} });
   await flush();
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        title: 'Tab 停靠点回归',
-        maxVisible: 5,
-        items: [
-          { name: 'a.js', path: 'D:\\repo\\a.js', exists: true, isDirectory: false, size: 10, ext: '.js', fileUri: 'file:///D:/repo/a.js' },
-          { name: 'b.js', path: 'D:\\repo\\b.js', exists: true, isDirectory: false, size: 12, ext: '.js', fileUri: 'file:///D:/repo/b.js' },
-        ],
-      },
-    },
+  emitToolResult(env, {
+    title: 'Tab 停靠点回归',
+    maxVisible: 5,
+    items: [
+      { name: 'a.js', path: 'D:\\repo\\a.js', exists: true, isDirectory: false, size: 10, ext: '.js', fileUri: 'file:///D:/repo/a.js' },
+      { name: 'b.js', path: 'D:\\repo\\b.js', exists: true, isDirectory: false, size: 12, ext: '.js', fileUri: 'file:///D:/repo/b.js' },
+    ],
   });
 
   const rows = env.elements.get('list').querySelectorAll('.row');
@@ -746,7 +632,7 @@ test('inline card roves row action tabIndex only onto single selected row and cl
   env.elements.get('btn-copy-all').click();
   const copyReq = env.posted.filter((m) => m.params?.name === 'copy_text_to_clipboard').at(-1);
   if (copyReq) {
-    env.emitWindowMessage({ jsonrpc: '2.0', id: copyReq.id, result: { structuredContent: { ok: true } } });
+    reply(env, copyReq.id, { structuredContent: { ok: true } });
   }
   await flush();
   const statusEl = env.elements.get('status-bar');
@@ -764,11 +650,7 @@ test('inline card renders directory size placeholder, restores row-action focus 
   const ariaNotes = [];
   env.sandbox.document.ariaNotify = (text, opts) => ariaNotes.push({ text, opts });
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { openFile: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { openFile: {}, updateModelContext: {} });
   await flush();
 
   const items = [
@@ -776,11 +658,7 @@ test('inline card renders directory size placeholder, restores row-action focus 
     { name: 'app.js', path: 'D:\\repo\\app.js', exists: true, isDirectory: false, size: 1024, mtimeMs: 1700000000000, ext: '.js', fileUri: 'file:///D:/repo/app.js' },
     { name: 'broken-dir', path: 'D:\\repo\\broken-dir', exists: true, isDirectory: true, isBrokenLink: true, mtimeMs: 1700000000000 },
   ];
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: { structuredContent: { title: '列对齐与焦点回归', maxVisible: 5, items } },
-  });
+  emitToolResult(env, { title: '列对齐与焦点回归', maxVisible: 5, items });
 
   const rows = env.elements.get('list').querySelectorAll('.row');
   const dirSize = rows[0].querySelector('.size');
@@ -811,13 +689,9 @@ test('inline card renders directory size placeholder, restores row-action focus 
   env.elements.get('btn-refresh').click();
   const refreshReq = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
   assert.ok(refreshReq);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: refreshReq.id,
-    result: {
-      structuredContent: {
-        items: items.map((it) => (it.name === 'app.js' ? { ...it, size: 2048 } : it)),
-      },
+  reply(env, refreshReq.id, {
+    structuredContent: {
+      items: items.map((it) => (it.name === 'app.js' ? { ...it, size: 2048 } : it)),
     },
   });
   await flush();
@@ -838,11 +712,7 @@ test('inline card Shift+F10/ContextMenu targets focused row and formatMarkdownLi
     },
   };
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { openFile: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { openFile: {}, updateModelContext: {} });
   await flush();
 
   const items = [
@@ -865,11 +735,7 @@ test('inline card Shift+F10/ContextMenu targets focused row and formatMarkdownLi
       fileUri: 'file:///D:/repo/second.txt',
     },
   ];
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: { structuredContent: { title: '焦点菜单与链接转义', maxVisible: 5, items } },
-  });
+  emitToolResult(env, { title: '焦点菜单与链接转义', maxVisible: 5, items });
 
   const rows = env.elements.get('list').querySelectorAll('.row');
   const check2 = rows[1].querySelector('.row-check');
@@ -914,11 +780,7 @@ test('inline card Shift+F10/ContextMenu targets focused row and formatMarkdownLi
 
 test('inline card surfaces server truncation and omitted counts on initial payload and directory rescan', async () => {
   const env = createPageSandbox(getTarget('inline'));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: {}, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, {});
   await flush();
 
   const sampleItems = [
@@ -927,21 +789,15 @@ test('inline card surfaces server truncation and omitted counts on initial paylo
   ];
 
   // 1) Directory mode with truncated + totalCount + omittedCount.
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        title: '目录：big',
-        sourceMode: 'directory',
-        sourceDir: 'D:\\big',
-        sourceDirectory: 'D:\\big',
-        items: sampleItems,
-        truncated: true,
-        totalCount: 120,
-        omittedCount: 118,
-      },
-    },
+  emitToolResult(env, {
+    title: '目录：big',
+    sourceMode: 'directory',
+    sourceDir: 'D:\\big',
+    sourceDirectory: 'D:\\big',
+    items: sampleItems,
+    truncated: true,
+    totalCount: 120,
+    omittedCount: 118,
   });
   const countPill = env.elements.get('count-pill');
   const statusBar = env.elements.get('status-bar');
@@ -952,18 +808,14 @@ test('inline card surfaces server truncation and omitted counts on initial paylo
   env.elements.get('btn-refresh').click();
   const refreshReq1 = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
   assert.ok(refreshReq1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: refreshReq1.id,
-    result: {
-      structuredContent: {
-        mode: 'directory',
-        sourceDir: 'D:\\big',
-        items: sampleItems,
-        truncated: true,
-        totalCount: 95,
-        omittedCount: 93,
-      },
+  reply(env, refreshReq1.id, {
+    structuredContent: {
+      mode: 'directory',
+      sourceDir: 'D:\\big',
+      items: sampleItems,
+      truncated: true,
+      totalCount: 95,
+      omittedCount: 93,
     },
   });
   await flush();
@@ -973,15 +825,11 @@ test('inline card surfaces server truncation and omitted counts on initial paylo
   // 3) Directory rescan without truncation reverts cleanly to standard count/toast wording.
   env.elements.get('btn-refresh').click();
   const refreshReq2 = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: refreshReq2.id,
-    result: {
-      structuredContent: {
-        mode: 'directory',
-        sourceDir: 'D:\\big',
-        items: sampleItems,
-      },
+  reply(env, refreshReq2.id, {
+    structuredContent: {
+      mode: 'directory',
+      sourceDir: 'D:\\big',
+      items: sampleItems,
     },
   });
   await flush();
@@ -990,18 +838,12 @@ test('inline card surfaces server truncation and omitted counts on initial paylo
   assert.equal(statusBar.textContent, '已重新扫描目录（共 2 项）');
 
   // 4) List mode with omittedCount (no totalCount) displays omitted count clearly.
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        title: '批量文件',
-        sourceMode: 'list',
-        items: sampleItems,
-        truncated: true,
-        omittedCount: 5,
-      },
-    },
+  emitToolResult(env, {
+    title: '批量文件',
+    sourceMode: 'list',
+    items: sampleItems,
+    truncated: true,
+    omittedCount: 5,
   });
   assert.equal(countPill.textContent, '共 2 个（省略 5）');
   assert.match(countPill.title, /另省略 5 项/);
@@ -1038,56 +880,43 @@ test('inline card keeps bootstrap recovery when tool-result lacks structuredCont
   );
 
   // P0-4: tool-result without structuredContent must NOT cancel bootstrap recovery.
-  const initId = env.posted[0].id;
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: initId,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'dark' } },
-  });
+  answerInitialize(env, { updateModelContext: {} }, { theme: 'dark' });
   await flush();
   env.emitWindowMessage({
     jsonrpc: '2.0',
     method: 'ui/notifications/tool-input',
     params: { arguments: { paths: ['D:\\repo\\broken.lnk', 'D:\\repo\\ok.txt'], title: '恢复卡片' } },
   });
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: { content: [{ type: 'text', text: 'text-only replay' }] },
-  });
+  emitToolResultParams(env, { content: [{ type: 'text', text: 'text-only replay' }] });
   const recoveryTimer = timers.find((t) => t.ms === 2500 && !t.cleared);
   assert.ok(recoveryTimer, 'missing structuredContent must keep bootstrap recovery scheduled');
 
   recoveryTimer.fn();
   const recoveryReq = env.posted.find((m) => m.params?.name === 'show_files_inline');
   assert.ok(recoveryReq, 'bootstrap recovery should invoke show_files_inline');
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: recoveryReq.id,
-    result: {
-      structuredContent: {
-        title: '恢复卡片',
-        sourceDir: 'D:\\repo',
-        items: [
-          {
-            name: 'broken.lnk',
-            path: 'D:\\repo\\broken.lnk',
-            exists: true,
-            isBrokenLink: true,
-            isDirectory: false,
-            ext: '.lnk',
-          },
-          {
-            name: 'ok.txt',
-            path: 'D:\\repo\\ok.txt',
-            exists: true,
-            isDirectory: false,
-            size: 42,
-            ext: '.txt',
-            fileUri: 'file:///D:/repo/ok.txt',
-          },
-        ],
-      },
+  reply(env, recoveryReq.id, {
+    structuredContent: {
+      title: '恢复卡片',
+      sourceDir: 'D:\\repo',
+      items: [
+        {
+          name: 'broken.lnk',
+          path: 'D:\\repo\\broken.lnk',
+          exists: true,
+          isBrokenLink: true,
+          isDirectory: false,
+          ext: '.lnk',
+        },
+        {
+          name: 'ok.txt',
+          path: 'D:\\repo\\ok.txt',
+          exists: true,
+          isDirectory: false,
+          size: 42,
+          ext: '.txt',
+          fileUri: 'file:///D:/repo/ok.txt',
+        },
+      ],
     },
   });
   await flush();
@@ -1167,23 +996,13 @@ test('inline UX polish: single-file label denoise, persistent filter-indicator &
   for (const relPath of target.sharedScripts) env.loadScript(relPath);
   env.loadScriptsTogether(target.pageScripts);
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { updateModelContext: {} });
   await flush();
 
   // 1) Single-file card drops redundant "（全部）" scope suffix.
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        title: '单文件',
-        items: [{ name: 'only.ts', path: 'D:\\repo\\only.ts', exists: true, size: 12, ext: '.ts' }],
-      },
-    },
+  emitToolResult(env, {
+    title: '单文件',
+    items: [{ name: 'only.ts', path: 'D:\\repo\\only.ts', exists: true, size: 12, ext: '.ts' }],
   });
   assert.equal(env.elements.get('btn-attach-all').textContent, '引用');
   assert.equal(env.elements.get('btn-copy-all').textContent, '复制路径');
@@ -1197,11 +1016,7 @@ test('inline UX polish: single-file label denoise, persistent filter-indicator &
     ext: '.ts',
     status: i % 2 === 0 ? { key: 'added', label: '新增' } : { key: 'modified', label: '修改' },
   }));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: { structuredContent: { title: '多文件', maxVisible: 5, items: manyItems } },
-  });
+  emitToolResult(env, { title: '多文件', maxVisible: 5, items: manyItems });
   assert.equal(env.elements.get('btn-copy-all').textContent, '复制路径（全部）');
 
   const collapseBar = env.elements.get('collapse-bar');
@@ -1252,12 +1067,121 @@ test('inline UX polish: single-file label denoise, persistent filter-indicator &
   assert.equal(btnRefresh.classList.contains('is-spinning'), true);
 
   const refreshReq = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: refreshReq.id,
-    result: { structuredContent: { items: manyItems } },
-  });
+  reply(env, refreshReq.id, { structuredContent: { items: manyItems } });
   await flush();
   assert.equal(listEl.getAttribute('aria-busy'), null);
   assert.equal(btnRefresh.classList.contains('is-spinning'), false);
+});
+
+test('inline card offers line-ref and Markdown link copy, shows status chips for mixed statuses, and keyboard-checks rows for attach', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  answerInitialize(env, { updateModelContext: {}, message: {} });
+  await flush();
+
+  const items = [
+    { name: 'a.ts', path: 'D:\\repo\\a.ts', relativePath: 'a.ts', location: 'L10-L25', exists: true, size: 100, mtimeMs: Date.now() - 60000, ext: '.ts', fileUri: 'file:///D:/repo/a.ts', status: { key: 'added', label: '新增' } },
+    { name: 'b.ts', path: 'D:\\repo\\b.ts', relativePath: 'b.ts', location: null, exists: true, size: 200, mtimeMs: Date.now() - 120000, ext: '.ts', fileUri: 'file:///D:/repo/b.ts', status: { key: 'modified', label: '修改' } },
+    { name: 'c.ts', path: 'D:\\repo\\c.ts', relativePath: 'c.ts', location: null, exists: true, size: 300, mtimeMs: Date.now() - 180000, ext: '.ts', fileUri: 'file:///D:/repo/c.ts', status: { key: 'modified', label: '修改' } },
+    { name: 'd.ts', path: 'D:\\repo\\d.ts', relativePath: 'd.ts', location: null, exists: false, size: 0, mtimeMs: 0, ext: '.ts', fileUri: 'file:///D:/repo/d.ts', status: { key: 'deleted', label: '删除' } },
+  ];
+  emitToolResult(env, { title: '4 文件混合状态', sourceDir: 'D:\\repo', maxVisible: 5, items });
+
+  // Status filter chips show even for <= 8 items when expanded and mixed statuses exist.
+  assert.equal(env.elements.get('status-filters').style.display, 'flex');
+  assert.equal(env.elements.get('filter-bar').style.display, 'none');
+
+  // Right-click item with location includes line-ref copy & Markdown link copy.
+  const rows = env.elements.get('list').querySelectorAll('.row');
+  assert.ok(rows[0].querySelector('.mtime'), 'mtime element should render');
+  rows[0].dispatch('contextmenu', { clientX: 10, clientY: 10 });
+  const menuLabels = env.elements.get('ctx-menu').querySelectorAll('.ctx-item').map((b) => b.children[0].textContent);
+  assert.ok(menuLabels.includes('复制路径（含行号）'));
+  assert.ok(menuLabels.includes('复制 Markdown 链接'));
+  env.emitWindowEvent('keydown', { key: 'Escape' });
+
+  // Right-click selected row 0 (a.ts); ArrowDown moves to row 1 (b.ts), ArrowUp moves back to row 0, Space checks a.ts!
+  env.emitWindowEvent('keydown', { key: 'ArrowDown' });
+  env.emitWindowEvent('keydown', { key: 'ArrowUp' });
+  env.emitWindowEvent('keydown', { key: ' ' });
+  assert.equal(env.elements.get('btn-attach-all').textContent, '引用已选 (1)');
+  assert.equal(env.elements.get('btn-clear-check').style.display, 'inline-block');
+
+  env.elements.get('btn-attach-all').click();
+  const attachReq = env.posted.find((m) => m.method === 'ui/update-model-context');
+  assert.ok(attachReq.params.content[0].text.includes('D:\\repo\\a.ts#L10-L25'));
+});
+
+test('inline checkbox focus survives re-render', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+  emitToolResult(env, {
+    title: '焦点测试',
+    sourceDir: 'D:\\repo',
+    maxVisible: 5,
+    items: [
+      { name: 'a.ts', path: 'D:\\repo\\a.ts', exists: true, size: 10, ext: '.ts' },
+      { name: 'b.ts', path: 'D:\\repo\\b.ts', exists: true, size: 20, ext: '.ts' },
+    ],
+  });
+  const firstCheck = env.elements.get('list').querySelector('.row-check');
+  firstCheck.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, firstCheck);
+  firstCheck.dispatch('change');
+  const reRenderedCheck = env.elements.get('list').querySelector('.row-check');
+  assert.notStrictEqual(reRenderedCheck, firstCheck);
+  assert.strictEqual(env.sandbox.document.activeElement, reRenderedCheck, 'checkbox focus must survive re-render');
+});
+
+test('inline capability race, status filter and refresh preserve user selections', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  const items = Array.from({ length: 12 }, (_, index) => ({
+    name: 'file-' + index, path: 'D:/repo/file-' + index, exists: true, size: 1,
+    location: 'L10-L25', note: 'review', relativePath: 'file-' + index,
+    status: index % 2 ? { key: 'added', label: '新增' } : { key: 'modified', label: '修改' },
+  }));
+  emitToolResult(env, { items, sourceDir: 'D:/repo', maxVisible: 5 });
+  reply(env, env.posted[0].id, { hostCapabilities: { updateModelContext: {} } });
+  await flush();
+  const el = (id) => env.elements.get(id);
+  assert.equal(el('btn-attach-all').style.display, 'inline-block');
+  el('collapse-bar').click();
+  const filterBtns = el('status-filters').querySelectorAll('button');
+  assert.equal(filterBtns[0].textContent, '全部 (12)');
+  const modified = filterBtns.find((b) => b.textContent.includes('修改'));
+  assert.match(modified.textContent, /6/);
+  modified.click();
+  assert.equal(el('list').querySelectorAll('.row').length, 6);
+  el('status-filters').querySelectorAll('button')[0].click();
+  assert.equal(el('list').querySelectorAll('.row').length, 12);
+  el('status-filters').querySelectorAll('button').find((b) => b.textContent.includes('修改')).click();
+  assert.equal(el('list').querySelectorAll('.row').length, 6);
+  el('filter-input').value = 'file-0';
+  el('filter-input').dispatch('input');
+  el('btn-attach-all').click();
+  const attachReq = env.posted.find((m) => m.method === 'ui/update-model-context');
+  assert.ok(attachReq.params.content[0].text.includes('file-0'));
+  reply(env, attachReq.id, {});
+  await flush();
+  el('btn-refresh').click();
+  const refresh = env.posted.find((m) => m.params?.name === 'refresh_inline_files');
+  assert.equal(refresh.params.arguments.paths.length, 12);
+  reply(env, refresh.id, { structuredContent: { items: items.map(({ path }) => ({ path, exists: false, size: 0 })) } });
+  await flush();
+  assert.equal(el('list').querySelectorAll('.row').length, 1);
+  assert.match(el('list').querySelector('.sub').textContent, /L10-L25/);
+  assert.match(el('list').querySelector('.sub').textContent, /review/);
+  assert.equal(el('list').querySelector('.attached-tag'), null);
+  assert.equal(el('list').querySelector('.missing-tag').textContent, '不存在');
+  assert.equal(el('count-pill').textContent, '1 / 12');
+
+  // Single uniform status across all items hides redundant status filter strip.
+  emitToolResult(env, {
+    items: Array.from({ length: 10 }, (_, index) => ({
+      name: 'same-' + index, path: 'D:/repo/same-' + index, exists: true, size: 1,
+      status: { key: 'modified', label: '修改' },
+    })),
+    maxVisible: 10,
+  });
+  assert.equal(el('status-filters').style.display, 'none');
 });

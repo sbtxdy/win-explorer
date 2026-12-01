@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { validateDomIds, validateSharedExports, validateAppToolCalls } from '../scripts/build-ui.mjs';
 import { diffRuntimeSync } from '../scripts/check-sync.mjs';
@@ -9,6 +8,7 @@ import { deployPlugin } from '../scripts/deploy.mjs';
 import { checkConfigAndRulesConsistency, runDoctor } from '../scripts/doctor.mjs';
 import { PLUGIN_ROOT } from '../server/paths.mjs';
 import { TOOLS } from '../server/tools/index.mjs';
+import { makeTempDir } from './helpers/fixtures.mjs';
 
 test('doctor checkConfigAndRulesConsistency validates real repo and catches typos or missing model-visible tools', () => {
   const realRes = checkConfigAndRulesConsistency();
@@ -66,7 +66,7 @@ test('build-ui static contracts catch missing template DOM IDs and broken shared
 });
 
 test('deployPlugin and diffRuntimeSync install runtime entries cleanly into isolated directory', async () => {
-  const tmpDest = fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-deploy-'));
+  const tmpDest = makeTempDir('win-explorer-deploy-');
   try {
     fs.writeFileSync(path.join(tmpDest, 'plugin.json'), JSON.stringify({ name: 'win-explorer' }));
     fs.writeFileSync(path.join(tmpDest, 'obsolete-entry.js'), '// old plugin file');
@@ -94,7 +94,7 @@ test('deployPlugin and diffRuntimeSync install runtime entries cleanly into isol
     assert.ok(drifted.modified.includes('README.md'));
 
     // Junction / symlink destination must be flagged as non-synced instead of silently passing.
-    const tmpLinkParent = fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-junction-'));
+    const tmpLinkParent = makeTempDir('win-explorer-junction-');
     try {
       const junctionPath = path.join(tmpLinkParent, 'linked-plugin');
       fs.symlinkSync(tmpDest, junctionPath, process.platform === 'win32' ? 'junction' : 'dir');
@@ -161,7 +161,7 @@ test('doctor rejects an eager app-only tool and invalid or union-only nested sch
 });
 
 test('failed installation switch restores the complete previous directory', async (t) => {
-  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-rollback-'));
+  const parent = makeTempDir('win-explorer-rollback-');
   const dest = path.join(parent, 'plugin');
   fs.mkdirSync(dest);
   fs.writeFileSync(path.join(dest, 'plugin.json'), JSON.stringify({ name: 'win-explorer' }));
@@ -182,7 +182,7 @@ test('failed installation switch restores the complete previous directory', asyn
 });
 
 test('deployment handles a locked installation root and rolls back a locked child', async (t) => {
-  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-locked-'));
+  const parent = makeTempDir('win-explorer-locked-');
   const dest = path.join(parent, 'plugin');
   fs.mkdirSync(dest);
   fs.mkdirSync(path.join(dest, 'server'));

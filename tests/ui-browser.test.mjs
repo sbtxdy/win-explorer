@@ -1,10 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { TARGETS } from '../scripts/build-ui.mjs';
 import { createPageSandbox } from './helpers/dom-sandbox.mjs';
-
-const flush = () => new Promise((resolve) => setImmediate(resolve));
-const getTarget = (name) => TARGETS.find((t) => t.name === name);
+import { answerInitialize, emitHostContext, emitToolResult, emitToolResultParams, flush, getTarget, reply } from './helpers/ui-host.mjs';
 
 test('browser view reports inline height from list content, resets sort on new tool-result, and protects history index on error', async () => {
   const env = createPageSandbox(getTarget('browser'));
@@ -13,15 +10,7 @@ test('browser view reports inline height from list content, resets sort on new t
   env.elements.get('list-container').clientHeight = 290;
   env.elements.get('list-container').scrollHeight = 640;
 
-  const initId = env.posted[0].id;
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: initId,
-    result: {
-      hostCapabilities: { message: {}, updateModelContext: {} },
-      hostContext: { theme: 'dark', containerDimensions: { maxHeight: 720 } },
-    },
-  });
+  answerInitialize(env, { message: {}, updateModelContext: {} }, { theme: 'dark', containerDimensions: { maxHeight: 720 } });
   await flush();
 
   // Real inline measurement: chrome(170) + listScroll(640) + 4 = 814 -> clamped to maxHeight 720.
@@ -29,11 +18,7 @@ test('browser view reports inline height from list content, resets sort on new t
   assert.equal(sizeEvents().length, 1);
   assert.equal(sizeEvents()[0].params.height, 720);
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/host-context-changed',
-    params: { containerDimensions: { maxHeight: 800 } },
-  });
+  emitHostContext(env, { containerDimensions: { maxHeight: 800 } });
   assert.equal(sizeEvents().length, 2);
   assert.equal(sizeEvents()[1].params.height, 800);
 
@@ -45,33 +30,21 @@ test('browser view reports inline height from list content, resets sort on new t
   selSort.value = 'mtime:desc';
   selSort.dispatch('change');
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        mode: 'directory',
-        listing: { currentPath: 'D:\\repo\\a', parentPath: 'D:\\repo', breadcrumbs: [], entries: [], totalCount: 0, truncated: false },
-        roots: [],
-        prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
-      },
-    },
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: { currentPath: 'D:\\repo\\a', parentPath: 'D:\\repo', breadcrumbs: [], entries: [], totalCount: 0, truncated: false },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
   });
   assert.equal(searchInput.value, '');
   assert.equal(selSort.value, 'name:asc');
 
   // Push second dir into history via root click -> then click Back and fail RPC -> historyIdx must NOT shift!
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        mode: 'directory',
-        listing: { currentPath: 'D:\\repo\\b', parentPath: 'D:\\repo', breadcrumbs: [], entries: [], totalCount: 0, truncated: false },
-        roots: [],
-        prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
-      },
-    },
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: { currentPath: 'D:\\repo\\b', parentPath: 'D:\\repo', breadcrumbs: [], entries: [], totalCount: 0, truncated: false },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
   });
   const btnBack = env.elements.get('btn-back');
   const btnForward = env.elements.get('btn-forward');
@@ -80,11 +53,7 @@ test('browser view reports inline height from list content, resets sort on new t
 
   btnBack.dispatch('click');
   const backReq = env.posted.filter((m) => m.method === 'tools/call' && m.params.name === 'list_directory').pop();
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: backReq.id,
-    result: { isError: true, content: [{ type: 'text', text: '目录已删除' }] },
-  });
+  reply(env, backReq.id, { isError: true, content: [{ type: 'text', text: '目录已删除' }] });
   await flush();
   assert.equal(btnForward.disabled, true, 'Failed history navigation must not advance forward pointer');
 });
@@ -102,33 +71,23 @@ test('browser restores breadcrumbs after invalid manual path, cancels stale sear
     timers.delete(id);
   };
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { message: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { message: {}, updateModelContext: {} });
   await flush();
 
   // Delivering missingRequestedPath surfaces a clear fallback toast.
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        mode: 'directory',
-        missingRequestedPath: 'D:\\repo\\gone-dir',
-        listing: {
-          currentPath: 'D:\\repo',
-          parentPath: 'D:\\',
-          breadcrumbs: [{ name: 'D:', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
-          entries: [],
-          totalCount: 0,
-          truncated: false,
-        },
-        roots: [{ label: 'C:', path: 'C:\\', category: 'drive', badge: '磁盘' }],
-        prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
-      },
+  emitToolResult(env, {
+    mode: 'directory',
+    missingRequestedPath: 'D:\\repo\\gone-dir',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: [],
+      totalCount: 0,
+      truncated: false,
     },
+    roots: [{ label: 'C:', path: 'C:\\', category: 'drive', badge: '磁盘' }],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
   });
   assert.match(env.elements.get('toast').textContent, /gone-dir/);
   assert.equal(env.elements.get('toast').classList.contains('error'), true);
@@ -152,11 +111,7 @@ test('browser restores breadcrumbs after invalid manual path, cancels stale sear
   assert.equal(breadcrumbs.style.display, 'flex');
 
   const badPathReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: badPathReq.id,
-    result: { isError: true, content: [{ type: 'text', text: '路径不存在：Z:\\definitely-missing' }] },
-  });
+  reply(env, badPathReq.id, { isError: true, content: [{ type: 'text', text: '路径不存在：Z:\\definitely-missing' }] });
   await flush();
   assert.equal(pathInput.style.display, 'none');
   assert.equal(breadcrumbs.style.display, 'flex');
@@ -178,14 +133,7 @@ test('browser restores breadcrumbs after invalid manual path, cancels stale sear
 
 test('browser shrinks inline height when moving to a short directory and preserves scrollTop on attach rerender', async () => {
   const env = createPageSandbox(getTarget('browser'));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: {
-      hostCapabilities: { message: {}, updateModelContext: {} },
-      hostContext: { theme: 'light', containerDimensions: { maxHeight: 800 } },
-    },
-  });
+  answerInitialize(env, { message: {}, updateModelContext: {} }, { theme: 'light', containerDimensions: { maxHeight: 800 } });
   await flush();
 
   // Simulate tall 800px iframe after visiting a large directory.
@@ -195,27 +143,21 @@ test('browser shrinks inline height when moving to a short directory and preserv
   env.elements.get('list-container').scrollHeight = 630;
 
   // Deliver a directory with 2 files and realistic Chromium offsetTop/offsetHeight smaller than 630px viewport.
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        mode: 'directory',
-        listing: {
-          currentPath: 'D:\\repo\\small',
-          parentPath: 'D:\\repo',
-          breadcrumbs: [{ name: 'D:', path: 'D:\\' }],
-          entries: [
-            { name: 'a.txt', path: 'D:\\repo\\small\\a.txt', isDirectory: false, size: 10, mtimeMs: 1 },
-            { name: 'b.txt', path: 'D:\\repo\\small\\b.txt', isDirectory: false, size: 20, mtimeMs: 2 },
-          ],
-          totalCount: 2,
-          truncated: false,
-        },
-        roots: [],
-        prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
-      },
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo\\small',
+      parentPath: 'D:\\repo',
+      breadcrumbs: [{ name: 'D:', path: 'D:\\' }],
+      entries: [
+        { name: 'a.txt', path: 'D:\\repo\\small\\a.txt', isDirectory: false, size: 10, mtimeMs: 1 },
+        { name: 'b.txt', path: 'D:\\repo\\small\\b.txt', isDirectory: false, size: 20, mtimeMs: 2 },
+      ],
+      totalCount: 2,
+      truncated: false,
     },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
   });
 
   const rows = env.elements.get('list-container').querySelectorAll('.file-row');
@@ -225,11 +167,7 @@ test('browser shrinks inline height when moving to a short directory and preserv
   rows[1].offsetHeight = 36;
 
   // Trigger size re-report: chrome(170) + content(88) + 4 = 262 -> clamped to minHeight 460 (NOT stuck at 800!).
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/host-context-changed',
-    params: { containerDimensions: { maxHeight: 800 } },
-  });
+  emitHostContext(env, { containerDimensions: { maxHeight: 800 } });
   const lastSize = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').at(-1);
   assert.equal(lastSize.params.height, 460);
 
@@ -239,27 +177,21 @@ test('browser shrinks inline height when moving to a short directory and preserv
   env.elements.get('ctx-menu').querySelectorAll('.ctx-item').find((b) => b.children[0].textContent === '引用到当前对话').click();
   const attachReq = env.posted.find((m) => m.method === 'ui/update-model-context');
   assert.ok(attachReq.params.content[0].text.includes('a.txt'));
-  env.emitWindowMessage({ jsonrpc: '2.0', id: attachReq.id, result: {} });
+  reply(env, attachReq.id, {});
   await flush();
   assert.equal(env.elements.get('list-container').querySelector('.attached-tag'), null);
   assert.equal(env.elements.get('list-container').scrollTop, 240);
 
   // Navigating to a different directory resets scrollTop to 0.
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        mode: 'directory',
-        listing: {
-          currentPath: 'D:\\repo\\other',
-          parentPath: 'D:\\repo',
-          breadcrumbs: [],
-          entries: [{ name: 'c.txt', path: 'D:\\repo\\other\\c.txt', isDirectory: false, size: 5, mtimeMs: 3 }],
-          totalCount: 1,
-          truncated: false,
-        },
-      },
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo\\other',
+      parentPath: 'D:\\repo',
+      breadcrumbs: [],
+      entries: [{ name: 'c.txt', path: 'D:\\repo\\other\\c.txt', isDirectory: false, size: 5, mtimeMs: 3 }],
+      totalCount: 1,
+      truncated: false,
     },
   });
   assert.equal(env.elements.get('list-container').scrollTop, 0);
@@ -267,28 +199,18 @@ test('browser shrinks inline height when moving to a short directory and preserv
 
 test('browser does not deadlock directory tab when switching from artifacts to an offline/invalid root fails', async () => {
   const env = createPageSandbox(getTarget('browser'));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { message: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { message: {}, updateModelContext: {} });
   await flush();
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        mode: 'artifacts',
-        listing: null,
-        artifacts: { items: [] },
-        roots: [
-          { label: 'Z:', path: 'Z:\\', category: 'drive-network', badge: '网络' },
-          { label: 'C:', path: 'C:\\', category: 'drive', badge: '磁盘' },
-        ],
-        prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
-      },
-    },
+  emitToolResult(env, {
+    mode: 'artifacts',
+    listing: null,
+    artifacts: { items: [] },
+    roots: [
+      { label: 'Z:', path: 'Z:\\', category: 'drive-network', badge: '网络' },
+      { label: 'C:', path: 'C:\\', category: 'drive', badge: '磁盘' },
+    ],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
   });
 
   assert.equal(env.elements.get('tab-artifacts').classList.contains('active'), true);
@@ -300,11 +222,7 @@ test('browser does not deadlock directory tab when switching from artifacts to a
   chips[0].click();
   const zReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
   assert.equal(zReq.params.arguments.path, 'Z:\\');
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: zReq.id,
-    result: { isError: true, content: [{ type: 'text', text: '路径不存在：Z:\\' }] },
-  });
+  reply(env, zReq.id, { isError: true, content: [{ type: 'text', text: '路径不存在：Z:\\' }] });
   await flush();
 
   assert.equal(env.elements.get('tab-artifacts').classList.contains('active'), true);
@@ -317,24 +235,20 @@ test('browser does not deadlock directory tab when switching from artifacts to a
   env.elements.get('tab-dir').click();
   const dirCalls = env.posted.filter((m) => m.params?.name === 'list_directory');
   assert.equal(dirCalls.length, countBeforeTabDir + 1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: dirCalls.at(-1).id,
-    result: {
-      structuredContent: {
-        listing: {
-          currentPath: 'C:\\Users',
-          parentPath: 'C:\\',
-          breadcrumbs: [{ name: 'C:', path: 'C:\\' }, { name: 'Users', path: 'C:\\Users' }],
-          entries: [],
-          totalCount: 0,
-          truncated: false,
-        },
-        roots: [
-          { label: 'Z:', path: 'Z:\\', category: 'drive-network', badge: '网络' },
-          { label: 'C:', path: 'C:\\', category: 'drive', badge: '磁盘' },
-        ],
+  reply(env, dirCalls.at(-1).id, {
+    structuredContent: {
+      listing: {
+        currentPath: 'C:\\Users',
+        parentPath: 'C:\\',
+        breadcrumbs: [{ name: 'C:', path: 'C:\\' }, { name: 'Users', path: 'C:\\Users' }],
+        entries: [],
+        totalCount: 0,
+        truncated: false,
       },
+      roots: [
+        { label: 'Z:', path: 'Z:\\', category: 'drive-network', badge: '网络' },
+        { label: 'C:', path: 'C:\\', category: 'drive', badge: '磁盘' },
+      ],
     },
   });
   await flush();
@@ -346,31 +260,21 @@ test('browser does not deadlock directory tab when switching from artifacts to a
 
 test('browser commits artifacts tab only on success and ignores row dblclick originating from action buttons', async () => {
   const env = createPageSandbox(getTarget('browser'));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { message: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { message: {}, updateModelContext: {} });
   await flush();
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        mode: 'directory',
-        listing: {
-          currentPath: 'D:\\repo',
-          parentPath: 'D:\\',
-          breadcrumbs: [{ name: 'D:', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
-          entries: [{ name: 'notes.md', path: 'D:\\repo\\notes.md', isDirectory: false, size: 42, mtimeMs: 10, fileUri: 'file:///D:/repo/notes.md' }],
-          totalCount: 1,
-          truncated: false,
-        },
-        roots: [{ label: 'Z:', path: 'Z:\\', category: 'drive-network', badge: '网络' }],
-        prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
-      },
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: [{ name: 'notes.md', path: 'D:\\repo\\notes.md', isDirectory: false, size: 42, mtimeMs: 10, fileUri: 'file:///D:/repo/notes.md' }],
+      totalCount: 1,
+      truncated: false,
     },
+    roots: [{ label: 'Z:', path: 'Z:\\', category: 'drive-network', badge: '网络' }],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
   });
 
   // Button dblclick must not bubble to row reveal, whereas direct row dblclick still reveals.
@@ -396,11 +300,7 @@ test('browser commits artifacts tab only on success and ignores row dblclick ori
   assert.equal(env.elements.get('list-container').querySelector('.empty-state'), null);
 
   // If get_recent_artifacts fails, stay in directory mode without deadlocking tab-artifacts.
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: artCalls()[0].id,
-    result: { isError: true, content: [{ type: 'text', text: '扫描超时' }] },
-  });
+  reply(env, artCalls()[0].id, { isError: true, content: [{ type: 'text', text: '扫描超时' }] });
   await flush();
   assert.equal(env.elements.get('tab-dir').classList.contains('active'), true);
   assert.equal(env.elements.get('tab-artifacts').classList.contains('active'), false);
@@ -411,11 +311,7 @@ test('browser commits artifacts tab only on success and ignores row dblclick ori
   assert.equal(artCalls().length, 2);
   env.elements.get('roots-bar').querySelector('.root-chip').click();
   const zReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: zReq.id,
-    result: { isError: true, content: [{ type: 'text', text: '路径不存在：Z:\\' }] },
-  });
+  reply(env, zReq.id, { isError: true, content: [{ type: 'text', text: '路径不存在：Z:\\' }] });
   await flush();
   assert.equal(env.elements.get('tab-dir').classList.contains('active'), true);
   assert.equal(env.elements.get('tab-artifacts').classList.contains('active'), false);
@@ -423,17 +319,13 @@ test('browser commits artifacts tab only on success and ignores row dblclick ori
   // Successful tab-artifacts switches mode, clears directory search query, and renders artifacts.
   env.elements.get('tab-artifacts').click();
   assert.equal(artCalls().length, 3);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: artCalls()[2].id,
-    result: {
-      structuredContent: {
-        mode: 'artifacts',
-        artifacts: {
-          items: [{ name: 'plan.md', path: 'C:\\brain\\12345678\\plan.md', conversationId: '12345678-abcd', relativePath: 'plan.md', isDirectory: false, size: 88, mtimeMs: 20 }],
-        },
-        roots: [],
+  reply(env, artCalls()[2].id, {
+    structuredContent: {
+      mode: 'artifacts',
+      artifacts: {
+        items: [{ name: 'plan.md', path: 'C:\\brain\\12345678\\plan.md', conversationId: '12345678-abcd', relativePath: 'plan.md', isDirectory: false, size: 88, mtimeMs: 20 }],
       },
+      roots: [],
     },
   });
   await flush();
@@ -445,24 +337,16 @@ test('browser commits artifacts tab only on success and ignores row dblclick ori
 
 test('browser renders tool-result isError and lets Enter activate focused buttons instead of hijacking reveal', async () => {
   const errEnv = createPageSandbox(getTarget('browser'));
-  errEnv.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: errEnv.posted[0].id,
-    result: { hostCapabilities: { message: {} }, hostContext: { theme: 'dark' } },
-  });
+  answerInitialize(errEnv, { message: {} }, { theme: 'dark' });
   await flush();
 
   const sizeBefore = errEnv.posted.filter((m) => m.method === 'ui/notifications/size-changed').length;
   errEnv.elements.get('app').clientHeight = 520;
   errEnv.elements.get('list-container').clientHeight = 320;
   errEnv.elements.get('list-container').scrollHeight = 360;
-  errEnv.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      isError: true,
-      content: [{ type: 'text', text: '读取目录失败：EACCES' }],
-    },
+  emitToolResultParams(errEnv, {
+    isError: true,
+    content: [{ type: 'text', text: '读取目录失败：EACCES' }],
   });
   const emptyState = errEnv.elements.get('list-container').querySelector('.empty-state');
   assert.ok(emptyState);
@@ -471,31 +355,21 @@ test('browser renders tool-result isError and lets Enter activate focused button
 
   // Focused <button> or child inside <button> must not be intercepted by global Enter shortcut.
   const env = createPageSandbox(getTarget('browser'));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { message: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { message: {} });
   await flush();
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        mode: 'directory',
-        listing: {
-          currentPath: 'D:\\repo',
-          parentPath: 'D:\\',
-          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
-          entries: [{ name: 'notes.md', path: 'D:\\repo\\notes.md', isDirectory: false, size: 42, mtimeMs: 10 }],
-          totalCount: 1,
-          truncated: false,
-        },
-        roots: [],
-        prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
-      },
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: [{ name: 'notes.md', path: 'D:\\repo\\notes.md', isDirectory: false, size: 42, mtimeMs: 10 }],
+      totalCount: 1,
+      truncated: false,
     },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
   });
 
   // Select the row via ArrowDown first.
@@ -547,11 +421,7 @@ test('browser renders tool-result isError and lets Enter activate focused button
   assert.equal(btnPrefs.getAttribute('aria-expanded'), 'true');
   const cacheStatsReq = env.posted.find((m) => m.params?.name === 'manage_pasted_cache');
   assert.ok(cacheStatsReq);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: cacheStatsReq.id,
-    result: { structuredContent: { ok: true, totalCount: 1, unreferencedCount: 1, unreferencedBytes: 128 } },
-  });
+  reply(env, cacheStatsReq.id, { structuredContent: { ok: true, totalCount: 1, unreferencedCount: 1, unreferencedBytes: 128 } });
   await flush();
   assert.equal(env.elements.get('btn-clean-cache').textContent, '清理截图缓存 (1)');
   btnPrefs.click();
@@ -576,22 +446,18 @@ test('browser renders tool-result isError and lets Enter activate focused button
   env.elements.get('btn-up').click();
   const upReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
   assert.ok(upReq);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: upReq.id,
-    result: {
-      structuredContent: {
-        mode: 'directory',
-        listing: {
-          currentPath: 'D:\\',
-          parentPath: null,
-          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }],
-          entries: [],
-          totalCount: 0,
-          truncated: false,
-        },
-        roots: [],
+  reply(env, upReq.id, {
+    structuredContent: {
+      mode: 'directory',
+      listing: {
+        currentPath: 'D:\\',
+        parentPath: null,
+        breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }],
+        entries: [],
+        totalCount: 0,
+        truncated: false,
       },
+      roots: [],
     },
   });
   await flush();
@@ -626,20 +492,16 @@ test('browser renders tool-result isError and lets Enter activate focused button
   assert.strictEqual(env.sandbox.document.activeElement, tabArtifacts);
   const artReq = env.posted.find((m) => m.params?.name === 'get_recent_artifacts');
   assert.ok(artReq);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: artReq.id,
-    result: {
-      structuredContent: {
-        mode: 'artifacts',
-        artifacts: {
-          items: [
-            { name: 'a.md', path: 'C:\\brain\\conv1\\a.md', conversationId: 'conv1', relativePath: 'a.md', isDirectory: false, size: 10, mtimeMs: 20 },
-            { name: 'b.md', path: 'C:\\brain\\conv1\\b.md', conversationId: 'conv1', relativePath: 'b.md', isDirectory: false, size: 10, mtimeMs: 10 },
-          ],
-        },
-        roots: [],
+  reply(env, artReq.id, {
+    structuredContent: {
+      mode: 'artifacts',
+      artifacts: {
+        items: [
+          { name: 'a.md', path: 'C:\\brain\\conv1\\a.md', conversationId: 'conv1', relativePath: 'a.md', isDirectory: false, size: 10, mtimeMs: 20 },
+          { name: 'b.md', path: 'C:\\brain\\conv1\\b.md', conversationId: 'conv1', relativePath: 'b.md', isDirectory: false, size: 10, mtimeMs: 10 },
+        ],
       },
+      roots: [],
     },
   });
   await flush();
@@ -675,25 +537,21 @@ test('browser renders tool-result isError and lets Enter activate focused button
   // At drive root (parentPath: null), Alt+ArrowUp must NOT fall through to list ArrowUp selection change.
   tabDir.click();
   const rootDirReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: rootDirReq.id,
-    result: {
-      structuredContent: {
-        mode: 'directory',
-        listing: {
-          currentPath: 'C:\\',
-          parentPath: null,
-          breadcrumbs: [{ name: 'C:\\', path: 'C:\\' }, { name: 'sub', path: 'C:\\sub' }],
-          entries: [
-            { name: 'first.txt', path: 'C:\\first.txt', isDirectory: false, size: 1, mtimeMs: 1 },
-            { name: 'second.txt', path: 'C:\\second.txt', isDirectory: false, size: 1, mtimeMs: 1 },
-          ],
-          totalCount: 2,
-          truncated: false,
-        },
-        roots: [],
+  reply(env, rootDirReq.id, {
+    structuredContent: {
+      mode: 'directory',
+      listing: {
+        currentPath: 'C:\\',
+        parentPath: null,
+        breadcrumbs: [{ name: 'C:\\', path: 'C:\\' }, { name: 'sub', path: 'C:\\sub' }],
+        entries: [
+          { name: 'first.txt', path: 'C:\\first.txt', isDirectory: false, size: 1, mtimeMs: 1 },
+          { name: 'second.txt', path: 'C:\\second.txt', isDirectory: false, size: 1, mtimeMs: 1 },
+        ],
+        totalCount: 2,
+        truncated: false,
       },
+      roots: [],
     },
   });
   await flush();
@@ -725,24 +583,16 @@ test('browser preserves early tool-result isError across rpc.connect without ove
 
   const initMsg = env.posted.find((m) => m.method === 'ui/initialize');
   assert.ok(initMsg);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      isError: true,
-      content: [{ type: 'text', text: '读取目录失败：EACCES' }],
-    },
+  emitToolResultParams(env, {
+    isError: true,
+    content: [{ type: 'text', text: '读取目录失败：EACCES' }],
   });
   assert.equal(env.elements.get('list-container').querySelector('.empty-state')?.textContent, '加载失败：读取目录失败：EACCES');
 
   env.elements.get('app').clientHeight = 460;
   env.elements.get('list-container').clientHeight = 320;
   env.elements.get('list-container').scrollHeight = 340;
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: initMsg.id,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  reply(env, initMsg.id, { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } });
   await flush();
 
   assert.equal(
@@ -760,37 +610,27 @@ test('browser preserves early tool-result isError across rpc.connect without ove
 
 test('browser supports horizontal wheel scroll on roots/breadcrumbs, syncs tabpanel aria-labelledby, and surfaces pin failure', async () => {
   const env = createPageSandbox(getTarget('browser'));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { updateModelContext: {} });
   await flush();
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        mode: 'directory',
-        listing: {
-          currentPath: 'D:\\repo',
-          parentPath: 'D:\\',
-          breadcrumbs: [
-            { name: 'D:\\', path: 'D:\\' },
-            { name: 'repo', path: 'D:\\repo' },
-          ],
-          entries: [],
-          totalCount: 0,
-          truncated: false,
-        },
-        roots: [
-          { label: 'repo', path: 'D:\\repo', category: 'workspace', badge: '工作区' },
-          { label: 'C:', path: 'C:\\', category: 'drive', badge: '磁盘' },
-        ],
-        prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
-      },
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [
+        { name: 'D:\\', path: 'D:\\' },
+        { name: 'repo', path: 'D:\\repo' },
+      ],
+      entries: [],
+      totalCount: 0,
+      truncated: false,
     },
+    roots: [
+      { label: 'repo', path: 'D:\\repo', category: 'workspace', badge: '工作区' },
+      { label: 'C:', path: 'C:\\', category: 'drive', badge: '磁盘' },
+    ],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
   });
 
   const listEl = env.elements.get('list-container');
@@ -857,11 +697,7 @@ test('browser supports horizontal wheel scroll on roots/breadcrumbs, syncs tabpa
   env.elements.get('btn-pin').click();
   const pinReq = env.posted.find((m) => m.params?.name === 'update_browser_prefs');
   assert.ok(pinReq);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: pinReq.id,
-    result: { isError: true, content: [{ type: 'text', text: '目录不存在或暂不可访问，无法收藏' }] },
-  });
+  reply(env, pinReq.id, { isError: true, content: [{ type: 'text', text: '目录不存在或暂不可访问，无法收藏' }] });
   await flush();
   assert.equal(env.elements.get('toast').textContent, '目录不存在或暂不可访问，无法收藏');
   assert.equal(env.elements.get('toast').classList.contains('error'), true);
@@ -872,22 +708,14 @@ test('browser supports horizontal wheel scroll on roots/breadcrumbs, syncs tabpa
   env.elements.get('tab-artifacts').click();
   const artReq = env.posted.find((m) => m.params?.name === 'get_recent_artifacts');
   assert.ok(artReq);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: artReq.id,
-    result: { structuredContent: { mode: 'artifacts', artifacts: { items: [] }, roots: [] } },
-  });
+  reply(env, artReq.id, { structuredContent: { mode: 'artifacts', artifacts: { items: [] }, roots: [] } });
   await flush();
   assert.equal(listEl.getAttribute('aria-labelledby'), 'tab-artifacts');
 });
 
 test('browser scrolls on Shift+Arrow range selection, omits invalid aria-selected on rows, restores focus, and refreshes on trash error', async () => {
   const env = createPageSandbox(getTarget('browser'));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { updateModelContext: {} });
   await flush();
 
   const entries = [
@@ -895,27 +723,21 @@ test('browser scrolls on Shift+Arrow range selection, omits invalid aria-selecte
     { name: 'b.txt', path: 'D:\\repo\\b.txt', exists: true, isDirectory: false, ext: '.txt', size: 20 },
     { name: 'c.txt', path: 'D:\\repo\\c.txt', exists: true, isDirectory: false, ext: '.txt', size: 30 },
   ];
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        mode: 'directory',
-        listing: {
-          currentPath: 'D:\\repo',
-          parentPath: 'D:\\',
-          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
-          entries,
-          totalCount: 3,
-          truncated: false,
-        },
-        roots: [
-          { label: 'repo', path: 'D:\\repo', category: 'workspace', badge: '工作区' },
-          { label: '反重力产出 (brain)', path: 'C:\\brain', category: 'artifacts', badge: '产物' },
-        ],
-        prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: ['C:\\brain'] },
-      },
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries,
+      totalCount: 3,
+      truncated: false,
     },
+    roots: [
+      { label: 'repo', path: 'D:\\repo', category: 'workspace', badge: '工作区' },
+      { label: '反重力产出 (brain)', path: 'C:\\brain', category: 'artifacts', badge: '产物' },
+    ],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: ['C:\\brain'] },
   });
 
   const listEl = env.elements.get('list-container');
@@ -968,26 +790,22 @@ test('browser scrolls on Shift+Arrow range selection, omits invalid aria-selecte
   assert.equal(pathInput.style.display, 'none');
   assert.strictEqual(env.sandbox.document.activeElement, listEl);
   const navReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: navReq.id,
-    result: {
-      structuredContent: {
-        mode: 'directory',
-        listing: {
-          currentPath: 'D:\\repo',
-          parentPath: 'D:\\',
-          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
-          entries,
-          totalCount: 3,
-          truncated: false,
-        },
-        roots: [
-          { label: 'repo', path: 'D:\\repo', category: 'workspace', badge: '工作区' },
-          { label: '反重力产出 (brain)', path: 'C:\\brain', category: 'artifacts', badge: '产物' },
-        ],
-        prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: ['C:\\brain'] },
+  reply(env, navReq.id, {
+    structuredContent: {
+      mode: 'directory',
+      listing: {
+        currentPath: 'D:\\repo',
+        parentPath: 'D:\\',
+        breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+        entries,
+        totalCount: 3,
+        truncated: false,
       },
+      roots: [
+        { label: 'repo', path: 'D:\\repo', category: 'workspace', badge: '工作区' },
+        { label: '反重力产出 (brain)', path: 'C:\\brain', category: 'artifacts', badge: '产物' },
+      ],
+      prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: ['C:\\brain'] },
     },
   });
   await flush();
@@ -1015,29 +833,21 @@ test('browser scrolls on Shift+Arrow range selection, omits invalid aria-selecte
   env.elements.get('btn-action-confirm').click();
   const trashReq = env.posted.filter((m) => m.params?.name === 'trash_entries').at(-1);
   assert.ok(trashReq);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: trashReq.id,
-    result: { isError: true, content: [{ type: 'text', text: 'b.txt 正在被占用' }] },
-  });
+  reply(env, trashReq.id, { isError: true, content: [{ type: 'text', text: 'b.txt 正在被占用' }] });
   await flush();
   assert.equal(env.elements.get('action-dialog').open, false);
   assert.equal(env.posted.filter((m) => m.params?.name === 'list_directory').length, listCallsBefore + 1);
   const refreshReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: refreshReq.id,
-    result: {
-      structuredContent: {
-        mode: 'directory',
-        listing: {
-          currentPath: 'D:\\repo',
-          parentPath: 'D:\\',
-          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
-          entries: [entries[1], entries[2]],
-          totalCount: 2,
-          truncated: false,
-        },
+  reply(env, refreshReq.id, {
+    structuredContent: {
+      mode: 'directory',
+      listing: {
+        currentPath: 'D:\\repo',
+        parentPath: 'D:\\',
+        breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+        entries: [entries[1], entries[2]],
+        totalCount: 2,
+        truncated: false,
       },
     },
   });
@@ -1048,36 +858,26 @@ test('browser scrolls on Shift+Arrow range selection, omits invalid aria-selecte
 
 test('browser pref persistence ignores stale out-of-order responses and isolates concurrent keys', async () => {
   const env = createPageSandbox(getTarget('browser'));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { updateModelContext: {} });
   await flush();
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        mode: 'directory',
-        listing: {
-          currentPath: 'D:\\repo',
-          parentPath: 'D:\\',
-          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }],
-          entries: [],
-          totalCount: 0,
-          truncated: false,
-        },
-        roots: [],
-        prefs: {
-          showHidden: false,
-          folderDoubleClick: 'enter',
-          terminalApp: 'auto',
-          wtMode: 'new_tab',
-          pinnedPaths: [],
-        },
-      },
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }],
+      entries: [],
+      totalCount: 0,
+      truncated: false,
+    },
+    roots: [],
+    prefs: {
+      showHidden: false,
+      folderDoubleClick: 'enter',
+      terminalApp: 'auto',
+      wtMode: 'new_tab',
+      pinnedPaths: [],
     },
   });
 
@@ -1092,19 +892,11 @@ test('browser pref persistence ignores stale out-of-order responses and isolates
 
   const prefReqs = env.posted.filter((m) => m.params?.name === 'update_browser_prefs');
   assert.equal(prefReqs.length, 2);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: prefReqs[1].id,
-    result: { structuredContent: { prefs: { terminalApp: 'pwsh', wtMode: 'new_tab', showHidden: false } } },
-  });
+  reply(env, prefReqs[1].id, { structuredContent: { prefs: { terminalApp: 'pwsh', wtMode: 'new_tab', showHidden: false } } });
   await flush();
   assert.equal(selTerm.value, 'pwsh');
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: prefReqs[0].id,
-    result: { structuredContent: { prefs: { terminalApp: 'gitbash', wtMode: 'new_tab', showHidden: false } } },
-  });
+  reply(env, prefReqs[0].id, { structuredContent: { prefs: { terminalApp: 'gitbash', wtMode: 'new_tab', showHidden: false } } });
   await flush();
   assert.equal(selTerm.value, 'pwsh', 'stale terminalApp response must not clobber newer value');
 
@@ -1116,20 +908,12 @@ test('browser pref persistence ignores stale out-of-order responses and isolates
 
   const reqTerm = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-2);
   const reqHidden = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: reqTerm.id,
-    result: { structuredContent: { prefs: { terminalApp: 'wt', wtMode: 'new_tab', showHidden: false } } },
-  });
+  reply(env, reqTerm.id, { structuredContent: { prefs: { terminalApp: 'wt', wtMode: 'new_tab', showHidden: false } } });
   await flush();
   assert.equal(selTerm.value, 'wt');
   assert.equal(chkHidden.checked, true, 'unrelated pref response must not overwrite in-flight showHidden toggle');
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: reqHidden.id,
-    result: { isError: true, content: [{ type: 'text', text: '磁盘只读' }] },
-  });
+  reply(env, reqHidden.id, { isError: true, content: [{ type: 'text', text: '磁盘只读' }] });
   await flush();
   assert.equal(chkHidden.checked, false, 'failed showHidden save must roll back to baseline false');
 });
@@ -1159,35 +943,25 @@ test('browser action dialog shows inline validation errors, Quick Look promotes 
     ariaAnnouncements.push({ msg, opts });
   };
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { updateModelContext: {} });
   await flush();
 
   const entries = [
     { name: 'a.txt', path: 'D:\\repo\\a.txt', isDirectory: false, size: 10, mtimeMs: 100, ext: '.txt' },
     { name: 'b.txt', path: 'D:\\repo\\b.txt', isDirectory: false, size: 20, mtimeMs: 200, ext: '.txt' },
   ];
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        mode: 'directory',
-        listing: {
-          currentPath: 'D:\\repo',
-          parentPath: 'D:\\',
-          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
-          entries,
-          totalCount: 2,
-          truncated: false,
-        },
-        roots: [],
-        prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
-      },
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries,
+      totalCount: 2,
+      truncated: false,
     },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
   });
 
   // 1) New folder dialog empty name & server error render inline inside #action-dialog-error (not outer #toast).
@@ -1216,11 +990,7 @@ test('browser action dialog shows inline validation errors, Quick Look promotes 
   // Server failure shows inline error inside dialog and keeps dialog open.
   env.elements.get('btn-action-confirm').click();
   const mkdirReq = env.posted.filter((m) => m.params?.name === 'create_directory').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: mkdirReq.id,
-    result: { isError: true, content: [{ type: 'text', text: '名称不能包含非法字符' }] },
-  });
+  reply(env, mkdirReq.id, { isError: true, content: [{ type: 'text', text: '名称不能包含非法字符' }] });
   await flush();
   assert.equal(env.elements.get('action-dialog').open, true);
   assert.equal(errEl.style.display, 'block');
@@ -1240,7 +1010,7 @@ test('browser action dialog shows inline validation errors, Quick Look promotes 
 
   env.elements.get('btn-ql-copy').click();
   const copyReq = env.posted.filter((m) => m.params?.name === 'copy_text_to_clipboard').at(-1);
-  env.emitWindowMessage({ jsonrpc: '2.0', id: copyReq.id, result: { structuredContent: { ok: true } } });
+  reply(env, copyReq.id, { structuredContent: { ok: true } });
   await flush();
   assert.equal(popoverOpen, true);
   assert.deepEqual(popoverOps, ['show']);
@@ -1250,7 +1020,7 @@ test('browser action dialog shows inline validation errors, Quick Look promotes 
   // Re-triggering toast while already popover-open hides then re-shows to stay atop the Top Layer.
   env.elements.get('btn-ql-copy').click();
   const copyReq2 = env.posted.filter((m) => m.params?.name === 'copy_text_to_clipboard').at(-1);
-  env.emitWindowMessage({ jsonrpc: '2.0', id: copyReq2.id, result: { structuredContent: { ok: true } } });
+  reply(env, copyReq2.id, { structuredContent: { ok: true } });
   await flush();
   assert.deepEqual(popoverOps, ['show', 'hide', 'show']);
 
@@ -1265,31 +1035,23 @@ test('browser action dialog shows inline validation errors, Quick Look promotes 
   env.elements.get('btn-batch-trash').click();
   env.elements.get('btn-action-confirm').click();
   const trashReq0 = env.posted.filter((m) => m.params?.name === 'trash_entries').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: trashReq0.id,
-    result: { structuredContent: { ok: true, count: 0, skipped: 2, paths: [] } },
-  });
+  reply(env, trashReq0.id, { structuredContent: { ok: true, count: 0, skipped: 2, paths: [] } });
   await flush();
   assert.equal(toastEl.classList.contains('error'), true);
   assert.match(toastEl.textContent, /没有项目被移入回收站.*跳过 2 个失效路径/);
 
   // Partial trash (count=1, skipped=1) includes skipped count in non-error toast.
   const listReqAfter0 = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: listReqAfter0.id,
-    result: {
-      structuredContent: {
-        mode: 'directory',
-        listing: {
-          currentPath: 'D:\\repo',
-          parentPath: 'D:\\',
-          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
-          entries,
-          totalCount: 2,
-          truncated: false,
-        },
+  reply(env, listReqAfter0.id, {
+    structuredContent: {
+      mode: 'directory',
+      listing: {
+        currentPath: 'D:\\repo',
+        parentPath: 'D:\\',
+        breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+        entries,
+        totalCount: 2,
+        truncated: false,
       },
     },
   });
@@ -1301,11 +1063,7 @@ test('browser action dialog shows inline validation errors, Quick Look promotes 
   env.elements.get('btn-batch-trash').click();
   env.elements.get('btn-action-confirm').click();
   const trashReq1 = env.posted.filter((m) => m.params?.name === 'trash_entries').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: trashReq1.id,
-    result: { structuredContent: { ok: true, count: 1, skipped: 1, paths: ['D:\\repo\\a.txt'] } },
-  });
+  reply(env, trashReq1.id, { structuredContent: { ok: true, count: 1, skipped: 1, paths: ['D:\\repo\\a.txt'] } });
   await flush();
   assert.equal(toastEl.classList.contains('error'), false);
   assert.match(toastEl.textContent, /已移入回收站（跳过 1 个失效路径）/);
@@ -1332,11 +1090,7 @@ test('browser action dialog shows inline validation errors, Quick Look promotes 
 
 test('browser action dialog guards async close/reopen races and search-input Escape clears filter with IME guard', async () => {
   const env = createPageSandbox(getTarget('browser'));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { updateModelContext: {} });
   await flush();
 
   const entries = [
@@ -1356,11 +1110,7 @@ test('browser action dialog guards async close/reopen races and search-input Esc
     roots: [],
     prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
   });
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: { structuredContent: makeListingPayload() },
-  });
+  emitToolResult(env, makeListingPayload());
 
   const actionDialog = env.elements.get('action-dialog');
   const confirmBtn = env.elements.get('btn-action-confirm');
@@ -1376,11 +1126,7 @@ test('browser action dialog guards async close/reopen races and search-input Esc
   confirmBtn.click();
   assert.equal(confirmBtn.disabled, true);
   const mkdirReq1 = env.posted.filter((m) => m.params?.name === 'create_directory').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: mkdirReq1.id,
-    result: { structuredContent: { ok: true, path: 'D:\\repo\\folder-1' } },
-  });
+  reply(env, mkdirReq1.id, { structuredContent: { ok: true, path: 'D:\\repo\\folder-1' } });
   await flush();
   assert.equal(actionDialog.open, false);
   assert.equal(confirmBtn.disabled, false);
@@ -1399,11 +1145,7 @@ test('browser action dialog guards async close/reopen races and search-input Esc
   assert.notEqual(mkdirReq2.id, mkdirReq1.id);
 
   // Stale loadDirectory finishes while mkdirReq2 is still in flight -> confirm button must stay disabled.
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: slowListReq.id,
-    result: { structuredContent: makeListingPayload() },
-  });
+  reply(env, slowListReq.id, { structuredContent: makeListingPayload() });
   await flush();
   assert.equal(confirmBtn.disabled, true, 'stale loadDirectory must not unlock an active second submission');
 
@@ -1420,11 +1162,7 @@ test('browser action dialog guards async close/reopen races and search-input Esc
   assert.equal(inputEl.style.display, 'none');
   assert.strictEqual(env.sandbox.document.activeElement, cancelBtn);
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: mkdirReq2.id,
-    result: { isError: true, content: [{ type: 'text', text: '磁盘已满' }] },
-  });
+  reply(env, mkdirReq2.id, { isError: true, content: [{ type: 'text', text: '磁盘已满' }] });
   await flush();
   assert.equal(actionDialog.open, true, 'stale create_directory error must not close the new Trash dialog');
   assert.equal(errEl.style.display, 'none', 'stale create_directory error must not pollute the new Trash dialog');
@@ -1440,19 +1178,11 @@ test('browser action dialog guards async close/reopen races and search-input Esc
   env.elements.get('btn-new-folder').click();
   assert.equal(actionDialog.open, true);
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: trashReq.id,
-    result: { structuredContent: { ok: true, count: 1, skipped: 0, paths: ['D:\\repo\\a.txt'] } },
-  });
+  reply(env, trashReq.id, { structuredContent: { ok: true, count: 1, skipped: 0, paths: ['D:\\repo\\a.txt'] } });
   await flush();
   assert.equal(actionDialog.open, true, 'stale trash_entries completion must not close the reopened New Folder dialog');
   const postTrashListReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: postTrashListReq.id,
-    result: { structuredContent: makeListingPayload([entries[1]]) },
-  });
+  reply(env, postTrashListReq.id, { structuredContent: makeListingPayload([entries[1]]) });
   await flush();
   const remainingRows = env.elements.get('list-container').querySelectorAll('.file-row');
   assert.equal(remainingRows.length, 1);
@@ -1490,11 +1220,7 @@ test('browser action dialog guards async close/reopen races and search-input Esc
 
 test('browser inline rename guards navigation/tab-switch and concurrent F2 races', async () => {
   const env = createPageSandbox(getTarget('browser'));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { updateModelContext: {} });
   await flush();
 
   const entries = [
@@ -1516,11 +1242,7 @@ test('browser inline rename guards navigation/tab-switch and concurrent F2 races
     prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
   });
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: { structuredContent: makeListing() },
-  });
+  emitToolResult(env, makeListing());
 
   const listEl = env.elements.get('list-container');
   const toastEl = env.elements.get('toast');
@@ -1549,30 +1271,18 @@ test('browser inline rename guards navigation/tab-switch and concurrent F2 races
   assert.ok(artReq);
 
   // rename_entry resolves while get_recent_artifacts is still in flight -> must NOT call list_directory.
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: renameReq1.id,
-    result: { structuredContent: { ok: true, oldPath: 'D:\\repo\\a.txt', newPath: 'D:\\repo\\a1.txt', name: 'a1.txt' } },
-  });
+  reply(env, renameReq1.id, { structuredContent: { ok: true, oldPath: 'D:\\repo\\a.txt', newPath: 'D:\\repo\\a1.txt', name: 'a1.txt' } });
   await flush();
   assert.equal(listCalls().length, listCountBeforeArt, 'rename completion must not cancel in-flight tab switch');
   assert.match(toastEl.textContent, /已重命名为：a1\.txt/);
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: artReq.id,
-    result: { structuredContent: { mode: 'artifacts', artifacts: { items: [] } } },
-  });
+  reply(env, artReq.id, { structuredContent: { mode: 'artifacts', artifacts: { items: [] } } });
   await flush();
   assert.equal(env.elements.get('tab-artifacts').classList.contains('active'), true);
 
   // Return to D:\repo directory view.
   env.elements.get('tab-dir').click();
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: listCalls().at(-1).id,
-    result: { structuredContent: makeListing() },
-  });
+  reply(env, listCalls().at(-1).id, { structuredContent: makeListing() });
   await flush();
 
   // 2) Navigating into a subdirectory while rename_entry is in flight must NOT pull the user back on completion.
@@ -1586,29 +1296,17 @@ test('browser inline rename guards navigation/tab-switch and concurrent F2 races
   listEl.querySelectorAll('.file-row')[2].dispatch('dblclick');
   const subListReq = listCalls().at(-1);
   assert.equal(subListReq.params.arguments.path, 'D:\\repo\\sub');
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: subListReq.id,
-    result: { structuredContent: makeListing('D:\\repo\\sub', []) },
-  });
+  reply(env, subListReq.id, { structuredContent: makeListing('D:\\repo\\sub', []) });
   await flush();
 
   const listCountInSub = listCalls().length;
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: renameReq2.id,
-    result: { structuredContent: { ok: true, oldPath: 'D:\\repo\\a.txt', newPath: 'D:\\repo\\a2.txt', name: 'a2.txt' } },
-  });
+  reply(env, renameReq2.id, { structuredContent: { ok: true, oldPath: 'D:\\repo\\a.txt', newPath: 'D:\\repo\\a2.txt', name: 'a2.txt' } });
   await flush();
   assert.equal(listCalls().length, listCountInSub, 'rename completion must not reload previous directory after navigating away');
 
   // Navigate back to D:\repo.
   env.elements.get('btn-up').click();
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: listCalls().at(-1).id,
-    result: { structuredContent: makeListing() },
-  });
+  reply(env, listCalls().at(-1).id, { structuredContent: makeListing() });
   await flush();
 
   // 3) Concurrent F2 on another row while first rename is in flight:
@@ -1627,11 +1325,7 @@ test('browser inline rename guards navigation/tab-switch and concurrent F2 races
   assert.equal(bInput.disabled, false);
   bInput.value = 'b-editing.txt';
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: renameReq3.id,
-    result: { isError: true, content: [{ type: 'text', text: '文件被占用' }] },
-  });
+  reply(env, renameReq3.id, { isError: true, content: [{ type: 'text', text: '文件被占用' }] });
   await flush();
   assert.strictEqual(
     listEl.querySelector('.inline-rename-input'),
@@ -1656,11 +1350,7 @@ test('browser inline rename guards navigation/tab-switch and concurrent F2 races
   bInput2.value = 'b-still-typing.txt';
 
   const listCountBeforeDeferred = listCalls().length;
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: renameReq4.id,
-    result: { structuredContent: { ok: true, oldPath: 'D:\\repo\\a.txt', newPath: 'D:\\repo\\a4.txt', name: 'a4.txt' } },
-  });
+  reply(env, renameReq4.id, { structuredContent: { ok: true, oldPath: 'D:\\repo\\a.txt', newPath: 'D:\\repo\\a4.txt', name: 'a4.txt' } });
   await flush();
   assert.equal(listCalls().length, listCountBeforeDeferred, 'must not trigger loadDirectory while another inline rename is active');
   assert.strictEqual(listEl.querySelector('.inline-rename-input'), bInput2);
@@ -1669,16 +1359,12 @@ test('browser inline rename guards navigation/tab-switch and concurrent F2 races
   // Cancelling the second rename flushes the deferred directory refresh cleanly.
   bInput2.dispatch('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });
   assert.equal(listCalls().length, listCountBeforeDeferred + 1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: listCalls().at(-1).id,
-    result: {
-      structuredContent: makeListing('D:\\repo', [
-        { name: 'a4.txt', path: 'D:\\repo\\a4.txt', isDirectory: false, size: 10, mtimeMs: 100, ext: '.txt' },
-        entries[1],
-        entries[2],
-      ]),
-    },
+  reply(env, listCalls().at(-1).id, {
+    structuredContent: makeListing('D:\\repo', [
+      { name: 'a4.txt', path: 'D:\\repo\\a4.txt', isDirectory: false, size: 10, mtimeMs: 100, ext: '.txt' },
+      entries[1],
+      entries[2],
+    ]),
   });
   await flush();
 
@@ -1690,22 +1376,14 @@ test('browser inline rename guards navigation/tab-switch and concurrent F2 races
   env.sandbox.document.activeElement = env.sandbox.document.body;
   input5.dispatch('keydown', { key: 'Enter', preventDefault() {}, stopPropagation() {} });
   const renameReq5 = renameCalls().at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: renameReq5.id,
-    result: { structuredContent: { ok: true, oldPath: 'D:\\repo\\a4.txt', newPath: 'D:\\repo\\a5.txt', name: 'a5.txt' } },
-  });
+  reply(env, renameReq5.id, { structuredContent: { ok: true, oldPath: 'D:\\repo\\a4.txt', newPath: 'D:\\repo\\a5.txt', name: 'a5.txt' } });
   await flush();
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: listCalls().at(-1).id,
-    result: {
-      structuredContent: makeListing('D:\\repo', [
-        { name: 'a5.txt', path: 'D:\\repo\\a5.txt', isDirectory: false, size: 10, mtimeMs: 100, ext: '.txt' },
-        entries[1],
-        entries[2],
-      ]),
-    },
+  reply(env, listCalls().at(-1).id, {
+    structuredContent: makeListing('D:\\repo', [
+      { name: 'a5.txt', path: 'D:\\repo\\a5.txt', isDirectory: false, size: 10, mtimeMs: 100, ext: '.txt' },
+      entries[1],
+      entries[2],
+    ]),
   });
   await flush();
   assert.equal(listEl.querySelector('.file-row.selected')?.dataset.path, 'D:\\repo\\a5.txt');
@@ -1714,11 +1392,7 @@ test('browser inline rename guards navigation/tab-switch and concurrent F2 races
 
 test('browser preserves shortcuts after partial selection deletion and returns focus to list on Arrow navigation', async () => {
   const env = createPageSandbox(getTarget('browser'));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { updateModelContext: {} });
   await flush();
 
   const makeListing = (entries) => ({
@@ -1739,11 +1413,7 @@ test('browser preserves shortcuts after partial selection deletion and returns f
   const b = { name: 'b.txt', path: 'D:\\repo\\b.txt', isDirectory: false, size: 20, mtimeMs: 200, ext: '.txt' };
   const c = { name: 'c.txt', path: 'D:\\repo\\c.txt', isDirectory: false, size: 30, mtimeMs: 300, ext: '.txt' };
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: { structuredContent: makeListing([a, b, c]) },
-  });
+  emitToolResult(env, makeListing([a, b, c]));
 
   const listEl = env.elements.get('list-container');
   const copyCalls = () => env.posted.filter((m) => m.params?.name === 'copy_text_to_clipboard');
@@ -1756,11 +1426,7 @@ test('browser preserves shortcuts after partial selection deletion and returns f
 
   env.elements.get('btn-refresh').click();
   const refreshReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: refreshReq.id,
-    result: { structuredContent: makeListing([a, c]) },
-  });
+  reply(env, refreshReq.id, { structuredContent: makeListing([a, c]) });
   await flush();
 
   // Surviving selected item a.txt must become selectedPath so Ctrl+C and Delete stay responsive.
@@ -1811,11 +1477,7 @@ test('browser preserves shortcuts after partial selection deletion and returns f
   env.elements.get('btn-ql-close').click();
   assert.equal(env.elements.get('quick-look-dialog').open, false);
   env.elements.get('ql-body').replaceChildren();
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: qlReq.id,
-    result: { isError: true, content: [{ type: 'text', text: 'stale preview failure' }] },
-  });
+  reply(env, qlReq.id, { isError: true, content: [{ type: 'text', text: 'stale preview failure' }] });
   await flush();
   assert.equal(env.elements.get('ql-body').children.length, 0);
 
@@ -1829,11 +1491,7 @@ test('browser preserves shortcuts after partial selection deletion and returns f
 
 test('browser pin mutations merge partial state without clobbering prefs or inline rename and recover focus', async () => {
   const env = createPageSandbox(getTarget('browser'));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { updateModelContext: {} });
   await flush();
 
   const listEl = env.elements.get('list-container');
@@ -1848,32 +1506,26 @@ test('browser pin mutations merge partial state without clobbering prefs or inli
   const goneRoot = { label: 'gone', path: 'D:\\gone', category: 'pinned-invalid', badge: '已失效' };
   const repoRoot = { label: 'repo', path: 'D:\\repo', category: 'pinned', badge: '收藏' };
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        mode: 'directory',
-        listing: {
-          currentPath: 'D:\\repo',
-          parentPath: 'D:\\',
-          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
-          entries: [
-            { name: 'a.txt', path: 'D:\\repo\\a.txt', isDirectory: false, size: 10, mtimeMs: 100, ext: '.txt' },
-            { name: 'b.txt', path: 'D:\\repo\\b.txt', isDirectory: false, size: 20, mtimeMs: 200, ext: '.txt' },
-          ],
-          totalCount: 2,
-          truncated: false,
-        },
-        roots: [baseRoot, goneRoot],
-        prefs: {
-          showHidden: false,
-          folderDoubleClick: 'enter',
-          terminalApp: 'auto',
-          wtMode: 'new_tab',
-          pinnedPaths: ['D:\\gone'],
-        },
-      },
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: [
+        { name: 'a.txt', path: 'D:\\repo\\a.txt', isDirectory: false, size: 10, mtimeMs: 100, ext: '.txt' },
+        { name: 'b.txt', path: 'D:\\repo\\b.txt', isDirectory: false, size: 20, mtimeMs: 200, ext: '.txt' },
+      ],
+      totalCount: 2,
+      truncated: false,
+    },
+    roots: [baseRoot, goneRoot],
+    prefs: {
+      showHidden: false,
+      folderDoubleClick: 'enter',
+      terminalApp: 'auto',
+      wtMode: 'new_tab',
+      pinnedPaths: ['D:\\gone'],
     },
   });
 
@@ -1895,15 +1547,11 @@ test('browser pin mutations merge partial state without clobbering prefs or inli
   assert.equal(reqPin.params.arguments.pinPath, 'D:\\repo');
 
   // Pin response returns first with stale showHidden: false -> must NOT clobber chkHidden or kill inline rename.
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: reqPin.id,
-    result: {
-      structuredContent: {
-        removedPins: 0,
-        roots: [baseRoot, goneRoot, repoRoot],
-        prefs: { showHidden: false, pinnedPaths: ['D:\\gone', 'D:\\repo'] },
-      },
+  reply(env, reqPin.id, {
+    structuredContent: {
+      removedPins: 0,
+      roots: [baseRoot, goneRoot, repoRoot],
+      prefs: { showHidden: false, pinnedPaths: ['D:\\gone', 'D:\\repo'] },
     },
   });
   await flush();
@@ -1917,15 +1565,11 @@ test('browser pin mutations merge partial state without clobbering prefs or inli
   );
 
   // Stale showHidden pref response arrives later with old pinnedPaths -> must NOT clobber pinnedPaths.
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: reqHidden.id,
-    result: {
-      structuredContent: {
-        removedPins: 0,
-        roots: [baseRoot, goneRoot],
-        prefs: { showHidden: true, pinnedPaths: ['D:\\gone'] },
-      },
+  reply(env, reqHidden.id, {
+    structuredContent: {
+      removedPins: 0,
+      roots: [baseRoot, goneRoot],
+      prefs: { showHidden: true, pinnedPaths: ['D:\\gone'] },
     },
   });
   await flush();
@@ -1935,15 +1579,11 @@ test('browser pin mutations merge partial state without clobbering prefs or inli
   btnPin.click();
   const reqUnpin = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
   assert.equal(reqUnpin.params.arguments.unpinPath, 'D:\\repo');
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: reqUnpin.id,
-    result: {
-      structuredContent: {
-        removedPins: 0,
-        roots: [baseRoot, goneRoot],
-        prefs: { showHidden: true, pinnedPaths: ['D:\\gone'] },
-      },
+  reply(env, reqUnpin.id, {
+    structuredContent: {
+      removedPins: 0,
+      roots: [baseRoot, goneRoot],
+      prefs: { showHidden: true, pinnedPaths: ['D:\\gone'] },
     },
   });
   await flush();
@@ -1957,11 +1597,7 @@ test('browser pin mutations merge partial state without clobbering prefs or inli
   btnClearInvalid.click();
   const reqClear1 = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
   assert.equal(reqClear1.params.arguments.clearInvalidPins, true);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: reqClear1.id,
-    result: { structuredContent: { removedPins: 1, roots: [baseRoot], prefs: { pinnedPaths: [] } } },
-  });
+  reply(env, reqClear1.id, { structuredContent: { removedPins: 1, roots: [baseRoot], prefs: { pinnedPaths: [] } } });
   await flush();
   assert.equal(btnClearInvalid.style.display, 'none');
   assert.strictEqual(
@@ -1971,57 +1607,41 @@ test('browser pin mutations merge partial state without clobbering prefs or inli
   );
 
   // If prefs drawer is closed while clearInvalidPins is in flight, focus falls back to btn-prefs.
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        mode: 'directory',
-        listing: {
-          currentPath: 'D:\\repo',
-          parentPath: 'D:\\',
-          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
-          entries: [],
-          totalCount: 0,
-          truncated: false,
-        },
-        roots: [baseRoot, goneRoot],
-        prefs: { showHidden: true, pinnedPaths: ['D:\\gone'] },
-      },
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: [],
+      totalCount: 0,
+      truncated: false,
     },
+    roots: [baseRoot, goneRoot],
+    prefs: { showHidden: true, pinnedPaths: ['D:\\gone'] },
   });
   btnClearInvalid.focus();
   btnClearInvalid.click();
   btnPrefs.click(); // closes prefs-bar while request is in flight (moves focus to btnPrefs or body)
   env.sandbox.document.body.focus?.();
   const reqClear2 = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: reqClear2.id,
-    result: { structuredContent: { removedPins: 1, roots: [baseRoot], prefs: { pinnedPaths: [] } } },
-  });
+  reply(env, reqClear2.id, { structuredContent: { removedPins: 1, roots: [baseRoot], prefs: { pinnedPaths: [] } } });
   await flush();
   assert.strictEqual(env.sandbox.document.activeElement, btnPrefs);
 
   // Removing an invalid root chip via context menu recovers focus to remaining root chip instead of body.
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        mode: 'directory',
-        listing: {
-          currentPath: 'D:\\repo',
-          parentPath: 'D:\\',
-          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
-          entries: [],
-          totalCount: 0,
-          truncated: false,
-        },
-        roots: [baseRoot, goneRoot],
-        prefs: { showHidden: true, pinnedPaths: ['D:\\gone'] },
-      },
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: [],
+      totalCount: 0,
+      truncated: false,
     },
+    roots: [baseRoot, goneRoot],
+    prefs: { showHidden: true, pinnedPaths: ['D:\\gone'] },
   });
   const invalidChip = rootsBar.querySelectorAll('.root-chip')[1];
   invalidChip.focus();
@@ -2033,11 +1653,7 @@ test('browser pin mutations merge partial state without clobbering prefs or inli
   assert.ok(removeItem);
   removeItem.click();
   const reqRemoveChip = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: reqRemoveChip.id,
-    result: { structuredContent: { removedPins: 0, roots: [baseRoot], prefs: { pinnedPaths: [] } } },
-  });
+  reply(env, reqRemoveChip.id, { structuredContent: { removedPins: 0, roots: [baseRoot], prefs: { pinnedPaths: [] } } });
   await flush();
   assert.strictEqual(
     env.sandbox.document.activeElement,
@@ -2048,11 +1664,7 @@ test('browser pin mutations merge partial state without clobbering prefs or inli
 
 test('browser hands focus to list-container after keyboard navigation via roots, breadcrumbs, and disabled Up', async () => {
   const env = createPageSandbox(getTarget('browser'));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { updateModelContext: {} });
   await flush();
 
   const listEl = env.elements.get('list-container');
@@ -2081,17 +1693,11 @@ test('browser hands focus to list-container after keyboard navigation via roots,
     prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: ['D:\\repo'] },
   });
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: makeDirPayload('D:\\repo\\sub', 'D:\\repo', [
-        { name: 'D:\\', path: 'D:\\' },
-        { name: 'repo', path: 'D:\\repo' },
-        { name: 'sub', path: 'D:\\repo\\sub' },
-      ]),
-    },
-  });
+  emitToolResult(env, makeDirPayload('D:\\repo\\sub', 'D:\\repo', [
+    { name: 'D:\\', path: 'D:\\' },
+    { name: 'repo', path: 'D:\\repo' },
+    { name: 'sub', path: 'D:\\repo\\sub' },
+  ]));
 
   // 1) Activating a focused root chip hands focus cleanly to list-container after load.
   const repoChip = rootsBar.querySelectorAll('.root-chip')[1];
@@ -2099,15 +1705,11 @@ test('browser hands focus to list-container after keyboard navigation via roots,
   assert.strictEqual(env.sandbox.document.activeElement, repoChip);
   repoChip.click();
   const req1 = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: req1.id,
-    result: {
-      structuredContent: makeDirPayload('D:\\repo', 'D:\\', [
-        { name: 'D:\\', path: 'D:\\' },
-        { name: 'repo', path: 'D:\\repo' },
-      ]),
-    },
+  reply(env, req1.id, {
+    structuredContent: makeDirPayload('D:\\repo', 'D:\\', [
+      { name: 'D:\\', path: 'D:\\' },
+      { name: 'repo', path: 'D:\\repo' },
+    ]),
   });
   await flush();
   assert.strictEqual(
@@ -2122,12 +1724,8 @@ test('browser hands focus to list-container after keyboard navigation via roots,
   assert.strictEqual(env.sandbox.document.activeElement, driveCrumb);
   driveCrumb.click();
   const req2 = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: req2.id,
-    result: {
-      structuredContent: makeDirPayload('D:\\', null, [{ name: 'D:\\', path: 'D:\\' }]),
-    },
+  reply(env, req2.id, {
+    structuredContent: makeDirPayload('D:\\', null, [{ name: 'D:\\', path: 'D:\\' }]),
   });
   await flush();
   assert.strictEqual(
@@ -2142,15 +1740,11 @@ test('browser hands focus to list-container after keyboard navigation via roots,
   cChip.click();
   searchInput.focus();
   const req3 = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: req3.id,
-    result: {
-      structuredContent: makeDirPayload('D:\\repo', 'D:\\', [
-        { name: 'D:\\', path: 'D:\\' },
-        { name: 'repo', path: 'D:\\repo' },
-      ]),
-    },
+  reply(env, req3.id, {
+    structuredContent: makeDirPayload('D:\\repo', 'D:\\', [
+      { name: 'D:\\', path: 'D:\\' },
+      { name: 'repo', path: 'D:\\repo' },
+    ]),
   });
   await flush();
   assert.strictEqual(
@@ -2164,12 +1758,8 @@ test('browser hands focus to list-container after keyboard navigation via roots,
   assert.strictEqual(env.sandbox.document.activeElement, btnUp);
   btnUp.click();
   const req4 = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: req4.id,
-    result: {
-      structuredContent: makeDirPayload('D:\\', null, [{ name: 'D:\\', path: 'D:\\' }]),
-    },
+  reply(env, req4.id, {
+    structuredContent: makeDirPayload('D:\\', null, [{ name: 'D:\\', path: 'D:\\' }]),
   });
   await flush();
   assert.equal(btnUp.disabled, true);
@@ -2178,31 +1768,21 @@ test('browser hands focus to list-container after keyboard navigation via roots,
 
 test('browser Shift+F10 scrolls offscreen selected row into view and clamps negative context menu top coordinate', async () => {
   const env = createPageSandbox(getTarget('browser'));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'dark' } },
-  });
+  answerInitialize(env, { updateModelContext: {} }, { theme: 'dark' });
   await flush();
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        mode: 'directory',
-        listing: {
-          currentPath: 'D:\\repo',
-          parentPath: 'D:\\',
-          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
-          entries: [{ name: 'readme.md', path: 'D:\\repo\\readme.md', isDirectory: false, size: 100, mtimeMs: 1000, ext: '.md' }],
-          totalCount: 1,
-          truncated: false,
-        },
-        roots: [],
-        prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [], sortBy: 'name', sortDir: 'asc' },
-      },
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: [{ name: 'readme.md', path: 'D:\\repo\\readme.md', isDirectory: false, size: 100, mtimeMs: 1000, ext: '.md' }],
+      totalCount: 1,
+      truncated: false,
     },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [], sortBy: 'name', sortDir: 'asc' },
   });
   await flush();
 
@@ -2228,11 +1808,7 @@ test('browser Shift+F10 scrolls offscreen selected row into view and clamps nega
 
 test('browser reports iframe size changes when batch-bar or wrap-wt-mode visibility toggles', async () => {
   const env = createPageSandbox(getTarget('browser'));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { updateModelContext: {} });
   await flush();
 
   const appEl = env.elements.get('app');
@@ -2255,34 +1831,28 @@ test('browser reports iframe size changes when batch-bar or wrap-wt-mode visibil
     configurable: true,
   });
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        mode: 'directory',
-        listing: {
-          currentPath: 'D:\\repo',
-          parentPath: 'D:\\',
-          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
-          entries: [
-            { name: 'a.md', path: 'D:\\repo\\a.md', isDirectory: false, size: 10, mtimeMs: 1000, ext: '.md' },
-            { name: 'b.md', path: 'D:\\repo\\b.md', isDirectory: false, size: 20, mtimeMs: 1000, ext: '.md' },
-          ],
-          totalCount: 2,
-          truncated: false,
-        },
-        roots: [],
-        prefs: {
-          showHidden: false,
-          folderDoubleClick: 'enter',
-          pinnedPaths: [],
-          sortBy: 'name',
-          sortDir: 'asc',
-          terminalApp: 'auto',
-          wtMode: 'new_tab',
-        },
-      },
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: [
+        { name: 'a.md', path: 'D:\\repo\\a.md', isDirectory: false, size: 10, mtimeMs: 1000, ext: '.md' },
+        { name: 'b.md', path: 'D:\\repo\\b.md', isDirectory: false, size: 20, mtimeMs: 1000, ext: '.md' },
+      ],
+      totalCount: 2,
+      truncated: false,
+    },
+    roots: [],
+    prefs: {
+      showHidden: false,
+      folderDoubleClick: 'enter',
+      pinnedPaths: [],
+      sortBy: 'name',
+      sortDir: 'asc',
+      terminalApp: 'auto',
+      wtMode: 'new_tab',
     },
   });
   await flush();
@@ -2333,11 +1903,7 @@ test('browser preserves error toast class during exit, sets breadcrumb semantics
     popoverOpen = false;
   };
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { message: {}, updateModelContext: {} }, hostContext: { theme: 'dark' } },
-  });
+  answerInitialize(env, { message: {}, updateModelContext: {} }, { theme: 'dark' });
   await flush();
 
   // Tablist starts with roving tabIndex 0 / -1 and breadcrumbs has navigation landmark.
@@ -2348,39 +1914,33 @@ test('browser preserves error toast class during exit, sets breadcrumb semantics
   assert.equal(tabArtifacts.tabIndex, -1);
   assert.equal(breadcrumbsEl.getAttribute('role'), 'navigation');
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        mode: 'directory',
-        listing: {
-          currentPath: 'D:\\repo\\nested',
-          parentPath: 'D:\\repo',
-          breadcrumbs: [
-            { name: 'D:\\', path: 'D:\\' },
-            { name: 'repo', path: 'D:\\repo' },
-            { name: 'nested', path: 'D:\\repo\\nested' },
-          ],
-          entries: [
-            { name: 'alpha.md', path: 'D:\\repo\\nested\\alpha.md', isDirectory: false, size: 10, mtimeMs: 1000, ext: '.md' },
-            { name: 'beta.md', path: 'D:\\repo\\nested\\beta.md', isDirectory: false, size: 20, mtimeMs: 1000, ext: '.md' },
-            { name: 'gamma.md', path: 'D:\\repo\\nested\\gamma.md', isDirectory: false, size: 30, mtimeMs: 1000, ext: '.md' },
-          ],
-          totalCount: 3,
-          truncated: false,
-        },
-        roots: [],
-        prefs: {
-          showHidden: false,
-          folderDoubleClick: 'enter',
-          pinnedPaths: [],
-          sortBy: 'name',
-          sortDir: 'asc',
-          terminalApp: 'auto',
-          wtMode: 'new_tab',
-        },
-      },
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo\\nested',
+      parentPath: 'D:\\repo',
+      breadcrumbs: [
+        { name: 'D:\\', path: 'D:\\' },
+        { name: 'repo', path: 'D:\\repo' },
+        { name: 'nested', path: 'D:\\repo\\nested' },
+      ],
+      entries: [
+        { name: 'alpha.md', path: 'D:\\repo\\nested\\alpha.md', isDirectory: false, size: 10, mtimeMs: 1000, ext: '.md' },
+        { name: 'beta.md', path: 'D:\\repo\\nested\\beta.md', isDirectory: false, size: 20, mtimeMs: 1000, ext: '.md' },
+        { name: 'gamma.md', path: 'D:\\repo\\nested\\gamma.md', isDirectory: false, size: 30, mtimeMs: 1000, ext: '.md' },
+      ],
+      totalCount: 3,
+      truncated: false,
+    },
+    roots: [],
+    prefs: {
+      showHidden: false,
+      folderDoubleClick: 'enter',
+      pinnedPaths: [],
+      sortBy: 'name',
+      sortDir: 'asc',
+      terminalApp: 'auto',
+      wtMode: 'new_tab',
     },
   });
   await flush();
@@ -2418,11 +1978,7 @@ test('browser preserves error toast class during exit, sets breadcrumb semantics
   const pruneReqs = env.posted.filter((m) => m.params?.name === 'manage_pasted_cache' && m.params?.arguments?.action === 'prune');
   assert.equal(pruneReqs.length, 1);
   assert.equal(btnClean.disabled, true);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: pruneReqs[0].id,
-    result: { isError: true, content: [{ type: 'text', text: '磁盘繁忙' }] },
-  });
+  reply(env, pruneReqs[0].id, { isError: true, content: [{ type: 'text', text: '磁盘繁忙' }] });
   await flush();
   assert.equal(btnClean.disabled, false);
 
@@ -2439,17 +1995,13 @@ test('browser preserves error toast class during exit, sets breadcrumb semantics
   assert.equal(tabDir.tabIndex, -1);
   assert.equal(tabArtifacts.tabIndex, 0);
   const artReq = env.posted.filter((m) => m.params?.name === 'get_recent_artifacts').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: artReq.id,
-    result: {
-      structuredContent: {
-        mode: 'artifacts',
-        artifacts: {
-          items: [{ name: 'orphan.md', path: 'D:\\brain\\orphan.md', relativePath: 'orphan.md', isDirectory: false, size: 5, mtimeMs: 1000 }],
-        },
-        roots: [],
+  reply(env, artReq.id, {
+    structuredContent: {
+      mode: 'artifacts',
+      artifacts: {
+        items: [{ name: 'orphan.md', path: 'D:\\brain\\orphan.md', relativePath: 'orphan.md', isDirectory: false, size: 5, mtimeMs: 1000 }],
       },
+      roots: [],
     },
   });
   await flush();
@@ -2460,14 +2012,7 @@ test('browser preserves error toast class during exit, sets breadcrumb semantics
 
 test('browser auto-resize converges without 5px oscillation, clamps off-viewport ctx-menu with pointer/kb focus sync, and guards stale directory reloads', async () => {
   const env = createPageSandbox(getTarget('browser'));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: {
-      hostCapabilities: { message: {}, updateModelContext: {} },
-      hostContext: { theme: 'light', containerDimensions: { maxHeight: 800 } },
-    },
-  });
+  answerInitialize(env, { message: {}, updateModelContext: {} }, { theme: 'light', containerDimensions: { maxHeight: 800 } });
   await flush();
 
   const appEl = env.elements.get('app');
@@ -2495,24 +2040,18 @@ test('browser auto-resize converges without 5px oscillation, clamps off-viewport
     mtimeMs: 1000,
     ext: '.txt',
   }));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        mode: 'directory',
-        listing: {
-          currentPath: 'D:\\repo',
-          parentPath: 'D:\\',
-          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
-          entries,
-          totalCount: 10,
-          truncated: false,
-        },
-        roots: [],
-        prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
-      },
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries,
+      totalCount: 10,
+      truncated: false,
     },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
   });
   await flush();
 
@@ -2531,11 +2070,7 @@ test('browser auto-resize converges without 5px oscillation, clamps off-viewport
   const settledCount = sizeEvents().length;
   for (let i = 0; i < 6; i += 1) {
     iframeH = sizeEvents().at(-1).params.height;
-    env.emitWindowMessage({
-      jsonrpc: '2.0',
-      method: 'ui/notifications/host-context-changed',
-      params: { containerDimensions: { maxHeight: 800 } },
-    });
+    emitHostContext(env, { containerDimensions: { maxHeight: 800 } });
   }
   const extraEmitted = sizeEvents().slice(settledCount);
   assert.equal(
@@ -2571,11 +2106,7 @@ test('browser auto-resize converges without 5px oscillation, clamps off-viewport
   assert.ok(trashReq);
   const listCallsBefore = env.posted.filter((m) => m.params?.name === 'list_directory').length;
   env.elements.get('tab-artifacts').click();
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: trashReq.id,
-    result: { structuredContent: { count: 1, skipped: 0 } },
-  });
+  reply(env, trashReq.id, { structuredContent: { count: 1, skipped: 0 } });
   await flush();
   assert.equal(
     env.posted.filter((m) => m.params?.name === 'list_directory').length,
@@ -2598,11 +2129,7 @@ test('browser card uses 25s trash timeout, restores cache/row-action focus, anno
   for (const relPath of target.sharedScripts) env.loadScript(relPath);
   env.loadScriptsTogether(target.pageScripts);
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { openFile: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { openFile: {}, updateModelContext: {} });
   await flush();
 
   const basePayload = {
@@ -2624,11 +2151,7 @@ test('browser card uses 25s trash timeout, restores cache/row-action focus, anno
       truncated: false,
     },
   };
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: { structuredContent: basePayload },
-  });
+  emitToolResult(env, basePayload);
 
   // 1) ArrowDown / Shift+ArrowDown announce current row & multi-selection via ariaNotify.
   env.emitWindowEvent('keydown', { key: 'ArrowDown', preventDefault() {} });
@@ -2650,11 +2173,7 @@ test('browser card uses 25s trash timeout, restores cache/row-action focus, anno
   env.emitWindowEvent('keydown', { key: 'F5', preventDefault() {} });
   const refreshReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
   assert.ok(refreshReq);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: refreshReq.id,
-    result: { structuredContent: basePayload },
-  });
+  reply(env, refreshReq.id, { structuredContent: basePayload });
   await flush();
   const refreshedRows = env.elements.get('list-container').querySelectorAll('.file-row');
   const nextOpenBtn = Array.from(refreshedRows[1].querySelectorAll('.row-actions button')).find(
@@ -2669,17 +2188,13 @@ test('browser card uses 25s trash timeout, restores cache/row-action focus, anno
   env.elements.get('btn-action-confirm').click();
   assert.equal(timerDurations.includes(25000), true, 'trash_entries must pass timeoutMs: 25000');
   const trashReq = env.posted.filter((m) => m.params?.name === 'trash_entries').at(-1);
-  env.emitWindowMessage({ jsonrpc: '2.0', id: trashReq.id, result: { structuredContent: { count: 1, skipped: 0 } } });
+  reply(env, trashReq.id, { structuredContent: { count: 1, skipped: 0 } });
   await flush();
   const reloadAfterTrash = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: reloadAfterTrash.id,
-    result: {
-      structuredContent: {
-        ...basePayload,
-        listing: { ...basePayload.listing, entries: [], totalCount: 0 },
-      },
+  reply(env, reloadAfterTrash.id, {
+    structuredContent: {
+      ...basePayload,
+      listing: { ...basePayload.listing, entries: [], totalCount: 0 },
     },
   });
   await flush();
@@ -2702,7 +2217,7 @@ test('browser card uses 25s trash timeout, restores cache/row-action focus, anno
   env.elements.get('btn-prefs').click();
   const statsReq = env.posted.filter((m) => m.params?.name === 'manage_pasted_cache').at(-1);
   if (statsReq) {
-    env.emitWindowMessage({ jsonrpc: '2.0', id: statsReq.id, result: { structuredContent: { unreferencedCount: 1 } } });
+    reply(env, statsReq.id, { structuredContent: { unreferencedCount: 1 } });
     await flush();
   }
   const btnCleanCache = env.elements.get('btn-clean-cache');
@@ -2710,11 +2225,11 @@ test('browser card uses 25s trash timeout, restores cache/row-action focus, anno
   btnCleanCache.click();
   const pruneReq = env.posted.filter((m) => m.params?.name === 'manage_pasted_cache' && m.params?.arguments?.action === 'prune').at(-1);
   assert.ok(pruneReq);
-  env.emitWindowMessage({ jsonrpc: '2.0', id: pruneReq.id, result: { structuredContent: { removed: 1, freedBytes: 1024 } } });
+  reply(env, pruneReq.id, { structuredContent: { removed: 1, freedBytes: 1024 } });
   await flush();
   const postStatsReq = env.posted.filter((m) => m.params?.name === 'manage_pasted_cache' && m.params?.arguments?.action === 'stats').at(-1);
   if (postStatsReq) {
-    env.emitWindowMessage({ jsonrpc: '2.0', id: postStatsReq.id, result: { structuredContent: { unreferencedCount: 0 } } });
+    reply(env, postStatsReq.id, { structuredContent: { unreferencedCount: 0 } });
     await flush();
   }
   assert.strictEqual(env.sandbox.document.activeElement, btnCleanCache);
@@ -2729,34 +2244,24 @@ test('browser card Shift+F10/ContextMenu targets focused file row even without s
     },
   };
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { openFile: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { openFile: {}, updateModelContext: {} });
   await flush();
 
   const entries = [
     { name: 'first.txt', path: 'D:\\demo\\first.txt', isDirectory: false, size: 12, mtimeMs: 1700000000000, ext: '.txt', fileUri: 'file:///D:/demo/first.txt' },
     { name: 'second.txt', path: 'D:\\demo\\second.txt', isDirectory: false, size: 24, mtimeMs: 1700000000000, ext: '.txt', fileUri: 'file:///D:/demo/second.txt' },
   ];
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        mode: 'directory',
-        prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [], sortBy: 'name', sortDir: 'asc' },
-        roots: [{ name: 'D:', path: 'D:\\', category: 'drive', isPinned: false }],
-        listing: {
-          currentPath: 'D:\\demo',
-          parentPath: 'D:\\',
-          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'demo', path: 'D:\\demo' }],
-          entries,
-          totalCount: 2,
-          filteredCount: 2,
-        },
-      },
+  emitToolResult(env, {
+    mode: 'directory',
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [], sortBy: 'name', sortDir: 'asc' },
+    roots: [{ name: 'D:', path: 'D:\\', category: 'drive', isPinned: false }],
+    listing: {
+      currentPath: 'D:\\demo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'demo', path: 'D:\\demo' }],
+      entries,
+      totalCount: 2,
+      filteredCount: 2,
     },
   });
 
@@ -2787,34 +2292,24 @@ test('browser card Shift+F10/ContextMenu targets focused file row even without s
 
 test('browser inline rename blur and unchanged Enter restore only the renamed row without detaching sibling rows', async () => {
   const env = createPageSandbox(getTarget('browser'));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { openFile: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { openFile: {}, updateModelContext: {} });
   await flush();
 
   const entries = [
     { name: 'alpha.txt', path: 'D:\\demo\\alpha.txt', isDirectory: false, size: 10, mtimeMs: 1700000000000, ext: '.txt' },
     { name: 'beta.txt', path: 'D:\\demo\\beta.txt', isDirectory: false, size: 20, mtimeMs: 1700000000000, ext: '.txt' },
   ];
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        mode: 'directory',
-        prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [], sortBy: 'name', sortDir: 'asc' },
-        roots: [],
-        listing: {
-          currentPath: 'D:\\demo',
-          parentPath: 'D:\\',
-          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'demo', path: 'D:\\demo' }],
-          entries,
-          totalCount: 2,
-          filteredCount: 2,
-        },
-      },
+  emitToolResult(env, {
+    mode: 'directory',
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [], sortBy: 'name', sortDir: 'asc' },
+    roots: [],
+    listing: {
+      currentPath: 'D:\\demo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'demo', path: 'D:\\demo' }],
+      entries,
+      totalCount: 2,
+      filteredCount: 2,
     },
   });
 
@@ -2854,32 +2349,22 @@ test('browser inline rename blur and unchanged Enter restore only the renamed ro
 
 test('browser rapid tab switch cancels in-flight tab request and restores focus on tab-switch failure', async () => {
   const env = createPageSandbox(getTarget('browser'));
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { openFile: {}, updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { openFile: {}, updateModelContext: {} });
   await flush();
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: {
-        mode: 'directory',
-        prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [], sortBy: 'name', sortDir: 'asc' },
-        roots: [],
-        listing: {
-          currentPath: 'D:\\demo',
-          parentPath: 'D:\\',
-          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'demo', path: 'D:\\demo' }],
-          entries: [
-            { name: 'alpha.txt', path: 'D:\\demo\\alpha.txt', isDirectory: false, size: 10, mtimeMs: 1700000000000, ext: '.txt' },
-          ],
-          totalCount: 1,
-          filteredCount: 1,
-        },
-      },
+  emitToolResult(env, {
+    mode: 'directory',
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [], sortBy: 'name', sortDir: 'asc' },
+    roots: [],
+    listing: {
+      currentPath: 'D:\\demo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'demo', path: 'D:\\demo' }],
+      entries: [
+        { name: 'alpha.txt', path: 'D:\\demo\\alpha.txt', isDirectory: false, size: 10, mtimeMs: 1700000000000, ext: '.txt' },
+      ],
+      totalCount: 1,
+      filteredCount: 1,
     },
   });
 
@@ -2902,14 +2387,10 @@ test('browser rapid tab switch cancels in-flight tab request and restores focus 
   assert.strictEqual(env.sandbox.document.activeElement, tabDir);
 
   // Stale artifacts response arrives late -> must be ignored; directory tab stays selected & focused.
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: artReq1.id,
-    result: {
-      structuredContent: {
-        mode: 'artifacts',
-        artifacts: [{ name: 'out.md', path: 'C:\\brain\\out.md', size: 8, mtimeMs: 1700000000000, ext: '.md' }],
-      },
+  reply(env, artReq1.id, {
+    structuredContent: {
+      mode: 'artifacts',
+      artifacts: [{ name: 'out.md', path: 'C:\\brain\\out.md', size: 8, mtimeMs: 1700000000000, ext: '.md' }],
     },
   });
   await flush();
@@ -2922,11 +2403,7 @@ test('browser rapid tab switch cancels in-flight tab request and restores focus 
   tabDir.dispatch('keydown', { key: 'ArrowRight', preventDefault() {}, stopPropagation() {} });
   const artReq2 = env.posted.filter((m) => m.params?.name === 'get_recent_artifacts').at(-1);
   assert.ok(artReq2 && artReq2.id !== artReq1.id);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: artReq2.id,
-    result: { isError: true, content: [{ type: 'text', text: '扫描最近产出失败' }] },
-  });
+  reply(env, artReq2.id, { isError: true, content: [{ type: 'text', text: '扫描最近产出失败' }] });
   await flush();
   assert.equal(tabDir.getAttribute('aria-selected'), 'true');
   assert.equal(tabDir.tabIndex, 0);
@@ -2956,11 +2433,7 @@ test('browser guards bootstrap recovery, serializes pins, protects active prefs/
     method: 'ui/notifications/tool-input',
     params: { arguments: { path: 'D:\\dir-a' } },
   });
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: { content: [{ type: 'text', text: 'no structuredContent' }] },
-  });
+  emitToolResultParams(env, { content: [{ type: 'text', text: 'no structuredContent' }] });
   const recTimer = timers.find((t) => t.ms === 2500 && !t.cleared);
   assert.ok(recTimer, 'browser must keep recovery timer active when tool-result lacks structuredContent');
 
@@ -2986,16 +2459,10 @@ test('browser guards bootstrap recovery, serializes pins, protects active prefs/
     },
   });
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: makeDirPayload('D:\\dir-a', [
-        { name: 'slow-dir', path: 'D:\\dir-b', isDirectory: true, size: 0, mtimeMs: 1700000000000 },
-        { name: 'file.txt', path: 'D:\\dir-a\\file.txt', isDirectory: false, size: 12, mtimeMs: 1700000000000, ext: '.txt' },
-      ]),
-    },
-  });
+  emitToolResult(env, makeDirPayload('D:\\dir-a', [
+    { name: 'slow-dir', path: 'D:\\dir-b', isDirectory: true, size: 0, mtimeMs: 1700000000000 },
+    { name: 'file.txt', path: 'D:\\dir-a\\file.txt', isDirectory: false, size: 12, mtimeMs: 1700000000000, ext: '.txt' },
+  ]));
   assert.equal(recTimer.cleared, true);
 
   // P1-2: User starts editing #path-input BEFORE delayed rpc.connect() resolves; Ctrl+L and connect() must not clobber typed path.
@@ -3005,11 +2472,7 @@ test('browser guards bootstrap recovery, serializes pins, protects active prefs/
   env.emitWindowEvent('keydown', { key: 'l', ctrlKey: true, target: pathInput });
   assert.equal(pathInput.value, 'D:\\custom-in-progress', 'second Ctrl+L must keep user-typed path');
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: initId,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  reply(env, initId, { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } });
   await flush();
   assert.equal(pathInput.value, 'D:\\custom-in-progress', 'delayed rpc.connect() must not overwrite active #path-input');
   pathInput.dispatch('keydown', { key: 'Escape' });
@@ -3018,27 +2481,19 @@ test('browser guards bootstrap recovery, serializes pins, protects active prefs/
   const listEl = env.elements.get('list-container');
   listEl.querySelectorAll('.file-row')[0].dispatch('dblclick');
   const reqB = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: reqB.id,
-    result: {
-      structuredContent: makeDirPayload('D:\\dir-b', [
-        { name: 'dir-c', path: 'D:\\dir-c', isDirectory: true, size: 0, mtimeMs: 1700000000000 },
-      ]),
-    },
+  reply(env, reqB.id, {
+    structuredContent: makeDirPayload('D:\\dir-b', [
+      { name: 'dir-c', path: 'D:\\dir-c', isDirectory: true, size: 0, mtimeMs: 1700000000000 },
+    ]),
   });
   await flush();
   listEl.querySelectorAll('.file-row')[0].dispatch('dblclick');
   const reqC = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: reqC.id,
-    result: {
-      structuredContent: makeDirPayload('D:\\dir-c', [
-        { name: 'c1.txt', path: 'D:\\dir-c\\c1.txt', isDirectory: false, size: 1, mtimeMs: 1700000000000, ext: '.txt' },
-        { name: 'c2.txt', path: 'D:\\dir-c\\c2.txt', isDirectory: false, size: 1, mtimeMs: 1700000000000, ext: '.txt' },
-      ]),
-    },
+  reply(env, reqC.id, {
+    structuredContent: makeDirPayload('D:\\dir-c', [
+      { name: 'c1.txt', path: 'D:\\dir-c\\c1.txt', isDirectory: false, size: 1, mtimeMs: 1700000000000, ext: '.txt' },
+      { name: 'c2.txt', path: 'D:\\dir-c\\c2.txt', isDirectory: false, size: 1, mtimeMs: 1700000000000, ext: '.txt' },
+    ]),
   });
   await flush();
 
@@ -3048,15 +2503,11 @@ test('browser guards bootstrap recovery, serializes pins, protects active prefs/
   const backReqs = env.posted.filter((m) => m.params?.name === 'list_directory').slice(-2);
   assert.equal(backReqs[0].params.arguments.path, 'D:\\dir-b');
   assert.equal(backReqs[1].params.arguments.path, 'D:\\dir-a');
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: backReqs[1].id,
-    result: {
-      structuredContent: makeDirPayload('D:\\dir-a', [
-        { name: 'slow-dir', path: 'D:\\dir-b', isDirectory: true, size: 0, mtimeMs: 1700000000000 },
-        { name: 'file.txt', path: 'D:\\dir-a\\file.txt', isDirectory: false, size: 12, mtimeMs: 1700000000000, ext: '.txt' },
-      ]),
-    },
+  reply(env, backReqs[1].id, {
+    structuredContent: makeDirPayload('D:\\dir-a', [
+      { name: 'slow-dir', path: 'D:\\dir-b', isDirectory: true, size: 0, mtimeMs: 1700000000000 },
+      { name: 'file.txt', path: 'D:\\dir-a\\file.txt', isDirectory: false, size: 12, mtimeMs: 1700000000000, ext: '.txt' },
+    ]),
   });
   await flush();
 
@@ -3089,56 +2540,40 @@ test('browser guards bootstrap recovery, serializes pins, protects active prefs/
   // A list_directory refresh arriving mid-flight must NOT overwrite in-flight showHidden or pinnedPaths/roots.
   env.elements.get('btn-refresh').click();
   const midRefreshReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: midRefreshReq.id,
-    result: {
-      structuredContent: makeDirPayload(
-        'D:\\dir-a',
-        [{ name: 'slow-dir', path: 'D:\\dir-b', isDirectory: true, size: 0, mtimeMs: 1700000000000 }],
-        { roots: [], prefs: { showHidden: false, pinnedPaths: [] } }
-      ),
-    },
+  reply(env, midRefreshReq.id, {
+    structuredContent: makeDirPayload(
+      'D:\\dir-a',
+      [{ name: 'slow-dir', path: 'D:\\dir-b', isDirectory: true, size: 0, mtimeMs: 1700000000000 }],
+      { roots: [], prefs: { showHidden: false, pinnedPaths: [] } }
+    ),
   });
   await flush();
   assert.equal(chkHidden.checked, true, 'list_directory payload must not clobber in-flight showHidden pref');
 
   // Finish pinReqA -> applies A's roots AND dispatches queued pinReqB.
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: pinReqA.id,
-    result: {
-      structuredContent: {
-        roots: [{ label: 'dir-a', path: 'D:\\dir-a', category: 'pinned' }],
-        prefs: { pinnedPaths: ['D:\\dir-a'] },
-      },
+  reply(env, pinReqA.id, {
+    structuredContent: {
+      roots: [{ label: 'dir-a', path: 'D:\\dir-a', category: 'pinned' }],
+      prefs: { pinnedPaths: ['D:\\dir-a'] },
     },
   });
   await flush();
   const pinReqB = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
   assert.equal(pinReqB.params.arguments.pinPath, 'D:\\dir-b');
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: pinReqB.id,
-    result: {
-      structuredContent: {
-        roots: [
-          { label: 'dir-a', path: 'D:\\dir-a', category: 'pinned' },
-          { label: 'dir-b', path: 'D:\\dir-b', category: 'pinned' },
-        ],
-        prefs: { pinnedPaths: ['D:\\dir-a', 'D:\\dir-b'] },
-      },
+  reply(env, pinReqB.id, {
+    structuredContent: {
+      roots: [
+        { label: 'dir-a', path: 'D:\\dir-a', category: 'pinned' },
+        { label: 'dir-b', path: 'D:\\dir-b', category: 'pinned' },
+      ],
+      prefs: { pinnedPaths: ['D:\\dir-a', 'D:\\dir-b'] },
     },
   });
   await flush();
   assert.equal(env.elements.get('roots-bar').querySelectorAll('.root-chip').length, 2);
 
   // Settle prefReq so no dangling in-flight state remains.
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: prefReq.id,
-    result: { structuredContent: { prefs: { showHidden: true, pinnedPaths: ['D:\\dir-a', 'D:\\dir-b'] } } },
-  });
+  reply(env, prefReq.id, { structuredContent: { prefs: { showHidden: true, pinnedPaths: ['D:\\dir-a', 'D:\\dir-b'] } } });
   await flush();
 
   // P1-4: Alt+ArrowLeft on batchBar must NOT steal focus onto batch toolbar buttons.
@@ -3161,11 +2596,7 @@ test('browser guards bootstrap recovery, serializes pins, protects active prefs/
   env.elements.get('btn-action-confirm').click();
   const createReq = env.posted.filter((m) => m.params?.name === 'create_directory').at(-1);
   assert.ok(createReq);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: createReq.id,
-    result: { structuredContent: { path: 'D:\\dir-a\\fresh-folder' } },
-  });
+  reply(env, createReq.id, { structuredContent: { path: 'D:\\dir-a\\fresh-folder' } });
   await flush();
   assert.strictEqual(env.sandbox.document.activeElement, listEl);
 });
@@ -3185,11 +2616,7 @@ test('browser UX polish: auto folder naming, breadcrumb click edit, Escape prefs
   for (const relPath of target.sharedScripts) env.loadScript(relPath);
   env.loadScriptsTogether(target.pageScripts);
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { updateModelContext: {} });
   await flush();
 
   const makeDir = (dirPath, entries) => ({
@@ -3207,16 +2634,10 @@ test('browser UX polish: auto folder naming, breadcrumb click edit, Escape prefs
     prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [dirPath], sortBy: 'name', sortDir: 'asc' },
   });
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: {
-      structuredContent: makeDir('D:\\demo', [
-        { name: '新建文件夹', path: 'D:\\demo\\新建文件夹', isDirectory: true, size: 0, mtimeMs: 1700000000000 },
-        { name: 'notes.txt', path: 'D:\\demo\\notes.txt', isDirectory: false, ext: '.txt', size: 128, mtimeMs: 1700000000000 },
-      ]),
-    },
-  });
+  emitToolResult(env, makeDir('D:\\demo', [
+    { name: '新建文件夹', path: 'D:\\demo\\新建文件夹', isDirectory: true, size: 0, mtimeMs: 1700000000000 },
+    { name: 'notes.txt', path: 'D:\\demo\\notes.txt', isDirectory: false, ext: '.txt', size: 128, mtimeMs: 1700000000000 },
+  ]));
   await flush();
 
   // 1) New folder auto-increments colliding default name.
@@ -3289,11 +2710,7 @@ test('browser UX polish: auto folder naming, breadcrumb click edit, Escape prefs
   assert.equal(btnRefresh.classList.contains('is-spinning'), true);
 
   const listReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: listReq.id,
-    result: { structuredContent: makeDir('D:\\demo', []) },
-  });
+  reply(env, listReq.id, { structuredContent: makeDir('D:\\demo', []) });
   await flush();
   assert.equal(listEl.getAttribute('aria-busy'), null);
   assert.equal(loadingBar.classList.contains('active'), false);
@@ -3355,11 +2772,7 @@ test('browser defers size sync across active prefs-bar/batch-bar transitions and
   for (const relPath of target.sharedScripts) env.loadScript(relPath);
   env.loadScriptsTogether(target.pageScripts);
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { updateModelContext: {} });
   await flush();
 
   const appEl = env.elements.get('app');
@@ -3405,11 +2818,7 @@ test('browser defers size sync across active prefs-bar/batch-bar transitions and
     prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [], sortBy: 'name', sortDir: 'asc' },
   });
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: { structuredContent: makePayload('D:\\repo', ['a.md', 'b.md']) },
-  });
+  emitToolResult(env, makePayload('D:\\repo', ['a.md', 'b.md']));
   await flush();
 
   const sizeHeights = () => env.posted.filter((m) => m.method === 'ui/notifications/size-changed').map((m) => m.params.height);
@@ -3479,11 +2888,7 @@ test('browser defers size sync across active prefs-bar/batch-bar transitions and
   const staleRefreshReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
   assert.ok(staleRefreshReq);
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: { structuredContent: makePayload('D:\\fresh', ['fresh.md']) },
-  });
+  emitToolResult(env, makePayload('D:\\fresh', ['fresh.md']));
   await flush();
   assert.equal(listEl.getAttribute('aria-busy'), null);
   assert.equal(loadingBar.classList.contains('active'), false);
@@ -3491,11 +2896,7 @@ test('browser defers size sync across active prefs-bar/batch-bar transitions and
   assert.equal(listEl.querySelectorAll('.file-row')[0].querySelector('.file-name').textContent, 'fresh.md');
 
   // Late arrival of stale list_directory response must be dropped.
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: staleRefreshReq.id,
-    result: { structuredContent: makePayload('D:\\stale', ['stale.md']) },
-  });
+  reply(env, staleRefreshReq.id, { structuredContent: makePayload('D:\\stale', ['stale.md']) });
   await flush();
   assert.equal(listEl.querySelectorAll('.file-row')[0].querySelector('.file-name').textContent, 'fresh.md');
 
@@ -3503,21 +2904,13 @@ test('browser defers size sync across active prefs-bar/batch-bar transitions and
   env.elements.get('tab-artifacts').click();
   const staleArtifactsReq = env.posted.filter((m) => m.params?.name === 'get_recent_artifacts').at(-1);
   assert.ok(staleArtifactsReq);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: { isError: true, content: [{ type: 'text', text: '目录权限不足' }] },
-  });
+  emitToolResultParams(env, { isError: true, content: [{ type: 'text', text: '目录权限不足' }] });
   await flush();
   assert.equal(listEl.getAttribute('aria-busy'), null);
   assert.equal(listEl.querySelector('.empty-state')?.textContent, '加载失败：目录权限不足');
 
   // Late response from stale artifacts RPC must not overwrite the error state.
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: staleArtifactsReq.id,
-    result: { structuredContent: { mode: 'artifacts', artifacts: { items: [{ name: 'old.md', path: 'D:\\old.md' }] } } },
-  });
+  reply(env, staleArtifactsReq.id, { structuredContent: { mode: 'artifacts', artifacts: { items: [{ name: 'old.md', path: 'D:\\old.md' }] } } });
   await flush();
   assert.equal(listEl.querySelector('.empty-state')?.textContent, '加载失败：目录权限不足');
 
@@ -3541,11 +2934,7 @@ test('browser empty-state reload actions keep focus in list-container and cancel
   env.sandbox.clearTimeout = (id) => {
     if (timers[id - 1]) timers[id - 1].cleared = true;
   };
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { updateModelContext: {} });
   await flush();
 
   const makePayload = (entries, extra = {}) => ({
@@ -3564,11 +2953,7 @@ test('browser empty-state reload actions keep focus in list-container and cancel
   });
 
   // 1) Empty directory with showHidden=false -> focus & activate "显示隐藏文件" -> reloaded items keep focus in list-container.
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: { structuredContent: makePayload([]) },
-  });
+  emitToolResult(env, makePayload([]));
   const listEl = env.elements.get('list-container');
   const showHiddenBtn = Array.from(listEl.querySelectorAll('button')).find((b) => b.textContent === '显示隐藏文件');
   assert.ok(showHiddenBtn);
@@ -3578,23 +2963,15 @@ test('browser empty-state reload actions keep focus in list-container and cancel
 
   const prefReq = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
   assert.ok(prefReq && prefReq.params.arguments.showHidden === true);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: prefReq.id,
-    result: { structuredContent: { prefs: { showHidden: true, sortBy: 'name', sortDir: 'asc' } } },
-  });
+  reply(env, prefReq.id, { structuredContent: { prefs: { showHidden: true, sortBy: 'name', sortDir: 'asc' } } });
   await flush();
 
   const hiddenReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
   assert.ok(hiddenReq);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: hiddenReq.id,
-    result: {
-      structuredContent: makePayload([
-        { name: '.env', path: 'D:\\empty-test\\.env', isDirectory: false, size: 12, mtimeMs: 1000, ext: '' },
-      ]),
-    },
+  reply(env, hiddenReq.id, {
+    structuredContent: makePayload([
+      { name: '.env', path: 'D:\\empty-test\\.env', isDirectory: false, size: 12, mtimeMs: 1000, ext: '' },
+    ]),
   });
   await flush();
   assert.strictEqual(
@@ -3612,11 +2989,7 @@ test('browser empty-state reload actions keep focus in list-container and cancel
   searchTimer.fn();
   const emptySearchReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
   assert.ok(emptySearchReq && emptySearchReq.params.arguments.query === 'needle');
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: emptySearchReq.id,
-    result: { structuredContent: makePayload([]) },
-  });
+  reply(env, emptySearchReq.id, { structuredContent: makePayload([]) });
   await flush();
   const retryRecBtn = Array.from(listEl.querySelectorAll('button')).find((b) => b.textContent === '含子目录重试');
   assert.ok(retryRecBtn);
@@ -3626,14 +2999,10 @@ test('browser empty-state reload actions keep focus in list-container and cancel
 
   const recReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
   assert.ok(recReq && recReq.params.arguments.recursive === true);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: recReq.id,
-    result: {
-      structuredContent: makePayload([
-        { name: 'needle.md', path: 'D:\\empty-test\\sub\\needle.md', isDirectory: false, size: 18, mtimeMs: 1000, ext: '.md' },
-      ]),
-    },
+  reply(env, recReq.id, {
+    structuredContent: makePayload([
+      { name: 'needle.md', path: 'D:\\empty-test\\sub\\needle.md', isDirectory: false, size: 18, mtimeMs: 1000, ext: '.md' },
+    ]),
   });
   await flush();
   assert.strictEqual(
@@ -3680,11 +3049,7 @@ test('browser search, sort, refresh, and showHidden honor in-flight viewIntent i
   env.sandbox.clearTimeout = (id) => {
     if (timers[id - 1]) timers[id - 1].cleared = true;
   };
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: env.posted[0].id,
-    result: { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } },
-  });
+  answerInitialize(env, { updateModelContext: {} });
   await flush();
 
   const makeDirPayload = (dirPath, names) => ({
@@ -3708,11 +3073,7 @@ test('browser search, sort, refresh, and showHidden honor in-flight viewIntent i
     prefs: { showHidden: false, sortBy: 'name', sortDir: 'asc' },
   });
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: { structuredContent: makeDirPayload('D:\\slow-a', ['a.md', 'sub']) },
-  });
+  emitToolResult(env, makeDirPayload('D:\\slow-a', ['a.md', 'sub']));
   await flush();
 
   const listCalls = () => env.posted.filter((m) => m.params?.name === 'list_directory');
@@ -3743,30 +3104,18 @@ test('browser search, sort, refresh, and showHidden honor in-flight viewIntent i
   chkHidden.checked = true;
   chkHidden.dispatch('change');
   const prefReq = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: prefReq.id,
-    result: { structuredContent: { prefs: { showHidden: true, sortBy: 'name', sortDir: 'asc' } } },
-  });
+  reply(env, prefReq.id, { structuredContent: { prefs: { showHidden: true, sortBy: 'name', sortDir: 'asc' } } });
   await flush();
   assert.equal(listCalls().length, listCountBefore, 'showHidden change during in-flight artifacts load must not cancel artifacts');
 
   // Final artifacts response arrives and preserves the user's in-flight search query (also drain superseded requests).
   for (const stale of artCalls().slice(0, -1)) {
-    env.emitWindowMessage({
-      jsonrpc: '2.0',
-      id: stale.id,
-      result: { structuredContent: { mode: 'artifacts', artifacts: { items: [] } } },
-    });
+    reply(env, stale.id, { structuredContent: { mode: 'artifacts', artifacts: { items: [] } } });
   }
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: artCalls().at(-1).id,
-    result: {
-      structuredContent: {
-        mode: 'artifacts',
-        artifacts: { items: [{ name: 'plan.md', path: 'D:\\plan.md', exists: true, isDirectory: false }] },
-      },
+  reply(env, artCalls().at(-1).id, {
+    structuredContent: {
+      mode: 'artifacts',
+      artifacts: { items: [{ name: 'plan.md', path: 'D:\\plan.md', exists: true, isDirectory: false }] },
     },
   });
   await flush();
@@ -3775,11 +3124,7 @@ test('browser search, sort, refresh, and showHidden honor in-flight viewIntent i
 
   // 2) Switch back to directory D:\slow-a, then start navigating to slow directory D:\slow-b (in-flight).
   env.elements.get('tab-dir').click();
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: listCalls().at(-1).id,
-    result: { structuredContent: makeDirPayload('D:\\slow-a', ['a.md']) },
-  });
+  reply(env, listCalls().at(-1).id, { structuredContent: makeDirPayload('D:\\slow-a', ['a.md']) });
   await flush();
 
   const slowBChip = Array.from(env.elements.get('roots-bar').querySelectorAll('.root-chip')).find((c) =>
@@ -3804,17 +3149,9 @@ test('browser search, sort, refresh, and showHidden honor in-flight viewIntent i
   assert.equal(reqSearchB.params.arguments.query, 'report');
 
   for (const stale of listCalls().slice(-3, -1)) {
-    env.emitWindowMessage({
-      jsonrpc: '2.0',
-      id: stale.id,
-      result: { structuredContent: makeDirPayload('D:\\slow-b', []) },
-    });
+    reply(env, stale.id, { structuredContent: makeDirPayload('D:\\slow-b', []) });
   }
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: reqSearchB.id,
-    result: { structuredContent: makeDirPayload('D:\\slow-b', ['report.md']) },
-  });
+  reply(env, reqSearchB.id, { structuredContent: makeDirPayload('D:\\slow-b', ['report.md']) });
   await flush();
   assert.equal(env.elements.get('btn-back').disabled, false, 'history entry for D:\\slow-b must be preserved across in-flight search');
 
@@ -3826,16 +3163,207 @@ test('browser search, sort, refresh, and showHidden honor in-flight viewIntent i
   const reqF5Back = listCalls().at(-1);
   assert.equal(reqF5Back.params.arguments.path, 'D:\\slow-a');
   assert.equal(reqF5Back.params.arguments.forceRefresh, true);
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: reqBack.id,
-    result: { structuredContent: makeDirPayload('D:\\slow-a', []) },
-  });
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: reqF5Back.id,
-    result: { structuredContent: makeDirPayload('D:\\slow-a', ['a.md']) },
-  });
+  reply(env, reqBack.id, { structuredContent: makeDirPayload('D:\\slow-a', []) });
+  reply(env, reqF5Back.id, { structuredContent: makeDirPayload('D:\\slow-a', ['a.md']) });
   await flush();
   assert.equal(env.elements.get('btn-forward').disabled, false, 'historyIdx must still advance on F5 during in-flight history nav');
+});
+
+test('browser global view offers Quick Look, invalid-pin unpin menu, Shift range batch bar, and F2 rename', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  // Connect as global view (no conversation capabilities -> canPreview() === false).
+  answerInitialize(env, {}, { theme: 'dark' });
+  await flush();
+
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: [
+        { name: 'alpha.md', path: 'D:\\repo\\alpha.md', isDirectory: false, size: 50, mtimeMs: 100, ext: '.md', fileUri: 'file:///D:/repo/alpha.md' },
+        { name: 'beta.ts', path: 'D:\\repo\\beta.ts', isDirectory: false, size: 80, mtimeMs: 200, ext: '.ts', fileUri: 'file:///D:/repo/beta.ts' },
+        { name: 'gamma.json', path: 'D:\\repo\\gamma.json', isDirectory: false, size: 90, mtimeMs: 300, ext: '.json', fileUri: 'file:///D:/repo/gamma.json' },
+      ],
+      totalCount: 3,
+      truncated: false,
+    },
+    roots: [
+      { label: 'D: Work', path: 'D:\\', category: 'drive', badge: '磁盘' },
+      { label: 'gone', path: 'D:\\gone', category: 'pinned-invalid', badge: '已失效' },
+    ],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: ['D:\\gone'], sortBy: 'name', sortDir: 'asc', terminalApp: 'auto', wtMode: 'new_tab' },
+  });
+
+  // In global view (canPreview() === false), Preview button still renders and opens built-in Quick Look!
+  const rows = env.elements.get('list-container').querySelectorAll('.file-row');
+  const previewBtn = rows[0].querySelector('.mini-btn.preview');
+  assert.ok(previewBtn, 'global view must show Quick Look preview button');
+  previewBtn.click();
+  assert.equal(env.elements.get('quick-look-dialog').open, true);
+  const qlReq = env.posted.find((m) => m.params?.name === 'preview_file_content');
+  assert.ok(qlReq);
+  reply(env, qlReq.id, { structuredContent: { ok: true, preview: { kind: 'text', meta: { name: 'alpha.md', path: 'D:\\repo\\alpha.md', size: 50 }, text: '# Alpha', lineCount: 1 } } });
+  await flush();
+  assert.ok(env.elements.get('ql-body').querySelector('code').textContent.includes('# Alpha'));
+  env.elements.get('btn-ql-close').click();
+  assert.equal(env.elements.get('quick-look-dialog').open, false);
+
+  // Quick root chip right-click on invalid pin offers unpin.
+  const chips = env.elements.get('roots-bar').querySelectorAll('.root-chip');
+  chips[1].dispatch('contextmenu', { clientX: 5, clientY: 5 });
+  const rootMenu = env.elements.get('ctx-menu').querySelectorAll('.ctx-item').map((b) => b.children[0].textContent);
+  assert.ok(rootMenu.includes('移除此失效收藏'));
+  env.emitWindowEvent('keydown', { key: 'Escape' });
+
+  // Shift+Click selects range and displays floating batch toolbar.
+  rows[0].dispatch('click');
+  rows[2].dispatch('click', { shiftKey: true });
+  assert.equal(env.elements.get('batch-bar').style.display, 'flex');
+  assert.equal(env.elements.get('batch-count').textContent, '已选 3 项');
+
+  // F2 triggers inline rename input on active selected row.
+  rows[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: 'F2' });
+  const renameInput = env.elements.get('list-container').querySelector('.inline-rename-input');
+  assert.ok(renameInput);
+  assert.equal(renameInput.value, 'alpha.md');
+});
+
+test('browser Quick Look skips cache scan, batch roving tabindex recovers after mode switch, rename Escape restores list focus, and action dialog ignores repeated Enter', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  assert.equal(env.elements.get('btn-sort-dir'), undefined);
+  assert.equal(env.elements.get('ql-cache-text'), undefined);
+  assert.equal(env.elements.get('btn-ql-clean-cache'), undefined);
+
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: [
+        { name: 'a.md', path: 'D:\\repo\\a.md', isDirectory: false, size: 10, mtimeMs: 100, ext: '.md' },
+        { name: 'b.md', path: 'D:\\repo\\b.md', isDirectory: false, size: 20, mtimeMs: 200, ext: '.md' },
+      ],
+      totalCount: 2,
+      truncated: false,
+    },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [], sortBy: 'name', sortDir: 'asc' },
+  });
+
+  // Quick Look must NOT call manage_pasted_cache.
+  const bRows = env.elements.get('list-container').querySelectorAll('.file-row');
+  bRows[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ' });
+  assert.equal(env.elements.get('quick-look-dialog').open, true);
+  assert.equal(env.posted.filter((m) => m.params?.name === 'manage_pasted_cache').length, 0);
+  env.elements.get('btn-ql-close').click();
+
+  // Select 2 items -> batch bar roving tabindex keeps single tab stop (0 on first visible, -1 on others).
+  const batchIds = ['btn-batch-attach', 'btn-batch-copy-files', 'btn-batch-copy-paths', 'btn-batch-trash', 'btn-batch-select-all', 'btn-batch-clear'];
+  const getVisibleBatch = () => batchIds.map((id) => env.elements.get(id)).filter((b) => b && b.style.display !== 'none');
+  bRows[1].dispatch('click', { shiftKey: true });
+  assert.equal(getVisibleBatch().filter((b) => b.tabIndex === 0).length, 1);
+
+  // Move roving active tab stop to btn-batch-trash, then switch to artifacts mode where btn-batch-trash hides.
+  const btnTrash = env.elements.get('btn-batch-trash');
+  btnTrash.focus();
+  env.elements.get('batch-bar').dispatch('focusin', { target: btnTrash });
+  assert.equal(btnTrash.tabIndex, 0);
+
+  env.elements.get('tab-artifacts').click();
+  const artReq = env.posted.find((m) => m.params?.name === 'get_recent_artifacts');
+  reply(env, artReq.id, {
+    structuredContent: {
+      mode: 'artifacts',
+      artifacts: {
+        items: [
+          { name: 'r1.md', path: 'C:\\brain\\c1\\r1.md', conversationId: 'c1', relativePath: 'r1.md', isDirectory: false, size: 10, mtimeMs: 10 },
+          { name: 'r2.md', path: 'C:\\brain\\c1\\r2.md', conversationId: 'c1', relativePath: 'r2.md', isDirectory: false, size: 20, mtimeMs: 20 },
+        ],
+      },
+      roots: [],
+    },
+  });
+  await flush();
+  const artRows = env.elements.get('list-container').querySelectorAll('.file-row');
+  artRows[0].dispatch('click');
+  artRows[1].dispatch('click', { shiftKey: true });
+  assert.equal(btnTrash.style.display, 'none');
+  assert.equal(getVisibleBatch().filter((b) => b.tabIndex === 0).length, 1, 'visible batch toolbar button must regain tabIndex=0');
+
+  // Switch back to directory mode, test Escape on inline rename returns focus to list-container.
+  env.elements.get('tab-dir').click();
+  const dirReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  reply(env, dirReq.id, {
+    structuredContent: {
+      mode: 'directory',
+      listing: {
+        currentPath: 'D:\\repo',
+        parentPath: 'D:\\',
+        breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+        entries: [{ name: 'a.md', path: 'D:\\repo\\a.md', isDirectory: false, size: 10, mtimeMs: 100, ext: '.md' }],
+        totalCount: 1,
+        truncated: false,
+      },
+      roots: [],
+    },
+  });
+  await flush();
+  env.elements.get('list-container').querySelector('.file-row').dispatch('click');
+  env.emitWindowEvent('keydown', { key: 'F2' });
+  const renInput = env.elements.get('list-container').querySelector('.inline-rename-input');
+  renInput.dispatch('keydown', { key: 'Escape' });
+  assert.strictEqual(env.sandbox.document.activeElement, env.elements.get('list-container'));
+
+  // Action Dialog rapid Enter while disabled must not send duplicate create_directory.
+  env.elements.get('btn-new-folder').click();
+  env.elements.get('action-dialog-input').value = 'sub-a';
+  env.elements.get('action-dialog-input').dispatch('keydown', { key: 'Enter' });
+  env.elements.get('action-dialog-input').dispatch('keydown', { key: 'Enter' });
+  assert.equal(env.posted.filter((m) => m.params?.name === 'create_directory').length, 1);
+});
+
+test('browser pushes stateless context attachments and clears invalid pins on demand', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  reply(env, env.posted[0].id, { hostCapabilities: { updateModelContext: {} } });
+  await flush();
+  const el = (id) => env.elements.get(id);
+  const itemA = { path: 'D:/repo/file-a', name: 'file-a', isDirectory: false };
+  const itemB = { path: 'D:/repo/file-b', name: 'file-b', isDirectory: false };
+  emitToolResult(env, { mode: 'directory', listing: { currentPath: 'D:/repo', entries: [itemA, itemB] },
+    roots: [{ path: 'D:/gone', label: 'gone', category: 'pinned-invalid', badge: '已失效' }] });
+  const rows = el('list-container').querySelectorAll('.file-row');
+  rows[0].dispatch('contextmenu', { clientX: 1, clientY: 1 });
+  el('ctx-menu').querySelectorAll('.ctx-item').find((b) => b.children[0].textContent === '引用到当前对话').click();
+  const firstAttach = env.posted.find((m) => m.method === 'ui/update-model-context');
+  assert.ok(firstAttach.params.content[0].text.includes('D:/repo/file-a'));
+  reply(env, firstAttach.id, {});
+  await flush();
+  assert.equal(el('list-container').querySelector('.attached-tag'), null);
+  assert.equal(el('btn-clear-attached'), undefined);
+
+  // Attaching another file sends only the new file (never resurrecting prior items), and re-opening menu on file-a still offers single-click attach.
+  rows[1].dispatch('contextmenu', { clientX: 1, clientY: 1 });
+  el('ctx-menu').querySelectorAll('.ctx-item').find((b) => b.children[0].textContent === '引用到当前对话').click();
+  const secondAttach = env.posted.filter((m) => m.method === 'ui/update-model-context').at(-1);
+  assert.ok(secondAttach.params.content[0].text.includes('D:/repo/file-b'));
+  assert.equal(secondAttach.params.content[0].text.includes('D:/repo/file-a'), false);
+  reply(env, secondAttach.id, {});
+  await flush();
+
+  rows[0].dispatch('contextmenu', { clientX: 1, clientY: 1 });
+  assert.ok(el('ctx-menu').querySelectorAll('.ctx-item').some((b) => b.children[0].textContent === '引用到当前对话'));
+  assert.match(el('btn-clear-invalid-pins').textContent, /1/);
+  el('btn-clear-invalid-pins').click();
+  const clean = env.posted.find((m) => m.params?.name === 'update_browser_prefs');
+  assert.equal(clean.params.arguments.clearInvalidPins, true);
+  reply(env, clean.id, { structuredContent: { removedPins: 1, roots: [], prefs: { pinnedPaths: [] } } });
+  await flush();
+  assert.equal(el('btn-clear-invalid-pins').style.display, 'none');
 });

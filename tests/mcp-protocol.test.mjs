@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { PLUGIN_ROOT, readPluginVersion } from '../server/paths.mjs';
+import { makeTempDir } from './helpers/fixtures.mjs';
 
 function startServer(dataDir) {
   const child = spawn(process.execPath, [path.join(PLUGIN_ROOT, 'server', 'index.mjs'), `--data_dir=${dataDir}`], {
@@ -45,7 +45,7 @@ function startServer(dataDir) {
 }
 
 test('MCP stdio server handles handshake, tools, resources, validation, and drains in-flight work on EOF', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-mcp-'));
+  const tmpDir = makeTempDir('win-explorer-mcp-');
   const sampleFile = path.join(tmpDir, 'sample.md');
   fs.writeFileSync(sampleFile, '# hello', 'utf8');
 

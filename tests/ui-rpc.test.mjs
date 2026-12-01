@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createBrowserSandbox } from './helpers/dom-sandbox.mjs';
-
-const flush = () => new Promise((resolve) => setImmediate(resolve));
+import { answerInitialize, emitHostContext, emitToolResult, flush, reply, replyError } from './helpers/ui-host.mjs';
 
 test('shared UI utilities, stateless context attach, and item-ui menu guards work cleanly', async () => {
   const env = createBrowserSandbox();
@@ -88,14 +87,14 @@ test('shared UI utilities, stateless context attach, and item-ui menu guards wor
   const p1 = actions.attachToContext(itemA, null, '文件卡片');
   const req1 = env.posted.find((m) => m.method === 'ui/update-model-context');
   assert.ok(req1.params.content[0].text.includes('D:\\repo\\a.mjs'));
-  env.emitWindowMessage({ jsonrpc: '2.0', id: req1.id, result: {} });
+  reply(env, req1.id, {});
   await p1;
 
   const p2 = actions.attachToContext(itemB, null, '文件卡片');
   const req2 = env.posted.filter((m) => m.method === 'ui/update-model-context')[1];
   assert.equal(req2.params.content[0].text.includes('D:\\repo\\a.mjs'), false);
   assert.ok(req2.params.content[0].text.includes('D:\\repo\\b.mjs'));
-  env.emitWindowMessage({ jsonrpc: '2.0', id: req2.id, result: {} });
+  reply(env, req2.id, {});
   await p2;
 
   // Menu always shows single-click "引用到当前对话" (no stale toggle or clear-all entry).
@@ -109,7 +108,7 @@ test('shared UI utilities, stateless context attach, and item-ui menu guards wor
   assert.ok(req3.params.content[0].text.includes('2 个路径'));
   assert.ok(req3.params.content[0].text.includes('D:\\repo\\a.mjs'));
   assert.ok(req3.params.content[0].text.includes('D:\\repo\\b.mjs'));
-  env.emitWindowMessage({ jsonrpc: '2.0', id: req3.id, result: {} });
+  reply(env, req3.id, {});
   await p3;
 });
 
@@ -136,13 +135,9 @@ test('rpc bridge verifies event.source, tracks hostContext maxHeight, and accura
   assert.equal(bridge.isConnected(), false);
 
   // Connect as global view (empty hostCapabilities) -> canPreview() MUST become false!
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: initId,
-    result: {
-      hostCapabilities: {},
-      hostContext: { theme: 'dark', containerDimensions: { maxHeight: 540 } },
-    },
+  reply(env, initId, {
+    hostCapabilities: {},
+    hostContext: { theme: 'dark', containerDimensions: { maxHeight: 540 } },
   });
   await connectPromise;
 
@@ -151,11 +146,7 @@ test('rpc bridge verifies event.source, tracks hostContext maxHeight, and accura
   assert.equal(bridge.canPreview(), false);
   assert.equal(bridge.getMaxInlineHeight(800), 540);
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: { structuredContent: { items: [] } },
-  });
+  emitToolResult(env, { items: [] });
   assert.deepEqual(JSON.parse(JSON.stringify(receivedResult)), { structuredContent: { items: [] } });
 });
 
@@ -176,26 +167,22 @@ test('rpc bridge queues tools/call at 4 in-flight without blocking host UI reque
   const msgPromise = bridge.sendRequest('ui/message', { role: 'user', content: [{ type: 'text', text: 'hi' }] });
   const uiMsg = env.posted.find((m) => m.method === 'ui/message');
   assert.ok(uiMsg);
-  env.emitWindowMessage({ jsonrpc: '2.0', id: uiMsg.id, result: {} });
+  reply(env, uiMsg.id, {});
   await msgPromise;
 
-  env.emitWindowMessage({ jsonrpc: '2.0', id: toolPosts()[0].id, result: { structuredContent: { ok: 0 } } });
+  reply(env, toolPosts()[0].id, { structuredContent: { ok: 0 } });
   await flush();
   assert.equal(toolPosts().length, 5);
   assert.equal(toolPosts()[4].params.name, 'tool_4');
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: toolPosts()[1].id,
-    result: { isError: true, content: [{ type: 'text', text: 'boom' }] },
-  });
+  reply(env, toolPosts()[1].id, { isError: true, content: [{ type: 'text', text: 'boom' }] });
   await assert.rejects(calls[1], /boom/);
   await flush();
   assert.equal(toolPosts().length, 6);
   assert.equal(toolPosts()[5].params.name, 'tool_5');
 
   for (const idx of [2, 3, 4, 5]) {
-    env.emitWindowMessage({ jsonrpc: '2.0', id: toolPosts()[idx].id, result: { structuredContent: { ok: idx } } });
+    reply(env, toolPosts()[idx].id, { structuredContent: { ok: idx } });
   }
   const results = await Promise.all([calls[0], calls[2], calls[3], calls[4], calls[5]]);
   assert.deepEqual(
@@ -248,18 +235,14 @@ test('startNewConversation uses Antigravity target=new meta and context menu gat
     { 'com.google.antigravity/message': { target: 'new' } }
   );
 
-  env.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: msgReq.id,
-    result: { _meta: { 'com.google.antigravity/message': { conversationId: 'conv1234-5678' } } },
-  });
+  reply(env, msgReq.id, { _meta: { 'com.google.antigravity/message': { conversationId: 'conv1234-5678' } } });
   await runPromise;
   assert.equal(notices[0].isError, false);
   assert.ok(notices[0].msg.includes('conv1234'));
 
   const failPromise = actions.startNewConversation(dirItem, null, '文件浏览器');
   const msgReq2 = env.posted.filter((m) => m.method === 'ui/message')[1];
-  env.emitWindowMessage({ jsonrpc: '2.0', id: msgReq2.id, result: { isError: true } });
+  reply(env, msgReq2.id, { isError: true });
   await failPromise;
   assert.equal(notices[1].isError, true);
 });
@@ -448,14 +431,14 @@ test('context-menu quick-action bar, on-demand short-card expansion, focus scrol
   const firstReq = env.posted.filter((m) => m.method === 'ui/update-model-context');
   assert.equal(firstReq.length, 1, 'Second attach must queue until first completes');
 
-  env.emitWindowMessage({ jsonrpc: '2.0', id: firstReq[0].id, error: { message: 'boom' } });
+  replyError(env, firstReq[0].id, { message: 'boom' });
   await p1;
   await flush();
   const secondReqs = env.posted.filter((m) => m.method === 'ui/update-model-context');
   assert.equal(secondReqs.length, 2);
   assert.ok(secondReqs[1].params.content[0].text.includes('b.mjs'));
   assert.equal(secondReqs[1].params.content[0].text.includes('a.mjs'), false);
-  env.emitWindowMessage({ jsonrpc: '2.0', id: secondReqs[1].id, result: {} });
+  reply(env, secondReqs[1].id, {});
   await p2;
   assert.equal(notices.length, 2);
   assert.equal(notices[0].isError, true);
@@ -599,11 +582,7 @@ test('rpc bridge prevents dark-host white flash with data-host-ready and infers 
     method: 'ui/notifications/tool-input',
     params: { arguments: { title: 'Early' } },
   });
-  envDark.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/tool-result',
-    params: { structuredContent: { title: 'Early' } },
-  });
+  emitToolResult(envDark, { title: 'Early' });
   envDark.emitWindowMessage({
     jsonrpc: '2.0',
     method: 'ui/notifications/tool-cancelled',
@@ -615,15 +594,8 @@ test('rpc bridge prevents dark-host white flash with data-host-ready and infers 
   assert.equal(rootDark.getAttribute('data-host-ready'), null, 'tool notifications must not reveal before hostContext arrives');
 
   const connDark = rpcDark.connect();
-  envDark.emitWindowMessage({
-    jsonrpc: '2.0',
-    id: envDark.posted[0].id,
-    result: {
-      hostCapabilities: {},
-      hostContext: {
-        styles: { variables: { '--color-background-primary': '#1e1f22' } },
-      },
-    },
+  answerInitialize(envDark, {}, {
+    styles: { variables: { '--color-background-primary': '#1e1f22' } },
   });
   await connDark;
   assert.equal(rootDark.getAttribute('data-host-ready'), '');
@@ -631,25 +603,13 @@ test('rpc bridge prevents dark-host white flash with data-host-ready and infers 
   assert.equal(timers[0].cleared, true);
 
   // Subsequent host-context-changed with light RGB background updates inferred data-theme when theme is still implicit.
-  envDark.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/host-context-changed',
-    params: { styles: { variables: { '--color-background-primary': 'rgb(252, 252, 253)' } } },
-  });
+  emitHostContext(envDark, { styles: { variables: { '--color-background-primary': 'rgb(252, 252, 253)' } } });
   assert.equal(rootDark.getAttribute('data-theme'), 'light');
 
   // Explicit hostContext.theme takes precedence and is not overwritten by later variables-only updates.
-  envDark.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/host-context-changed',
-    params: { theme: 'dark', styles: { variables: { '--color-background-primary': '#fcfcfd' } } },
-  });
+  emitHostContext(envDark, { theme: 'dark', styles: { variables: { '--color-background-primary': '#fcfcfd' } } });
   assert.equal(rootDark.getAttribute('data-theme'), 'dark');
-  envDark.emitWindowMessage({
-    jsonrpc: '2.0',
-    method: 'ui/notifications/host-context-changed',
-    params: { styles: { variables: { '--color-background-primary': '#ffffff' } } },
-  });
+  emitHostContext(envDark, { styles: { variables: { '--color-background-primary': '#ffffff' } } });
   assert.equal(rootDark.getAttribute('data-theme'), 'dark');
 
   // 2) Fallback timer reveals standalone preview after 180ms even when no host responds.
