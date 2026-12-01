@@ -27,10 +27,12 @@ import {
   openWithDefaultApp,
   pickLocalFiles,
   readFilesFromSystemClipboard,
+  renderPdfPage,
   revealInSystemExplorer,
   winShell,
 } from './shell.mjs';
 import { createBrowserService } from './fs-browse.mjs';
+import { createMediaServer } from './media-server.mjs';
 import { TOOLS, createToolHandler } from './tools/index.mjs';
 
 const SERVER_INFO = {
@@ -60,10 +62,14 @@ const browserService = createBrowserService({
   getCachedDrives: getCachedWindowsDrives,
 });
 
+const mediaServer = createMediaServer();
+mediaServer.ensureStarted().catch(() => {});
+
 const handleToolCall = createToolHandler({
   stateStore,
   questionStore,
   pastedImagesDir: PASTED_IMAGES_DIR,
+  mediaServer,
   shell: {
     warmUp: () => winShell.warmUp(),
     revealInSystemExplorer,
@@ -75,6 +81,7 @@ const handleToolCall = createToolHandler({
     readFilesFromSystemClipboard,
     pickLocalFiles,
     makeImageThumb,
+    renderPdfPage,
     moveToRecycleBin,
     getDrives: getWindowsDrivesFast,
     getCachedDrives: getCachedWindowsDrives,
@@ -202,13 +209,19 @@ async function handleMessage(msg) {
     }
 
     if (method === 'resources/list') {
+      const mediaOrigin = await mediaServer.ensureStarted().catch(() => null);
       sendResponse(id, {
         resources: RESOURCE_CATALOG.map((r) => ({
           uri: r.uri,
           name: r.name,
           description: r.description,
           mimeType: r.mimeType,
-          _meta: { ui: { prefersBorder: r.prefersBorder } },
+          _meta: {
+            ui: {
+              prefersBorder: r.prefersBorder,
+              ...(mediaOrigin ? { csp: { resourceDomains: [mediaOrigin] } } : {}),
+            },
+          },
         })),
       });
       return;
@@ -221,13 +234,19 @@ async function handleMessage(msg) {
         sendError(id, -32602, `Resource not found: ${uri}`);
         return;
       }
+      const mediaOrigin = await mediaServer.ensureStarted().catch(() => null);
       sendResponse(id, {
         contents: [
           {
             uri,
             mimeType: APP_MIME_TYPE,
             text: readResourceHtml(resource),
-            _meta: { ui: { prefersBorder: resource.prefersBorder } },
+            _meta: {
+              ui: {
+                prefersBorder: resource.prefersBorder,
+                ...(mediaOrigin ? { csp: { resourceDomains: [mediaOrigin] } } : {}),
+              },
+            },
           },
         ],
       });
@@ -254,6 +273,7 @@ let inFlightCount = 0;
 
 function cleanup() {
   disposeActivePickers();
+  mediaServer.close();
   winShell.dispose();
 }
 

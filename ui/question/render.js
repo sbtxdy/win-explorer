@@ -70,6 +70,18 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
       });
       chip.appendChild(btnParent);
     }
+  } else if (!fileItem.isDirectory && !fileItem.isBrokenLink && isExtraPreviewFile(fileItem)) {
+    const btnExtraPrev = document.createElement('button');
+    btnExtraPrev.type = 'button';
+    btnExtraPrev.className = 'file-chip-btn';
+    btnExtraPrev.textContent = '预览';
+    btnExtraPrev.title = '增强预览此文件';
+    if (targetName) btnExtraPrev.setAttribute('aria-label', `预览 ${targetName}`);
+    btnExtraPrev.addEventListener('click', (e) => {
+      e.stopPropagation();
+      quickLook.open(fileItem);
+    });
+    chip.appendChild(btnExtraPrev);
   } else if (!fileItem.isDirectory && !fileItem.isBrokenLink && rpc.canPreview() && fileItem.fileUri) {
     const btnPrev = document.createElement('button');
     btnPrev.type = 'button';
@@ -129,7 +141,16 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
   chip.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    openItemContextMenu({ ctxMenu, rpc, actions, item: fileItem, rowEl: chip, clientX: e.clientX, clientY: e.clientY });
+    openItemContextMenu({
+      ctxMenu,
+      rpc,
+      actions,
+      item: fileItem,
+      rowEl: chip,
+      clientX: e.clientX,
+      clientY: e.clientY,
+      onQuickLook: (targetItem) => quickLook.open(targetItem),
+    });
   });
 
   return chip;

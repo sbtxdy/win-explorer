@@ -1,11 +1,14 @@
 import fs from 'node:fs';
 import { win32 as path } from 'node:path';
+import { detectBinaryFormat, formatHexDumpLines } from './binary-inspect.mjs';
 import {
   REMOTE_ACTION_TIMEOUT_MS,
   getRemoteProbeTimeoutMs,
   isRemoteOrNetworkPath,
 } from './fs-browse.mjs';
 import { TIMEOUT_SENTINEL, inspectFilePathAsync, runRemoteIo } from './paths.mjs';
+import { inspectPdfFile } from './pdf-inspect.mjs';
+import { inspectSqliteFile } from './sqlite-inspect.mjs';
 
 const IMAGE_MIME_MAP = new Map([
   ['.png', 'image/png'],
@@ -21,16 +24,21 @@ const IMAGE_MIME_MAP = new Map([
 const WIN_RESERVED_NAMES = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
 const WIN_ILLEGAL_CHARS = /[<>:"/\\|?*\x00-\x1f]/;
 
-const MAX_TEXT_PREVIEW_BYTES = 128 * 1024;
-const MAX_DIRECT_IMAGE_BYTES = 2 * 1024 * 1024;
-const MAX_DIRECT_THUMB_BYTES = 200 * 1024;
+export const MAX_TEXT_PREVIEW_BYTES = 128 * 1024;
+export const MAX_DIRECT_IMAGE_BYTES = 2 * 1024 * 1024;
+export const MAX_DIRECT_THUMB_BYTES = 200 * 1024;
 const MAX_GDI_THUMB_BYTES = 32 * 1024 * 1024;
+export const MAX_CHUNK_BYTES = 2 * 1024 * 1024;
+export const DEFAULT_CHUNK_BYTES = 1536 * 1024;
+export const MAX_STREAM_FILE_BYTES = 32 * 1024 * 1024;
+
+const SQLITE_EXTENSIONS = new Set(['.sqlite', '.sqlite3', '.db', '.db3']);
 
 export function isImageExt(ext) {
   return IMAGE_MIME_MAP.has(String(ext || '').toLowerCase());
 }
 
-function getImageMimeType(ext) {
+export function getImageMimeType(ext) {
   return IMAGE_MIME_MAP.get(String(ext || '').toLowerCase()) || null;
 }
 
@@ -304,6 +312,34 @@ export async function readQuickLookPreview(
     };
   }
 
+  if (meta.ext === '.pdf') {
+    const pdfRes = await inspectPdfFile(meta.path, meta.size);
+    if (pdfRes.ok) {
+      return {
+        ok: true,
+        preview: {
+          kind: 'pdf',
+          meta,
+          pdf: pdfRes.pdf,
+        },
+      };
+    }
+  }
+
+  if (SQLITE_EXTENSIONS.has(meta.ext)) {
+    const sqlRes = await inspectSqliteFile(meta.path);
+    if (sqlRes.ok) {
+      return {
+        ok: true,
+        preview: {
+          kind: 'sqlite',
+          meta,
+          sqlite: sqlRes.sqlite,
+        },
+      };
+    }
+  }
+
   let handle;
   let timedOutIo = false;
   try {
@@ -354,6 +390,8 @@ export async function readQuickLookPreview(
           kind: 'binary',
           meta,
           reason: '二进制文件，请用系统默认程序打开',
+          magic: detectBinaryFormat(slice, meta.ext),
+          hexDump: formatHexDumpLines(slice, 4096),
         },
       };
     }
@@ -389,6 +427,80 @@ export async function readQuickLookPreview(
         } catch {
           // Ignore close error.
         }
+      }
+    }
+  }
+}
+
+/**
+ * Read a bounded binary slice from a local file for client-side preview engines.
+ */
+export async function readFileChunk(
+  targetPath,
+  {
+    offset = 0,
+    length = DEFAULT_CHUNK_BYTES,
+    maxTotalBytes = MAX_STREAM_FILE_BYTES,
+    knownDrives = [],
+    remoteTimeoutMs = REMOTE_ACTION_TIMEOUT_MS,
+  } = {}
+) {
+  const timeoutMs = getRemoteProbeTimeoutMs(targetPath, knownDrives, remoteTimeoutMs);
+  const meta = await inspectFilePathAsync(targetPath, { timeoutMs });
+  if (!meta.exists) {
+    return { ok: false, error: `文件或目录不存在：${targetPath}` };
+  }
+  if (meta.isDirectory || meta.isBrokenLink) {
+    return { ok: false, error: '目标不是可读取的普通文件' };
+  }
+  if (meta.size > maxTotalBytes) {
+    return {
+      ok: false,
+      tooLarge: true,
+      totalSize: meta.size,
+      maxTotalBytes,
+      error: `文件体积超过内置预览上限（${Math.round(maxTotalBytes / (1024 * 1024))} MB），请使用默认程序打开`,
+    };
+  }
+
+  const safeOffset = Math.max(0, Number.isFinite(Number(offset)) ? Math.floor(Number(offset)) : 0);
+  const safeLength = Math.max(
+    1,
+    Math.min(MAX_CHUNK_BYTES, Number.isFinite(Number(length)) ? Math.floor(Number(length)) : DEFAULT_CHUNK_BYTES)
+  );
+  const remaining = Math.max(0, meta.size - safeOffset);
+  const readLen = Math.min(safeLength, remaining);
+
+  let handle;
+  try {
+    handle = await fs.promises.open(meta.path, 'r');
+    let bytesRead = 0;
+    let base64 = '';
+    if (readLen > 0) {
+      const buf = Buffer.allocUnsafe(readLen);
+      const res = await handle.read(buf, 0, readLen, safeOffset);
+      bytesRead = res.bytesRead;
+      base64 = buf.subarray(0, bytesRead).toString('base64');
+    }
+    return {
+      ok: true,
+      name: meta.name,
+      ext: meta.ext,
+      totalSize: meta.size,
+      mtimeMs: meta.mtimeMs,
+      offset: safeOffset,
+      bytesRead,
+      eof: safeOffset + bytesRead >= meta.size,
+      base64,
+    };
+  } catch (err) {
+    return { ok: false, error: `读取文件分片失败：${err.code || err.message}` };
+  } finally {
+    if (handle) {
+      try {
+        await handle.close();
+      } catch {
+        // Ignore close error.
       }
     }
   }

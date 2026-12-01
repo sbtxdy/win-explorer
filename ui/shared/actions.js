@@ -148,15 +148,17 @@ function announceAria(text, isError = false) {
 
 function getIconName(item) {
   if (item && item.isDirectory) return 'folder';
+  const name = String((item && (item.name || item.path)) || '').toLowerCase();
+  if (name.endsWith('.tar.gz')) return 'archive';
   const ext = ((item && item.ext) || '').toLowerCase();
-  if (['.md', '.mdx', '.txt', '.rtf'].includes(ext)) return 'doc';
-  if (IMAGE_EXTS.has(ext)) return 'image';
+  if (['.md', '.mdx', '.txt', '.rtf', '.srt', '.vtt', '.ass', '.ssa'].includes(ext)) return 'doc';
+  if (IMAGE_EXTS.has(ext) || ['.tiff', '.tif', '.heic', '.heif', '.psd', '.psb'].includes(ext)) return 'image';
   if (['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.go', '.rs', '.java', '.c', '.cpp', '.cs', '.ps1', '.bat', '.cmd', '.sh'].includes(ext)) return 'code';
-  if (['.json', '.yaml', '.yml', '.toml', '.xml', '.env', '.ini'].includes(ext)) return 'config';
+  if (['.json', '.yaml', '.yml', '.toml', '.xml', '.env', '.ini', '.hex', '.jdx', '.dx', '.vcd', '.kicad_sch', '.kicad_pcb', '.dfu'].includes(ext)) return 'config';
   if (['.pdf'].includes(ext)) return 'pdf';
-  if (['.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.csv'].includes(ext)) return 'sheet';
-  if (['.zip', '.7z', '.rar', '.tar', '.gz', '.exe', '.msi'].includes(ext)) return 'archive';
-  if (['.mp4', '.mov', '.mkv', '.webm', '.mp3', '.wav', '.flac'].includes(ext)) return 'media';
+  if (['.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.csv', '.tsv', '.sqlite', '.sqlite3', '.db', '.db3'].includes(ext)) return 'sheet';
+  if (['.zip', '.7z', '.rar', '.tar', '.gz', '.tgz', '.jar', '.war', '.apk', '.xz', '.bz2', '.zst', '.exe', '.msi'].includes(ext)) return 'archive';
+  if (['.mp4', '.mov', '.mkv', '.webm', '.m4v', '.mp3', '.wav', '.ogg', '.oga', '.m4a', '.aac', '.flac', '.opus'].includes(ext)) return 'media';
   if (['.html', '.css', '.scss'].includes(ext)) return 'web';
   return 'file';
 }

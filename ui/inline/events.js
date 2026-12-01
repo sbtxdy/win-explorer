@@ -76,6 +76,7 @@ elClearFilter.addEventListener('click', () => {
 
 window.addEventListener('keydown', (e) => {
   if (ctxMenu.handleKeydown(e)) return;
+  if (quickLook.isOpen()) return;
 
   const target = e.target;
   const tag = ((target && target.tagName) || '').toUpperCase();
@@ -179,7 +180,17 @@ window.addEventListener('keydown', (e) => {
       e.preventDefault();
       openAnchoredMenu(
         menuRow,
-        (x, y, options) => openItemContextMenu({ ctxMenu, rpc, actions, item: menuItem, rowEl: menuRow, clientX: x, clientY: y, options }),
+        (x, y, options) => openItemContextMenu({
+          ctxMenu,
+          rpc,
+          actions,
+          item: menuItem,
+          rowEl: menuRow,
+          clientX: x,
+          clientY: y,
+          options,
+          onQuickLook: (targetItem) => quickLook.open(targetItem),
+        }),
         { offsetX: 48, offsetY: -4 }
       );
     }

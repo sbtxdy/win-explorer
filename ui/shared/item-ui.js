@@ -1,4 +1,5 @@
 const { formatItemRef, formatMarkdownLink, flashButtonCopied } = window.WinExplorerUtils;
+const { isExtraPreviewFile } = window.WinExplorerExtraPreview || { isExtraPreviewFile: () => false };
 
 function compactMenuSeparators(entries) {
   const out = [];
@@ -62,7 +63,10 @@ function buildItemContextMenu({
     } else if (item.parentDir && item.parentExists !== false) {
       entries.push({ label: '打开上级目录', icon: 'folder-up', action: () => actions.openFolder(item.parentDir, rowEl) });
     }
-    if (exists && !broken && canPreview && item.fileUri) {
+    const preferExtra = exists && !broken && typeof onQuickLook === 'function' && isExtraPreviewFile(item);
+    if (preferExtra) {
+      quickActions.push({ label: '预览', title: '增强预览此文件', icon: 'eye', tone: 'preview', action: () => onQuickLook(item, rowEl) });
+    } else if (exists && !broken && canPreview && item.fileUri) {
       quickActions.push({ label: '预览', title: '在侧栏直接预览', icon: 'eye', tone: 'preview', action: () => actions.previewInAuxPane(item, rowEl) });
     } else if (exists && !broken && typeof onQuickLook === 'function') {
       quickActions.push({ label: '预览', title: '快速预览 (Space)', icon: 'eye', tone: 'preview', action: () => onQuickLook(item, rowEl) });
@@ -81,7 +85,14 @@ function buildItemContextMenu({
     entries.push({ type: 'sep' });
   }
 
-  if (exists && !broken && typeof onQuickLook === 'function' && (item.isDirectory || (canPreview && item.fileUri))) {
+  if (exists && !broken && typeof onQuickLook === 'function' && isExtraPreviewFile(item) && canPreview && item.fileUri) {
+    entries.push({
+      label: '尝试原生侧栏预览',
+      icon: 'eye',
+      action: () => actions.previewInAuxPane(item, rowEl),
+    });
+    entries.push({ type: 'sep' });
+  } else if (exists && !broken && typeof onQuickLook === 'function' && (item.isDirectory || (canPreview && item.fileUri))) {
     entries.push({
       label: item.isDirectory ? '查看属性' : '快速预览',
       icon: 'eye',
@@ -224,7 +235,20 @@ function createItemRowActions({
   }
 
   if (!item.isDirectory && exists && !broken) {
-    if (canPreview && item.fileUri) {
+    if (typeof onQuickLook === 'function' && isExtraPreviewFile(item)) {
+      const btnExtra = document.createElement('button');
+      btnExtra.type = 'button';
+      btnExtra.className = 'mini-btn preview';
+      btnExtra.dataset.rowAction = 'preview';
+      btnExtra.textContent = '预览';
+      btnExtra.title = '增强预览此文件';
+      if (targetName) btnExtra.setAttribute('aria-label', `预览 ${targetName}`);
+      btnExtra.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onQuickLook(item, rowEl);
+      });
+      wrap.appendChild(btnExtra);
+    } else if (canPreview && item.fileUri) {
       const btnPreview = document.createElement('button');
       btnPreview.type = 'button';
       btnPreview.className = 'mini-btn preview';

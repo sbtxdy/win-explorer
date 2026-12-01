@@ -937,6 +937,128 @@ function Write-B64Response($obj) {
     [Console]::Out.Flush()
 }
 
+$script:WinRtPdfLoaded = $false
+$script:WinRtAsTaskGeneric = $null
+$script:WinRtAsTaskAction = $null
+
+function Ensure-WinRtPdfLoaded {
+    if ($script:WinRtPdfLoaded) { return }
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    [void][Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
+    [void][Windows.Data.Pdf.PdfDocument, Windows.Data.Pdf, ContentType = WindowsRuntime]
+    [void][Windows.Data.Pdf.PdfPageRenderOptions, Windows.Data.Pdf, ContentType = WindowsRuntime]
+    [void][Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Storage.Streams, ContentType = WindowsRuntime]
+    $methods = [System.WindowsRuntimeSystemExtensions].GetMethods()
+    $script:WinRtAsTaskGeneric = ($methods | Where-Object {
+        $_.Name -eq 'AsTask' -and
+        $_.IsGenericMethodDefinition -and
+        $_.GetParameters().Count -eq 1 -and
+        $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+    }) | Select-Object -First 1
+    $script:WinRtAsTaskAction = ($methods | Where-Object {
+        $_.Name -eq 'AsTask' -and
+        (-not $_.IsGenericMethodDefinition) -and
+        $_.GetParameters().Count -eq 1 -and
+        $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction'
+    }) | Select-Object -First 1
+    if ($null -eq $script:WinRtAsTaskGeneric -or $null -eq $script:WinRtAsTaskAction) {
+        throw 'Windows Runtime AsTask helpers unavailable'
+    }
+    $script:WinRtPdfLoaded = $true
+}
+
+function Await-WinRtOp($winRtOp, [Type]$resultType) {
+    $task = $script:WinRtAsTaskGeneric.MakeGenericMethod($resultType).Invoke($null, @($winRtOp))
+    return $task.GetAwaiter().GetResult()
+}
+
+function Await-WinRtAction($winRtAction) {
+    $task = $script:WinRtAsTaskAction.Invoke($null, @($winRtAction))
+    $task.GetAwaiter().GetResult()
+}
+
+function Render-PdfPageDataUrl([string]$filePath, [int]$pageIndex, [int]$maxDim) {
+    Ensure-WinRtPdfLoaded
+    if ($pageIndex -lt 0) { $pageIndex = 0 }
+    if ($maxDim -lt 320) { $maxDim = 320 }
+    if ($maxDim -gt 2400) { $maxDim = 2400 }
+
+    $storageFile = Await-WinRtOp ([Windows.Storage.StorageFile]::GetFileFromPathAsync($filePath)) ([Windows.Storage.StorageFile])
+    $pdfDoc = Await-WinRtOp ([Windows.Data.Pdf.PdfDocument]::LoadFromFileAsync($storageFile)) ([Windows.Data.Pdf.PdfDocument])
+    $pageCount = [int]$pdfDoc.PageCount
+    if ($pageCount -le 0) {
+        throw 'PDF has no renderable pages'
+    }
+    $idx = [Math]::Max(0, [Math]::Min($pageIndex, $pageCount - 1))
+    $isProtected = [bool]$pdfDoc.IsPasswordProtected
+    $page = $null
+    $memStream = $null
+    $winStream = $null
+    $netMs = $null
+    try {
+        $page = $pdfDoc.GetPage([uint32]$idx)
+        $pw = [double]$page.Size.Width
+        $ph = [double]$page.Size.Height
+        if ($pw -le 0 -or $ph -le 0) {
+            $pw = 595.0
+            $ph = 842.0
+        }
+        $scale = [double]$maxDim / [double][Math]::Max($pw, $ph)
+        $destW = [Math]::Max(1, [uint32][Math]::Round($pw * $scale))
+        $destH = [Math]::Max(1, [uint32][Math]::Round($ph * $scale))
+
+        $opts = New-Object Windows.Data.Pdf.PdfPageRenderOptions
+        $opts.DestinationWidth = $destW
+        $opts.DestinationHeight = $destH
+
+        $memStream = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
+        Await-WinRtAction ($page.RenderToStreamAsync($memStream, $opts))
+        [void]$memStream.Seek(0)
+        $winStream = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($memStream)
+        $netMs = New-Object System.IO.MemoryStream
+        $winStream.CopyTo($netMs)
+        $pngBytes = $netMs.ToArray()
+        $mime = 'image/png'
+        $outBytes = $pngBytes
+
+        if ($pngBytes.Length -gt 1500000) {
+            $netMs.Position = 0
+            $srcImg = $null
+            $jpgMs = $null
+            try {
+                $srcImg = [System.Drawing.Image]::FromStream($netMs)
+                $jpegCodec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
+                if ($null -ne $jpegCodec) {
+                    $jpgMs = New-Object System.IO.MemoryStream
+                    $encParams = New-Object System.Drawing.Imaging.EncoderParameters(1)
+                    $encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [int64]85)
+                    $srcImg.Save($jpgMs, $jpegCodec, $encParams)
+                    $encParams.Dispose()
+                    $outBytes = $jpgMs.ToArray()
+                    $mime = 'image/jpeg'
+                }
+            } finally {
+                if ($null -ne $jpgMs) { $jpgMs.Dispose() }
+                if ($null -ne $srcImg) { $srcImg.Dispose() }
+            }
+        }
+
+        return @{
+            pageCount = $pageCount
+            pageIndex = $idx
+            isPasswordProtected = $isProtected
+            width = [int]$destW
+            height = [int]$destH
+            dataUrl = ('data:' + $mime + ';base64,' + [System.Convert]::ToBase64String($outBytes))
+        }
+    } finally {
+        if ($null -ne $netMs) { $netMs.Dispose() }
+        if ($null -ne $winStream) { $winStream.Dispose() }
+        if ($null -ne $memStream) { $memStream.Dispose() }
+        if ($null -ne $page) { $page.Dispose() }
+    }
+}
+
 Write-B64Response @{ ready = $true; pid = $PID }
 
 while ($true) {
@@ -1080,6 +1202,28 @@ while ($true) {
                 height = $thumb.height
                 origWidth = $thumb.origWidth
                 origHeight = $thumb.origHeight
+            }
+            continue
+        }
+
+        if ($action -eq 'render_pdf_page') {
+            $full = [System.IO.Path]::GetFullPath($target)
+            if (-not [System.IO.File]::Exists($full)) {
+                throw "PDF file does not exist: $full"
+            }
+            $pageIdx = if ($null -ne $req.pageIndex) { [int]$req.pageIndex } else { 0 }
+            $maxDim = if ($null -ne $req.maxDim) { [int]$req.maxDim } else { 1400 }
+            $rendered = Render-PdfPageDataUrl $full $pageIdx $maxDim
+            Write-B64Response @{
+                id = $reqId
+                ok = $true
+                action = 'render_pdf_page'
+                pageCount = $rendered.pageCount
+                pageIndex = $rendered.pageIndex
+                isPasswordProtected = $rendered.isPasswordProtected
+                width = $rendered.width
+                height = $rendered.height
+                dataUrl = $rendered.dataUrl
             }
             continue
         }

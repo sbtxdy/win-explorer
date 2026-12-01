@@ -23,6 +23,7 @@ const {
   isContextMenuShortcut,
   openAnchoredMenu,
 } = window.WinExplorerMenu;
+const { createQuickLookController } = window.WinExplorerExtraPreview;
 
 const state = {
   title: '产出文件列表',
@@ -62,6 +63,16 @@ const elCollapseBar = document.getElementById('collapse-bar');
 const elStatus = document.getElementById('status-bar');
 const elCard = document.getElementById('card');
 const elCtxMenu = document.getElementById('ctx-menu');
+const elQuickLookDialog = document.getElementById('quick-look-dialog');
+const elQlTitle = document.getElementById('ql-title');
+const elQlBadge = document.getElementById('ql-badge');
+const elBtnQlClose = document.getElementById('btn-ql-close');
+const elQlBody = document.getElementById('ql-body');
+const elQlMeta = document.getElementById('ql-meta');
+const elBtnQlAux = document.getElementById('btn-ql-aux');
+const elBtnQlReveal = document.getElementById('btn-ql-reveal');
+const elBtnQlOpen = document.getElementById('btn-ql-open');
+const elBtnQlCopy = document.getElementById('btn-ql-copy');
 
 let refreshGeneration = 0;
 let refreshSpinTimer = null;
@@ -140,6 +151,29 @@ const showStatus = createStatusNotifier(elStatus, { durationMs: 2800, onToggle: 
 const actions = window.WinExplorerActions.createActions({
   rpc,
   notify: showStatus,
+});
+
+const quickLook = createQuickLookController({
+  dialogEl: elQuickLookDialog,
+  els: {
+    title: elQlTitle,
+    badge: elQlBadge,
+    btnClose: elBtnQlClose,
+    body: elQlBody,
+    meta: elQlMeta,
+    btnAux: elBtnQlAux,
+    btnReveal: elBtnQlReveal,
+    btnOpen: elBtnQlOpen,
+    btnCopy: elBtnQlCopy,
+  },
+  rpc,
+  actions,
+  onOpen: () => sizeReporter.expandForModal(580),
+  onClose: () => sizeReporter.resetModalHeight(),
+});
+
+rpc.onTeardown(() => {
+  quickLook.dispose();
 });
 
 const ctxMenu = window.WinExplorerMenu.createContextMenu({

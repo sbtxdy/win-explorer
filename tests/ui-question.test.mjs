@@ -607,7 +607,7 @@ test('question card avoids unsaved notice flash on normal submit and exposes acc
   assert.ok(rmBtn);
   assert.equal(rmBtn.getAttribute('aria-label'), '移除附件 notes.pdf');
   const chipBtns = env.elements.get('extra-files-list').querySelectorAll('.file-chip-btn');
-  assert.equal(chipBtns[0].getAttribute('aria-label'), '定位 notes.pdf');
+  assert.equal(chipBtns[0].getAttribute('aria-label'), '预览 notes.pdf');
 
   // Normal submit: neither in-flight commit nor settled state shows the unsaved warning bar or retry button.
   env.elements.get('btn-submit').click();

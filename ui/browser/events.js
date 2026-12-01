@@ -478,40 +478,7 @@ function bindToolbarEvents() {
   el.btnBatchClear.addEventListener('click', clearSelection);
   bindBatchToolbarRovingTabindex();
 
-  // Quick Look dialog events.
-  el.btnQlClose.addEventListener('click', () => closeModalDialog(el.quickLookDialog));
-  el.btnQlAux.addEventListener('click', () => {
-    if (state.quickLookItem) actions.previewInAuxPane(state.quickLookItem);
-  });
-  el.btnQlReveal.addEventListener('click', () => {
-    if (state.quickLookItem) actions.reveal(state.quickLookItem.path);
-  });
-  el.btnQlOpen.addEventListener('click', () => {
-    if (state.quickLookItem) actions.openDefault(state.quickLookItem.path);
-  });
-  el.btnQlCopy.addEventListener('click', async () => {
-    if (state.quickLookItem) {
-      const ok = await actions.copyText(state.quickLookItem.path, '已复制完整路径');
-      if (ok) flashButtonCopied(el.btnQlCopy);
-    }
-  });
-  el.quickLookDialog.addEventListener('keydown', (e) => {
-    if (e.key === ' ' && !e.repeat && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      if (e.target !== el.quickLookDialog) {
-        const tag = ((e.target && e.target.tagName) || '').toUpperCase();
-        if (tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' || tag === 'TEXTAREA') return;
-        if (el.qlBody && typeof el.qlBody.contains === 'function' && el.qlBody.contains(e.target)) {
-          if (el.qlBody.scrollHeight > el.qlBody.clientHeight) return;
-        }
-      }
-      e.preventDefault();
-      e.stopPropagation();
-      closeModalDialog(el.quickLookDialog);
-    }
-  });
-  el.quickLookDialog.addEventListener('close', () => {
-    state.quickLookItem = null;
-  });
+  // Quick Look dialog button handlers are owned by createQuickLookController.
 
   // Action dialog (New Folder / Trash confirm) events.
   el.btnActionCancel.addEventListener('click', () => closeModalDialog(el.actionDialog));

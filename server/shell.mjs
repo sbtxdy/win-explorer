@@ -567,6 +567,19 @@ export async function makeImageThumb(targetPath, { maxDim = 256 } = {}) {
   };
 }
 
+export async function renderPdfPage(targetPath, { pageIndex = 0, maxDim = 1400 } = {}) {
+  assertWindows();
+  const res = await winShell.send('render_pdf_page', { path: targetPath, pageIndex, maxDim }, 25000);
+  return {
+    pageCount: Number.isFinite(Number(res.pageCount)) ? Number(res.pageCount) : 1,
+    pageIndex: Number.isFinite(Number(res.pageIndex)) ? Number(res.pageIndex) : 0,
+    isPasswordProtected: Boolean(res.isPasswordProtected),
+    width: res.width || null,
+    height: res.height || null,
+    dataUrl: typeof res.dataUrl === 'string' ? res.dataUrl : null,
+  };
+}
+
 export async function moveToRecycleBin(paths) {
   assertWindows();
   const list = Array.isArray(paths) ? paths.filter((p) => typeof p === 'string' && p.trim()) : [];

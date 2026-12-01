@@ -17,6 +17,7 @@ const {
 } = window.WinExplorerUtils;
 const { openItemContextMenu } = window.WinExplorerItemUi;
 const { isContextMenuShortcut, openAnchoredMenu } = window.WinExplorerMenu;
+const { createQuickLookController, isExtraPreviewFile } = window.WinExplorerExtraPreview;
 
 const state = {
   card: null,
@@ -89,6 +90,16 @@ const elLightboxStatus = document.getElementById('img-lightbox-status');
 const elBtnLightboxClose = document.getElementById('btn-lightbox-close');
 const elBtnLightboxReveal = document.getElementById('btn-lightbox-reveal');
 const elBtnLightboxOpen = document.getElementById('btn-lightbox-open');
+const elQuickLookDialog = document.getElementById('quick-look-dialog');
+const elQlTitle = document.getElementById('ql-title');
+const elQlBadge = document.getElementById('ql-badge');
+const elBtnQlClose = document.getElementById('btn-ql-close');
+const elQlBody = document.getElementById('ql-body');
+const elQlMeta = document.getElementById('ql-meta');
+const elBtnQlAux = document.getElementById('btn-ql-aux');
+const elBtnQlReveal = document.getElementById('btn-ql-reveal');
+const elBtnQlOpen = document.getElementById('btn-ql-open');
+const elBtnQlCopy = document.getElementById('btn-ql-copy');
 
 let sizeReporter = null;
 function reportSize() {
@@ -175,6 +186,7 @@ const rpc = window.WinExplorerRpc.createBridge({
 rpc.onTeardown(() => {
   state.disposed = true;
   cancelDraftSave();
+  if (typeof quickLook !== 'undefined') quickLook.dispose();
   clearLightboxStatus();
 });
 
@@ -241,6 +253,29 @@ sizeReporter = rpc.createSizeReporter({
 const actions = window.WinExplorerActions.createActions({
   rpc,
   notify: notifyActionStatus,
+});
+
+const quickLook = createQuickLookController({
+  dialogEl: elQuickLookDialog,
+  els: {
+    title: elQlTitle,
+    badge: elQlBadge,
+    btnClose: elBtnQlClose,
+    body: elQlBody,
+    meta: elQlMeta,
+    btnAux: elBtnQlAux,
+    btnReveal: elBtnQlReveal,
+    btnOpen: elBtnQlOpen,
+    btnCopy: elBtnQlCopy,
+  },
+  rpc,
+  actions,
+  onOpen: () => {
+    if (sizeReporter) sizeReporter.expandForModal(580);
+  },
+  onClose: () => {
+    if (sizeReporter) sizeReporter.resetModalHeight();
+  },
 });
 
 const ctxMenu = window.WinExplorerMenu.createContextMenu({

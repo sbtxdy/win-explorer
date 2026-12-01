@@ -1,12 +1,14 @@
 import fs from 'node:fs';
 import { win32 as path } from 'node:path';
-import { readQuickLookPreview, validateWindowsEntryName } from '../file-preview.mjs';
+import { listArchiveFile, readArchiveEntryFile } from '../archive-inspect.mjs';
+import { readFileChunk, readQuickLookPreview, validateWindowsEntryName } from '../file-preview.mjs';
 import {
   findDriveByPath,
   getRemoteProbeTimeoutMs,
   isRemoteOrNetworkPath,
   resolvePathWithRemoteTimeout,
 } from '../fs-browse.mjs';
+import { inspectSqliteFile } from '../sqlite-inspect.mjs';
 import {
   APP_URI,
   TIMEOUT_SENTINEL,
@@ -429,6 +431,151 @@ async function handlePreviewFileContent(args, { shell }) {
   };
 }
 
+async function handleReadFileChunk(args, { shell }) {
+  const knownDrives = await resolveDrivesForPaths([args.path], shell);
+  const check = await requireExistingPath(args.path, '文件不存在', {
+    shell,
+    knownDrives,
+    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+  });
+  if (!check.ok) return check.error;
+  const res = await readFileChunk(check.targetPath, {
+    offset: args.offset,
+    length: args.length,
+    knownDrives,
+    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+  });
+  if (!res.ok) return errorResult(res.error);
+  return {
+    content: [{ type: 'text', text: `已读取文件分片：${res.name} (${res.bytesRead} B)` }],
+    structuredContent: res,
+  };
+}
+
+async function handleQuerySqlitePreview(args, { shell }) {
+  const knownDrives = await resolveDrivesForPaths([args.path], shell);
+  const check = await requireExistingPath(args.path, '数据库文件不存在', {
+    shell,
+    knownDrives,
+    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+  });
+  if (!check.ok) return check.error;
+  const res = await inspectSqliteFile(check.targetPath, {
+    table: args.table,
+    offset: args.offset,
+    limit: args.limit,
+  });
+  if (!res.ok) return errorResult(res.error);
+  return {
+    content: [{ type: 'text', text: `已查询 SQLite 表：${res.sqlite.activeTable || '(空库)'}` }],
+    structuredContent: res,
+  };
+}
+
+async function handleCreateMediaStreamUrl(args, { shell, mediaServer }) {
+  if (!mediaServer || typeof mediaServer.registerFile !== 'function') {
+    return errorResult('本地媒体流服务未启用');
+  }
+  const knownDrives = await resolveDrivesForPaths([args.path], shell);
+  const check = await requireExistingPath(args.path, '媒体文件不存在', {
+    shell,
+    knownDrives,
+    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+  });
+  if (!check.ok) return check.error;
+  if (check.isDirectory) return errorResult('目标不是媒体文件');
+
+  let totalSize = 0;
+  try {
+    const st = await fs.promises.stat(check.targetPath);
+    if (!st.isFile()) return errorResult('目标不是普通媒体文件');
+    totalSize = st.size;
+  } catch (err) {
+    return errorResult(`无法访问媒体文件：${err.message}`);
+  }
+
+  const reg = await mediaServer.registerFile(check.targetPath);
+  const name = path.basename(check.targetPath);
+  const ext = path.extname(check.targetPath).toLowerCase();
+  return {
+    content: [{ type: 'text', text: `已生成本地流式播放地址：${name}` }],
+    structuredContent: {
+      ok: true,
+      url: reg.url,
+      mime: reg.mime,
+      totalSize,
+      name,
+      ext,
+    },
+  };
+}
+
+async function handleListArchiveEntries(args, { shell }) {
+  const knownDrives = await resolveDrivesForPaths([args.path], shell);
+  const check = await requireExistingPath(args.path, '压缩包不存在', {
+    shell,
+    knownDrives,
+    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+  });
+  if (!check.ok) return check.error;
+  if (check.isDirectory) return errorResult('目标不是压缩包文件');
+  const res = await listArchiveFile(check.targetPath);
+  if (!res.ok) return errorResult(res.error);
+  return {
+    content: [{ type: 'text', text: `已读取压缩包目录：${path.basename(check.targetPath)} (${res.totalEntries} 条目)` }],
+    structuredContent: res,
+  };
+}
+
+async function handleReadArchiveEntry(args, { shell }) {
+  const knownDrives = await resolveDrivesForPaths([args.path], shell);
+  const check = await requireExistingPath(args.path, '压缩包不存在', {
+    shell,
+    knownDrives,
+    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+  });
+  if (!check.ok) return check.error;
+  if (check.isDirectory) return errorResult('目标不是压缩包文件');
+  const res = await readArchiveEntryFile(check.targetPath, args.entryPath);
+  if (!res.ok) return errorResult(res.error);
+  return {
+    content: [{ type: 'text', text: `已读取压缩包条目：${res.entryPath || args.entryPath}` }],
+    structuredContent: res,
+  };
+}
+
+async function handleRenderPdfPage(args, { shell }) {
+  const knownDrives = await resolveDrivesForPaths([args.path], shell);
+  const check = await requireExistingPath(args.path, 'PDF 文件不存在', {
+    shell,
+    knownDrives,
+    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+  });
+  if (!check.ok) return check.error;
+  if (check.isDirectory) return errorResult('目标不是 PDF 文件');
+  if (!shell || typeof shell.renderPdfPage !== 'function') {
+    return errorResult('当前环境不支持 PDF 页面渲染');
+  }
+  try {
+    const rendered = await shell.renderPdfPage(check.targetPath, {
+      pageIndex: Number.isFinite(Number(args.pageIndex)) ? Math.floor(Number(args.pageIndex)) : 0,
+      maxDim: Number.isFinite(Number(args.maxDim)) ? Math.floor(Number(args.maxDim)) : 1400,
+    });
+    if (!rendered || !rendered.dataUrl) {
+      return errorResult('PDF 页面渲染未返回图像数据');
+    }
+    return {
+      content: [{ type: 'text', text: `已渲染 PDF 第 ${(rendered.pageIndex || 0) + 1} / ${rendered.pageCount || 1} 页` }],
+      structuredContent: {
+        ok: true,
+        ...rendered,
+      },
+    };
+  } catch (err) {
+    return errorResult(`PDF 页面渲染失败：${err && err.message ? err.message : String(err)}`);
+  }
+}
+
 async function handleManagePastedCache(args, { questionStore, pastedImagesDir }) {
   const action = args.action === 'prune' ? 'prune' : 'stats';
   const keepPaths = questionStore?.getReferencedFilePaths?.() || [];
@@ -608,7 +755,7 @@ export const BROWSER_TOOLS = [
     schema: {
       name: 'preview_file_content',
       title: '内置快速预览文件',
-      description: '读取图片缩略图、中小型文本内容或文件属性，供全局视图 Quick Look 预览使用。',
+      description: '读取图片缩略图、中小型文本内容、PDF/SQLite 摘要、二进制魔数或文件属性，供预览窗使用。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -619,6 +766,110 @@ export const BROWSER_TOOLS = [
       _meta: { ui: { visibility: ['app'] } },
     },
     handler: handlePreviewFileContent,
+  },
+  {
+    schema: {
+      name: 'read_file_chunk',
+      title: '分片读取文件字节',
+      description: '按字节偏移分片读取本地文件内容（Base64），供内置客户端增强预览引擎使用。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '本地文件绝对路径' },
+          offset: { type: 'integer', description: '起始字节偏移' },
+          length: { type: 'integer', description: '本次读取字节数' },
+        },
+        required: ['path'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleReadFileChunk,
+  },
+  {
+    schema: {
+      name: 'query_sqlite_preview',
+      title: '只读查询 SQLite 表数据',
+      description: '以只读模式查询 SQLite 3 数据库的表列表、表结构与分页行数据。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'SQLite 数据库文件绝对路径' },
+          table: { type: 'string', description: '要查询的表或视图名' },
+          offset: { type: 'integer', description: '起始行偏移' },
+          limit: { type: 'integer', description: '每页最大行数' },
+        },
+        required: ['path'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleQuerySqlitePreview,
+  },
+  {
+    schema: {
+      name: 'create_media_stream_url',
+      title: '生成本地媒体流式地址',
+      description: '在 127.0.0.1 临时媒体服务器为大体积音视频生成支持 HTTP Range 拖拽的播放地址。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '媒体文件绝对路径' },
+        },
+        required: ['path'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleCreateMediaStreamUrl,
+  },
+  {
+    schema: {
+      name: 'list_archive_entries',
+      title: '服务端读取压缩包目录',
+      description: '无需整包读入内存，直接解析大体积 ZIP/TAR/7Z/RAR 压缩包条目列表。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '压缩包文件绝对路径' },
+        },
+        required: ['path'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleListArchiveEntries,
+  },
+  {
+    schema: {
+      name: 'read_archive_entry',
+      title: '按需提取单个压缩包条目',
+      description: '按条目路径从压缩包中按需提取并预览单个图片、文本或二进制文件。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '压缩包文件绝对路径' },
+          entryPath: { type: 'string', description: '压缩包内部条目路径' },
+        },
+        required: ['path', 'entryPath'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleReadArchiveEntry,
+  },
+  {
+    schema: {
+      name: 'render_pdf_page',
+      title: '渲染 PDF 页面图像',
+      description: '通过 Windows 原生 PDF 引擎将指定页码渲染为高清晰度图像。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'PDF 文件绝对路径' },
+          pageIndex: { type: 'integer', description: '从 0 开始的页码索引' },
+          maxDim: { type: 'integer', description: '渲染长边像素上限（320-2400）' },
+        },
+        required: ['path'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleRenderPdfPage,
   },
   {
     schema: {

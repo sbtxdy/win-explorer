@@ -25,6 +25,7 @@ const {
   isContextMenuShortcut,
   openAnchoredMenu,
 } = window.WinExplorerMenu;
+const { createQuickLookController } = window.WinExplorerExtraPreview;
 
 const state = {
   mode: 'directory',
@@ -69,7 +70,6 @@ const state = {
 };
 
 let listReqSeq = 0;
-let quickLookReqSeq = 0;
 let actionDialogReqSeq = 0;
 let inlineRenameSeq = 0;
 let pinMutationInFlight = false;
@@ -415,6 +415,34 @@ const reportBrowserSize = sizeReporter.report;
 const actions = window.WinExplorerActions.createActions({
   rpc,
   notify: showToast,
+});
+
+const quickLook = createQuickLookController({
+  dialogEl: el.quickLookDialog,
+  els: {
+    title: el.qlTitle,
+    badge: el.qlBadge,
+    btnClose: el.btnQlClose,
+    body: el.qlBody,
+    meta: el.qlMeta,
+    btnAux: el.btnQlAux,
+    btnReveal: el.btnQlReveal,
+    btnOpen: el.btnQlOpen,
+    btnCopy: el.btnQlCopy,
+  },
+  rpc,
+  actions,
+  onOpen: (item) => {
+    ctxMenu.close();
+    state.quickLookItem = item;
+  },
+  onClose: () => {
+    state.quickLookItem = null;
+  },
+});
+
+rpc.onTeardown(() => {
+  quickLook.dispose();
 });
 
 const ctxMenu = window.WinExplorerMenu.createContextMenu({
@@ -936,39 +964,8 @@ async function cleanPastedCache() {
 }
 
 function openQuickLook(item) {
-  if (!item || !item.path) return;
   ctxMenu.close();
-  state.quickLookItem = item;
-  el.qlTitle.textContent = item.name || item.path;
-  el.qlBadge.style.display = item.ext ? 'inline-block' : 'none';
-  el.qlBadge.textContent = item.ext || '';
-  el.qlBody.replaceChildren();
-  const loading = document.createElement('div');
-  loading.className = 'ql-placeholder';
-  loading.textContent = '正在加载预览...';
-  el.qlBody.appendChild(loading);
-  el.qlMeta.textContent = item.path;
-  el.btnQlAux.style.display = !item.isDirectory && item.fileUri && rpc.canPreview() ? 'inline-flex' : 'none';
-  openModalDialog(el.quickLookDialog);
-  if (typeof el.quickLookDialog.focus === 'function') {
-    el.quickLookDialog.focus({ preventScroll: true });
-  }
-
-  const seq = ++quickLookReqSeq;
-  rpc.callServerTool('preview_file_content', { path: item.path })
-    .then((res) => {
-      if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
-      const preview = res?.structuredContent?.preview;
-      if (!preview) {
-        setEmptyMessage(el.qlBody, '无法读取文件预览', 'ql-placeholder');
-        return;
-      }
-      renderQuickLookBody(preview);
-    })
-    .catch((err) => {
-      if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
-      setEmptyMessage(el.qlBody, `加载预览失败：${err.message}`, 'ql-placeholder');
-    });
+  quickLook.open(item);
 }
 
 function suggestNewFolderName() {

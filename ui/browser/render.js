@@ -367,68 +367,6 @@ function renderBatchBar() {
   if (layoutChanged) reportBrowserSize();
 }
 
-function renderQuickLookBody(preview) {
-  const meta = preview.meta || {};
-  el.qlTitle.textContent = meta.name || meta.path || '快速预览';
-  el.qlBadge.textContent = preview.kind === 'directory' ? '文件夹' : (meta.ext || '文件');
-  el.qlBadge.style.display = 'inline-block';
-
-  el.qlBody.replaceChildren();
-  if (preview.kind === 'image' && preview.dataUrl) {
-    const wrap = document.createElement('div');
-    wrap.className = 'ql-img-wrap ql-content-enter';
-    const img = document.createElement('img');
-    img.className = 'ql-img';
-    img.src = preview.dataUrl;
-    img.alt = meta.name || '图片预览';
-    wrap.appendChild(img);
-    el.qlBody.appendChild(wrap);
-  } else if (preview.kind === 'text') {
-    if (preview.truncated) {
-      const note = document.createElement('div');
-      note.className = 'ql-trunc-note ql-content-enter';
-      note.textContent = `文件较大（${formatSize(meta.size)}），仅预览前 128 KB（约 ${preview.lineCount} 行）`;
-      el.qlBody.appendChild(note);
-    }
-    const pre = document.createElement('pre');
-    pre.className = 'ql-code ql-content-enter';
-    const code = document.createElement('code');
-    code.textContent = preview.text || '（空文件）';
-    pre.appendChild(code);
-    el.qlBody.appendChild(pre);
-  } else {
-    const info = document.createElement('div');
-    info.className = 'ql-placeholder ql-content-enter';
-    info.textContent = preview.kind === 'directory'
-      ? `文件夹${typeof preview.childCount === 'number' ? ` · 包含 ${preview.childCount} 个直接子项` : ''}`
-      : (preview.reason || '此类型文件暂不支持内置预览，可使用系统默认程序打开');
-    el.qlBody.appendChild(info);
-  }
-
-  const extraParts = [];
-  if (preview.width && preview.height) extraParts.push(`${preview.width}×${preview.height}`);
-  if (!meta.isDirectory && typeof meta.size === 'number') {
-    extraParts.push(`${formatSize(meta.size)} (${meta.size.toLocaleString()} B)`);
-  }
-  if (meta.mtimeMs) extraParts.push(`修改于 ${formatFullTime(meta.mtimeMs)}`);
-  if (meta.isSymlink) extraParts.push(meta.isBrokenLink ? '失效符号链接' : '符号链接');
-
-  const metaNodes = [];
-  if (meta.path) {
-    const pathSpan = document.createElement('span');
-    pathSpan.className = 'ql-meta-path';
-    pathSpan.textContent = meta.path;
-    metaNodes.push(pathSpan);
-  }
-  for (const part of extraParts) {
-    const seg = document.createElement('span');
-    seg.className = 'ql-meta-seg';
-    seg.textContent = metaNodes.length > 0 ? `· ${part}` : part;
-    metaNodes.push(seg);
-  }
-  el.qlMeta.replaceChildren(...metaNodes);
-}
-
 function createBrowserRow(item, isDirMode) {
   const isSelected = state.selectedPaths.has(normalizeUiPath(item.path));
   const isCurrent = Boolean(state.selectedPath && samePath(state.selectedPath, item.path));

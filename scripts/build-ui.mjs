@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { TOOLS } from '../server/tools/index.mjs';
+import { buildExtraEnginesScript } from './bundle-extra-preview.mjs';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -14,6 +15,7 @@ const GENERATED_BANNER = '<!-- GENERATED FILE: DO NOT EDIT. Edit ui/ and run "np
 const SHARED_SCRIPTS = [
   'ui/shared/rpc.js',
   'ui/shared/actions.js',
+  'ui/shared/extra-preview.js',
   'ui/shared/context-menu.js',
   'ui/shared/item-ui.js',
 ];
@@ -104,7 +106,21 @@ export function validateDomIds(templateHtml, scriptEntries, label) {
 }
 
 function extractSharedExports(sharedEntries) {
-  const context = vm.createContext({ window: {} });
+  const context = vm.createContext({
+    window: {},
+    TextDecoder,
+    TextEncoder,
+    Uint8Array,
+    Float32Array,
+    Int32Array,
+    DataView,
+    ArrayBuffer,
+  });
+  const extraCode = buildExtraEnginesScript();
+  vm.runInContext(wrapIife('vendor/dsh-preview-extra', extraCode), context, {
+    filename: 'vendor/dsh-preview-extra',
+    timeout: 1500,
+  });
   for (const { relPath, code } of sharedEntries) {
     vm.runInContext(wrapIife(relPath, code), context, { filename: relPath, timeout: 1000 });
   }
@@ -197,9 +213,11 @@ function assembleHtml({ template, sharedCss, pageCss, sharedScripts, pageScripts
   validateAppToolCalls(allEntries);
   validateSharedExports(sharedEntries, pageEntries, template);
 
-  const sharedJsText = sharedEntries
-    .map(({ relPath, code }) => wrapIife(relPath, code))
-    .join('\n\n');
+  const extraJsText = wrapIife('vendor/dsh-preview-extra', buildExtraEnginesScript());
+  const sharedJsText = [
+    extraJsText,
+    ...sharedEntries.map(({ relPath, code }) => wrapIife(relPath, code)),
+  ].join('\n\n');
   const pageJsJoined = pageEntries
     .map(({ relPath, code }) => `// --- ${relPath} ---\n${code}`)
     .join('\n\n');

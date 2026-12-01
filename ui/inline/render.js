@@ -285,6 +285,7 @@ function createInlineRow(item) {
       rowEl: row,
       canPreview: rpc.canPreview(),
       actions,
+      onQuickLook: (targetItem) => quickLook.open(targetItem),
       className: 'actions',
     })
   );
@@ -320,7 +321,16 @@ function createInlineRow(item) {
     e.preventDefault();
     e.stopPropagation();
     selectInlineRowByPath(item.path, false);
-    openItemContextMenu({ ctxMenu, rpc, actions, item, rowEl: row, clientX: e.clientX, clientY: e.clientY });
+    openItemContextMenu({
+      ctxMenu,
+      rpc,
+      actions,
+      item,
+      rowEl: row,
+      clientX: e.clientX,
+      clientY: e.clientY,
+      onQuickLook: (targetItem) => quickLook.open(targetItem),
+    });
   });
 
   return row;

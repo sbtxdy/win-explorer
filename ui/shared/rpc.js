@@ -491,6 +491,7 @@ function createBridge(options = {}) {
     observeEl = null,
   } = {}) {
     let menuMinHeight = 0;
+    let modalMinHeight = 0;
     function report() {
       if (disposed) return;
       const maxH = getMaxInlineHeight(fallbackMaxHeight);
@@ -501,7 +502,7 @@ function createBridge(options = {}) {
             maxHeight: maxH,
           })
         : measureFlexCardHeight(observeEl, scrollEl, maxScrollHeight);
-      const h = Math.min(maxH, Math.max(effectiveMin, measured || 0, menuMinHeight));
+      const h = Math.min(maxH, Math.max(effectiveMin, measured || 0, menuMinHeight, modalMinHeight));
       reportSize(document.documentElement.scrollWidth, h);
     }
     if (observeEl && typeof ResizeObserver !== 'undefined') {
@@ -522,6 +523,19 @@ function createBridge(options = {}) {
       resetMenuHeight() {
         if (menuMinHeight) {
           menuMinHeight = 0;
+          report();
+        }
+      },
+      expandForModal(neededH) {
+        const maxH = getMaxInlineHeight(fallbackMaxHeight);
+        const target = Math.min(maxH, neededH);
+        modalMinHeight = Math.min(maxH, Math.max(modalMinHeight, target));
+        report();
+        return modalMinHeight;
+      },
+      resetModalHeight() {
+        if (modalMinHeight) {
+          modalMinHeight = 0;
           report();
         }
       },

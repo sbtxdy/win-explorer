@@ -79,6 +79,26 @@
     </div>
   </dialog>
 
+  <dialog class="win-modal quick-look-dialog" id="quick-look-dialog" tabindex="-1" closedby="any" aria-labelledby="ql-title">
+    <div class="ql-head win-modal-head">
+      <div class="ql-head-main win-modal-head-main">
+        <h1 class="ql-title win-modal-title" id="ql-title">快速预览</h1>
+        <span class="tag-pill" id="ql-badge" style="display:none;"></span>
+      </div>
+      <button class="pill-btn" id="btn-ql-close" type="button" aria-label="关闭快速预览">关闭</button>
+    </div>
+    <div class="ql-body win-modal-body" id="ql-body"></div>
+    <div class="ql-meta" id="ql-meta"></div>
+    <div class="ql-foot win-modal-foot">
+      <div class="ql-foot-actions">
+        <button class="pill-btn" id="btn-ql-aux" type="button" data-icon-start="eye" style="display:none;">侧栏预览</button>
+        <button class="pill-btn primary" id="btn-ql-reveal" type="button" data-icon-start="locate">定位</button>
+        <button class="pill-btn" id="btn-ql-open" type="button" data-icon-start="external">默认程序打开</button>
+        <button class="pill-btn" id="btn-ql-copy" type="button" data-icon-start="copy">复制路径</button>
+      </div>
+    </div>
+  </dialog>
+
   <div class="ctx-menu" id="ctx-menu" role="menu" tabindex="-1"></div>
 
   <script>

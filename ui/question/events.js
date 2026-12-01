@@ -435,6 +435,7 @@ document.addEventListener('paste', (e) => {
 
 window.addEventListener('keydown', (e) => {
   if (ctxMenu.handleKeydown(e)) return;
+  if (quickLook.isOpen()) return;
   if (isLightboxOpen()) return;
   if (isContextMenuShortcut(e)) {
     const targetEl = e.target && typeof e.target.closest === 'function' ? e.target : document.activeElement;
@@ -444,7 +445,17 @@ window.addEventListener('keydown', (e) => {
       e.preventDefault();
       openAnchoredMenu(
         chip,
-        (x, y, options) => openItemContextMenu({ ctxMenu, rpc, actions, item: fileItem, rowEl: chip, clientX: x, clientY: y, options }),
+        (x, y, options) => openItemContextMenu({
+          ctxMenu,
+          rpc,
+          actions,
+          item: fileItem,
+          rowEl: chip,
+          clientX: x,
+          clientY: y,
+          options,
+          onQuickLook: (targetItem) => quickLook.open(targetItem),
+        }),
         { offsetX: 8, offsetY: 2, scrollOptions: { block: 'nearest', inline: 'nearest' } }
       );
       return;
