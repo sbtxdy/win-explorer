@@ -362,7 +362,71 @@ function renderBatchBar() {
   if (layoutChanged) reportBrowserSize();
 }
 
-function renderQuickLookBody(preview) {
+function renderQuickLookText(container, preview, item, seq) {
+  const pre = document.createElement('pre');
+  pre.className = 'ql-code ql-content-enter';
+  const code = document.createElement('code');
+  const appendText = (text) => {
+    const segment = document.createElement('span');
+    segment.textContent = text;
+    code.appendChild(segment);
+  };
+  appendText(preview.text || (preview.truncated ? '' : '（空文件）'));
+  pre.appendChild(code);
+
+  let cursor = preview.nextCursor;
+  if (preview.truncated && cursor && item) {
+    const toolbar = document.createElement('div');
+    toolbar.className = 'ql-text-toolbar';
+    const button = document.createElement('button');
+    button.className = 'pill-btn ql-text-next';
+    button.type = 'button';
+    button.textContent = '读取下一段';
+    const status = document.createElement('span');
+    status.className = 'ql-text-status';
+    status.setAttribute('role', 'status');
+    let pending = false;
+    const formatProgress = (page) => page.nextCursor
+      ? `已读取 ${formatSize(page.bytesRead)} / ${formatSize(page.meta?.size)}`
+      : '已读到文件末尾';
+    status.textContent = formatProgress(preview);
+    toolbar.appendChild(button);
+    toolbar.appendChild(status);
+    container.appendChild(toolbar);
+    button.addEventListener('click', async () => {
+      if (!cursor || pending) return;
+      pending = true;
+      button.setAttribute('aria-disabled', 'true');
+      status.textContent = '正在读取下一段…';
+      const isCurrent = () => seq === quickLookReqSeq && state.quickLookItem === item && el.quickLookDialog.open;
+      try {
+        const res = await rpc.callServerTool('preview_file_content', { path: item.path, cursor });
+        if (!isCurrent()) return;
+        const page = res?.structuredContent?.preview;
+        if (page?.kind !== 'text' || typeof page.text !== 'string' || page.nextCursor === cursor) {
+          throw new Error(page?.reason || res?.content?.find((part) => part.type === 'text')?.text || '无法读取后续内容');
+        }
+        appendText(page.text);
+        cursor = page.nextCursor;
+        status.textContent = formatProgress(page);
+      } catch (err) {
+        if (!isCurrent()) return;
+        status.textContent = `读取失败：${err.message}`;
+      } finally {
+        pending = false;
+        if (isCurrent() && cursor) button.removeAttribute('aria-disabled');
+      }
+    });
+  } else if (preview.truncated) {
+    const note = document.createElement('div');
+    note.className = 'ql-trunc-note ql-content-enter';
+    note.textContent = `文件较大（${formatSize(preview.meta?.size)}），仅预览前 128 KB（约 ${preview.lineCount} 行）`;
+    container.appendChild(note);
+  }
+  container.appendChild(pre);
+}
+
+function renderQuickLookBody(preview, item, seq) {
   const meta = preview.meta || {};
   el.qlTitle.textContent = meta.name || meta.path || '快速预览';
   el.qlBadge.textContent = preview.kind === 'directory' ? '文件夹' : (meta.ext || '文件');
@@ -379,18 +443,7 @@ function renderQuickLookBody(preview) {
     wrap.appendChild(img);
     el.qlBody.appendChild(wrap);
   } else if (preview.kind === 'text') {
-    if (preview.truncated) {
-      const note = document.createElement('div');
-      note.className = 'ql-trunc-note ql-content-enter';
-      note.textContent = `文件较大（${formatSize(meta.size)}），仅预览前 128 KB（约 ${preview.lineCount} 行）`;
-      el.qlBody.appendChild(note);
-    }
-    const pre = document.createElement('pre');
-    pre.className = 'ql-code ql-content-enter';
-    const code = document.createElement('code');
-    code.textContent = preview.text || '（空文件）';
-    pre.appendChild(code);
-    el.qlBody.appendChild(pre);
+    renderQuickLookText(el.qlBody, preview, item, seq);
   } else {
     const info = document.createElement('div');
     info.className = 'ql-placeholder ql-content-enter';

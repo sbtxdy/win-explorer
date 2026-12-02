@@ -1029,7 +1029,7 @@ function openQuickLook(item) {
         setEmptyMessage(el.qlBody, '无法读取文件预览', 'ql-placeholder');
         return;
       }
-      renderQuickLookBody(preview);
+      renderQuickLookBody(preview, item, seq);
     })
     .catch((err) => {
       if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;

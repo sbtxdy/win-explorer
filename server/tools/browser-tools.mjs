@@ -422,6 +422,7 @@ async function handlePreviewFileContent(args, { shell }) {
     knownDrives,
     remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
     prefetchedMeta: check.meta,
+    cursor: args.cursor,
   });
   if (!res.ok) return errorResult(res.error);
   return {
@@ -609,11 +610,12 @@ export const BROWSER_TOOLS = [
     schema: {
       name: 'preview_file_content',
       title: '内置快速预览文件',
-      description: '读取图片缩略图、中小型文本内容或文件属性，供全局视图 Quick Look 预览使用。',
+      description: '读取图片缩略图、分段文本或文件属性，供 Quick Look 预览使用。',
       inputSchema: {
         type: 'object',
         properties: {
           path: { type: 'string' },
+          cursor: { type: 'string', maxLength: 96, description: '续读时传入上一段返回的 nextCursor' },
         },
         required: ['path'],
       },

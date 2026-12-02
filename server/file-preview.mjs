@@ -1,3 +1,4 @@
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import { win32 as path } from 'node:path';
 import {
@@ -186,33 +187,34 @@ function looksBinaryBuffer(buf) {
   return len > 0 && suspicious / len > 0.1;
 }
 
-function decodeUtf16BomText(slice) {
-  if (slice.length < 2) return null;
-  const isLe =
-    slice[0] === 0xff &&
-    slice[1] === 0xfe &&
-    !(slice.length >= 4 && slice[2] === 0x00 && slice[3] === 0x00);
-  const isBe = slice[0] === 0xfe && slice[1] === 0xff;
-  if (!isLe && !isBe) return null;
+function detectUtf16Bom(slice) {
+  if (slice[0] === 0xff && slice[1] === 0xfe && !(slice[2] === 0 && slice[3] === 0)) return 'utf-16le';
+  if (slice[0] === 0xfe && slice[1] === 0xff) return 'utf-16be';
+  return null;
+}
 
-  const bodyLen = (slice.length - 2) & ~1;
-  const body = slice.subarray(2, 2 + bodyLen);
-  const scanBytes = body.length & ~1;
+function decodeUtf16Chunk(slice, encoding, offset, more) {
+  const start = offset === 0 ? 2 : 0;
+  let end = slice.length - (slice.length % 2);
+  const isLe = encoding === 'utf-16le';
+  const readUnit = (i) => isLe ? slice.readUInt16LE(i) : slice.readUInt16BE(i);
   let suspicious = 0;
-  let units = 0;
-  for (let i = 0; i < scanBytes; i += 2) {
-    const code = isLe ? body.readUInt16LE(i) : body.readUInt16BE(i);
-    units += 1;
-    if (code === 0) return { isBinary: true, text: '' };
-    if (code < 7 || (code > 14 && code < 32 && code !== 27)) {
-      suspicious += 1;
-    }
+  for (let i = start; i < end; i += 2) {
+    const code = readUnit(i);
+    if (!code) return null;
+    if (code < 7 || (code > 14 && code < 32 && code !== 27)) suspicious += 1;
   }
-  if (units > 0 && suspicious / units > 0.1) {
-    return { isBinary: true, text: '' };
+  if (suspicious > (end - start) / 20) return null;
+  if (more && end > start) {
+    const last = readUnit(end - 2);
+    if ((last >= 0xd800 && last <= 0xdbff) || last === 13) end -= 2;
   }
-  const text = isLe ? body.toString('utf16le') : Buffer.from(body).swap16().toString('utf16le');
-  return { isBinary: false, text };
+  const body = slice.subarray(start, end);
+  return {
+    encoding,
+    consumed: more ? end : slice.length,
+    text: isLe ? body.toString('utf16le') : Buffer.from(body).swap16().toString('utf16le'),
+  };
 }
 
 const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
@@ -235,18 +237,68 @@ function trimIncompleteTrailingUtf8(slice) {
   return len - i < expected ? slice.subarray(0, i) : slice;
 }
 
-function decodeTextPreviewBuffer(slice, truncated = false) {
-  if (!slice.length) return '';
-  const utf8Slice = truncated ? trimIncompleteTrailingUtf8(slice) : slice;
-  try {
-    return UTF8_FATAL_DECODER.decode(utf8Slice);
-  } catch {
+function trimIncompleteTrailingGb18030(slice) {
+  const isDigit = (b) => b >= 0x30 && b <= 0x39;
+  const isLead = (b) => b >= 0x81 && b <= 0xfe;
+  for (let i = 0; i < slice.length;) {
+    if (!isLead(slice[i])) { i += 1; continue; }
+    if (i + 1 === slice.length) return slice.subarray(0, i);
+    const next = slice[i + 1];
+    if (isDigit(next)) {
+      if (i + 2 === slice.length || (isLead(slice[i + 2]) && i + 3 === slice.length)) {
+        return slice.subarray(0, i);
+      }
+      if (isLead(slice[i + 2]) && isDigit(slice[i + 3])) { i += 4; continue; }
+    }
+    i += next >= 0x40 && next <= 0xfe && next !== 0x7f ? 2 : 1;
+  }
+  return slice;
+}
+
+function decodeTextChunk(slice, encoding, offset, more) {
+  if (encoding === 'utf-16le' || encoding === 'utf-16be') {
+    return decodeUtf16Chunk(slice, encoding, offset, more);
+  }
+  if (looksBinaryBuffer(slice)) return null;
+  const trimCr = (bytes) => more && bytes.at(-1) === 13 ? bytes.subarray(0, -1) : bytes;
+  const decoderOpts = { ignoreBOM: offset !== 0 };
+  if (encoding !== 'gb18030') {
+    const bytes = trimCr(more ? trimIncompleteTrailingUtf8(slice) : slice);
     try {
-      return new TextDecoder('gb18030').decode(slice, { stream: Boolean(truncated) });
+      const decoder = offset === 0 ? UTF8_FATAL_DECODER : new TextDecoder('utf-8', { fatal: true, ...decoderOpts });
+      return { encoding: 'utf-8', consumed: bytes.length, text: decoder.decode(bytes) };
     } catch {
-      return slice.toString('utf8');
+      // A file whose first segment is ASCII can still turn out to be GB18030.
     }
   }
+  const bytes = trimCr(more ? trimIncompleteTrailingGb18030(slice) : slice);
+  return { encoding: 'gb18030', consumed: bytes.length, text: new TextDecoder('gb18030', decoderOpts).decode(bytes) };
+}
+
+const previewCursorKey = randomBytes(32);
+const INVALID_CURSOR_REASON = '文件已更改或续读位置已失效，请关闭后重新打开预览';
+
+function textCursorTag(meta, payload) {
+  return createHmac('sha256', previewCursorKey)
+    .update(JSON.stringify([meta.path, meta.size, meta.mtimeMs, payload]))
+    .digest();
+}
+
+function makeTextCursor(meta, offset, encoding) {
+  const payload = `${offset}:${encoding}`;
+  return `${payload}:${textCursorTag(meta, payload).toString('base64url')}`;
+}
+
+function parseTextCursor(meta, token) {
+  const match = typeof token === 'string' && token.length <= 96
+    ? /^(\d{1,16}):(utf-8|utf-16le|utf-16be|gb18030):([\w-]{43})$/.exec(token)
+    : null;
+  if (!match) return null;
+  const [, position, encoding, tag] = match;
+  const offset = Number(position);
+  if (!Number.isSafeInteger(offset) || offset <= 0 || offset >= meta.size) return null;
+  if (!timingSafeEqual(textCursorTag(meta, `${position}:${encoding}`), Buffer.from(tag, 'base64url'))) return null;
+  return { offset, encoding };
 }
 
 const BINARY_FILE_REASON = '二进制文件，请用系统默认程序打开';
@@ -264,6 +316,7 @@ export async function readQuickLookPreview(
     knownDrives = [],
     remoteTimeoutMs = REMOTE_ACTION_TIMEOUT_MS,
     prefetchedMeta = null,
+    cursor = undefined,
   } = {}
 ) {
   const timeoutMs = getRemoteProbeTimeoutMs(targetPath, knownDrives, remoteTimeoutMs);
@@ -274,6 +327,11 @@ export async function readQuickLookPreview(
   if (!meta.exists) {
     return { ok: false, error: `文件或目录不存在：${targetPath}` };
   }
+  const continuation = cursor === undefined ? null : parseTextCursor(meta, cursor);
+  if (cursor !== undefined && (!continuation || meta.isDirectory || meta.isBrokenLink || isImageExt(meta.ext) || isBinaryExt(meta.ext))) {
+    return { ok: false, error: INVALID_CURSOR_REASON };
+  }
+  const offset = continuation?.offset ?? 0;
   if (meta.isDirectory) {
     let childCount = null;
     try {
@@ -339,11 +397,11 @@ export async function readQuickLookPreview(
       return binaryPreview(meta, REMOTE_READ_TIMEOUT_REASON);
     }
     handle = opened;
-    const readLen = Math.min(meta.size, maxBytes);
+    const readLen = Math.min(meta.size - offset, Math.min(MAX_TEXT_PREVIEW_BYTES, maxBytes));
     const buf = Buffer.allocUnsafe(readLen);
     let bytesRead = 0;
     if (readLen > 0) {
-      const readRes = await runRemoteIo(meta.path, timeoutMs, () => handle.read(buf, 0, readLen, 0));
+      const readRes = await runRemoteIo(meta.path, timeoutMs, () => handle.read(buf, 0, readLen, offset));
       if (readRes === TIMEOUT_SENTINEL) {
         timedOutIo = true;
         return binaryPreview(meta, REMOTE_READ_TIMEOUT_REASON);
@@ -351,12 +409,13 @@ export async function readQuickLookPreview(
       bytesRead = readRes.bytesRead;
     }
     const slice = buf.subarray(0, bytesRead);
-    const utf16 = decodeUtf16BomText(slice);
-    if (utf16 ? utf16.isBinary : looksBinaryBuffer(slice)) {
-      return binaryPreview(meta, BINARY_FILE_REASON);
-    }
-    const truncated = meta.size > bytesRead;
-    const text = utf16 ? utf16.text : decodeTextPreviewBuffer(slice, truncated);
+    const encoding = continuation?.encoding ?? detectUtf16Bom(slice);
+    const chunk = decodeTextChunk(slice, encoding, offset, offset + bytesRead < meta.size);
+    if (!chunk) return binaryPreview(meta, BINARY_FILE_REASON);
+    const end = offset + chunk.consumed;
+    const truncated = end < meta.size;
+    if (truncated && end === offset) return { ok: false, error: INVALID_CURSOR_REASON };
+    const { text } = chunk;
     const lineCount = text ? text.split(/\r?\n/).length : 0;
     return {
       ok: true,
@@ -366,6 +425,8 @@ export async function readQuickLookPreview(
         text,
         truncated,
         lineCount,
+        bytesRead: end,
+        nextCursor: truncated ? makeTextCursor(meta, end, chunk.encoding) : null,
       },
     };
   } catch (err) {

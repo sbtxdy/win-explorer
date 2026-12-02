@@ -3169,6 +3169,109 @@ test('browser search, sort, refresh, and showHidden honor in-flight viewIntent i
   assert.equal(env.elements.get('btn-forward').disabled, false, 'historyIdx must still advance on F5 during in-flight history nav');
 });
 
+test('browser Quick Look continues large TXT in place: forwards path+cursor, dedupes clicks, recovers from errors, stops at EOF', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  answerInitialize(env, {});
+  await flush();
+
+  const item = {
+    name: 'huge.log',
+    path: 'D:\\repo\\huge.log',
+    fileUri: 'file:///D:/repo/huge.log',
+    ext: '.log',
+    size: 262144,
+    exists: true,
+    isDirectory: false,
+  };
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: { currentPath: 'D:\\repo', breadcrumbs: [], entries: [item], totalCount: 1 },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+
+  const get = (id) => env.elements.get(id);
+  const previewCalls = () => env.posted.filter((m) => m.method === 'tools/call' && m.params?.name === 'preview_file_content');
+
+  const list = get('list-container');
+  list.querySelectorAll('.file-row')[0].querySelector('.mini-btn.preview').click();
+  await flush();
+  assert.equal(get('quick-look-dialog').open, true);
+  const firstCall = previewCalls()[0];
+  assert.ok(firstCall, 'opening Quick Look issues exactly one preview RPC');
+  assert.equal(firstCall.params.arguments.path, item.path);
+
+  const firstText = 'line-one\n';
+  reply(env, firstCall.id, {
+    structuredContent: {
+      preview: {
+        kind: 'text',
+        truncated: true,
+        nextCursor: 'page-2',
+        bytesRead: 131072,
+        meta: { name: item.name, path: item.path, ext: item.ext, size: item.size },
+        text: firstText,
+      },
+    },
+  });
+  await flush();
+
+  const qlBody = get('ql-body');
+  const code = qlBody.querySelector('code');
+  assert.equal(code.textContent, firstText);
+  const nextBtn = qlBody.querySelector('.ql-text-next');
+  const status = qlBody.querySelector('.ql-text-status');
+  assert.ok(nextBtn, 'truncated preview with a cursor shows the continuation button');
+  assert.ok(status);
+  assert.equal(status.getAttribute('role'), 'status');
+  assert.match(status.textContent, /已读取/);
+  assert.equal(previewCalls().length, 1, 'rendering the toolbar must not prefetch the next page');
+
+  // Repeated clicks while a page is in flight must dedupe to a single RPC.
+  nextBtn.click();
+  nextBtn.click();
+  await flush();
+  assert.equal(previewCalls().length, 2, 'repeated clicks issue a single continuation RPC');
+  const page2Call = previewCalls()[1];
+  assert.equal(page2Call.params.arguments.path, item.path, 'continuation forwards the open item path');
+  assert.equal(page2Call.params.arguments.cursor, 'page-2', 'continuation forwards the cursor');
+
+  // Failure keeps the already-rendered text and lets the same button retry.
+  reply(env, page2Call.id, { isError: true, content: [{ type: 'text', text: '读取失败，磁盘忙' }] });
+  await flush();
+  assert.equal(code.textContent, firstText, 'error must not drop the text already shown');
+  assert.match(status.textContent, /读取失败/);
+  assert.equal(nextBtn.getAttribute('aria-disabled'), null, 'retry stays available after an error');
+
+  nextBtn.click();
+  await flush();
+  assert.equal(previewCalls().length, 3, 'retry after an error issues a fresh continuation RPC');
+  const retryCall = previewCalls()[2];
+  assert.equal(retryCall.params.arguments.cursor, 'page-2');
+
+  // Success appends the payload verbatim as TEXT, never parsed as markup.
+  const literalMarkup = '<b>not-bold</b> & <script>x</script>';
+  reply(env, retryCall.id, {
+    structuredContent: {
+      preview: { kind: 'text', text: literalMarkup, nextCursor: null, bytesRead: item.size, meta: { name: item.name, size: item.size } },
+    },
+  });
+  await flush();
+  assert.equal(code.textContent, firstText + literalMarkup);
+  assert.equal(code.querySelector('b'), null, 'pasted markup stays text, no element is created');
+  assert.equal(code.querySelector('script'), null);
+  assert.equal(status.textContent, '已读到文件末尾');
+
+  // At EOF further clicks must not issue any more RPCs.
+  nextBtn.click();
+  nextBtn.click();
+  await flush();
+  assert.equal(previewCalls().length, 3, 'no further RPC after reaching end of file');
+
+  get('btn-ql-close').click();
+  assert.equal(get('quick-look-dialog').open, false);
+});
+
 test('browser global view offers Quick Look, invalid-pin unpin menu, Shift range batch bar, and F2 rename', async () => {
   const env = createPageSandbox(getTarget('browser'));
   // Connect as global view (no conversation capabilities -> canPreview() === false).
