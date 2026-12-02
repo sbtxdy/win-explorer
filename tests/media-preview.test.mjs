@@ -1,0 +1,449 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import readline from 'node:readline';
+import { spawn } from 'node:child_process';
+import { TARGETS, buildAll } from '../scripts/build-ui.mjs';
+import {
+  createMediaServer,
+  getMediaKind,
+  getMediaMimeType,
+  isAllowedOrigin,
+  isMediaExt,
+  parseByteRange,
+} from '../server/media-server.mjs';
+import { APP_URI, INLINE_URI, PLUGIN_ROOT, QUESTION_URI, resetRemoteProbeState } from '../server/paths.mjs';
+import { TOOLS } from '../server/tools/index.mjs';
+import { createPageSandbox } from './helpers/dom-sandbox.mjs';
+import { makeTempDir } from './helpers/fixtures.mjs';
+import { createToolHarness } from './helpers/tool-harness.mjs';
+import { emitToolResult, flush, reply } from './helpers/ui-host.mjs';
+
+function httpRequest(url, { method = 'GET', headers = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(url, { method, headers }, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => {
+        resolve({
+          status: res.statusCode,
+          headers: res.headers,
+          body: Buffer.concat(chunks),
+        });
+      });
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+function startMcpServer(dataDir) {
+  const child = spawn(process.execPath, [path.join(PLUGIN_ROOT, 'server', 'index.mjs'), `--data_dir=${dataDir}`], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const waiters = new Map();
+  let nextId = 1;
+
+  rl.on('line', (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    const msg = JSON.parse(trimmed);
+    const waiter = waiters.get(msg.id);
+    if (waiter) {
+      waiters.delete(msg.id);
+      waiter(msg);
+    }
+  });
+
+  function request(method, params = {}) {
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        waiters.delete(id);
+        reject(new Error(`Timeout waiting for ${method}`));
+      }, 10000);
+      waiters.set(id, (msg) => {
+        clearTimeout(timer);
+        resolve(msg);
+      });
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    });
+  }
+
+  return { child, rl, request };
+}
+
+test('media extension whitelist, byte range parser, and origin policy enforce strict boundaries', () => {
+  assert.equal(isMediaExt('.mp4'), true);
+  assert.equal(isMediaExt('MP3'), true);
+  assert.equal(isMediaExt('.webm'), true);
+  assert.equal(isMediaExt('.flac'), true);
+  assert.equal(isMediaExt('.png'), false);
+  assert.equal(isMediaExt('.txt'), false);
+  assert.equal(isMediaExt('.exe'), false);
+  assert.equal(isMediaExt(''), false);
+
+  assert.equal(getMediaKind('D:\\clips\\demo.mp4'), 'video');
+  assert.equal(getMediaKind('D:\\music\\track.m4a'), 'audio');
+  assert.equal(getMediaKind('D:\\docs\\secret.txt'), null);
+  assert.equal(getMediaMimeType('D:\\docs\\secret.txt'), null);
+  assert.equal(getMediaMimeType('D:\\img\\pic.png'), null);
+  assert.equal(getMediaMimeType('D:\\clips\\demo.mp4'), 'video/mp4');
+  assert.equal(getMediaMimeType('D:\\music\\track.mp3'), 'audio/mpeg');
+
+  assert.deepEqual(parseByteRange('bytes=0-9', 100), { invalid: false, start: 0, end: 9 });
+  assert.deepEqual(parseByteRange('bytes=90-', 100), { invalid: false, start: 90, end: 99 });
+  assert.deepEqual(parseByteRange('bytes=-10', 100), { invalid: false, start: 90, end: 99 });
+  assert.deepEqual(parseByteRange('bytes=0-999', 100), { invalid: false, start: 0, end: 99 });
+  assert.equal(parseByteRange('bytes=100-110', 100).invalid, true);
+  assert.equal(parseByteRange('bytes=20-10', 100).invalid, true);
+  assert.equal(parseByteRange('items=0-5', 100).invalid, true);
+  assert.equal(parseByteRange('', 100), null);
+
+  assert.equal(isAllowedOrigin(undefined), true);
+  assert.equal(isAllowedOrigin('null'), true);
+  assert.equal(isAllowedOrigin('http://127.0.0.1:4321'), true);
+  assert.equal(isAllowedOrigin('http://localhost:8080'), true);
+  assert.equal(isAllowedOrigin('vscode-webview://abc123'), true);
+  assert.equal(isAllowedOrigin('antigravity://app'), true);
+  assert.equal(isAllowedOrigin('https://evil.example'), false);
+  assert.equal(isAllowedOrigin('http://192.168.1.5:8080'), false);
+});
+
+test('media server starts lazily, enforces whitelist & origin headers, streams 206 ranges, and auto-closes when idle', async () => {
+  const tmpDir = makeTempDir('win-explorer-media-srv-');
+  const videoPath = path.join(tmpDir, 'sample.mp4');
+  const textPath = path.join(tmpDir, 'notes.txt');
+  const imgPath = path.join(tmpDir, 'photo.png');
+  const payload = Buffer.from('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz');
+  fs.writeFileSync(videoPath, payload);
+  fs.writeFileSync(textPath, 'secret');
+  fs.writeFileSync(imgPath, 'png');
+
+  const srv = createMediaServer({ idleTimeoutMs: 60 });
+  try {
+    // Must not listen at creation.
+    assert.equal(srv.isListening(), false);
+    assert.equal(srv.getOrigin(), null);
+
+    // Rejecting non-media extensions must NOT start the HTTP listener.
+    await assert.rejects(() => srv.registerFile(textPath), /不支持的音视频格式/);
+    await assert.rejects(() => srv.registerFile(imgPath), /不支持的音视频格式/);
+    assert.equal(srv.isListening(), false);
+    assert.equal(srv.getOrigin(), null);
+
+    // Registering a whitelisted media file lazily starts the loopback server.
+    const reg = await srv.registerFile(videoPath);
+    assert.equal(srv.isListening(), true);
+    assert.match(reg.origin, /^http:\/\/127\.0\.0\.1:\d+$/);
+    assert.equal(reg.kind, 'video');
+    assert.equal(reg.mime, 'video/mp4');
+    assert.ok(reg.url.startsWith(`${reg.origin}/media/${reg.token}/`));
+
+    // Full GET with no wildcard CORS header.
+    const full = await httpRequest(reg.url, { headers: { Origin: 'null' } });
+    assert.equal(full.status, 200);
+    assert.equal(full.headers['content-type'], 'video/mp4');
+    assert.equal(full.headers['accept-ranges'], 'bytes');
+    assert.equal(full.headers['cross-origin-resource-policy'], 'cross-origin');
+    assert.equal(full.headers['x-content-type-options'], 'nosniff');
+    assert.equal(full.headers['access-control-allow-origin'], undefined);
+    assert.deepEqual(full.body, payload);
+
+    // HEAD request.
+    const head = await httpRequest(reg.url, { method: 'HEAD' });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers['content-length'], String(payload.length));
+    assert.equal(head.body.length, 0);
+
+    // 206 Partial Content byte range.
+    const partial = await httpRequest(reg.url, { headers: { Range: 'bytes=10-19' } });
+    assert.equal(partial.status, 206);
+    assert.equal(partial.headers['content-range'], `bytes 10-19/${payload.length}`);
+    assert.equal(partial.headers['content-length'], '10');
+    assert.equal(partial.body.toString('ascii'), 'ABCDEFGHIJ');
+
+    // Suffix byte range.
+    const suffix = await httpRequest(reg.url, { headers: { Range: 'bytes=-6' } });
+    assert.equal(suffix.status, 206);
+    assert.equal(suffix.body.toString('ascii'), 'uvwxyz');
+
+    // Invalid range -> 416.
+    const badRange = await httpRequest(reg.url, { headers: { Range: 'bytes=999-1000' } });
+    assert.equal(badRange.status, 416);
+    assert.equal(badRange.headers['content-range'], `bytes */${payload.length}`);
+
+    // External origin rejected with 403.
+    const evilOrigin = await httpRequest(reg.url, { headers: { Origin: 'https://evil.example' } });
+    assert.equal(evilOrigin.status, 403);
+    assert.equal(evilOrigin.headers['access-control-allow-origin'], undefined);
+
+    // Non-GET/HEAD -> 405.
+    const postRes = await httpRequest(reg.url, { method: 'POST' });
+    assert.equal(postRes.status, 405);
+
+    // Unknown token -> 404.
+    const unknown = await httpRequest(`${reg.origin}/media/${'f'.repeat(48)}/fake.mp4`);
+    assert.equal(unknown.status, 404);
+
+    // Revoking token triggers idle auto-close and releases port; next register restarts seamlessly.
+    assert.equal(srv.revokeToken(reg.token), true);
+    await new Promise((r) => setTimeout(r, 140));
+    assert.equal(srv.isListening(), false);
+    assert.equal(srv.getOrigin(), null);
+
+    const reg2 = await srv.registerFile(videoPath);
+    assert.equal(srv.isListening(), true);
+    const resumed = await httpRequest(reg2.url);
+    assert.equal(resumed.status, 200);
+    assert.deepEqual(resumed.body, payload);
+  } finally {
+    srv.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('media server returns 504 on remote stat/open timeout via runRemoteIo', async () => {
+  const tmpDir = makeTempDir('win-explorer-media-remote-');
+  const audioPath = path.join(tmpDir, 'track.mp3');
+  fs.writeFileSync(audioPath, Buffer.from('ID3-test-audio-bytes'));
+
+  const origStat = fs.promises.stat;
+  const origOpen = fs.promises.open;
+  const srv = createMediaServer();
+  try {
+    resetRemoteProbeState();
+    const reg = await srv.registerFile(audioPath, { isRemote: true, remoteTimeoutMs: 40 });
+
+    // 1. Slow stat -> 504.
+    fs.promises.stat = async (p, ...rest) => {
+      if (p === audioPath) {
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      return origStat.call(fs.promises, p, ...rest);
+    };
+    const statTimeoutRes = await httpRequest(reg.url);
+    assert.equal(statTimeoutRes.status, 504);
+
+    // 2. Fast stat + slow open -> 504 and leaked handle closed cleanly.
+    fs.promises.stat = origStat;
+    resetRemoteProbeState();
+    let closedLeaked = false;
+    fs.promises.open = async (p, ...rest) => {
+      if (p === audioPath) {
+        await new Promise((r) => setTimeout(r, 120));
+        return {
+          close: async () => {
+            closedLeaked = true;
+          },
+        };
+      }
+      return origOpen.call(fs.promises, p, ...rest);
+    };
+    const openTimeoutRes = await httpRequest(reg.url);
+    assert.equal(openTimeoutRes.status, 504);
+    await new Promise((r) => setTimeout(r, 160));
+    assert.equal(closedLeaked, true);
+  } finally {
+    fs.promises.stat = origStat;
+    fs.promises.open = origOpen;
+    resetRemoteProbeState();
+    srv.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('prepare_media_stream tool is app-only, validates input, and serves media via MCP protocol with app-only CSP', async () => {
+  const toolDef = TOOLS.find((t) => t.name === 'prepare_media_stream');
+  assert.ok(toolDef, 'prepare_media_stream should be registered in TOOLS');
+  assert.deepEqual(toolDef._meta?.ui?.visibility, ['app']);
+
+  const tmpDir = makeTempDir('win-explorer-media-tool-');
+  const audioFile = path.join(tmpDir, 'voice.mp3');
+  const textFile = path.join(tmpDir, 'readme.txt');
+  fs.writeFileSync(audioFile, Buffer.from('ID3-sample-mp3-payload'));
+  fs.writeFileSync(textFile, 'plain text');
+
+  const mediaServer = createMediaServer();
+  const harness = createToolHarness(tmpDir, { mediaServer });
+  try {
+    // Non-media rejected without starting server.
+    const badExt = await harness.handle('prepare_media_stream', { path: textFile });
+    assert.equal(badExt.isError, true);
+    assert.equal(mediaServer.isListening(), false);
+
+    // Directory rejected.
+    const badDir = await harness.handle('prepare_media_stream', { path: tmpDir });
+    assert.equal(badDir.isError, true);
+    assert.equal(mediaServer.isListening(), false);
+
+    // Valid audio succeeds and starts server lazily.
+    const okRes = await harness.handle('prepare_media_stream', { path: audioFile });
+    assert.equal(okRes.isError, undefined);
+    assert.equal(okRes.structuredContent.ok, true);
+    assert.equal(okRes.structuredContent.media.kind, 'audio');
+    assert.equal(okRes.structuredContent.media.mime, 'audio/mpeg');
+    assert.equal(mediaServer.isListening(), true);
+
+    const fetched = await httpRequest(okRes.structuredContent.media.url);
+    assert.equal(fetched.status, 200);
+    assert.equal(fetched.body.toString('ascii'), 'ID3-sample-mp3-payload');
+  } finally {
+    mediaServer.close();
+  }
+
+  // End-to-end stdio MCP server check: CSP only on app.html, lazy stream works end-to-end.
+  const srv = startMcpServer(tmpDir);
+  try {
+    await srv.request('initialize', { protocolVersion: '2025-03-26' });
+
+    const resList = await srv.request('resources/list');
+    const appMeta = resList.result.resources.find((r) => r.uri === APP_URI)._meta.ui;
+    const inlineMeta = resList.result.resources.find((r) => r.uri === INLINE_URI)._meta.ui;
+    const questionMeta = resList.result.resources.find((r) => r.uri === QUESTION_URI)._meta.ui;
+    assert.deepEqual(appMeta.csp?.resourceDomains, ['http://127.0.0.1:*']);
+    assert.equal(inlineMeta.csp, undefined);
+    assert.equal(questionMeta.csp, undefined);
+
+    const appRead = await srv.request('resources/read', { uri: APP_URI });
+    assert.deepEqual(appRead.result.contents[0]._meta.ui.csp?.resourceDomains, ['http://127.0.0.1:*']);
+    const inlineRead = await srv.request('resources/read', { uri: INLINE_URI });
+    assert.equal(inlineRead.result.contents[0]._meta.ui.csp, undefined);
+
+    const streamCall = await srv.request('tools/call', {
+      name: 'prepare_media_stream',
+      arguments: { path: audioFile },
+    });
+    assert.equal(streamCall.result.isError, undefined);
+    const streamUrl = streamCall.result.structuredContent.media.url;
+    const streamFetch = await httpRequest(streamUrl);
+    assert.equal(streamFetch.status, 200);
+    assert.equal(streamFetch.body.toString('ascii'), 'ID3-sample-mp3-payload');
+
+    srv.child.stdin.end();
+    await new Promise((resolve) => srv.child.once('exit', resolve));
+  } finally {
+    srv.rl.close();
+    if (!srv.child.killed) srv.child.kill();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('browser app.html Quick Look streams video/audio, toggles playback rate, cleans up on close, and keeps inline/question untouched', async () => {
+  buildAll();
+  const inlineHtml = fs.readFileSync(path.join(PLUGIN_ROOT, 'dist', 'inline.html'), 'utf8');
+  const questionHtml = fs.readFileSync(path.join(PLUGIN_ROOT, 'dist', 'question.html'), 'utf8');
+  assert.equal(inlineHtml.includes('prepare_media_stream'), false);
+  assert.equal(questionHtml.includes('prepare_media_stream'), false);
+
+  const browserTarget = TARGETS.find((t) => t.name === 'browser');
+  const env = createPageSandbox(browserTarget, { loadScripts: false, strictIds: true });
+  env.loadBuiltHtml(browserTarget.outPath);
+
+  const initMsg = env.posted.find((m) => m.method === 'ui/initialize');
+  assert.ok(initMsg);
+  reply(env, initMsg.id, { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'dark' } });
+  await flush();
+
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\media',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'media', path: 'D:\\media' }],
+      entries: [
+        { name: 'demo.mp4', path: 'D:\\media\\demo.mp4', ext: '.mp4', size: 4096, mtimeMs: 1700000000000, isDirectory: false },
+        { name: 'song.mp3', path: 'D:\\media\\song.mp3', ext: '.mp3', size: 2048, mtimeMs: 1700000000000, isDirectory: false },
+      ],
+      totalCount: 2,
+      truncated: false,
+    },
+    roots: [{ label: 'D:', path: 'D:\\', category: 'drive', badge: '磁盘' }],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  await flush();
+
+  const doc = env.sandbox.document;
+  const listContainer = env.elements.get('list-container');
+  const qlBody = env.elements.get('ql-body');
+  const rows = listContainer.querySelectorAll('.file-row');
+  assert.equal(rows.length, 2);
+
+  // Select .mp4 and press Space to open Quick Look.
+  rows[0].dispatchEvent({ type: 'click', shiftKey: false, ctrlKey: false, metaKey: false });
+  env.emitWindowEvent('keydown', { key: ' ', target: doc.body });
+  await flush();
+
+  const videoReq = env.posted.find(
+    (m) => m.method === 'tools/call' && m.params?.name === 'prepare_media_stream' && m.params?.arguments?.path === 'D:\\media\\demo.mp4'
+  );
+  assert.ok(videoReq, 'Opening Quick Look on .mp4 should call prepare_media_stream');
+  reply(env, videoReq.id, {
+    structuredContent: {
+      ok: true,
+      media: {
+        kind: 'video',
+        url: 'http://127.0.0.1:41234/media/bbb/demo.mp4',
+        mime: 'video/mp4',
+        token: 'bbb',
+        meta: { name: 'demo.mp4', path: 'D:\\media\\demo.mp4', ext: '.mp4', size: 4096, mtimeMs: 1700000000000, isDirectory: false },
+      },
+    },
+  });
+  await flush();
+
+  const videoEl = qlBody.querySelector('.ql-media-video');
+  assert.ok(videoEl, 'Should render <video> for .mp4');
+  assert.equal(videoEl.tagName, 'VIDEO');
+  assert.equal(videoEl.getAttribute('src'), 'http://127.0.0.1:41234/media/bbb/demo.mp4');
+
+  // Toggle 1.5x speed button.
+  const rateBtns = qlBody.querySelectorAll('.ql-media-rate');
+  const rate15 = rateBtns.find((b) => b.dataset.rate === '1.5');
+  assert.ok(rate15);
+  rate15.dispatchEvent({ type: 'click' });
+  assert.equal(videoEl.playbackRate, 1.5);
+  assert.equal(rate15.getAttribute('aria-pressed'), 'true');
+
+  // Closing Quick Look pauses and clears media src.
+  let paused = false;
+  let loaded = false;
+  videoEl.pause = () => { paused = true; };
+  videoEl.load = () => { loaded = true; };
+  env.elements.get('btn-ql-close').dispatchEvent({ type: 'click' });
+  await flush();
+  assert.equal(paused, true);
+  assert.equal(loaded, true);
+  assert.equal(videoEl.getAttribute('src'), null);
+
+  // Open audio Quick Look (.mp3).
+  rows[1].dispatchEvent({ type: 'click', shiftKey: false, ctrlKey: false, metaKey: false });
+  env.emitWindowEvent('keydown', { key: ' ', target: doc.body });
+  await flush();
+
+  const audioReq = env.posted.find(
+    (m) => m.method === 'tools/call' && m.params?.name === 'prepare_media_stream' && m.params?.arguments?.path === 'D:\\media\\song.mp3'
+  );
+  assert.ok(audioReq, 'Opening Quick Look on .mp3 should call prepare_media_stream');
+  reply(env, audioReq.id, {
+    structuredContent: {
+      ok: true,
+      media: {
+        kind: 'audio',
+        url: 'http://127.0.0.1:41234/media/aaa/song.mp3',
+        mime: 'audio/mpeg',
+        token: 'aaa',
+        meta: { name: 'song.mp3', path: 'D:\\media\\song.mp3', ext: '.mp3', size: 2048, mtimeMs: 1700000000000, isDirectory: false },
+      },
+    },
+  });
+  await flush();
+
+  const audioEl = qlBody.querySelector('.ql-media-audio');
+  assert.ok(audioEl, 'Should render <audio> for .mp3');
+  assert.equal(audioEl.tagName, 'AUDIO');
+  assert.equal(audioEl.getAttribute('src'), 'http://127.0.0.1:41234/media/aaa/song.mp3');
+});

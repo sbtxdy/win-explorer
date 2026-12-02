@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { win32 as path } from 'node:path';
 import { readQuickLookPreview, validateWindowsEntryName } from '../file-preview.mjs';
 import { MAX_PDF_RENDER_BYTES, inspectPdfFile } from '../pdf-inspect.mjs';
+import { getMediaKind, isMediaExt } from '../media-server.mjs';
 import {
   findDriveByPath,
   getRemoteProbeTimeoutMs,
@@ -507,6 +508,51 @@ async function handleRenderPdfPage(args, { shell }) {
   }
 }
 
+async function handlePrepareMediaStream(args, { shell, mediaServer }) {
+  const knownDrives = await resolveDrivesForPaths([args.path], shell);
+  const check = await requireExistingPath(args.path, '音视频文件不存在', {
+    shell,
+    knownDrives,
+    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+    includeMeta: true,
+    literalOnly: true,
+  });
+  if (!check.ok) return check.error;
+  if (check.isDirectory || check.meta?.isBrokenLink) {
+    return errorResult('目标不是有效的音视频文件');
+  }
+  const ext = check.meta?.ext || path.extname(check.targetPath).toLowerCase();
+  if (!isMediaExt(ext)) {
+    return errorResult(`不支持的音视频格式：${ext || '未知扩展名'}`);
+  }
+  if (!mediaServer || typeof mediaServer.registerFile !== 'function') {
+    return errorResult('当前环境不支持音视频流式预览');
+  }
+  const isRemote = isRemoteOrNetworkPath(check.targetPath, knownDrives);
+  let registered;
+  try {
+    registered = await mediaServer.registerFile(check.targetPath, {
+      isRemote,
+      remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+    });
+  } catch (err) {
+    return errorResult(`准备音视频流失败：${err instanceof Error ? err.message : String(err)}`);
+  }
+  const kind = registered.kind || getMediaKind(check.targetPath);
+  return {
+    content: [{ type: 'text', text: `已准备${kind === 'audio' ? '音频' : '视频'}流预览：${check.meta.name}` }],
+    structuredContent: {
+      ok: true,
+      media: {
+        kind,
+        url: registered.url,
+        mime: registered.mime,
+        token: registered.token,
+        meta: check.meta,
+      },
+    },
+  };
+}
 async function handleManagePastedCache(args, { questionStore, pastedImagesDir }) {
   const action = args.action === 'prune' ? 'prune' : 'stats';
   const keepPaths = questionStore?.getReferencedFilePaths?.() || [];
@@ -732,6 +778,22 @@ export const BROWSER_TOOLS = [
       _meta: { ui: { visibility: ['app'] } },
     },
     handler: handleRenderPdfPage,
+  },
+  {
+    schema: {
+      name: 'prepare_media_stream',
+      title: '准备音视频流式预览',
+      description: '按需启动本地回环流媒体服务并为白名单音视频文件签发临时预览链接，仅供文件浏览器 Quick Look 使用。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+        },
+        required: ['path'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handlePrepareMediaStream,
   },
   {
     schema: {

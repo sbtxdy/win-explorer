@@ -32,6 +32,7 @@ import {
   winShell,
 } from './shell.mjs';
 import { createBrowserService } from './fs-browse.mjs';
+import { createMediaServer } from './media-server.mjs';
 import { TOOLS, createToolHandler } from './tools/index.mjs';
 import { errorResult } from './tools/common.mjs';
 
@@ -62,10 +63,14 @@ const browserService = createBrowserService({
   getCachedDrives: getCachedWindowsDrives,
 });
 
+// Lazy-started on first audio/video Quick Look preview; binds no port at startup.
+const mediaServer = createMediaServer();
+
 const handleToolCall = createToolHandler({
   stateStore,
   questionStore,
   pastedImagesDir: PASTED_IMAGES_DIR,
+  mediaServer,
   shell: {
     warmUp: () => winShell.warmUp(),
     revealInSystemExplorer,
@@ -211,7 +216,12 @@ async function handleMessage(msg) {
           name: r.name,
           description: r.description,
           mimeType: r.mimeType,
-          _meta: { ui: { prefersBorder: r.prefersBorder } },
+          _meta: {
+            ui: {
+              prefersBorder: r.prefersBorder,
+              ...(r.uri === APP_URI ? { csp: { resourceDomains: ['http://127.0.0.1:*'] } } : {}),
+            },
+          },
         })),
       });
       return;
@@ -230,7 +240,12 @@ async function handleMessage(msg) {
             uri,
             mimeType: APP_MIME_TYPE,
             text: readResourceHtml(resource),
-            _meta: { ui: { prefersBorder: resource.prefersBorder } },
+            _meta: {
+              ui: {
+                prefersBorder: resource.prefersBorder,
+                ...(resource.uri === APP_URI ? { csp: { resourceDomains: ['http://127.0.0.1:*'] } } : {}),
+              },
+            },
           },
         ],
       });
@@ -254,6 +269,7 @@ let inFlightCount = 0;
 
 function cleanup() {
   disposeActivePickers();
+  mediaServer.close();
   winShell.dispose();
 }
 

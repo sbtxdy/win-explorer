@@ -13,7 +13,7 @@ export const SAMPLE_DRIVES = [
 ];
 
 
-export function createToolHarness(tmpDir, { drives } = {}) {
+export function createToolHarness(tmpDir, { drives, mediaServer = null } = {}) {
   const stateStore = createStateStore(path.join(tmpDir, 'state.json'));
   const questionStore = createQuestionStore(path.join(tmpDir, 'question-answers.json'));
   const pastedImagesDir = path.join(tmpDir, 'pasted-images');
@@ -82,7 +82,7 @@ export function createToolHarness(tmpDir, { drives } = {}) {
     getCachedDrives: () => cachedDrivesMock,
   };
 
-  const handle = createToolHandler({ stateStore, questionStore, pastedImagesDir, shell, browserService });
+  const handle = createToolHandler({ stateStore, questionStore, pastedImagesDir, shell, browserService, mediaServer });
   return {
     stateStore,
     questionStore,
