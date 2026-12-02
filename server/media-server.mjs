@@ -127,19 +127,20 @@ async function resolveMediaTarget(
 ) {
   const original = typeof filePath === 'string' ? filePath : '';
   const realpathImpl = typeof realpath === 'function' ? realpath : (p) => fs.promises.realpath(p);
-  const probeTimeout = isRemote
-    ? (remoteTimeoutMs > 0 ? remoteTimeoutMs : SYMLINK_TARGET_TIMEOUT_MS)
-    : SYMLINK_TARGET_TIMEOUT_MS;
+  const originalIsRemote = Boolean(isRemote) || isRemoteOrNetworkPath(original, knownDrives);
+  const remoteProbeTimeout = remoteTimeoutMs > 0 ? remoteTimeoutMs : SYMLINK_TARGET_TIMEOUT_MS;
+  const probeTimeout = originalIsRemote ? remoteProbeTimeout : SYMLINK_TARGET_TIMEOUT_MS;
+  const localIoOpts = originalIsRemote ? {} : { bypassRemoteCache: true, recordNegativeCache: false };
 
   let isSymlink = false;
   let linkTarget = null;
   try {
-    const lstatRes = await runRemoteIo(original, probeTimeout, () => fs.promises.lstat(original));
+    const lstatRes = await runRemoteIo(original, probeTimeout, () => fs.promises.lstat(original), localIoOpts);
     if (lstatRes === TIMEOUT_SENTINEL) return { ok: false, timedOut: true };
     isSymlink = Boolean(lstatRes?.isSymbolicLink?.());
     if (isSymlink) {
       try {
-        const rl = await runRemoteIo(original, probeTimeout, () => fs.promises.readlink(original));
+        const rl = await runRemoteIo(original, probeTimeout, () => fs.promises.readlink(original), localIoOpts);
         if (rl !== TIMEOUT_SENTINEL && typeof rl === 'string' && rl) {
           linkTarget = path.resolve(path.dirname(original), rl);
         }
@@ -149,25 +150,36 @@ async function resolveMediaTarget(
     }
   } catch {
     if (typeof realpath !== 'function') {
-      return { ok: true, realPath: original, isRemote: Boolean(isRemote) || isRemoteOrNetworkPath(original, knownDrives) };
+      return { ok: true, realPath: original, isRemote: originalIsRemote };
     }
   }
 
   let resolved = linkTarget || original;
+  const linkTargetIsRemote = Boolean(linkTarget && isRemoteOrNetworkPath(linkTarget, knownDrives));
   try {
-    const rp = await runRemoteIo(original, probeTimeout, () => realpathImpl(original));
+    const rp = linkTargetIsRemote
+      ? await runRemoteIo(linkTarget, remoteProbeTimeout, () => realpathImpl(original))
+      : await runRemoteIo(original, probeTimeout, () => realpathImpl(original), localIoOpts);
     if (rp === TIMEOUT_SENTINEL) return { ok: false, timedOut: true };
     if (typeof rp === 'string' && rp) resolved = rp;
   } catch {
     // Keep readlink target or original path when realpath fails.
   }
 
-  const targetRemote =
-    Boolean(isRemote) ||
-    isRemoteOrNetworkPath(original, knownDrives) ||
-    isRemoteOrNetworkPath(resolved, knownDrives);
+  const targetRemote = originalIsRemote || isRemoteOrNetworkPath(resolved, knownDrives);
 
   return { ok: true, realPath: resolved, isRemote: targetRemote, isSymlink };
+}
+
+export async function resolveMediaResourceCsp(mediaServer, onError = null) {
+  if (!mediaServer || typeof mediaServer.ensureStarted !== 'function') return null;
+  try {
+    const mediaOrigin = await mediaServer.ensureStarted();
+    return mediaOrigin ? { resourceDomains: [mediaOrigin] } : null;
+  } catch (err) {
+    if (typeof onError === 'function') onError(err);
+    return null;
+  }
 }
 
 /**

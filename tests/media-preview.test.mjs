@@ -13,8 +13,17 @@ import {
   isAllowedOrigin,
   isMediaExt,
   parseByteRange,
+  resolveMediaResourceCsp,
 } from '../server/media-server.mjs';
-import { APP_URI, INLINE_URI, PLUGIN_ROOT, QUESTION_URI, resetRemoteProbeState } from '../server/paths.mjs';
+import {
+  APP_URI,
+  INLINE_URI,
+  PLUGIN_ROOT,
+  QUESTION_URI,
+  TIMEOUT_SENTINEL,
+  resetRemoteProbeState,
+  runRemoteIo,
+} from '../server/paths.mjs';
 import { TOOLS } from '../server/tools/index.mjs';
 import { createPageSandbox } from './helpers/dom-sandbox.mjs';
 import { makeTempDir } from './helpers/fixtures.mjs';
@@ -600,4 +609,59 @@ test('browser app.html Quick Look streams video/audio, toggles playback rate, cl
   env.elements.get('btn-ql-close').dispatchEvent({ type: 'click' });
   await flush();
   assert.deepEqual(revoked, ['blob:unit-test']);
+});
+
+test('local symlink realpath timeout does not poison local drive negative cache and resolveMediaResourceCsp degrades cleanly on bind failure', async () => {
+  const tmpDir = makeTempDir('win-explorer-media-nocache-');
+  const slowVideo = path.join(tmpDir, 'link.mp4');
+  const okVideo = path.join(tmpDir, 'healthy.mp4');
+  fs.writeFileSync(slowVideo, Buffer.from('0123456789abcdef'));
+  fs.writeFileSync(okVideo, Buffer.from('fedcba9876543210'));
+
+  // 1. Bind failure must degrade to null CSP without throwing -32603.
+  let loggedErr = null;
+  const degradedCsp = await resolveMediaResourceCsp(
+    {
+      ensureStarted: async () => {
+        throw new Error('EACCES: loopback bind denied');
+      },
+    },
+    (err) => {
+      loggedErr = err;
+    }
+  );
+  assert.equal(degradedCsp, null);
+  assert.ok(loggedErr instanceof Error);
+  assert.match(loggedErr.message, /EACCES/);
+
+  // 2. Local symlink timeout during realpath probe must NOT poison drive negative cache for sibling local files.
+  const srv = createMediaServer({
+    realpath: async (p) => {
+      if (p === slowVideo) {
+        await new Promise((r) => setTimeout(r, 1500));
+        return '\\\\offline-server\\share\\link.mp4';
+      }
+      return p;
+    },
+  });
+  try {
+    resetRemoteProbeState();
+    await assert.rejects(
+      () => srv.registerFile(slowVideo, { knownDrives: SAMPLE_DRIVES, isRemote: false, remoteTimeoutMs: 40 }),
+      /超时/
+    );
+
+    const driveCheck = await runRemoteIo(okVideo, 1000, async () => 'local-drive-healthy');
+    assert.notEqual(driveCheck, TIMEOUT_SENTINEL, 'Local drive negative cache must not be poisoned');
+    assert.equal(driveCheck, 'local-drive-healthy');
+
+    const okReg = await srv.registerFile(okVideo, { knownDrives: SAMPLE_DRIVES, isRemote: false });
+    const res = await httpRequest(okReg.url, { headers: { Range: 'bytes=0-3' } });
+    assert.equal(res.status, 206);
+    assert.equal(res.body.toString('ascii'), 'fedc');
+  } finally {
+    resetRemoteProbeState();
+    srv.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

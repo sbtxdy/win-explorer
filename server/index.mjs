@@ -32,7 +32,7 @@ import {
   winShell,
 } from './shell.mjs';
 import { createBrowserService } from './fs-browse.mjs';
-import { createMediaServer } from './media-server.mjs';
+import { createMediaServer, resolveMediaResourceCsp } from './media-server.mjs';
 import { TOOLS, createToolHandler } from './tools/index.mjs';
 import { errorResult } from './tools/common.mjs';
 
@@ -237,8 +237,13 @@ async function handleMessage(msg) {
       }
       let appCsp = null;
       if (resource.uri === APP_URI) {
-        const mediaOrigin = await mediaServer.ensureStarted();
-        appCsp = { resourceDomains: [mediaOrigin] };
+        appCsp = await resolveMediaResourceCsp(mediaServer, (err) => {
+          process.stderr.write(
+            `[win-explorer] media server failed to start; falling back without stream CSP: ${
+              err instanceof Error ? err.message : String(err)
+            }\n`
+          );
+        });
       }
       sendResponse(id, {
         contents: [
