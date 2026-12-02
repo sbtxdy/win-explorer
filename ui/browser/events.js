@@ -483,6 +483,7 @@ function bindToolbarEvents() {
     }
   });
   el.quickLookDialog.addEventListener('keydown', (e) => {
+    if (handlePdfQuickLookKeydown(e)) return;
     if (e.key === ' ' && !e.repeat && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
       if (e.target !== el.quickLookDialog) {
         const tag = ((e.target && e.target.tagName) || '').toUpperCase();
@@ -498,6 +499,7 @@ function bindToolbarEvents() {
   });
   el.quickLookDialog.addEventListener('close', () => {
     state.quickLookItem = null;
+    resetPdfQuickLookState();
   });
 
   // Action dialog (New Folder / Trash confirm) events.

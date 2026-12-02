@@ -27,6 +27,7 @@ import {
   openWithDefaultApp,
   pickLocalFiles,
   readFilesFromSystemClipboard,
+  renderPdfPage,
   revealInSystemExplorer,
   winShell,
 } from './shell.mjs';
@@ -76,6 +77,7 @@ const handleToolCall = createToolHandler({
     readFilesFromSystemClipboard,
     pickLocalFiles,
     makeImageThumb,
+    renderPdfPage,
     moveToRecycleBin,
     getDrives: getWindowsDrivesFast,
     getCachedDrives: getCachedWindowsDrives,

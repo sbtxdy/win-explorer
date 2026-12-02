@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { win32 as path } from 'node:path';
 import { readQuickLookPreview, validateWindowsEntryName } from '../file-preview.mjs';
+import { MAX_PDF_RENDER_BYTES, inspectPdfFile } from '../pdf-inspect.mjs';
 import {
   findDriveByPath,
   getRemoteProbeTimeoutMs,
@@ -431,6 +432,81 @@ async function handlePreviewFileContent(args, { shell }) {
   };
 }
 
+async function handleInspectPdfFile(args, { shell }) {
+  const knownDrives = await resolveDrivesForPaths([args.path], shell);
+  const check = await requireExistingPath(args.path, '文件或目录不存在', {
+    shell,
+    knownDrives,
+    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+    includeMeta: true,
+    literalOnly: true,
+  });
+  if (!check.ok) return check.error;
+  if (check.isDirectory) {
+    return errorResult('目标是文件夹，无法作为 PDF 文件读取');
+  }
+  if (check.meta && check.meta.isBrokenLink) {
+    return errorResult('符号链接目标已失效，无法读取 PDF 文件');
+  }
+  const res = await inspectPdfFile(check.targetPath, {
+    knownDrives,
+    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+    prefetchedMeta: check.meta,
+  });
+  if (!res.ok) return errorResult(res.error);
+  const pagesText = typeof res.pdf.pageCount === 'number' ? `共 ${res.pdf.pageCount} 页` : '页数未知';
+  return {
+    content: [{ type: 'text', text: `已解析 PDF（v${res.pdf.version}，${pagesText}）：${check.meta.name}` }],
+    structuredContent: { ok: true, meta: check.meta, pdf: res.pdf },
+  };
+}
+
+async function handleRenderPdfPage(args, { shell }) {
+  const knownDrives = await resolveDrivesForPaths([args.path], shell);
+  const check = await requireExistingPath(args.path, '文件或目录不存在', {
+    shell,
+    knownDrives,
+    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+    includeMeta: true,
+    literalOnly: true,
+  });
+  if (!check.ok) return check.error;
+  if (check.isDirectory) {
+    return errorResult('目标是文件夹，无法渲染 PDF 页面');
+  }
+  if (check.meta && check.meta.isBrokenLink) {
+    return errorResult('符号链接目标已失效，无法渲染 PDF 页面');
+  }
+  if (path.extname(check.targetPath).toLowerCase() !== '.pdf') {
+    return errorResult('目标不是 PDF 文件');
+  }
+  if (isRemoteOrNetworkPath(check.targetPath, knownDrives)) {
+    return errorResult('网络路径 PDF 暂不进行本地逐页渲染，请查看提取文本或使用系统默认程序打开');
+  }
+  if (check.meta && check.meta.size > MAX_PDF_RENDER_BYTES) {
+    return errorResult('PDF 体积超过内置逐页渲染上限（64 MB），请使用系统默认程序打开');
+  }
+  if (!shell || typeof shell.renderPdfPage !== 'function') {
+    return errorResult('当前环境不支持 PDF 原生分页渲染，请使用系统默认程序打开');
+  }
+  const pageIndex = Number.isFinite(Number(args.pageIndex)) ? Math.max(0, Math.floor(Number(args.pageIndex))) : 0;
+  const maxDim = Number.isFinite(Number(args.maxDim))
+    ? Math.max(320, Math.min(2400, Math.floor(Number(args.maxDim))))
+    : 1400;
+  try {
+    const rendered = await shell.renderPdfPage(check.targetPath, { pageIndex, maxDim });
+    if (!rendered || !rendered.dataUrl) {
+      return errorResult('PDF 页面渲染未返回有效图像，请使用系统默认程序打开');
+    }
+    return {
+      content: [{ type: 'text', text: `已渲染 PDF 第 ${rendered.pageIndex + 1}/${rendered.pageCount} 页` }],
+      structuredContent: { ok: true, page: rendered },
+    };
+  } catch (err) {
+    return errorResult(`PDF 页面渲染失败：${err && err.message ? err.message : String(err)}`);
+  }
+}
+
 async function handleManagePastedCache(args, { questionStore, pastedImagesDir }) {
   const action = args.action === 'prune' ? 'prune' : 'stats';
   const keepPaths = questionStore?.getReferencedFilePaths?.() || [];
@@ -622,6 +698,40 @@ export const BROWSER_TOOLS = [
       _meta: { ui: { visibility: ['app'] } },
     },
     handler: handlePreviewFileContent,
+  },
+  {
+    schema: {
+      name: 'inspect_pdf_file',
+      title: '解析 PDF 元数据与文本',
+      description: '以只读方式解析 PDF 版本、页数、加密状态、文档信息与可提取文本，供全局视图 PDF Quick Look 使用。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+        },
+        required: ['path'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleInspectPdfFile,
+  },
+  {
+    schema: {
+      name: 'render_pdf_page',
+      title: '渲染 PDF 指定页图像',
+      description: '调用 Windows 原生 WinRT PDF 引擎按需将本地 PDF 的指定页渲染为图像，供全局视图 PDF 分页预览使用。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          pageIndex: { type: 'integer', minimum: 0 },
+          maxDim: { type: 'integer', minimum: 320, maximum: 2400 },
+        },
+        required: ['path'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleRenderPdfPage,
   },
   {
     schema: {

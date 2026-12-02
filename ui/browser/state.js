@@ -1021,6 +1021,25 @@ function openQuickLook(item) {
   }
 
   const seq = ++quickLookReqSeq;
+  resetPdfQuickLookState();
+  if (isPdfQuickLookItem(item)) {
+    rpc.callServerTool('inspect_pdf_file', { path: item.path })
+      .then((res) => {
+        if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
+        const pdf = res?.structuredContent?.pdf;
+        if (!pdf) {
+          setEmptyMessage(el.qlBody, res?.content?.[0]?.text || '无法读取 PDF 预览', 'ql-placeholder');
+          return;
+        }
+        renderPdfQuickLook(item, pdf, res?.structuredContent?.meta || item);
+      })
+      .catch((err) => {
+        if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
+        setEmptyMessage(el.qlBody, `读取 PDF 预览失败：${err.message}`, 'ql-placeholder');
+      });
+    return;
+  }
+
   rpc.callServerTool('preview_file_content', { path: item.path })
     .then((res) => {
       if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
