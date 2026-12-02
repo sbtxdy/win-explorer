@@ -62,7 +62,9 @@ export function matchPreviewAddonByExt(ext) {
 export function readAddonScript(addonId, { rootDir = PLUGIN_ROOT } = {}) {
   const addon = PREVIEW_ADDON_MAP.get(addonId);
   if (!addon) return null;
-  const fullPath = path.resolve(rootDir, addon.scriptRelPath);
+  const distPath = path.resolve(rootDir, 'dist/addons', path.basename(addon.scriptRelPath));
+  const srcPath = path.resolve(rootDir, addon.scriptRelPath);
+  const fullPath = fs.existsSync(distPath) ? distPath : srcPath;
   if (!fs.existsSync(fullPath)) return null;
   const stat = fs.statSync(fullPath);
   const cached = addonScriptCache.get(fullPath);

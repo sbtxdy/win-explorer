@@ -253,19 +253,33 @@ export function buildAll({ checkOnly = false } = {}) {
 
     results.push({ outPath: target.outPath, bytes: Buffer.byteLength(html, 'utf8'), version });
   }
-  validateOptionalAddons();
+  validateOptionalAddons({ checkOnly });
   return results;
 }
 
-export function validateOptionalAddons() {
+export function validateOptionalAddons({ checkOnly = false } = {}) {
   const addonsDir = path.join(ROOT, 'ui/browser/addons');
   if (!fs.existsSync(addonsDir)) return [];
+  const distAddonsDir = path.join(ROOT, 'dist/addons');
   const checked = [];
   for (const name of fs.readdirSync(addonsDir).sort()) {
     if (!name.endsWith('.js')) continue;
     const rel = `ui/browser/addons/${name}`;
     const code = readText(rel);
     new vm.Script(`(function () {\n${code}\n})();`, { filename: rel });
+    const dstPath = path.join(distAddonsDir, name);
+    if (checkOnly) {
+      if (!fs.existsSync(dstPath)) {
+        throw new Error(`Missing built addon artifact: dist/addons/${name}`);
+      }
+      const existing = fs.readFileSync(dstPath, 'utf8').replace(/\r\n/g, '\n');
+      if (existing !== code) {
+        throw new Error(`Out-of-date addon artifact: dist/addons/${name} (run "npm run build")`);
+      }
+    } else {
+      fs.mkdirSync(distAddonsDir, { recursive: true });
+      fs.writeFileSync(dstPath, code, 'utf8');
+    }
     checked.push({ rel, bytes: Buffer.byteLength(code, 'utf8') });
   }
   return checked;
