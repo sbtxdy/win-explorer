@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { win32 as path } from 'node:path';
 import { readQuickLookPreview, validateWindowsEntryName } from '../file-preview.mjs';
 import { MAX_PDF_RENDER_BYTES, inspectPdfFile } from '../pdf-inspect.mjs';
+import { listArchiveFile, readArchiveEntryFile } from '../archive-inspect.mjs';
 import {
   findDriveByPath,
   getRemoteProbeTimeoutMs,
@@ -507,6 +508,68 @@ async function handleRenderPdfPage(args, { shell }) {
   }
 }
 
+async function handleListArchiveEntries(args, { shell }) {
+  const knownDrives = await resolveDrivesForPaths([args.path], shell);
+  const check = await requireExistingPath(args.path, '文件或目录不存在', {
+    shell,
+    knownDrives,
+    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+    includeMeta: true,
+    literalOnly: true,
+  });
+  if (!check.ok) return check.error;
+  if (check.isDirectory) {
+    return errorResult('目标是文件夹，无法作为压缩包打开');
+  }
+  if (check.meta && check.meta.isBrokenLink) {
+    return errorResult('符号链接目标已失效，无法读取压缩包');
+  }
+  const res = await listArchiveFile(check.targetPath, {
+    maxEntries: args.maxEntries,
+    knownDrives,
+    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+    prefetchedMeta: check.meta,
+  });
+  if (!res.ok) return errorResult(res.error);
+  const count = Array.isArray(res.entries) ? res.entries.length : 0;
+  const summary = res.unsupported
+    ? `暂不支持直接浏览该压缩包（${res.formatLabel || res.format || '未知格式'}）：${res.hint || '请使用系统默认程序打开'}`
+    : `压缩包内共 ${res.totalEntries} 项，已返回 ${count} 项${res.truncated ? '（已截断）' : ''}`;
+  return {
+    content: [{ type: 'text', text: summary }],
+    structuredContent: { ok: true, meta: check.meta, archive: res },
+  };
+}
+
+async function handleReadArchiveEntry(args, { shell }) {
+  const knownDrives = await resolveDrivesForPaths([args.path], shell);
+  const check = await requireExistingPath(args.path, '文件或目录不存在', {
+    shell,
+    knownDrives,
+    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+    includeMeta: true,
+    literalOnly: true,
+  });
+  if (!check.ok) return check.error;
+  if (check.isDirectory) {
+    return errorResult('目标是文件夹，无法作为压缩包打开');
+  }
+  if (check.meta && check.meta.isBrokenLink) {
+    return errorResult('符号链接目标已失效，无法读取压缩包');
+  }
+  const res = await readArchiveEntryFile(check.targetPath, args.entryPath, {
+    knownDrives,
+    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+    prefetchedMeta: check.meta,
+  });
+  if (!res.ok) return errorResult(res.error);
+  const kindLabel = res.kind === 'image' ? '图片' : res.kind === 'text' ? '文本' : '二进制';
+  return {
+    content: [{ type: 'text', text: `已读取压缩包条目（${kindLabel}）：${res.name || args.entryPath}` }],
+    structuredContent: { ok: true, entry: res },
+  };
+}
+
 async function handleManagePastedCache(args, { questionStore, pastedImagesDir }) {
   const action = args.action === 'prune' ? 'prune' : 'stats';
   const keepPaths = questionStore?.getReferencedFilePaths?.() || [];
@@ -732,6 +795,40 @@ export const BROWSER_TOOLS = [
       _meta: { ui: { visibility: ['app'] } },
     },
     handler: handleRenderPdfPage,
+  },
+  {
+    schema: {
+      name: 'list_archive_entries',
+      title: '浏览压缩包目录',
+      description: '以只读方式列出 ZIP/TAR 等压缩包的内部条目，供全局视图压缩包浏览面板使用。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          maxEntries: { type: 'integer', minimum: 1, maximum: 5000 },
+        },
+        required: ['path'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleListArchiveEntries,
+  },
+  {
+    schema: {
+      name: 'read_archive_entry',
+      title: '读取压缩包条目',
+      description: '从压缩包中按需读取单个条目的文本或图片内容，供全局视图压缩包预览使用。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          entryPath: { type: 'string' },
+        },
+        required: ['path', 'entryPath'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleReadArchiveEntry,
   },
   {
     schema: {

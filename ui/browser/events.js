@@ -500,6 +500,7 @@ function bindToolbarEvents() {
   el.quickLookDialog.addEventListener('close', () => {
     state.quickLookItem = null;
     resetPdfQuickLookState();
+    resetArchiveQuickLookState();
   });
 
   // Action dialog (New Folder / Trash confirm) events.

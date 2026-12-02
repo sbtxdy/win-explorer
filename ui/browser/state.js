@@ -1022,6 +1022,7 @@ function openQuickLook(item) {
 
   const seq = ++quickLookReqSeq;
   resetPdfQuickLookState();
+  resetArchiveQuickLookState();
   if (isPdfQuickLookItem(item)) {
     rpc.callServerTool('inspect_pdf_file', { path: item.path })
       .then((res) => {
@@ -1036,6 +1037,24 @@ function openQuickLook(item) {
       .catch((err) => {
         if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
         setEmptyMessage(el.qlBody, `读取 PDF 预览失败：${err.message}`, 'ql-placeholder');
+      });
+    return;
+  }
+
+  if (isArchiveQuickLookItem(item)) {
+    rpc.callServerTool('list_archive_entries', { path: item.path })
+      .then((res) => {
+        if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
+        const archive = res?.structuredContent?.archive;
+        if (!archive) {
+          setEmptyMessage(el.qlBody, res?.content?.[0]?.text || '无法读取压缩包目录', 'ql-placeholder');
+          return;
+        }
+        renderArchiveQuickLook(item, archive, res?.structuredContent?.meta || item);
+      })
+      .catch((err) => {
+        if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
+        setEmptyMessage(el.qlBody, `读取压缩包目录失败：${err.message}`, 'ql-placeholder');
       });
     return;
   }

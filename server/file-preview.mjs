@@ -50,7 +50,7 @@ function isBinaryExt(ext) {
   return BINARY_EXTS.has(String(ext || '').toLowerCase());
 }
 
-function getImageMimeType(ext) {
+export function getImageMimeType(ext) {
   return IMAGE_MIME_MAP.get(String(ext || '').toLowerCase()) || null;
 }
 
