@@ -1145,20 +1145,24 @@ function Render-PdfPageDataUrl([string]$filePath, [int]$pageIndex, [int]$maxDim)
     if ($maxDim -lt 320) { $maxDim = 320 }
     if ($maxDim -gt 2400) { $maxDim = 2400 }
 
-    $storageFile = Await-WinRtOp ([Windows.Storage.StorageFile]::GetFileFromPathAsync($filePath)) ([Windows.Storage.StorageFile])
-    $pdfDoc = Await-WinRtOp ([Windows.Data.Pdf.PdfDocument]::LoadFromFileAsync($storageFile)) ([Windows.Data.Pdf.PdfDocument])
-    if ($null -eq $pdfDoc) { throw 'Failed to load PDF document' }
-    $pageCount = [int]$pdfDoc.PageCount
-    if ($pageCount -le 0) {
-        throw 'PDF has no renderable pages'
-    }
-    $idx = [Math]::Max(0, [Math]::Min($pageIndex, $pageCount - 1))
-    $isProtected = [bool]$pdfDoc.IsPasswordProtected
+    $fs = $null
+    $ras = $null
+    $pdfDoc = $null
     $page = $null
     $memStream = $null
     $winStream = $null
     $netMs = $null
     try {
+        $fs = [WinExplorerNative]::OpenFileRead($filePath)
+        $ras = [System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($fs)
+        $pdfDoc = Await-WinRtOp ([Windows.Data.Pdf.PdfDocument]::LoadFromStreamAsync($ras)) ([Windows.Data.Pdf.PdfDocument])
+        if ($null -eq $pdfDoc) { throw 'Failed to load PDF document' }
+        $pageCount = [int]$pdfDoc.PageCount
+        if ($pageCount -le 0) {
+            throw 'PDF has no renderable pages'
+        }
+        $idx = [Math]::Max(0, [Math]::Min($pageIndex, $pageCount - 1))
+        $isProtected = [bool]$pdfDoc.IsPasswordProtected
         $page = $pdfDoc.GetPage([uint32]$idx)
         $pw = [double]$page.Size.Width
         $ph = [double]$page.Size.Height
@@ -1217,8 +1221,22 @@ function Render-PdfPageDataUrl([string]$filePath, [int]$pageIndex, [int]$maxDim)
     } finally {
         if ($null -ne $netMs) { $netMs.Dispose() }
         if ($null -ne $winStream) { $winStream.Dispose() }
-        if ($null -ne $memStream) { $memStream.Dispose() }
-        if ($null -ne $page) { $page.Dispose() }
+        if ($null -ne $memStream) {
+            try { $memStream.Dispose() } catch {}
+            Release-ComObj $memStream
+        }
+        if ($null -ne $page) {
+            try { $page.Dispose() } catch {}
+            Release-ComObj $page
+        }
+        if ($null -ne $pdfDoc) {
+            Release-ComObj $pdfDoc
+        }
+        if ($null -ne $ras) {
+            try { $ras.Dispose() } catch {}
+            Release-ComObj $ras
+        }
+        if ($null -ne $fs) { $fs.Dispose() }
     }
 }
 

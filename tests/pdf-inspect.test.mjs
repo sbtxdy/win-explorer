@@ -3,7 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { inspectPdfFile, parseToUnicodeCMap, looksLikeMojibake, MAX_PDF_RENDER_BYTES } from '../server/pdf-inspect.mjs';
+import {
+  inspectPdfFile,
+  extractInfoDict,
+  parseToUnicodeCMap,
+  looksLikeMojibake,
+  MAX_PDF_RENDER_BYTES,
+} from '../server/pdf-inspect.mjs';
 import { resetRemoteProbeState } from '../server/paths.mjs';
 import { TOOLS } from '../server/tools/index.mjs';
 import { createToolHarness, SAMPLE_DRIVES } from './helpers/tool-harness.mjs';
@@ -321,6 +327,11 @@ test(
       assert.ok(String(rendered.dataUrl).startsWith('data:image/'), 'dataUrl must be an image data URL');
       assert.ok(rendered.width > 0);
       assert.ok(rendered.height > 0);
+
+      // Verify COM handles were released immediately so rename/delete is not blocked.
+      const renamedPath = path.join(dir, 'one-page-renamed.pdf');
+      fs.renameSync(pdfPath, renamedPath);
+      assert.equal(fs.existsSync(renamedPath), true, 'PDF file must be renameable immediately after render');
     } finally {
       try {
         if (shell && typeof shell.dispose === 'function') shell.dispose();
@@ -456,4 +467,92 @@ test('dist app.html Quick Look paginates PDF pages, caches pages, shows text tab
   await flush();
   const afterImg = qlBody.querySelector('img.ql-pdf-page-img');
   assert.notEqual(afterImg && afterImg.getAttribute('src'), 'data:image/png;base64,STALE', 'stale page replies must be ignored');
+});
+
+// ---------- 6. Regression guards for PR #4 review items ----------
+
+test('extractInfoDict avoids quadratic backtracking on 80 KB unclosed << and enforces key delimiters', () => {
+  const unclosed = '<<'.repeat(40000);
+  const t0 = performance.now();
+  assert.deepEqual(extractInfoDict(unclosed), {});
+  assert.deepEqual(extractInfoDict(`${unclosed}>>`), {});
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 200, `extractInfoDict took ${elapsedMs.toFixed(1)}ms on adversarial input`);
+
+  const infoOnlyPrefix = extractInfoDict('<< /TitleFoo (Wrong) /AuthorBar (Nope) >>');
+  assert.equal(infoOnlyPrefix.Title, undefined, '/TitleFoo must not match /Title');
+  assert.equal(infoOnlyPrefix.Author, undefined, '/AuthorBar must not match /Author');
+
+  const infoMixed = extractInfoDict('<< /TitleFoo (Wrong) /Title (Real Title) /Author(Alice) >>');
+  assert.equal(infoMixed.Title, 'Real Title');
+  assert.equal(infoMixed.Author, 'Alice');
+});
+
+test('parseToUnicodeCMap honors maxEntries cap', () => {
+  const cmap = parseToUnicodeCMap(
+    'beginbfrange\n<0000> <00FF> <0041>\nendbfrange\n',
+    new Map(),
+    10
+  );
+  assert.equal(cmap.size, 10);
+});
+
+test('inspectPdfFile probes file tail for /Encrypt, /Info and /Count when file exceeds maxReadBytes', async () => {
+  const dir = makeTempDir();
+  try {
+    const head = '%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n';
+    const padding = ' '.repeat(8192);
+    const tail =
+      '\n2 0 obj\n<< /Type /Pages /Count 42 >>\nendobj\n' +
+      '3 0 obj\n<< /Title (Tail Title) /Author (Tail Author) >>\nendobj\n' +
+      'trailer\n<< /Root 1 0 R /Info 3 0 R /Encrypt 9 0 R >>\n%%EOF\n';
+    const p = writePdf(dir, 'large-tail-encrypted.pdf', Buffer.from(head + padding + tail, 'latin1'));
+    const res = await inspectPdfFile(p, { maxReadBytes: 1024 });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.pdf.partialRead, true);
+    assert.equal(res.pdf.encrypted, true, 'tail /Encrypt must be detected');
+    assert.equal(res.pdf.canRenderPages, false);
+    assert.equal(res.pdf.info.Title, 'Tail Title');
+    assert.equal(res.pdf.info.Author, 'Tail Author');
+    assert.equal(res.pdf.pageCount, 42);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('inspectPdfFile skips image/xref/font FlateDecode streams, enforces total inflate budget, and ignores quote-only binary streams', async () => {
+  const dir = makeTempDir();
+  try {
+    const fakeImage = zlib.deflateSync(Buffer.from('BT (IMAGE_LEAK) Tj ET', 'latin1'));
+    const fakeFont = zlib.deflateSync(Buffer.from('BT (FONT_LEAK) Tj ET', 'latin1'));
+    const fakeXref = zlib.deflateSync(Buffer.from('BT (XREF_LEAK) Tj ET', 'latin1'));
+    const noisyBinary = zlib.deflateSync(Buffer.from("\x80\x81\x82\x83'\x84\x85\x86\x87\"\x88\x89", 'latin1'));
+    const realContent = zlib.deflateSync(Buffer.from('BT /F1 12 Tf 72 720 Td (Clean Body Text) Tj ET\n', 'latin1'));
+    const secondContent = zlib.deflateSync(Buffer.from('BT /F1 12 Tf (' + 'Z'.repeat(500) + ') Tj ET\n', 'latin1'));
+
+    const objects = [
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 8 0 R >>',
+      `<< /Subtype /Image /Filter /FlateDecode /Length ${fakeImage.length} >>\nstream\n${fakeImage.toString('latin1')}\nendstream`,
+      `<< /FontFile2 1 0 R /Filter /FlateDecode /Length ${fakeFont.length} >>\nstream\n${fakeFont.toString('latin1')}\nendstream`,
+      `<< /Type /XRef /Filter /FlateDecode /Length ${fakeXref.length} >>\nstream\n${fakeXref.toString('latin1')}\nendstream`,
+      `<< /Filter /FlateDecode /Length ${noisyBinary.length} >>\nstream\n${noisyBinary.toString('latin1')}\nendstream`,
+      `<< /Filter /FlateDecode /Length ${realContent.length} >>\nstream\n${realContent.toString('latin1')}\nendstream`,
+      `<< /Filter /FlateDecode /Length ${secondContent.length} >>\nstream\n${secondContent.toString('latin1')}\nendstream`,
+    ];
+    const p = writePdf(dir, 'filtered-streams.pdf', assemblePdf(objects));
+
+    // With a tight total inflate budget, realContent fits while secondContent is capped out.
+    const res = await inspectPdfFile(p, { maxTotalInflatedBytes: 128 });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.pdf.textUnreadable, false, 'quote-only binary stream must not poison text as mojibake');
+    assert.ok(res.pdf.text.includes('Clean Body Text'), `expected clean text, got: ${res.pdf.text}`);
+    assert.equal(res.pdf.text.includes('IMAGE_LEAK'), false);
+    assert.equal(res.pdf.text.includes('FONT_LEAK'), false);
+    assert.equal(res.pdf.text.includes('XREF_LEAK'), false);
+    assert.equal(res.pdf.text.includes('ZZZZZZ'), false, 'total inflate budget must stop decoding excess streams');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -1257,7 +1257,7 @@ html, body {
 .ql-pdf-page-wrap {
   display: flex;
   align-items: flex-start;
-  justify-content: center;
+  justify-content: safe center;
   padding: 12px;
   background: var(--bg-tertiary);
   overflow: auto;

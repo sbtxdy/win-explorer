@@ -12,6 +12,9 @@ export const DEFAULT_MAX_READ_BYTES = 16 * 1024 * 1024;
 export const DEFAULT_MAX_TEXT_BYTES = 128 * 1024;
 export const MAX_INFLATE_STREAMS = 400;
 export const MAX_SINGLE_STREAM_OUT = 2 * 1024 * 1024;
+export const MAX_TOTAL_INFLATED_BYTES = 16 * 1024 * 1024;
+export const MAX_CMAP_ENTRIES = 65536;
+export const TAIL_PROBE_BYTES = 128 * 1024;
 export const MAX_PDF_RENDER_BYTES = 64 * 1024 * 1024;
 export const REMOTE_PDF_TIMEOUT_REASON = '读取网络 PDF 超时，请稍后重试或用系统默认程序打开';
 
@@ -20,6 +23,9 @@ const inflateRawAsync = promisify(zlib.inflateRaw);
 
 const MAX_BF_RANGE = 4096;
 const IMAGE_FILTER_RE = /\/(?:DCTDecode|JPXDecode|CCITTFaxDecode|JBIG2Decode)\b/;
+const NON_CONTENT_DICT_RE =
+  /\/Subtype\s*\/Image(?=$|[\s/<>[\]()])|\/Type\s*\/XRef(?=$|[\s/<>[\]()])|\/FontFile(?:2|3)?(?=$|[\s/<>[\]()])/;
+const CONTENT_STREAM_OP_RE = /(?:\bBT\b|\bTj\b|\bTJ\b|\bTd\b|\bTD\b)/;
 
 function normalizeHexToken(raw) {
   return String(raw || '').replace(/[^0-9A-Fa-f]/g, '');
@@ -70,17 +76,19 @@ function hexToLatin1(str) {
  * Parse a ToUnicode CMap (beginbfchar / beginbfrange) into `target`.
  * Bounded to MAX_BF_RANGE entries per range to avoid runaway maps.
  */
-export function parseToUnicodeCMap(cmapText, target = new Map()) {
+export function parseToUnicodeCMap(cmapText, target = new Map(), maxEntries = MAX_CMAP_ENTRIES) {
   if (typeof cmapText !== 'string' || !cmapText) return target;
   const map = target instanceof Map ? target : new Map();
+  const limit = Number.isFinite(maxEntries) && maxEntries > 0 ? maxEntries : MAX_CMAP_ENTRIES;
+  if (map.size >= limit) return map;
 
   const bfcharRe = /beginbfchar([\s\S]*?)endbfchar/g;
   let m;
-  while ((m = bfcharRe.exec(cmapText)) !== null) {
+  while ((m = bfcharRe.exec(cmapText)) !== null && map.size < limit) {
     const body = m[1] || '';
     const pairRe = /<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>/g;
     let p;
-    while ((p = pairRe.exec(body)) !== null) {
+    while ((p = pairRe.exec(body)) !== null && map.size < limit) {
       const src = normalizeHexToken(p[1]);
       const dst = normalizeHexToken(p[2]);
       if (!src) continue;
@@ -89,11 +97,11 @@ export function parseToUnicodeCMap(cmapText, target = new Map()) {
   }
 
   const bfrangeRe = /beginbfrange([\s\S]*?)endbfrange/g;
-  while ((m = bfrangeRe.exec(cmapText)) !== null) {
+  while ((m = bfrangeRe.exec(cmapText)) !== null && map.size < limit) {
     const body = m[1] || '';
     const rangeRe = /<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>\s*(?:<([0-9A-Fa-f\s]+)>|\[([^\]]*)\])/g;
     let r;
-    while ((r = rangeRe.exec(body)) !== null) {
+    while ((r = rangeRe.exec(body)) !== null && map.size < limit) {
       const loHex = normalizeHexToken(r[1]);
       const hiHex = normalizeHexToken(r[2]);
       if (!loHex || !hiHex) continue;
@@ -107,14 +115,14 @@ export function parseToUnicodeCMap(cmapText, target = new Map()) {
         const dstHex = normalizeHexToken(r[3]);
         const base = dstHex.length >= 2 ? parseInt(dstHex.slice(-4), 16) : 0;
         const prefix = dstHex.length > 4 ? dstHex.slice(0, dstHex.length - 4) : '';
-        for (let i = 0; i <= span; i += 1) {
+        for (let i = 0; i <= span && map.size < limit; i += 1) {
           const offset = base + i;
           if (!Number.isFinite(offset) || offset > 0xffff) break;
           map.set(keyFor(lo + i), hexToUtf16BE(prefix + offset.toString(16).toUpperCase().padStart(4, '0')));
         }
       } else {
         const items = (r[4] || '').match(/<([0-9A-Fa-f\s]+)>/g) || [];
-        for (let i = 0; i <= span && i < items.length; i += 1) {
+        for (let i = 0; i <= span && i < items.length && map.size < limit; i += 1) {
           const dstHex = normalizeHexToken(items[i]);
           map.set(keyFor(lo + i), hexToUtf16BE(dstHex));
         }
@@ -282,17 +290,35 @@ function decodePdfTextValue(rawValue) {
 }
 
 const INFO_KEYS = ['Title', 'Author', 'Subject', 'Creator', 'Producer', 'CreationDate', 'ModDate'];
+const MAX_INFO_DICT_LEN = 8000;
+const INFO_KEY_HINT_RE = /\/(?:Title|Author|Subject|Creator|Producer|CreationDate|ModDate)(?=$|[\s(<\[/])/;
 
-function extractInfoDict(bufText) {
+export function extractInfoDict(bufText) {
   const info = {};
-  const literalDictRe = /<<([\s\S]{0,8000}?)>>/g;
-  let dictMatch;
-  while ((dictMatch = literalDictRe.exec(bufText)) !== null) {
-    const body = dictMatch[1];
-    if (!/\/(?:Title|Author|Subject|Creator|Producer|CreationDate|ModDate)\b/.test(body)) continue;
+  if (typeof bufText !== 'string' || !bufText) return info;
+  const len = bufText.length;
+  let pos = 0;
+  let cachedClose = -2;
+
+  while (pos < len) {
+    const start = bufText.indexOf('<<', pos);
+    if (start === -1) break;
+    const bodyStart = start + 2;
+    if (cachedClose < bodyStart) {
+      cachedClose = bufText.indexOf('>>', bodyStart);
+    }
+    if (cachedClose === -1) break;
+    if (cachedClose - bodyStart > MAX_INFO_DICT_LEN) {
+      // Jump straight to the earliest offset that can still be within MAX_INFO_DICT_LEN of cachedClose.
+      pos = Math.max(bodyStart, cachedClose - MAX_INFO_DICT_LEN - 2);
+      continue;
+    }
+    const body = bufText.slice(bodyStart, cachedClose);
+    pos = cachedClose + 2;
+    if (!INFO_KEY_HINT_RE.test(body)) continue;
     for (const key of INFO_KEYS) {
       if (Object.hasOwn(info, key)) continue;
-      const keyRe = new RegExp(`/${key}\\s*`);
+      const keyRe = new RegExp(`/${key}(?=$|[\\s(<\\[/])\\s*`);
       const keyMatch = keyRe.exec(body);
       if (!keyMatch) continue;
       const valueStart = keyMatch.index + keyMatch[0].length;
@@ -319,18 +345,25 @@ function extractInfoDict(bufText) {
   return info;
 }
 
-function extractPageCount(bufText) {
-  let count = 0;
-  const pageRe = /\/Type\s*\/Page(?![A-Za-z0-9_])/g;
-  let m;
-  while ((m = pageRe.exec(bufText)) !== null) count += 1;
-  if (count > 0) return count;
+function extractMaxPageTreeCount(bufText) {
   let maxCount = 0;
   const countRe = /\/Count\s+(\d+)/g;
+  let m;
   while ((m = countRe.exec(bufText)) !== null) {
     const n = Number(m[1]);
     if (Number.isFinite(n) && n > maxCount) maxCount = n;
   }
+  return maxCount;
+}
+
+function extractPageCount(bufText, { partialRead = false } = {}) {
+  let count = 0;
+  const pageRe = /\/Type\s*\/Page(?![A-Za-z0-9_])/g;
+  let m;
+  while ((m = pageRe.exec(bufText)) !== null) count += 1;
+  const maxCount = extractMaxPageTreeCount(bufText);
+  if (partialRead) return Math.max(count, maxCount);
+  if (count > 0) return count;
   return maxCount;
 }
 
@@ -469,6 +502,7 @@ export async function inspectPdfFile(
   {
     maxReadBytes = DEFAULT_MAX_READ_BYTES,
     maxTextBytes = DEFAULT_MAX_TEXT_BYTES,
+    maxTotalInflatedBytes = MAX_TOTAL_INFLATED_BYTES,
     knownDrives = [],
     remoteTimeoutMs = REMOTE_ACTION_TIMEOUT_MS,
     prefetchedMeta = null,
@@ -530,13 +564,37 @@ export async function inspectPdfFile(
     }
     const version = headerMatch[1];
 
+    const partialRead = meta.size > bytesRead;
+    let tailText = '';
+    if (partialRead) {
+      const tailStart = Math.max(bytesRead, meta.size - TAIL_PROBE_BYTES);
+      const tailLen = meta.size - tailStart;
+      if (tailLen > 0) {
+        const tailBuf = Buffer.allocUnsafe(tailLen);
+        const tailRes = await runRemoteIo(filePath, timeoutMs, () =>
+          handle.read(tailBuf, 0, tailLen, tailStart)
+        );
+        if (tailRes === TIMEOUT_SENTINEL) {
+          timedOut = true;
+          return { ok: false, timedOut: true, error: REMOTE_PDF_TIMEOUT_REASON };
+        }
+        tailText = tailBuf.subarray(0, tailRes.bytesRead).toString('latin1');
+      }
+    }
+
     const bufText = data.toString('latin1');
-    const encrypted = /\/Encrypt\b/.test(bufText);
-    const info = extractInfoDict(bufText);
-    const pageCount = extractPageCount(bufText);
+    const probeText = tailText ? `${bufText}\n${tailText}` : bufText;
+    const encrypted = /\/Encrypt(?=$|[\s/<>[\]()])/.test(probeText);
+    const info = extractInfoDict(probeText);
+    const pageCount = extractPageCount(probeText, { partialRead });
 
     let cmap = new Map();
     const contentChunks = [];
+    const totalInflateBudget =
+      typeof maxTotalInflatedBytes === 'number' && maxTotalInflatedBytes > 0
+        ? maxTotalInflatedBytes
+        : MAX_TOTAL_INFLATED_BYTES;
+    let totalInflatedBytes = 0;
     if (!encrypted) {
       const streams = collectStreams(data);
       for (const stream of streams) {
@@ -546,26 +604,30 @@ export async function inspectPdfFile(
         }
         const rawSlice = data.subarray(stream.startByte, endByte);
         if (!rawSlice.length) continue;
-        if (IMAGE_FILTER_RE.test(stream.dict)) continue;
+        if (IMAGE_FILTER_RE.test(stream.dict) || NON_CONTENT_DICT_RE.test(stream.dict)) continue;
         let decoded = null;
         if (/\/FlateDecode\b/.test(stream.dict)) {
+          const remaining = totalInflateBudget - totalInflatedBytes;
+          if (remaining <= 0) break;
+          const streamMaxOut = Math.min(MAX_SINGLE_STREAM_OUT, remaining);
           try {
-            decoded = await inflateAsync(rawSlice, { maxOutputLength: MAX_SINGLE_STREAM_OUT });
+            decoded = await inflateAsync(rawSlice, { maxOutputLength: streamMaxOut });
           } catch {
             try {
-              decoded = await inflateRawAsync(rawSlice, { maxOutputLength: MAX_SINGLE_STREAM_OUT });
+              decoded = await inflateRawAsync(rawSlice, { maxOutputLength: streamMaxOut });
             } catch {
               decoded = null;
             }
           }
+          if (decoded) totalInflatedBytes += decoded.length;
         } else if (!/\/Filter\b/.test(stream.dict)) {
           decoded = rawSlice;
         }
         if (!decoded) continue;
         const text = decoded.toString('latin1');
         if (/\bbegincmap\b|\bbeginbf/.test(text)) {
-          parseToUnicodeCMap(text, cmap);
-        } else if (/(?:\bTj\b|\bTJ\b|'|")/.test(text)) {
+          parseToUnicodeCMap(text, cmap, MAX_CMAP_ENTRIES);
+        } else if (CONTENT_STREAM_OP_RE.test(text)) {
           contentChunks.push(text);
         }
       }

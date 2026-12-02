@@ -248,17 +248,23 @@ function renderPdfQuickLook(item, pdf, meta) {
     }
     stage.replaceChildren();
     setEmptyMessage(stage, '正在渲染页面...', 'ql-placeholder');
+    syncToolbar();
     const seq = ++pdfPageReqSeq;
-    rpc.callServerTool('render_pdf_page', {
-      path: resolvePdfPath(),
-      pageIndex: currentPage,
-      maxDim: 1400,
-    })
+    rpc.callServerTool(
+      'render_pdf_page',
+      {
+        path: resolvePdfPath(),
+        pageIndex: currentPage,
+        maxDim: 1400,
+      },
+      { timeoutMs: 30000 }
+    )
       .then((res) => {
         if (seq !== pdfPageReqSeq || state.quickLookItem !== item || mode !== 'page') return;
         const page = res && res.structuredContent ? res.structuredContent.page : null;
         const dataUrl = page && page.dataUrl;
         if (!dataUrl) {
+          syncToolbar();
           showPageError((res && res.content && res.content[0] && res.content[0].text) || '无法渲染该 PDF 页面');
           return;
         }
@@ -270,6 +276,7 @@ function renderPdfQuickLook(item, pdf, meta) {
       })
       .catch((err) => {
         if (seq !== pdfPageReqSeq || state.quickLookItem !== item || mode !== 'page') return;
+        syncToolbar();
         showPageError(`页面渲染失败：${err && err.message ? err.message : '未知错误'}`);
       });
   }
