@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import { win32 as path } from 'node:path';
-import { TIMEOUT_SENTINEL, runRemoteIo } from './paths.mjs';
+import { isRemoteOrNetworkPath } from './fs-browse.mjs';
+import { SYMLINK_TARGET_TIMEOUT_MS, TIMEOUT_SENTINEL, runRemoteIo } from './paths.mjs';
 
 export const VIDEO_MIME_MAP = new Map([
   ['.mp4', 'video/mp4'],
@@ -120,23 +121,76 @@ function sendStatus(req, res, statusCode, extraHeaders = {}, body = '') {
   res.end(payload);
 }
 
+async function resolveMediaTarget(
+  filePath,
+  { knownDrives = [], isRemote = false, remoteTimeoutMs = 0, realpath = null } = {}
+) {
+  const original = typeof filePath === 'string' ? filePath : '';
+  const realpathImpl = typeof realpath === 'function' ? realpath : (p) => fs.promises.realpath(p);
+  const probeTimeout = isRemote
+    ? (remoteTimeoutMs > 0 ? remoteTimeoutMs : SYMLINK_TARGET_TIMEOUT_MS)
+    : SYMLINK_TARGET_TIMEOUT_MS;
+
+  let isSymlink = false;
+  let linkTarget = null;
+  try {
+    const lstatRes = await runRemoteIo(original, probeTimeout, () => fs.promises.lstat(original));
+    if (lstatRes === TIMEOUT_SENTINEL) return { ok: false, timedOut: true };
+    isSymlink = Boolean(lstatRes?.isSymbolicLink?.());
+    if (isSymlink) {
+      try {
+        const rl = await runRemoteIo(original, probeTimeout, () => fs.promises.readlink(original));
+        if (rl !== TIMEOUT_SENTINEL && typeof rl === 'string' && rl) {
+          linkTarget = path.resolve(path.dirname(original), rl);
+        }
+      } catch {
+        // Ignore readlink failure; fall through to realpath.
+      }
+    }
+  } catch {
+    if (typeof realpath !== 'function') {
+      return { ok: true, realPath: original, isRemote: Boolean(isRemote) || isRemoteOrNetworkPath(original, knownDrives) };
+    }
+  }
+
+  let resolved = linkTarget || original;
+  try {
+    const rp = await runRemoteIo(original, probeTimeout, () => realpathImpl(original));
+    if (rp === TIMEOUT_SENTINEL) return { ok: false, timedOut: true };
+    if (typeof rp === 'string' && rp) resolved = rp;
+  } catch {
+    // Keep readlink target or original path when realpath fails.
+  }
+
+  const targetRemote =
+    Boolean(isRemote) ||
+    isRemoteOrNetworkPath(original, knownDrives) ||
+    isRemoteOrNetworkPath(resolved, knownDrives);
+
+  return { ok: true, realPath: resolved, isRemote: targetRemote, isSymlink };
+}
+
 /**
  * Lazy-started localhost-only (127.0.0.1) HTTP Range streaming server for audio/video Quick Look.
- * Binds an ephemeral port only when a whitelisted media file is registered, enforces strict
- * extension & origin policies without wildcard CORS, and automatically shuts down when idle.
+ * Binds an ephemeral single port on demand, enforces strict Host, Origin, symlink & extension
+ * policies without wildcard CORS, and automatically shuts down when tokens expire or go idle.
  */
 export function createMediaServer({
   maxEntries = DEFAULT_MAX_ENTRIES,
   ttlMs = DEFAULT_TTL_MS,
   idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS,
+  realpath = null,
 } = {}) {
   const tokens = new Map();
   let server = null;
   let listening = false;
   let origin = null;
+  let expectedHost = null;
+  let pinnedPort = 0;
   let startPromise = null;
   let activeStreams = 0;
   let idleTimer = null;
+  let expiryTimer = null;
   let closed = false;
   let epoch = 0;
 
@@ -144,6 +198,13 @@ export function createMediaServer({
     if (idleTimer) {
       clearTimeout(idleTimer);
       idleTimer = null;
+    }
+  }
+
+  function clearExpiryTimer() {
+    if (expiryTimer) {
+      clearTimeout(expiryTimer);
+      expiryTimer = null;
     }
   }
 
@@ -168,13 +229,32 @@ export function createMediaServer({
     return tokens.size;
   }
 
+  function scheduleNextExpiryCheck() {
+    clearExpiryTimer();
+    if (!listening || closed) return;
+    let earliest = Infinity;
+    for (const item of tokens.values()) {
+      if (item.expiresAt < earliest) earliest = item.expiresAt;
+    }
+    if (!Number.isFinite(earliest)) return;
+    const delay = Math.min(2147483647, Math.max(10, earliest - Date.now() + 5));
+    expiryTimer = setTimeout(() => {
+      expiryTimer = null;
+      liveTokenCount();
+      maybeScheduleIdleClose();
+    }, delay);
+    expiryTimer.unref?.();
+  }
+
   function stopServer() {
     clearIdleTimer();
+    clearExpiryTimer();
     epoch += 1;
     const current = server;
     server = null;
     listening = false;
     origin = null;
+    expectedHost = null;
     startPromise = null;
     if (current) {
       try {
@@ -189,16 +269,31 @@ export function createMediaServer({
   function maybeScheduleIdleClose() {
     clearIdleTimer();
     if (!listening || idleTimeoutMs <= 0) return;
-    if (activeStreams > 0 || liveTokenCount() > 0) return;
+    const remaining = liveTokenCount();
+    if (remaining > 0) {
+      scheduleNextExpiryCheck();
+      return;
+    }
+    clearExpiryTimer();
+    if (activeStreams > 0) return;
     idleTimer = setTimeout(() => {
       idleTimer = null;
-      if (activeStreams > 0 || liveTokenCount() > 0) return;
+      if (activeStreams > 0 || liveTokenCount() > 0) {
+        scheduleNextExpiryCheck();
+        return;
+      }
       stopServer();
     }, idleTimeoutMs);
     idleTimer.unref?.();
   }
 
   async function handleRequest(req, res) {
+    const hostHeader = String(req.headers.host || '').trim().toLowerCase();
+    if (!expectedHost || hostHeader !== expectedHost) {
+      sendStatus(req, res, 403, {}, 'Forbidden');
+      return;
+    }
+
     if (!isAllowedOrigin(req.headers.origin)) {
       sendStatus(req, res, 403, {}, 'Forbidden');
       return;
@@ -235,18 +330,32 @@ export function createMediaServer({
       return;
     }
 
-    if (!isMediaExt(path.extname(item.filePath))) {
+    const targetCheck = await resolveMediaTarget(item.filePath, {
+      knownDrives: item.knownDrives,
+      isRemote: item.isRemote,
+      remoteTimeoutMs: item.remoteTimeoutMs,
+      realpath,
+    });
+    if (targetCheck.timedOut) {
+      sendStatus(req, res, 504, {}, 'Gateway Timeout');
+      return;
+    }
+    const resolvedTarget = targetCheck.realPath || item.filePath;
+    const effectiveRemote = Boolean(item.isRemote || targetCheck.isRemote);
+    if (!isMediaExt(path.extname(item.filePath)) || !isMediaExt(path.extname(resolvedTarget))) {
       tokens.delete(token);
+      maybeScheduleIdleClose();
       sendStatus(req, res, 403, {}, 'Unsupported media type');
       return;
     }
+    const targetPath = targetCheck.isSymlink || typeof realpath === 'function' ? resolvedTarget : item.filePath;
 
-    const timeoutMs = item.isRemote && item.remoteTimeoutMs > 0 ? item.remoteTimeoutMs : 0;
+    const timeoutMs = effectiveRemote && item.remoteTimeoutMs > 0 ? item.remoteTimeoutMs : 0;
     let stat;
     try {
       stat = timeoutMs > 0
-        ? await runRemoteIo(item.filePath, timeoutMs, () => fs.promises.stat(item.filePath))
-        : await fs.promises.stat(item.filePath);
+        ? await runRemoteIo(targetPath, timeoutMs, () => fs.promises.stat(targetPath))
+        : await fs.promises.stat(targetPath);
     } catch {
       sendStatus(req, res, 404, {}, 'File unavailable');
       return;
@@ -329,11 +438,11 @@ export function createMediaServer({
       let opened;
       try {
         opened = timeoutMs > 0
-          ? await runRemoteIo(item.filePath, timeoutMs, () => {
-              openPromise = fs.promises.open(item.filePath, 'r');
+          ? await runRemoteIo(targetPath, timeoutMs, () => {
+              openPromise = fs.promises.open(targetPath, 'r');
               return openPromise;
             })
-          : await fs.promises.open(item.filePath, 'r');
+          : await fs.promises.open(targetPath, 'r');
       } catch {
         release();
         sendStatus(req, res, 404, {}, 'File unavailable');
@@ -379,39 +488,50 @@ export function createMediaServer({
 
     const myEpoch = epoch;
     startPromise = new Promise((resolve, reject) => {
-      const srv = http.createServer((req, res) => {
-        handleRequest(req, res).catch(() => {
-          sendStatus(req, res, 500, {}, 'Internal Server Error');
+      const bindOnPort = (portToTry, allowFallback) => {
+        const srv = http.createServer((req, res) => {
+          handleRequest(req, res).catch(() => {
+            sendStatus(req, res, 500, {}, 'Internal Server Error');
+          });
         });
-      });
-      srv.once('error', (err) => {
-        if (epoch === myEpoch) {
-          server = null;
-          listening = false;
-          origin = null;
-          startPromise = null;
-        }
-        reject(err);
-      });
-      srv.listen(0, '127.0.0.1', () => {
-        if (closed || epoch !== myEpoch) {
-          try {
-            srv.close();
-          } catch {
-            // Ignore close failure.
+        srv.once('error', (err) => {
+          if (allowFallback && portToTry !== 0 && err?.code === 'EADDRINUSE') {
+            bindOnPort(0, false);
+            return;
           }
-          reject(new Error('Media server closed during startup'));
-          return;
-        }
-        server = srv;
-        listening = true;
-        srv.unref?.();
-        const addr = srv.address();
-        const port = typeof addr === 'object' && addr ? addr.port : 0;
-        origin = `http://127.0.0.1:${port}`;
-        startPromise = null;
-        resolve(origin);
-      });
+          if (epoch === myEpoch) {
+            server = null;
+            listening = false;
+            origin = null;
+            expectedHost = null;
+            startPromise = null;
+          }
+          reject(err);
+        });
+        srv.listen(portToTry, '127.0.0.1', () => {
+          if (closed || epoch !== myEpoch) {
+            try {
+              srv.close();
+            } catch {
+              // Ignore close failure.
+            }
+            reject(new Error('Media server closed during startup'));
+            return;
+          }
+          server = srv;
+          listening = true;
+          srv.unref?.();
+          const addr = srv.address();
+          const port = typeof addr === 'object' && addr ? addr.port : 0;
+          pinnedPort = port;
+          expectedHost = `127.0.0.1:${port}`;
+          origin = `http://${expectedHost}`;
+          startPromise = null;
+          maybeScheduleIdleClose();
+          resolve(origin);
+        });
+      };
+      bindOnPort(pinnedPort || 0, true);
     });
 
     return startPromise;
@@ -437,18 +557,39 @@ export function createMediaServer({
     }
   }
 
-  async function registerFile(filePath, { preferInline = false, isRemote = false, remoteTimeoutMs = 0 } = {}) {
+  async function registerFile(
+    filePath,
+    { preferInline = false, isRemote = false, remoteTimeoutMs = 0, knownDrives = [] } = {}
+  ) {
     const mime = getMediaMimeType(filePath);
     const kind = getMediaKind(filePath);
     if (!mime || !kind) {
       throw new Error(`不支持的音视频格式：${path.extname(String(filePath || '')) || filePath}`);
     }
+    const targetCheck = await resolveMediaTarget(filePath, {
+      knownDrives,
+      isRemote,
+      remoteTimeoutMs,
+      realpath,
+    });
+    if (targetCheck.timedOut) {
+      throw new Error('解析音视频符号链接目标超时');
+    }
+    const resolvedPath = targetCheck.realPath || filePath;
+    const resolvedMime = getMediaMimeType(resolvedPath);
+    const resolvedKind = getMediaKind(resolvedPath);
+    if (!resolvedMime || !resolvedKind) {
+      throw new Error(`符号链接指向不支持的音视频格式：${path.extname(String(resolvedPath || '')) || resolvedPath}`);
+    }
+    const effectiveRemote = Boolean(isRemote || targetCheck.isRemote);
+    const effectiveTimeoutMs = Number.isFinite(Number(remoteTimeoutMs)) ? Number(remoteTimeoutMs) : 0;
+
     if (preferInline) {
-      const data = isRemote && remoteTimeoutMs > 0
-        ? await runRemoteIo(filePath, remoteTimeoutMs, () => readInlineMedia(filePath))
-        : await readInlineMedia(filePath);
+      const data = effectiveRemote && effectiveTimeoutMs > 0
+        ? await runRemoteIo(resolvedPath, effectiveTimeoutMs, () => readInlineMedia(resolvedPath))
+        : await readInlineMedia(resolvedPath);
       if (data === TIMEOUT_SENTINEL) throw new Error('读取媒体文件超时');
-      if (typeof data === 'string') return { kind, mime, dataBase64: data };
+      if (typeof data === 'string') return { kind: resolvedKind, mime: resolvedMime, dataBase64: data };
     }
     const resolvedOrigin = await ensureStarted();
     const now = Date.now();
@@ -456,18 +597,20 @@ export function createMediaServer({
     const token = crypto.randomBytes(24).toString('hex');
     tokens.set(token, {
       filePath,
-      mime,
-      kind,
-      isRemote: Boolean(isRemote),
-      remoteTimeoutMs: Number.isFinite(Number(remoteTimeoutMs)) ? Number(remoteTimeoutMs) : 0,
+      mime: resolvedMime,
+      kind: resolvedKind,
+      knownDrives: Array.isArray(knownDrives) ? knownDrives : [],
+      isRemote: effectiveRemote,
+      remoteTimeoutMs: effectiveTimeoutMs,
       expiresAt: now + ttlMs,
     });
     clearIdleTimer();
+    scheduleNextExpiryCheck();
     const encodedName = encodeURIComponent(path.basename(filePath) || 'media');
     return {
       token,
-      kind,
-      mime,
+      kind: resolvedKind,
+      mime: resolvedMime,
       origin: resolvedOrigin,
       url: `${resolvedOrigin}/media/${token}/${encodedName}`,
     };

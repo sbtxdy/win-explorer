@@ -36,8 +36,15 @@ function formatMediaDuration(seconds) {
 
 function cleanupActiveMediaPreview() {
   if (!activeMediaPreview) return;
-  const { node, objectUrl } = activeMediaPreview;
+  const { node, objectUrl, token } = activeMediaPreview;
   activeMediaPreview = null;
+  if (token) {
+    try {
+      rpc.callServerTool('revoke_media_stream', { token }, { priority: 'low' }).catch(() => {});
+    } catch {
+      // Ignore revoke errors during teardown.
+    }
+  }
   if (objectUrl) URL.revokeObjectURL(objectUrl);
   if (!node) return;
   try {
@@ -47,7 +54,6 @@ function cleanupActiveMediaPreview() {
   }
   try {
     if (typeof node.removeAttribute === 'function') node.removeAttribute('src');
-    node.src = '';
   } catch {
     // Ignore.
   }
@@ -183,7 +189,7 @@ function renderMediaQuickLook(media) {
     const bytes = Uint8Array.from(atob(media.dataBase64), (char) => char.charCodeAt(0));
     objectUrl = URL.createObjectURL(new Blob([bytes], { type: media.mime }));
   }
-  activeMediaPreview = { node: mediaNode, objectUrl };
+  activeMediaPreview = { node: mediaNode, objectUrl, token: media.token || null };
   el.qlBody.replaceChildren(wrap);
   renderMediaMetaLine(meta);
   mediaNode.setAttribute('src', objectUrl || media.url);
@@ -193,8 +199,13 @@ async function openMediaQuickLook(item, seq) {
   cleanupActiveMediaPreview();
   try {
     const res = await rpc.callServerTool('prepare_media_stream', { path: item.path, preferInline: true });
-    if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
     const media = res?.structuredContent?.media;
+    if (seq !== quickLookReqSeq || state.quickLookItem !== item) {
+      if (media && media.token) {
+        rpc.callServerTool('revoke_media_stream', { token: media.token }, { priority: 'low' }).catch(() => {});
+      }
+      return;
+    }
     if (!media || (!media.url && typeof media.dataBase64 !== 'string')) {
       setEmptyMessage(el.qlBody, '无法准备音视频流式预览', 'ql-placeholder');
       return;

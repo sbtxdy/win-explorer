@@ -18,7 +18,7 @@ import { APP_URI, INLINE_URI, PLUGIN_ROOT, QUESTION_URI, resetRemoteProbeState }
 import { TOOLS } from '../server/tools/index.mjs';
 import { createPageSandbox } from './helpers/dom-sandbox.mjs';
 import { makeTempDir } from './helpers/fixtures.mjs';
-import { createToolHarness } from './helpers/tool-harness.mjs';
+import { SAMPLE_DRIVES, createToolHarness } from './helpers/tool-harness.mjs';
 import { emitToolResult, flush, reply } from './helpers/ui-host.mjs';
 
 function httpRequest(url, { method = 'GET', headers = {} } = {}) {
@@ -181,6 +181,12 @@ test('media server starts lazily, enforces whitelist & origin headers, streams 2
     assert.equal(evilOrigin.status, 403);
     assert.equal(evilOrigin.headers['access-control-allow-origin'], undefined);
 
+    // DNS rebinding / mismatched Host header rejected with 403.
+    const evilHost = await httpRequest(reg.url, { headers: { Host: 'evil.example:8080' } });
+    assert.equal(evilHost.status, 403);
+    const localhostHost = await httpRequest(reg.url, { headers: { Host: `localhost:${new URL(reg.origin).port}` } });
+    assert.equal(localhostHost.status, 403);
+
     // Non-GET/HEAD -> 405.
     const postRes = await httpRequest(reg.url, { method: 'POST' });
     assert.equal(postRes.status, 405);
@@ -202,6 +208,78 @@ test('media server starts lazily, enforces whitelist & origin headers, streams 2
     assert.deepEqual(resumed.body, payload);
   } finally {
     srv.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('media server auto-closes after token TTL expires without manual revoke and validates symlink targets', async () => {
+  const tmpDir = makeTempDir('win-explorer-media-ttl-sym-');
+  const videoPath = path.join(tmpDir, 'clip.mp4');
+  const secretPath = path.join(tmpDir, 'notes.txt');
+  fs.writeFileSync(videoPath, Buffer.from('0123456789abcdef'));
+  fs.writeFileSync(secretPath, 'top secret');
+
+  // 1. TTL expiry triggers automatic idle shutdown even if revokeToken() is never called.
+  const ttlSrv = createMediaServer({ ttlMs: 50, idleTimeoutMs: 40 });
+  try {
+    const reg = await ttlSrv.registerFile(videoPath);
+    assert.equal(ttlSrv.isListening(), true);
+    assert.equal((await httpRequest(reg.url)).status, 200);
+    await new Promise((r) => setTimeout(r, 220));
+    assert.equal(ttlSrv.isListening(), false, 'server must auto-close after token TTL + idle timeout');
+  } finally {
+    ttlSrv.close();
+  }
+
+  // 2. Symlink pointing to a non-media file (.txt) is rejected before starting server or serving.
+  const nonMediaSymSrv = createMediaServer({
+    realpath: async () => secretPath,
+  });
+  try {
+    await assert.rejects(() => nonMediaSymSrv.registerFile(videoPath), /不支持的音视频格式/);
+    assert.equal(nonMediaSymSrv.isListening(), false);
+  } finally {
+    nonMediaSymSrv.close();
+  }
+
+  // 3. Symlink retargeted after registration (TOCTOU) is rejected with 403 on HTTP request.
+  let dynamicTarget = videoPath;
+  const toctouSrv = createMediaServer({
+    realpath: async () => dynamicTarget,
+  });
+  try {
+    const reg = await toctouSrv.registerFile(videoPath);
+    assert.equal((await httpRequest(reg.url)).status, 200);
+    dynamicTarget = secretPath;
+    assert.equal((await httpRequest(reg.url)).status, 403);
+  } finally {
+    toctouSrv.close();
+  }
+
+  // 4. Local symlink pointing to a remote mapped drive inherits remote timeout protection (504 on slow stat).
+  const origStat = fs.promises.stat;
+  const remoteSymSrv = createMediaServer({
+    realpath: async () => 'Z:\\offline\\clip.mp4',
+  });
+  try {
+    resetRemoteProbeState();
+    const reg = await remoteSymSrv.registerFile(videoPath, {
+      knownDrives: SAMPLE_DRIVES,
+      isRemote: false,
+      remoteTimeoutMs: 40,
+    });
+    fs.promises.stat = async (p, ...rest) => {
+      if (String(p).startsWith('Z:\\')) {
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      return origStat.call(fs.promises, p, ...rest);
+    };
+    const res = await httpRequest(reg.url);
+    assert.equal(res.status, 504);
+  } finally {
+    fs.promises.stat = origStat;
+    resetRemoteProbeState();
+    remoteSymSrv.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
@@ -256,10 +334,12 @@ test('media server returns 504 on remote stat/open timeout via runRemoteIo', asy
   }
 });
 
-test('prepare_media_stream tool is app-only, validates input, and serves media via MCP protocol with app-only CSP', async () => {
-  const toolDef = TOOLS.find((t) => t.name === 'prepare_media_stream');
-  assert.ok(toolDef, 'prepare_media_stream should be registered in TOOLS');
-  assert.deepEqual(toolDef._meta?.ui?.visibility, ['app']);
+test('prepare_media_stream and revoke_media_stream tools are app-only and serve media via MCP with exact single-port CSP', async () => {
+  for (const toolName of ['prepare_media_stream', 'revoke_media_stream']) {
+    const toolDef = TOOLS.find((t) => t.name === toolName);
+    assert.ok(toolDef, `${toolName} should be registered in TOOLS`);
+    assert.deepEqual(toolDef._meta?.ui?.visibility, ['app']);
+  }
 
   const tmpDir = makeTempDir('win-explorer-media-tool-');
   const audioFile = path.join(tmpDir, 'voice.mp3');
@@ -318,11 +398,18 @@ test('prepare_media_stream tool is app-only, validates input, and serves media v
     const fetched = await httpRequest(okRes.structuredContent.media.url);
     assert.equal(fetched.status, 200);
     assert.equal(fetched.body.toString('ascii'), 'ID3-sample-mp3-payload');
+
+    // revoke_media_stream revokes active token so subsequent fetch returns 404.
+    const revokedRes = await harness.handle('revoke_media_stream', { token: okRes.structuredContent.media.token });
+    assert.equal(revokedRes.isError, undefined);
+    assert.equal(revokedRes.structuredContent.revoked, true);
+    assert.equal((await httpRequest(okRes.structuredContent.media.url)).status, 404);
   } finally {
     mediaServer.close();
   }
 
-  // End-to-end stdio MCP server check: CSP only on app.html, lazy stream works end-to-end.
+  // End-to-end stdio MCP server check: resources/list stays lazy with no wildcard port;
+  // resources/read(APP_URI) binds an exact single-port loopback origin matching prepare_media_stream.
   const srv = startMcpServer(tmpDir);
   try {
     await srv.request('initialize', { protocolVersion: '2025-03-26' });
@@ -331,12 +418,16 @@ test('prepare_media_stream tool is app-only, validates input, and serves media v
     const appMeta = resList.result.resources.find((r) => r.uri === APP_URI)._meta.ui;
     const inlineMeta = resList.result.resources.find((r) => r.uri === INLINE_URI)._meta.ui;
     const questionMeta = resList.result.resources.find((r) => r.uri === QUESTION_URI)._meta.ui;
-    assert.deepEqual(appMeta.csp?.resourceDomains, ['http://127.0.0.1:*']);
+    assert.equal(appMeta.csp, undefined, 'resources/list must stay lazy without wildcard port CSP');
     assert.equal(inlineMeta.csp, undefined);
     assert.equal(questionMeta.csp, undefined);
 
     const appRead = await srv.request('resources/read', { uri: APP_URI });
-    assert.deepEqual(appRead.result.contents[0]._meta.ui.csp?.resourceDomains, ['http://127.0.0.1:*']);
+    const appDomains = appRead.result.contents[0]._meta.ui.csp?.resourceDomains;
+    assert.equal(Array.isArray(appDomains), true);
+    assert.equal(appDomains.length, 1);
+    assert.match(appDomains[0], /^http:\/\/127\.0\.0\.1:\d+$/, 'CSP must bind an exact single port, never wildcard :*');
+    assert.doesNotThrow(() => new URL(appDomains[0]), 'CSP resourceDomain must be a valid URL');
     const inlineRead = await srv.request('resources/read', { uri: INLINE_URI });
     assert.equal(inlineRead.result.contents[0]._meta.ui.csp, undefined);
 
@@ -346,6 +437,7 @@ test('prepare_media_stream tool is app-only, validates input, and serves media v
     });
     assert.equal(streamCall.result.isError, undefined);
     const streamUrl = streamCall.result.structuredContent.media.url;
+    assert.ok(streamUrl.startsWith(`${appDomains[0]}/media/`), 'stream URL must match exact CSP single-port origin');
     const streamFetch = await httpRequest(streamUrl);
     assert.equal(streamFetch.status, 200);
     assert.equal(streamFetch.body.toString('ascii'), 'ID3-sample-mp3-payload');
@@ -446,16 +538,31 @@ test('browser app.html Quick Look streams video/audio, toggles playback rate, cl
   assert.equal(videoEl.playbackRate, 1.5);
   assert.equal(rate15.getAttribute('aria-pressed'), 'true');
 
-  // Closing Quick Look pauses and clears media src.
+  // Closing Quick Look pauses, clears src via removeAttribute (without writing src = ''), and revokes token.
   let paused = false;
   let loaded = false;
+  let wroteEmptySrc = false;
+  Object.defineProperty(videoEl, 'src', {
+    configurable: true,
+    set(val) {
+      if (val === '') wroteEmptySrc = true;
+    },
+    get() {
+      return videoEl.getAttribute('src') || '';
+    },
+  });
   videoEl.pause = () => { paused = true; };
   videoEl.load = () => { loaded = true; };
   env.elements.get('btn-ql-close').dispatchEvent({ type: 'click' });
   await flush();
   assert.equal(paused, true);
   assert.equal(loaded, true);
+  assert.equal(wroteEmptySrc, false, 'cleanup must not assign node.src = "" which triggers empty-URL error in Chromium');
   assert.equal(videoEl.getAttribute('src'), null);
+  const revokeCall = env.posted.find(
+    (m) => m.method === 'tools/call' && m.params?.name === 'revoke_media_stream' && m.params?.arguments?.token === 'bbb'
+  );
+  assert.ok(revokeCall, 'Closing Quick Look must revoke active media stream token');
 
   // Open audio Quick Look (.mp3).
   rows[1].dispatchEvent({ type: 'click', shiftKey: false, ctrlKey: false, metaKey: false });

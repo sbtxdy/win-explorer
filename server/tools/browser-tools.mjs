@@ -535,6 +535,7 @@ async function handlePrepareMediaStream(args, { shell, mediaServer }) {
       preferInline: args.preferInline === true,
       isRemote,
       remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+      knownDrives,
     });
   } catch (err) {
     return errorResult(`准备音视频流失败：${err instanceof Error ? err.message : String(err)}`);
@@ -555,6 +556,21 @@ async function handlePrepareMediaStream(args, { shell, mediaServer }) {
     },
   };
 }
+async function handleRevokeMediaStream(args, { mediaServer }) {
+  const token = typeof args.token === 'string' ? args.token.trim() : '';
+  if (!token) {
+    return {
+      content: [{ type: 'text', text: '未提供媒体令牌' }],
+      structuredContent: { ok: true, revoked: false },
+    };
+  }
+  const revoked = Boolean(mediaServer && typeof mediaServer.revokeToken === 'function' && mediaServer.revokeToken(token));
+  return {
+    content: [{ type: 'text', text: revoked ? '已吊销音视频预览令牌' : '媒体令牌已失效或不存在' }],
+    structuredContent: { ok: true, revoked },
+  };
+}
+
 async function handleManagePastedCache(args, { questionStore, pastedImagesDir }) {
   const action = args.action === 'prune' ? 'prune' : 'stats';
   const keepPaths = questionStore?.getReferencedFilePaths?.() || [];
@@ -797,6 +813,22 @@ export const BROWSER_TOOLS = [
       _meta: { ui: { visibility: ['app'] } },
     },
     handler: handlePrepareMediaStream,
+  },
+  {
+    schema: {
+      name: 'revoke_media_stream',
+      title: '吊销音视频流令牌',
+      description: '在关闭音视频 Quick Look 时主动吊销临时流令牌并触发闲置自动关闭，仅供文件浏览器使用。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          token: { type: 'string' },
+        },
+        required: ['token'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleRevokeMediaStream,
   },
   {
     schema: {

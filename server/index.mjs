@@ -210,6 +210,7 @@ async function handleMessage(msg) {
     }
 
     if (method === 'resources/list') {
+      const currentOrigin = mediaServer.getOrigin();
       sendResponse(id, {
         resources: RESOURCE_CATALOG.map((r) => ({
           uri: r.uri,
@@ -219,7 +220,7 @@ async function handleMessage(msg) {
           _meta: {
             ui: {
               prefersBorder: r.prefersBorder,
-              ...(r.uri === APP_URI ? { csp: { resourceDomains: ['http://127.0.0.1:*'] } } : {}),
+              ...(r.uri === APP_URI && currentOrigin ? { csp: { resourceDomains: [currentOrigin] } } : {}),
             },
           },
         })),
@@ -234,6 +235,11 @@ async function handleMessage(msg) {
         sendError(id, -32602, `Resource not found: ${uri}`);
         return;
       }
+      let appCsp = null;
+      if (resource.uri === APP_URI) {
+        const mediaOrigin = await mediaServer.ensureStarted();
+        appCsp = { resourceDomains: [mediaOrigin] };
+      }
       sendResponse(id, {
         contents: [
           {
@@ -243,7 +249,7 @@ async function handleMessage(msg) {
             _meta: {
               ui: {
                 prefersBorder: resource.prefersBorder,
-                ...(resource.uri === APP_URI ? { csp: { resourceDomains: ['http://127.0.0.1:*'] } } : {}),
+                ...(appCsp ? { csp: appCsp } : {}),
               },
             },
           },
