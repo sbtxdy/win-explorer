@@ -1,5 +1,5 @@
 // On-demand audio/video streaming Quick Look preview (browser view only).
-// Streams from the lazy-started localhost media server via `prepare_media_stream`.
+// Small media uses a Blob; larger files use the local Range stream.
 
 const MEDIA_VIDEO_EXTS = new Set(['.mp4', '.m4v', '.webm', '.ogv', '.mov', '.mkv', '.avi', '.wmv', '.flv']);
 const MEDIA_AUDIO_EXTS = new Set(['.mp3', '.wav', '.ogg', '.oga', '.flac', '.aac', '.m4a', '.opus', '.wma']);
@@ -36,8 +36,9 @@ function formatMediaDuration(seconds) {
 
 function cleanupActiveMediaPreview() {
   if (!activeMediaPreview) return;
-  const node = activeMediaPreview.node;
+  const { node, objectUrl } = activeMediaPreview;
   activeMediaPreview = null;
+  if (objectUrl) URL.revokeObjectURL(objectUrl);
   if (!node) return;
   try {
     if (typeof node.pause === 'function') node.pause();
@@ -102,10 +103,6 @@ function renderMediaQuickLook(media) {
   mediaNode.setAttribute('preload', 'metadata');
   if (kind === 'video') mediaNode.setAttribute('playsinline', '');
   if (media && media.mime) mediaNode.setAttribute('data-mime', String(media.mime));
-  if (media && media.url) {
-    mediaNode.setAttribute('src', String(media.url));
-    mediaNode.src = String(media.url);
-  }
   stage.appendChild(mediaNode);
   wrap.appendChild(stage);
 
@@ -155,7 +152,7 @@ function renderMediaQuickLook(media) {
   const errorBanner = document.createElement('div');
   errorBanner.className = 'ql-media-error';
   errorBanner.style.display = 'none';
-  errorBanner.textContent = '当前浏览器无法解码该音视频编码，可点击下方「默认程序」使用系统播放器打开。';
+  errorBanner.setAttribute('role', 'status');
   wrap.appendChild(errorBanner);
 
   const refreshMetadata = () => {
@@ -171,21 +168,34 @@ function renderMediaQuickLook(media) {
 
   mediaNode.addEventListener('loadedmetadata', refreshMetadata);
   mediaNode.addEventListener('error', () => {
+    if (activeMediaPreview?.node !== mediaNode) return;
+    const code = mediaNode.error?.code;
+    const detail = code === 2 ? '无法读取音视频数据。'
+      : code === 3 ? '读取成功，但无法解码音视频。'
+        : code === 4 && objectUrl ? '当前播放器不支持该媒体格式或编码。'
+          : '播放器无法加载此媒体来源。';
+    errorBanner.textContent = `${detail}可使用「默认程序」打开。`;
     errorBanner.style.display = 'block';
   });
 
-  activeMediaPreview = { node: mediaNode, kind, token: media?.token || null };
+  let objectUrl = null;
+  if (typeof media.dataBase64 === 'string') {
+    const bytes = Uint8Array.from(atob(media.dataBase64), (char) => char.charCodeAt(0));
+    objectUrl = URL.createObjectURL(new Blob([bytes], { type: media.mime }));
+  }
+  activeMediaPreview = { node: mediaNode, objectUrl };
   el.qlBody.replaceChildren(wrap);
   renderMediaMetaLine(meta);
+  mediaNode.setAttribute('src', objectUrl || media.url);
 }
 
 async function openMediaQuickLook(item, seq) {
   cleanupActiveMediaPreview();
   try {
-    const res = await rpc.callServerTool('prepare_media_stream', { path: item.path });
+    const res = await rpc.callServerTool('prepare_media_stream', { path: item.path, preferInline: true });
     if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
     const media = res?.structuredContent?.media;
-    if (!media || !media.url) {
+    if (!media || (!media.url && typeof media.dataBase64 !== 'string')) {
       setEmptyMessage(el.qlBody, '无法准备音视频流式预览', 'ql-placeholder');
       return;
     }

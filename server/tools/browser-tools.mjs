@@ -532,6 +532,7 @@ async function handlePrepareMediaStream(args, { shell, mediaServer }) {
   let registered;
   try {
     registered = await mediaServer.registerFile(check.targetPath, {
+      preferInline: args.preferInline === true,
       isRemote,
       remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
     });
@@ -540,14 +541,15 @@ async function handlePrepareMediaStream(args, { shell, mediaServer }) {
   }
   const kind = registered.kind || getMediaKind(check.targetPath);
   return {
-    content: [{ type: 'text', text: `已准备${kind === 'audio' ? '音频' : '视频'}流预览：${check.meta.name}` }],
+    content: [{ type: 'text', text: `已准备${kind === 'audio' ? '音频' : '视频'}预览：${check.meta.name}` }],
     structuredContent: {
       ok: true,
       media: {
         kind,
-        url: registered.url,
+        ...(typeof registered.dataBase64 === 'string'
+          ? { dataBase64: registered.dataBase64 }
+          : { url: registered.url, token: registered.token }),
         mime: registered.mime,
-        token: registered.token,
         meta: check.meta,
       },
     },
@@ -788,6 +790,7 @@ export const BROWSER_TOOLS = [
         type: 'object',
         properties: {
           path: { type: 'string' },
+          preferInline: { type: 'boolean', description: '对小文件优先返回可在面板内播放的媒体数据' },
         },
         required: ['path'],
       },

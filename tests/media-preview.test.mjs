@@ -280,7 +280,34 @@ test('prepare_media_stream tool is app-only, validates input, and serves media v
     assert.equal(badDir.isError, true);
     assert.equal(mediaServer.isListening(), false);
 
-    // Valid audio succeeds and starts server lazily.
+    const wav = path.join(tmpDir, 'sample.wav');
+    const pcm = Buffer.alloc(264644);
+    pcm.write('RIFF', 0);
+    pcm.writeUInt32LE(pcm.length - 8, 4);
+    pcm.write('WAVEfmt ', 8);
+    pcm.writeUInt32LE(16, 16);
+    pcm.writeUInt16LE(1, 20);
+    pcm.writeUInt16LE(1, 22);
+    pcm.writeUInt32LE(44100, 24);
+    pcm.writeUInt32LE(88200, 28);
+    pcm.writeUInt16LE(2, 32);
+    pcm.writeUInt16LE(16, 34);
+    pcm.write('data', 36);
+    pcm.writeUInt32LE(pcm.length - 44, 40);
+    fs.writeFileSync(wav, pcm);
+    const small = (await harness.handle('prepare_media_stream', { path: wav, preferInline: true })).structuredContent.media;
+    assert.equal(small.mime, 'audio/wav');
+    assert.equal(small.url, undefined);
+    assert.deepEqual(Buffer.from(small.dataBase64, 'base64'), pcm);
+    assert.equal(mediaServer.isListening(), false);
+
+    const large = path.join(tmpDir, 'large.wav');
+    fs.writeFileSync(large, Buffer.alloc(512 * 1024 + 1));
+    const fallback = (await harness.handle('prepare_media_stream', { path: large, preferInline: true })).structuredContent.media;
+    assert.equal(fallback.dataBase64, undefined);
+    assert.equal((await httpRequest(fallback.url, { headers: { Range: 'bytes=0-43' } })).status, 206);
+
+    // Legacy callers may still explicitly request a stream.
     const okRes = await harness.handle('prepare_media_stream', { path: audioFile });
     assert.equal(okRes.isError, undefined);
     assert.equal(okRes.structuredContent.ok, true);
@@ -341,6 +368,17 @@ test('browser app.html Quick Look streams video/audio, toggles playback rate, cl
 
   const browserTarget = TARGETS.find((t) => t.name === 'browser');
   const env = createPageSandbox(browserTarget, { loadScripts: false, strictIds: true });
+  const revoked = [];
+  env.sandbox.atob = atob;
+  env.sandbox.Blob = Blob;
+  env.sandbox.URL = {
+    createObjectURL(blob) {
+      assert.equal(blob.type, 'audio/mpeg');
+      assert.equal(blob.size, 3);
+      return 'blob:unit-test';
+    },
+    revokeObjectURL: (url) => revoked.push(url),
+  };
   env.loadBuiltHtml(browserTarget.outPath);
 
   const initMsg = env.posted.find((m) => m.method === 'ui/initialize');
@@ -428,14 +466,14 @@ test('browser app.html Quick Look streams video/audio, toggles playback rate, cl
     (m) => m.method === 'tools/call' && m.params?.name === 'prepare_media_stream' && m.params?.arguments?.path === 'D:\\media\\song.mp3'
   );
   assert.ok(audioReq, 'Opening Quick Look on .mp3 should call prepare_media_stream');
+  assert.equal(audioReq.params.arguments.preferInline, true);
   reply(env, audioReq.id, {
     structuredContent: {
       ok: true,
       media: {
         kind: 'audio',
-        url: 'http://127.0.0.1:41234/media/aaa/song.mp3',
+        dataBase64: 'SUQz',
         mime: 'audio/mpeg',
-        token: 'aaa',
         meta: { name: 'song.mp3', path: 'D:\\media\\song.mp3', ext: '.mp3', size: 2048, mtimeMs: 1700000000000, isDirectory: false },
       },
     },
@@ -445,5 +483,14 @@ test('browser app.html Quick Look streams video/audio, toggles playback rate, cl
   const audioEl = qlBody.querySelector('.ql-media-audio');
   assert.ok(audioEl, 'Should render <audio> for .mp3');
   assert.equal(audioEl.tagName, 'AUDIO');
-  assert.equal(audioEl.getAttribute('src'), 'http://127.0.0.1:41234/media/aaa/song.mp3');
+  assert.equal(audioEl.getAttribute('src'), 'blob:unit-test');
+  audioEl.error = { code: 2 };
+  audioEl.dispatchEvent({ type: 'error' });
+  assert.match(qlBody.querySelector('.ql-media-error').textContent, /无法读取音视频数据/);
+  audioEl.error = { code: 3 };
+  audioEl.dispatchEvent({ type: 'error' });
+  assert.match(qlBody.querySelector('.ql-media-error').textContent, /无法解码/);
+  env.elements.get('btn-ql-close').dispatchEvent({ type: 'click' });
+  await flush();
+  assert.deepEqual(revoked, ['blob:unit-test']);
 });

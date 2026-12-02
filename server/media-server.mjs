@@ -417,11 +417,38 @@ export function createMediaServer({
     return startPromise;
   }
 
-  async function registerFile(filePath, { isRemote = false, remoteTimeoutMs = 0 } = {}) {
+  async function readInlineMedia(filePath) {
+    // 512 KiB becomes about 683 KiB after base64, leaving room for the tool envelope.
+    const cap = 512 * 1024;
+    const handle = await fs.promises.open(filePath, 'r');
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile() || stat.size === 0 || stat.size > cap) return null;
+      const bytes = Buffer.allocUnsafe(stat.size + 1);
+      let offset = 0;
+      while (offset < bytes.length) {
+        const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+        if (bytesRead === 0) break;
+        offset += bytesRead;
+      }
+      return offset === stat.size ? bytes.subarray(0, offset).toString('base64') : null;
+    } finally {
+      await handle.close();
+    }
+  }
+
+  async function registerFile(filePath, { preferInline = false, isRemote = false, remoteTimeoutMs = 0 } = {}) {
     const mime = getMediaMimeType(filePath);
     const kind = getMediaKind(filePath);
     if (!mime || !kind) {
       throw new Error(`不支持的音视频格式：${path.extname(String(filePath || '')) || filePath}`);
+    }
+    if (preferInline) {
+      const data = isRemote && remoteTimeoutMs > 0
+        ? await runRemoteIo(filePath, remoteTimeoutMs, () => readInlineMedia(filePath))
+        : await readInlineMedia(filePath);
+      if (data === TIMEOUT_SENTINEL) throw new Error('读取媒体文件超时');
+      if (typeof data === 'string') return { kind, mime, dataBase64: data };
     }
     const resolvedOrigin = await ensureStarted();
     const now = Date.now();
