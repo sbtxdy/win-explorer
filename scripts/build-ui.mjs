@@ -44,6 +44,7 @@ export const TARGETS = [
       'ui/browser/pdf-preview.js',
       'ui/browser/sqlite-preview.js',
       'ui/browser/archive-preview.js',
+      'ui/browser/media-preview.js',
       'ui/browser/render.js',
       'ui/browser/events.js',
     ],

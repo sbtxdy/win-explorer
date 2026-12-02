@@ -32,6 +32,7 @@ import {
   winShell,
 } from './shell.mjs';
 import { createBrowserService } from './fs-browse.mjs';
+import { createMediaServer, resolveMediaResourceCsp } from './media-server.mjs';
 import { TOOLS, createToolHandler } from './tools/index.mjs';
 import { errorResult } from './tools/common.mjs';
 
@@ -62,10 +63,14 @@ const browserService = createBrowserService({
   getCachedDrives: getCachedWindowsDrives,
 });
 
+// Lazy-started on first audio/video Quick Look preview; binds no port at startup.
+const mediaServer = createMediaServer();
+
 const handleToolCall = createToolHandler({
   stateStore,
   questionStore,
   pastedImagesDir: PASTED_IMAGES_DIR,
+  mediaServer,
   shell: {
     warmUp: () => winShell.warmUp(),
     revealInSystemExplorer,
@@ -205,13 +210,19 @@ async function handleMessage(msg) {
     }
 
     if (method === 'resources/list') {
+      const currentOrigin = mediaServer.getOrigin();
       sendResponse(id, {
         resources: RESOURCE_CATALOG.map((r) => ({
           uri: r.uri,
           name: r.name,
           description: r.description,
           mimeType: r.mimeType,
-          _meta: { ui: { prefersBorder: r.prefersBorder } },
+          _meta: {
+            ui: {
+              prefersBorder: r.prefersBorder,
+              ...(r.uri === APP_URI && currentOrigin ? { csp: { resourceDomains: [currentOrigin] } } : {}),
+            },
+          },
         })),
       });
       return;
@@ -224,13 +235,28 @@ async function handleMessage(msg) {
         sendError(id, -32602, `Resource not found: ${uri}`);
         return;
       }
+      let appCsp = null;
+      if (resource.uri === APP_URI) {
+        appCsp = await resolveMediaResourceCsp(mediaServer, (err) => {
+          process.stderr.write(
+            `[win-explorer] media server failed to start; falling back without stream CSP: ${
+              err instanceof Error ? err.message : String(err)
+            }\n`
+          );
+        });
+      }
       sendResponse(id, {
         contents: [
           {
             uri,
             mimeType: APP_MIME_TYPE,
             text: readResourceHtml(resource),
-            _meta: { ui: { prefersBorder: resource.prefersBorder } },
+            _meta: {
+              ui: {
+                prefersBorder: resource.prefersBorder,
+                ...(appCsp ? { csp: appCsp } : {}),
+              },
+            },
           },
         ],
       });
@@ -254,6 +280,7 @@ let inFlightCount = 0;
 
 function cleanup() {
   disposeActivePickers();
+  mediaServer.close();
   winShell.dispose();
 }
 

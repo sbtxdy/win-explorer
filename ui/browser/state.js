@@ -336,6 +336,7 @@ const rpc = window.WinExplorerRpc.createBridge({
 });
 
 rpc.onTeardown(() => {
+  cleanupActiveMediaPreview();
   cancelSearchTimer();
   clearTimeout(toastTimer);
   if (layoutTransitionSizeRaf && typeof cancelAnimationFrame === 'function') {
@@ -1004,6 +1005,7 @@ async function cleanPastedCache() {
 function openQuickLook(item) {
   if (!item || !item.path) return;
   ctxMenu.close();
+  cleanupActiveMediaPreview();
   state.quickLookItem = item;
   el.qlTitle.textContent = item.name || item.path;
   el.qlBadge.style.display = item.ext ? 'inline-block' : 'none';
@@ -1011,7 +1013,11 @@ function openQuickLook(item) {
   el.qlBody.replaceChildren();
   const loading = document.createElement('div');
   loading.className = 'ql-placeholder';
-  loading.textContent = isSqliteQuickLookItem(item) ? '正在只读解析 SQLite 数据库...' : '正在加载预览...';
+  loading.textContent = isSqliteQuickLookItem(item)
+    ? '正在只读解析 SQLite 数据库...'
+    : isMediaQuickLookItem(item)
+      ? '正在准备音视频流式预览...'
+      : '正在加载预览...';
   el.qlBody.appendChild(loading);
   el.qlMeta.textContent = item.path;
   el.btnQlAux.style.display = !item.isDirectory && item.fileUri && rpc.canPreview() ? 'inline-flex' : 'none';
@@ -1061,6 +1067,11 @@ function openQuickLook(item) {
         if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
         setEmptyMessage(el.qlBody, `读取压缩包目录失败：${err.message}`, 'ql-placeholder');
       });
+    return;
+  }
+
+  if (isMediaQuickLookItem(item)) {
+    openMediaQuickLook(item, seq);
     return;
   }
   rpc.callServerTool('preview_file_content', { path: item.path })
