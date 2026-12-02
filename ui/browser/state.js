@@ -1011,7 +1011,7 @@ function openQuickLook(item) {
   el.qlBody.replaceChildren();
   const loading = document.createElement('div');
   loading.className = 'ql-placeholder';
-  loading.textContent = '正在加载预览...';
+  loading.textContent = isSqliteQuickLookItem(item) ? '正在只读解析 SQLite 数据库...' : '正在加载预览...';
   el.qlBody.appendChild(loading);
   el.qlMeta.textContent = item.path;
   el.btnQlAux.style.display = !item.isDirectory && item.fileUri && rpc.canPreview() ? 'inline-flex' : 'none';
@@ -1040,6 +1040,10 @@ function openQuickLook(item) {
     return;
   }
 
+  if (isSqliteQuickLookItem(item)) {
+    openSqliteQuickLook(item, seq);
+    return;
+  }
   rpc.callServerTool('preview_file_content', { path: item.path })
     .then((res) => {
       if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;

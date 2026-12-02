@@ -487,7 +487,7 @@ function bindToolbarEvents() {
     if (e.key === ' ' && !e.repeat && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
       if (e.target !== el.quickLookDialog) {
         const tag = ((e.target && e.target.tagName) || '').toUpperCase();
-        if (tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' || tag === 'TEXTAREA') return;
+        if (tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
         if (el.qlBody && typeof el.qlBody.contains === 'function' && el.qlBody.contains(e.target)) {
           if (el.qlBody.scrollHeight > el.qlBody.clientHeight) return;
         }
@@ -498,6 +498,7 @@ function bindToolbarEvents() {
     }
   });
   el.quickLookDialog.addEventListener('close', () => {
+    quickLookReqSeq += 1;
     state.quickLookItem = null;
     resetPdfQuickLookState();
   });

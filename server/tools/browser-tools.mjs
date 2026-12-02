@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { win32 as path } from 'node:path';
 import { readQuickLookPreview, validateWindowsEntryName } from '../file-preview.mjs';
 import { MAX_PDF_RENDER_BYTES, inspectPdfFile } from '../pdf-inspect.mjs';
+import { inspectSqliteFile } from '../sqlite-inspect.mjs';
 import {
   findDriveByPath,
   getRemoteProbeTimeoutMs,
@@ -461,6 +462,39 @@ async function handleInspectPdfFile(args, { shell }) {
   };
 }
 
+async function handleInspectSqliteFile(args, { shell }) {
+  const knownDrives = await resolveDrivesForPaths([args.path], shell);
+  const check = await requireExistingPath(args.path, '数据库文件不存在', {
+    shell,
+    knownDrives,
+    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+    includeMeta: true,
+    literalOnly: true,
+  });
+  if (!check.ok) return check.error;
+  if (check.isDirectory || check.meta?.isBrokenLink) {
+    return errorResult('目标不是有效的 SQLite 数据库文件');
+  }
+  const res = await inspectSqliteFile(check.targetPath, {
+    table: typeof args.table === 'string' ? args.table : null,
+    offset: args.offset,
+    limit: args.limit,
+    knownDrives,
+    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+    prefetchedMeta: check.meta,
+  });
+  if (!res.ok) return errorResult(res.error);
+  return {
+    content: [{ type: 'text', text: `已读取 SQLite 预览：${res.meta?.name || path.basename(check.targetPath)}` }],
+    structuredContent: {
+      ok: true,
+      meta: res.meta,
+      fallback: res.fallback || null,
+      sqlite: res.sqlite || null,
+    },
+  };
+}
+
 async function handleRenderPdfPage(args, { shell }) {
   const knownDrives = await resolveDrivesForPaths([args.path], shell);
   const check = await requireExistingPath(args.path, '文件或目录不存在', {
@@ -507,6 +541,47 @@ async function handleRenderPdfPage(args, { shell }) {
   }
 }
 
+=======
+  if (!res.ok) {
+    const fallbackCode = res.unsupportedNodeVersion
+      ? 'unsupported_node'
+      : res.remoteSkipped
+        ? 'remote_skipped'
+        : res.notSqlite
+          ? 'not_sqlite'
+          : res.tooLarge
+            ? 'too_large'
+            : null;
+    if (fallbackCode) {
+      return {
+        content: [{ type: 'text', text: res.error }],
+        structuredContent: {
+          ok: true,
+          meta: res.meta || check.meta,
+          sqlite: null,
+          fallback: { code: fallbackCode, message: res.error },
+        },
+      };
+    }
+    return errorResult(res.error || '读取 SQLite 数据库失败');
+  }
+  return {
+    content: [
+      {
+        type: 'text',
+        text: `已读取 SQLite 数据库：${check.meta.name}（${res.sqlite.tables.length} 张表/视图）`,
+      },
+    ],
+    structuredContent: {
+      ok: true,
+      meta: res.meta || check.meta,
+      sqlite: res.sqlite,
+      fallback: null,
+    },
+  };
+}
+
+>>>>>>> 74ab0f9 (feat(browser): add Node 20-safe non-blocking SQLite Quick Look preview)
 async function handleManagePastedCache(args, { questionStore, pastedImagesDir }) {
   const action = args.action === 'prune' ? 'prune' : 'stats';
   const keepPaths = questionStore?.getReferencedFilePaths?.() || [];
@@ -732,6 +807,25 @@ export const BROWSER_TOOLS = [
       _meta: { ui: { visibility: ['app'] } },
     },
     handler: handleRenderPdfPage,
+  },
+  {
+    schema: {
+      name: 'inspect_sqlite_file',
+      title: '只读预览 SQLite 数据库',
+      description: '按需只读读取本地 SQLite 3 表结构与分页数据（不执行全表 COUNT），仅供文件浏览器 Quick Look 使用。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          table: { type: 'string' },
+          offset: { type: 'number' },
+          limit: { type: 'number' },
+        },
+        required: ['path'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleInspectSqliteFile,
   },
   {
     schema: {
