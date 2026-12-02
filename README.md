@@ -84,7 +84,7 @@ npm run deploy:test
   - `引用到当前对话`（串行队列防竞态，瞬时推送当前路径，避免与宿主输入框删除不同步）/ `新开对话分析此文件/目录`（`ui/message` `target: "new"` 后台新会话）
 - **侧边栏 / 全局文件浏览器（`open_explorer_browser`）**：
   - 支持前进/后退目录历史（`Alt+←` / `Alt+→`，失败不污染历史指针）、点击面包屑空白区快速编辑路径、无阻塞 Windows 盘符探测（`GetLogicalDrives` + `GetDriveTypeW` + 卷标显示，离线网络盘与 UNC 路径不卡主线程）、不可读默认目录自动回退、递归子目录搜索（`Ctrl+F`，最多 4 层、2s 超时保护）、排序与终端引擎持久化偏好。
-  - 支持多选批量操作栏（`Ctrl+Click` / `Shift+Click` / `Ctrl+A`，支持 `focusgroup` 及 roving tabindex 键盘导航）、内置 Quick Look 预览（图片 + 每段最多 128 KB 的文本续读 + 目录统计，`Space` 快捷开关）、轻量可逆文件操作（自动避让重名的新建文件夹、`F2` 内联重命名、`Delete` 经原生 Win32 `IFileOperation` + `FOFX_RECYCLEONDELETE` 安全移入回收站并拦截网络/UNC 路径）。
+  - 支持多选批量操作栏（`Ctrl+Click` / `Shift+Click` / `Ctrl+A`，支持 `focusgroup` 及 roving tabindex 键盘导航）、内置零依赖多格式 Quick Look 预览（图片、每段最多 128 KB 的大文本按需续读、Windows WinRT 原生分页 PDF 渲染与文本提取、Node 20 兼容的子进程隔离只读 SQLite 表浏览器、ZIP/ZIP64/TAR/TAR.GZ 及 `tar.exe` 兜底的压缩包浏览与条目提取、小体积内联与大体积单端口 HTTP Range 音视频播放、目录统计，`Space` 快捷开关）、轻量可逆文件操作（自动避让重名的新建文件夹、`F2` 内联重命名、`Delete` 经原生 Win32 `IFileOperation` + `FOFX_RECYCLEONDELETE` 安全移入回收站并拦截网络/UNC 路径）。
   - 偏好设置抽屉支持 `Esc` 关闭、一键清理已失效的本地目录收藏（断开盘符与网络收藏会保留）以及查看/清理未被引用的提问临时截图缓存。
 - **消息流内嵌提问卡片（`ask_card`）**：
   - 非阻塞式交互提问卡片：支持 1～5 题单选（`single`，选填题支持再次点击取消选中）/多选（`multi`）/自由文本（`text`）混排、多题头部实时作答进度（`已答 X / Y 题`）、选项说明 `hint`、选择题推荐项和文本题预填值均用 `recommended`，支持选填标记 `optional`。
