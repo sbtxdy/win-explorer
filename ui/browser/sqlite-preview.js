@@ -159,7 +159,12 @@ function renderSqliteQuickLook(item, payload, viewState) {
 
   const tableScroll = document.createElement('div');
   tableScroll.className = 'ql-sqlite-table-scroll';
-  if (!sqlite.columns || sqlite.columns.length === 0) {
+  if (sqlite.queryError) {
+    const errDiv = document.createElement('div');
+    errDiv.className = 'ql-placeholder ql-sqlite-query-error';
+    errDiv.textContent = `查询「${sqlite.activeTable || ''}」失败：${sqlite.queryError}`;
+    tableScroll.appendChild(errDiv);
+  } else if (!sqlite.columns || sqlite.columns.length === 0) {
     const emptyCols = document.createElement('div');
     emptyCols.className = 'ql-placeholder';
     emptyCols.textContent = '当前表暂无可展示的列或记录';
@@ -272,19 +277,42 @@ function renderSqliteQuickLook(item, payload, viewState) {
   renderSqliteMetaLine(meta, [tableCountLabel, `${sqlite.columns.length} 列`]);
 }
 
+function showSqliteContentError(message) {
+  const tableScroll = el.qlBody.querySelector('.ql-sqlite-table-scroll');
+  if (!tableScroll) {
+    setEmptyMessage(el.qlBody, message, 'ql-placeholder');
+    return;
+  }
+  const errDiv = document.createElement('div');
+  errDiv.className = 'ql-placeholder ql-sqlite-query-error';
+  errDiv.textContent = message;
+  tableScroll.replaceChildren(errDiv);
+  const copyBtn = [...el.qlBody.querySelectorAll('.ql-sqlite-btn')].find((b) => b.textContent === '复制本页');
+  if (copyBtn) copyBtn.disabled = true;
+  const prevBtn = el.qlBody.querySelector('.ql-sqlite-prev');
+  if (prevBtn) prevBtn.disabled = true;
+  const nextBtn = el.qlBody.querySelector('.ql-sqlite-next');
+  if (nextBtn) nextBtn.disabled = true;
+}
+
 async function loadSqlitePage(item, viewState) {
   const seq = ++quickLookReqSeq;
   try {
     const res = await rpc.callServerTool('inspect_sqlite_file', {
       path: item.path,
-      ...(viewState.table ? { table: viewState.table } : {}),
+      ...(typeof viewState.table === 'string' && viewState.table.length > 0 ? { table: viewState.table } : {}),
       offset: viewState.offset,
       limit: viewState.limit,
     });
     if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
+    if (res?.isError) {
+      const errText = res.content?.[0]?.text || '加载 SQLite 视图失败';
+      showSqliteContentError(errText);
+      return;
+    }
     const sc = res?.structuredContent;
     if (!sc) {
-      setEmptyMessage(el.qlBody, '无法读取 SQLite 数据库预览', 'ql-placeholder');
+      showSqliteContentError('无法读取 SQLite 数据库预览');
       return;
     }
     if (sc.sqlite && sc.sqlite.activeTable) {
@@ -294,7 +322,7 @@ async function loadSqlitePage(item, viewState) {
     renderSqliteQuickLook(item, sc, viewState);
   } catch (err) {
     if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
-    setEmptyMessage(el.qlBody, `加载 SQLite 预览失败：${err.message}`, 'ql-placeholder');
+    showSqliteContentError(`加载 SQLite 预览失败：${err.message}`);
   }
 }
 

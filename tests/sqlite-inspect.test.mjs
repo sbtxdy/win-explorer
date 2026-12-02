@@ -15,6 +15,14 @@ import { makeTempDir } from './helpers/fixtures.mjs';
 import { SAMPLE_DRIVES, createToolHarness } from './helpers/tool-harness.mjs';
 import { emitToolResult, flush, reply } from './helpers/ui-host.mjs';
 
+let hasNodeSqlite = false;
+try {
+  const mod = await import('node:sqlite');
+  hasNodeSqlite = typeof mod?.DatabaseSync === 'function';
+} catch {
+  hasNodeSqlite = false;
+}
+
 async function createSampleDb(dbPath) {
   const { DatabaseSync } = await import('node:sqlite');
   const db = new DatabaseSync(dbPath);
@@ -45,9 +53,13 @@ async function createSampleDb(dbPath) {
   }
 }
 
-test('server/sqlite-inspect.mjs has no static top-level node:sqlite import and degrades gracefully on Node 20', async () => {
+test('server/sqlite-inspect.mjs and sqlite-worker.mjs have no static top-level node:sqlite import and degrade gracefully on Node 20', async () => {
   const src = fs.readFileSync(path.join(PLUGIN_ROOT, 'server', 'sqlite-inspect.mjs'), 'utf8');
-  assert.equal(/^\s*import\s+[^'"]*['"]node:sqlite['"]/m.test(src), false, 'Must not statically import node:sqlite at top level');
+  const workerSrc = fs.readFileSync(path.join(PLUGIN_ROOT, 'server', 'sqlite-worker.mjs'), 'utf8');
+  assert.equal(/^\s*import\s+[^'"]*['"]node:sqlite['"]/m.test(src), false, 'sqlite-inspect must not statically import node:sqlite at top level');
+  assert.equal(/^\s*import\s+[^'"]*['"]node:sqlite['"]/m.test(workerSrc), false, 'sqlite-worker must not statically import node:sqlite at top level');
+  assert.equal(/\bCOUNT\s*\(/i.test(workerSrc), false, 'sqlite-worker must never issue SELECT COUNT(*)');
+  assert.match(workerSrc, /SQLITE_WORKER_BUSY_TIMEOUT_MS\s*=\s*200/);
 
   assert.equal(isSqliteExt('.sqlite'), true);
   assert.equal(isSqliteExt('.sqlite3'), true);
@@ -76,28 +88,18 @@ test('server/sqlite-inspect.mjs has no static top-level node:sqlite import and d
   }
 });
 
-test('inspectSqliteFile lists tables/views and paginates via LIMIT+1 without running SELECT COUNT(*)', async () => {
+test('inspectSqliteFile lists tables/views and paginates via LIMIT+1 inside worker thread without blocking', { skip: !hasNodeSqlite }, async () => {
   const tmpDir = makeTempDir('win-explorer-sqlite-real-');
   const dbPath = path.join(tmpDir, 'app.sqlite3');
   await createSampleDb(dbPath);
-
-  const { DatabaseSync } = await import('node:sqlite');
-  const executedSql = [];
-  class SpyDatabaseSync extends DatabaseSync {
-    prepare(sql) {
-      executedSql.push(String(sql));
-      return super.prepare(sql);
-    }
-  }
 
   try {
     // Page 1 of default table ('logs' comes alphabetically before 'users', both before view 'user_names').
     const page1 = await inspectSqliteFile(dbPath, {
       limit: 2,
       offset: 0,
-      sqliteLoader: async () => SpyDatabaseSync,
     });
-    assert.equal(page1.ok, true);
+    assert.equal(page1.ok, true, JSON.stringify(page1));
     assert.deepEqual(
       page1.sqlite.tables.map((t) => `${t.type}:${t.name}`),
       ['table:logs', 'table:users', 'view:user_names']
@@ -108,21 +110,13 @@ test('inspectSqliteFile lists tables/views and paginates via LIMIT+1 without run
     assert.equal(page1.sqlite.offset, 0);
     assert.equal(page1.sqlite.limit, 2);
 
-    // Must never issue SELECT COUNT(*) across tables/views.
-    assert.equal(
-      executedSql.some((sql) => /\bCOUNT\s*\(/i.test(sql)),
-      false,
-      `Should not execute COUNT(*) queries, saw: ${executedSql.join(' | ')}`
-    );
-
     // Last page of 'logs'.
     const page3 = await inspectSqliteFile(dbPath, {
       table: 'logs',
       limit: 2,
       offset: 4,
-      sqliteLoader: async () => SpyDatabaseSync,
     });
-    assert.equal(page3.ok, true);
+    assert.equal(page3.ok, true, JSON.stringify(page3));
     assert.equal(page3.sqlite.rows.length, 1);
     assert.equal(page3.sqlite.hasMore, false);
 
@@ -131,9 +125,8 @@ test('inspectSqliteFile lists tables/views and paginates via LIMIT+1 without run
       table: 'users',
       limit: 10,
       offset: 0,
-      sqliteLoader: async () => SpyDatabaseSync,
     });
-    assert.equal(usersRes.ok, true);
+    assert.equal(usersRes.ok, true, JSON.stringify(usersRes));
     assert.equal(usersRes.sqlite.activeTable, 'users');
     assert.equal(usersRes.sqlite.hasMore, false);
     assert.match(usersRes.sqlite.schemaSql, /CREATE TABLE users/i);
@@ -142,6 +135,54 @@ test('inspectSqliteFile lists tables/views and paginates via LIMIT+1 without run
     assert.deepEqual(usersRes.sqlite.rows[1], [2, 'Bob', null, null]);
     assert.equal(usersRes.sqlite.rows[2][2].length, 2001);
     assert.ok(usersRes.sqlite.rows[2][2].endsWith('…'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('inspectSqliteFile terminates runaway recursive CTE view on timeout, matches spaced table names exactly, and isolates broken views', { skip: !hasNodeSqlite }, async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const tmpDir = makeTempDir('win-explorer-sqlite-edge-');
+  const dbPath = path.join(tmpDir, 'edge.sqlite');
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE a_first (id INTEGER PRIMARY KEY, label TEXT);
+      INSERT INTO a_first VALUES (1, 'first');
+      CREATE TABLE " spaced table " (id INTEGER PRIMARY KEY, val TEXT);
+      INSERT INTO " spaced table " VALUES (99, 'exact-space-match');
+      CREATE TABLE temp_src (x INTEGER);
+      CREATE VIEW broken_view AS SELECT * FROM temp_src;
+      DROP TABLE temp_src;
+      CREATE VIEW runaway_cte AS
+        WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt)
+        SELECT x FROM cnt WHERE x < 0;
+    `);
+  } finally {
+    db.close();
+  }
+
+  try {
+    // 1. Leading/trailing spaces in table names must match exactly without .trim() fallback.
+    const spaced = await inspectSqliteFile(dbPath, { table: ' spaced table ' });
+    assert.equal(spaced.ok, true, JSON.stringify(spaced));
+    assert.equal(spaced.sqlite.activeTable, ' spaced table ');
+    assert.deepEqual(spaced.sqlite.rows, [[99, 'exact-space-match']]);
+
+    // 2. Broken view keeps tables list intact and reports queryError so UI can still switch tables.
+    const broken = await inspectSqliteFile(dbPath, { table: 'broken_view' });
+    assert.equal(broken.ok, true, JSON.stringify(broken));
+    assert.equal(broken.sqlite.activeTable, 'broken_view');
+    assert.ok(broken.sqlite.tables.length >= 3);
+    assert.ok(broken.sqlite.queryError, 'broken view should report queryError');
+
+    // 3. Infinite recursive CTE is terminated by workerTimeoutMs without freezing main thread.
+    const t0 = Date.now();
+    const timed = await inspectSqliteFile(dbPath, { table: 'runaway_cte', workerTimeoutMs: 250 });
+    const elapsed = Date.now() - t0;
+    assert.equal(timed.ok, false);
+    assert.equal(timed.timedOut, true);
+    assert.ok(elapsed < 3000, `worker timeout should abort quickly, took ${elapsed}ms`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -192,6 +233,16 @@ test('inspectSqliteFile skips remote/SMB paths, non-SQLite headers, oversized fi
     assert.equal(tooLargeRes.tooLarge, true);
     assert.equal(loaderCalled, false);
 
+    // 3b. Local symlink resolving to a remote/UNC path is skipped before opening SQLite.
+    const symRemoteRes = await inspectSqliteFile(realHdr, {
+      knownDrives: SAMPLE_DRIVES,
+      realpath: async () => 'Z:\\shared\\linked.sqlite',
+      sqliteLoader: trackingLoader,
+    });
+    assert.equal(symRemoteRes.ok, false);
+    assert.equal(symRemoteRes.remoteSkipped, true);
+    assert.equal(loaderCalled, false);
+
     // 4. Header read timeout via runRemoteIo closes leaked handle cleanly.
     resetRemoteProbeState();
     let leakedClosed = false;
@@ -213,7 +264,7 @@ test('inspectSqliteFile skips remote/SMB paths, non-SQLite headers, oversized fi
   }
 });
 
-test('inspect_sqlite_file tool is app-only and handles real DBs and graceful fallbacks through tool harness', async () => {
+test('inspect_sqlite_file tool is app-only and handles real DBs and graceful fallbacks through tool harness', { skip: !hasNodeSqlite }, async () => {
   const toolDef = TOOLS.find((t) => t.name === 'inspect_sqlite_file');
   assert.ok(toolDef, 'inspect_sqlite_file should be registered in TOOLS');
   assert.deepEqual(toolDef._meta?.ui?.visibility, ['app']);
@@ -352,6 +403,25 @@ test('browser app.html Quick Look renders SQLite tables, switches tables, pagina
     (m) => m.method === 'tools/call' && m.params?.name === 'inspect_sqlite_file' && m.params?.arguments?.table === 'logs'
   );
   assert.ok(req3, 'Changing select should request table logs');
+
+  // Simulate broken view / RPC failure when switching tables: toolbar <select> must remain intact!
+  reply(env, req3.id, {
+    isError: true,
+    content: [{ type: 'text', text: '查询损坏视图失败：no such table' }],
+  });
+  await flush();
+  const keptSel = qlBody.querySelector('.ql-sqlite-select');
+  assert.ok(keptSel, 'Table selector toolbar must stay rendered after a broken view error');
+  assert.ok(qlBody.querySelector('.ql-sqlite-query-error'), 'Error message must appear inside table area');
+
+  // User can immediately switch back to healthy table 'users' from the preserved <select>.
+  keptSel.value = 'users';
+  keptSel.dispatchEvent({ type: 'change' });
+  await flush();
+  const reqRecover = env.posted.filter(
+    (m) => m.method === 'tools/call' && m.params?.name === 'inspect_sqlite_file' && m.params?.arguments?.table === 'users'
+  );
+  assert.ok(reqRecover.length >= 1, 'User must be able to recover by switching to another table');
 
   // Close and open legacy.db with Node 20 fallback notice.
   env.elements.get('btn-ql-close').dispatchEvent({ type: 'click' });
