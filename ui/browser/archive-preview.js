@@ -37,11 +37,14 @@ function resetArchiveQuickLookState() {
 }
 
 function normalizeArchiveEntryPath(rawPath) {
-  return String(rawPath || '')
+  let clean = String(rawPath || '')
     .replace(/\\/g, '/')
-    .replace(/\/{2,}/g, '/')
-    .replace(/^\/+/, '')
-    .replace(/\/+$/, '');
+    .replace(/\/{2,}/g, '/');
+  while (clean.startsWith('./') || clean.startsWith('/')) {
+    clean = clean.startsWith('./') ? clean.slice(2) : clean.slice(1);
+  }
+  clean = clean.replace(/\/+$/, '');
+  return clean === '.' ? '' : clean;
 }
 
 function archiveEntryBaseName(entryPath) {

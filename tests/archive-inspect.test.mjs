@@ -6,7 +6,9 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import {
   SYSTEM_TAR_EXE,
+  escapeBsdtarPattern,
   listArchiveFile,
+  normalizeEntryPath,
   parseTarListOutput,
   readArchiveEntryFile,
   validateEntryPathForExtract,
@@ -807,6 +809,153 @@ test('TAR parser rejects negative sizes, oversized metadata blocks, and enforces
     const bombRes = await listArchiveFile(bombGzPath, { maxTarGzTotalBytes: 8 * 1024 });
     assert.equal(bombRes.ok, false);
     assert.match(String(bombRes.error), /安全上限/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('parseTarListOutput handles spaced owner/group names, hard-link suffixes, and escapeBsdtarPattern escapes wildcards', () => {
+  const sample = [
+    '-rw-r--r--  0 Administrator Domain Users 10 2月 29  2024 docs/a.txt',
+    '-rw-r--r--  0 NT AUTHORITY\\SYSTEM BUILTIN\\Administrators 42 12月 02 18:50 ./docs/[bracket].txt',
+    'hrw-rw-rw-  0 root root 0 2月 29  2024 docs/hard.txt link to docs/a_b.txt',
+    'lrwxrwxrwx  0 Administrator Domain Users 0 Dec  2 16:50 docs/sym.txt -> docs/a.txt',
+  ].join('\n');
+
+  const entries = parseTarListOutput(sample);
+  assert.equal(entries.length, 4);
+  assert.equal(entries[0].entryPath, 'docs/a.txt');
+  assert.equal(entries[0].size, 10);
+  assert.equal(entries[1].entryPath, './docs/[bracket].txt');
+  assert.equal(entries[1].size, 42);
+  assert.equal(entries[2].entryPath, 'docs/hard.txt');
+  assert.equal(entries[2].isDirectory, false);
+  assert.equal(entries[3].entryPath, 'docs/sym.txt');
+  assert.equal(entries[3].isDirectory, false);
+
+  assert.equal(escapeBsdtarPattern('docs/[bracket].txt'), 'docs/\\[bracket].txt');
+  assert.equal(escapeBsdtarPattern('docs/a*b?c[0].txt'), 'docs/a\\*b\\?c\\[0].txt');
+  assert.equal(normalizeEntryPath('././docs//sub//file.txt'), 'docs/sub/file.txt');
+});
+
+test('readTarEntry rejects truncated TAR payloads and normalizes // paths consistently with frontend', async () => {
+  const tmpDir = makeTempDir('win-explorer-tar-trunc-');
+  try {
+    // 1. Truncated TAR: header claims 200 bytes, file only has 30 bytes of payload.
+    const hdr = tarHeader({ name: 'cut.txt', size: 200 });
+    const truncPath = path.join(tmpDir, 'truncated.tar');
+    fs.writeFileSync(truncPath, Buffer.concat([hdr, Buffer.alloc(30, 0x61)]));
+    const truncRes = await readArchiveEntryFile(truncPath, 'cut.txt');
+    assert.equal(truncRes.ok, false);
+    assert.match(String(truncRes.error), /截断|损坏/);
+
+    // 2. Entry with leading ./ and repeated // is readable via normalized path.
+    const normTar = buildTar([{ name: './docs//nested//note.txt', data: 'normalized-ok' }]);
+    const normPath = path.join(tmpDir, 'norm.tar');
+    fs.writeFileSync(normPath, normTar);
+    const readRes = await readArchiveEntryFile(normPath, 'docs/nested/note.txt');
+    assert.equal(readRes.ok, true, JSON.stringify(readRes));
+    assert.equal(readRes.text, 'normalized-ok');
+
+    // 3. Frontend archive Quick Look strips leading ./ and collapses // without creating a fake "." folder.
+    const env = createPageSandbox(getTarget('browser'));
+    answerInitialize(env, { message: {}, updateModelContext: {} });
+    await flush();
+    emitToolResult(env, {
+      mode: 'directory',
+      listing: {
+        currentPath: 'D:\\repo',
+        parentPath: 'D:\\',
+        breadcrumbs: [{ name: 'D:', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+        entries: [
+          {
+            name: 'dot.tar',
+            path: 'D:\\repo\\dot.tar',
+            isDirectory: false,
+            size: 1024,
+            mtimeMs: 100,
+            ext: '.tar',
+            fileUri: 'file:///D:/repo/dot.tar',
+          },
+        ],
+        totalCount: 1,
+        truncated: false,
+      },
+      roots: [],
+      prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+    });
+    await flush();
+    const fileRow = env.elements.get('list-container').querySelector('.file-row');
+    fileRow.dispatchEvent({ type: 'click', shiftKey: false, ctrlKey: false, metaKey: false });
+    env.emitWindowEvent('keydown', { key: ' ', target: env.sandbox.document.body });
+    await flush();
+    const listReq = env.posted.find((m) => m.method === 'tools/call' && m.params?.name === 'list_archive_entries');
+    assert.ok(listReq);
+    reply(env, listReq.id, {
+      structuredContent: {
+        ok: true,
+        meta: { name: 'dot.tar', path: 'D:\\repo\\dot.tar', ext: '.tar', size: 1024, mtimeMs: 100 },
+        archive: {
+          ok: true,
+          format: 'tar',
+          formatLabel: 'TAR',
+          canExtract: true,
+          totalEntries: 3,
+          truncated: false,
+          entries: [
+            { entryPath: './', isDirectory: true, size: 0 },
+            { entryPath: './docs/', isDirectory: true, size: 0 },
+            { entryPath: './docs//nested//note.txt', isDirectory: false, size: 13 },
+          ],
+        },
+      },
+    });
+    await flush();
+    const qlBody = env.elements.get('ql-body');
+    const rootRows = qlBody.querySelectorAll('.ql-archive-row');
+    assert.equal(rootRows.length, 1, 'root must contain only docs folder, never a fake "." folder');
+    assert.equal(rootRows[0].dataset.entryPath, 'docs');
+
+    // Drill down docs -> nested -> note.txt and verify normalized entryPath sent to read_archive_entry.
+    rootRows[0].dispatchEvent({ type: 'click' });
+    qlBody.querySelector('.ql-archive-row').dispatchEvent({ type: 'click' });
+    qlBody.querySelector('.ql-archive-row').dispatchEvent({ type: 'click' });
+    await flush();
+    const readReq = env.posted.find((m) => m.method === 'tools/call' && m.params?.name === 'read_archive_entry');
+    assert.ok(readReq);
+    assert.equal(readReq.params.arguments.entryPath, 'docs/nested/note.txt');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('real Windows tar.exe escapes bracket wildcards, strips ./ on -C . archives, and reports maxBuffer cleanly', {
+  skip: process.platform !== 'win32' || !fs.existsSync(SYSTEM_TAR_EXE),
+}, async () => {
+  const tmpDir = makeTempDir('win-explorer-bsdtar-wild-');
+  try {
+    const srcDir = path.join(tmpDir, 'src');
+    fs.mkdirSync(path.join(srcDir, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(srcDir, 'docs', 'a.txt'), 'PLAIN-A', 'utf8');
+    fs.writeFileSync(path.join(srcDir, 'docs', '[bracket].txt'), 'EXACT-BRACKET', 'utf8');
+    fs.writeFileSync(path.join(srcDir, 'docs', 'big.txt'), 'X'.repeat(4096), 'utf8');
+
+    const archivePath = path.join(tmpDir, 'dot-wild.tar.bz2');
+    execFileSync(SYSTEM_TAR_EXE, ['-c', '-j', '-f', archivePath, '-C', srcDir, '.'], {
+      windowsHide: true,
+    });
+
+    const bracketRes = await readArchiveEntryFile(archivePath, './docs/[bracket].txt');
+    assert.equal(bracketRes.ok, true, JSON.stringify(bracketRes));
+    assert.equal(bracketRes.text, 'EXACT-BRACKET', 'bracket entry must not match docs/a.txt as a glob class');
+
+    const normRes = await readArchiveEntryFile(archivePath, 'docs/[bracket].txt');
+    assert.equal(normRes.ok, true, JSON.stringify(normRes));
+    assert.equal(normRes.text, 'EXACT-BRACKET');
+
+    const overRes = await readArchiveEntryFile(archivePath, 'docs/big.txt', { maxOutBytes: 128 });
+    assert.equal(overRes.ok, false);
+    assert.match(String(overRes.error), /体积过大/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

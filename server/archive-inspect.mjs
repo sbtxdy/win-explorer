@@ -46,8 +46,8 @@ export function isArchivePath(filePath) {
   return ARCHIVE_EXTS.has(path.extname(lower));
 }
 
-function normalizeEntryPath(entryPath) {
-  let clean = String(entryPath || '').replace(/\\/g, '/');
+export function normalizeEntryPath(entryPath) {
+  let clean = String(entryPath || '').replace(/\\/g, '/').replace(/\/{2,}/g, '/');
   while (clean.startsWith('./') || clean.startsWith('/')) {
     clean = clean.startsWith('./') ? clean.slice(2) : clean.slice(1);
   }
@@ -587,6 +587,23 @@ function createAsyncByteReader(stream, { maxTotalBytes = 0 } = {}) {
   return reader;
 }
 
+function waitStreamClosed(stream, maxMs = 250) {
+  if (!stream || stream.closed) return Promise.resolve();
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      stream.off('close', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, maxMs);
+    timer.unref?.();
+    stream.once('close', finish);
+  });
+}
+
 function createTarWalk(filePath, isGzip, onEntry, { maxTotalBytes = isGzip ? MAX_TAR_GZ_TOTAL_BYTES : 0 } = {}) {
   let fileStream = null;
   let gunzip = null;
@@ -596,11 +613,13 @@ function createTarWalk(filePath, isGzip, onEntry, { maxTotalBytes = isGzip ? MAX
     if (destroyed) return;
     destroyed = true;
     try {
+      fileStream?.on('error', () => {});
       fileStream?.destroy();
     } catch {
       // Ignore destroy errors.
     }
     try {
+      gunzip?.on('error', () => {});
       gunzip?.destroy();
     } catch {
       // Ignore destroy errors.
@@ -707,6 +726,7 @@ function createTarWalk(filePath, isGzip, onEntry, { maxTotalBytes = isGzip ? MAX
       return onEntry.finish ? await onEntry.finish() : undefined;
     } finally {
       destroy();
+      await waitStreamClosed(fileStream);
     }
   })();
 
@@ -772,6 +792,10 @@ async function readTarEntry(filePath, entryPath, timeoutMs, isGzip, maxOutBytes,
     return { stop: false, wantPayload: true };
   };
   onEntry.payload = (payload, entry) => {
+    if (payload.length < entry.size) {
+      result = { ok: false, error: '压缩包已截断或损坏，无法完整读取该条目' };
+      return false;
+    }
     result = {
       ok: true,
       buf: Buffer.from(payload.subarray(0, Math.min(payload.length, maxOutBytes))),
@@ -814,6 +838,10 @@ function runSystemTar(args, filePath, timeoutMs, { encoding = 'utf8', maxBuffer 
         },
         (err, stdout, stderr) => {
           if (err) {
+            if (err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+              reject(err);
+              return;
+            }
             if (err.killed || err.code === 'ETIMEDOUT') {
               reject(new RemoteTimeoutError());
               return;
@@ -860,9 +888,14 @@ function unsupportedTarResult(format, hint) {
 const GNU_TAR_LIST_RE =
   /^([drwxlpscbh-])[rwxsStT-]{9}[+@.]?\s+\S+\/\S+\s+(\d+)\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?\s+(.*)$/;
 // Windows bsdtar / libarchive (`-rwxr-xr-x  0 0      0           2 2月 26  2024 docs/a b.txt`,
+// `-rw-r--r--  0 Administrator Domain Users 10 2月 29  2024 docs/a.txt`,
 // `drwxr-xr-x  0 root   root       0 Dec  2 16:50 docs/`, or `26 Feb  2024` day-first locales)
 const BSD_TAR_LIST_RE =
-  /^([drwxlpscbh-])[rwxsStT-]{9}[+@.]?\s+\d+\s+\S+\s+\S+\s+(\d+)\s+(?:\S+\s+\d{1,2}|\d{1,2}\s+\S+|\d{4}-\d{2}-\d{2})\s+(?:\d{4}|\d{1,2}:\d{2}(?::\d{2})?)\s+(.*)$/;
+  /^([drwxlpscbh-])[rwxsStT-]{9}[+@.]?\s+\d+\s+\S.*?\s+(\d+)\s+(?:(?:\d{1,2}[^\s\d]\S*|[^\s\d]\S*)\s+\d{1,2}|\d{1,2}\s+(?:\d{1,2}[^\s\d]\S*|[^\s\d]\S*)|\d{4}-\d{2}-\d{2})\s+(?:\d{4}|\d{1,2}:\d{2}(?::\d{2})?)\s+(.*)$/;
+
+export function escapeBsdtarPattern(entryPath) {
+  return String(entryPath || '').replace(/([*?[])/g, '\\$1');
+}
 
 export function parseTarListOutput(stdout) {
   const entries = [];
@@ -879,6 +912,8 @@ export function parseTarListOutput(stdout) {
       entryPath = match[3];
       if (modeChar === 'l') {
         entryPath = entryPath.replace(/ -> .*$/, '');
+      } else if (modeChar === 'h') {
+        entryPath = entryPath.replace(/ link to .*$/, '');
       }
       isDirectory = modeChar === 'd' || entryPath.endsWith('/');
     }
@@ -958,7 +993,7 @@ async function readViaSystemTar(filePath, entryPath, timeoutMs, maxOutBytes) {
   }
   try {
     const { stdout } = await runSystemTar(
-      ['-x', '-f', filePath, '-O', '--', validated.entryPath],
+      ['-x', '-f', filePath, '-O', '--', escapeBsdtarPattern(validated.entryPath)],
       filePath,
       timeoutMs,
       { encoding: 'buffer', maxBuffer: maxOutBytes }
@@ -970,6 +1005,9 @@ async function readViaSystemTar(filePath, entryPath, timeoutMs, maxOutBytes) {
     return { ok: true, buf, entryPath: validated.entryPath };
   } catch (err) {
     if (err instanceof RemoteTimeoutError) throw err;
+    if (err?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+      return { ok: false, error: '条目解压后体积过大，请使用系统默认程序查看' };
+    }
     return {
       ok: false,
       error: '当前 tar.exe 无法读取该条目（可能已加密或不受支持），请使用系统默认程序打开',
