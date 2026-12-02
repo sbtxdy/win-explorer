@@ -20,6 +20,12 @@ import {
 import { inspectPastedImagesCache, prunePastedImages } from '../questions.mjs';
 import { MAX_PINNED_PATHS, VALID_SORT_BY, VALID_TERMINAL_APPS } from '../state.mjs';
 import {
+  PREVIEW_ADDON_CATALOG,
+  matchPreviewAddonByExt,
+  readAddonPreviewPayload,
+  sanitizePreviewAddons,
+} from '../preview-addons.mjs';
+import {
   REMOTE_ACTION_TIMEOUT_MS,
   REMOTE_FALLBACK_TIMEOUT_MS,
   collectRawInputPaths,
@@ -254,6 +260,14 @@ export async function handleUpdateBrowserPrefs(args, { stateStore, shell, browse
         changed = true;
       }
     }
+    if (Array.isArray(args.previewAddons)) {
+      const nextAddons = sanitizePreviewAddons(args.previewAddons);
+      const prevAddons = Array.isArray(draft.previewAddons) ? draft.previewAddons : [];
+      if (nextAddons.length !== prevAddons.length || nextAddons.some((id, idx) => prevAddons[idx] !== id)) {
+        draft.previewAddons = nextAddons;
+        changed = true;
+      }
+    }
     return changed;
   });
   if (pinLimitExceeded) {
@@ -430,6 +444,43 @@ async function handlePreviewFileContent(args, { shell }) {
   };
 }
 
+async function handleReadPreviewAddonFile(args, { stateStore, shell }) {
+  const knownDrives = await resolveDrivesForPaths([args.path], shell);
+  const check = await requireExistingPath(args.path, '文件或目录不存在', {
+    shell,
+    knownDrives,
+    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+    includeMeta: true,
+    literalOnly: true,
+  });
+  if (!check.ok) return check.error;
+  if (check.isDirectory) {
+    return errorResult('扩展预览仅支持常规文件，不支持目录');
+  }
+  const ext = path.extname(check.targetPath).toLowerCase();
+  const matched = matchPreviewAddonByExt(ext);
+  if (!matched) {
+    return errorResult(`扩展名 ${ext || '(无)'} 不支持扩展预览`);
+  }
+  const enabled = sanitizePreviewAddons(stateStore.getState().previewAddons);
+  if (!enabled.includes(matched.id)) {
+    return errorResult(`预览模块「${matched.title}」尚未启用，请在偏好设置中勾选启用`);
+  }
+  const payload = await readAddonPreviewPayload(check.targetPath, {
+    addonId: args.addonId || matched.id,
+    knownDrives,
+    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+    prefetchedMeta: check.meta,
+  });
+  if (!payload.ok) {
+    return errorResult(payload.error || '读取扩展预览文件失败');
+  }
+  return {
+    content: [{ type: 'text', text: `已读取扩展预览文件：${payload.meta.name} (${matched.shortLabel})` }],
+    structuredContent: { ok: true, payload },
+  };
+}
+
 async function handleManagePastedCache(args, { questionStore, pastedImagesDir }) {
   const action = args.action === 'prune' ? 'prune' : 'stats';
   const keepPaths = questionStore?.getReferencedFilePaths?.() || [];
@@ -549,6 +600,11 @@ export const BROWSER_TOOLS = [
           sortDir: { type: 'string', enum: ['asc', 'desc'] },
           terminalApp: { type: 'string', enum: ['auto', 'wt', 'pwsh', 'gitbash', 'powershell'] },
           wtMode: { type: 'string', enum: ['new_tab', 'new_window'] },
+          previewAddons: {
+            type: 'array',
+            items: { type: 'string', enum: PREVIEW_ADDON_CATALOG.map((item) => item.id) },
+            description: '可选离线预览扩展模块 ID 列表（默认空数组，仅在启用后按需注入 app.html）',
+          },
         },
       },
       _meta: { ui: { visibility: ['app'] } },
@@ -620,6 +676,23 @@ export const BROWSER_TOOLS = [
       _meta: { ui: { visibility: ['app'] } },
     },
     handler: handlePreviewFileContent,
+  },
+  {
+    schema: {
+      name: 'read_preview_addon_file',
+      title: '读取可选扩展预览文件',
+      description: '按需读取已启用的离线预览扩展模块（3D 模型 / 硬件与科研格式）对应的文件内容。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          addonId: { type: 'string', enum: PREVIEW_ADDON_CATALOG.map((item) => item.id) },
+        },
+        required: ['path'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleReadPreviewAddonFile,
   },
   {
     schema: {

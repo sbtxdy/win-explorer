@@ -31,6 +31,7 @@ import {
   winShell,
 } from './shell.mjs';
 import { createBrowserService } from './fs-browse.mjs';
+import { injectEnabledAddonsIntoAppHtml } from './preview-addons.mjs';
 import { TOOLS, createToolHandler } from './tools/index.mjs';
 import { errorResult } from './tools/common.mjs';
 
@@ -125,12 +126,17 @@ function readResourceHtml(resource) {
   const htmlPath = path.join(PLUGIN_ROOT, 'dist', resource.distFile);
   const stat = fs.statSync(htmlPath);
   const cached = resourceHtmlCache.get(htmlPath);
+  let baseText;
   if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
-    return cached.text;
+    baseText = cached.text;
+  } else {
+    baseText = fs.readFileSync(htmlPath, 'utf8');
+    resourceHtmlCache.set(htmlPath, { mtimeMs: stat.mtimeMs, size: stat.size, text: baseText });
   }
-  const text = fs.readFileSync(htmlPath, 'utf8');
-  resourceHtmlCache.set(htmlPath, { mtimeMs: stat.mtimeMs, size: stat.size, text });
-  return text;
+  if (resource.uri === APP_URI) {
+    return injectEnabledAddonsIntoAppHtml(baseText, stateStore.getState().previewAddons);
+  }
+  return baseText;
 }
 
 let stdoutNeedsDrain = false;

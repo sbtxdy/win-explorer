@@ -328,6 +328,30 @@ function bindToolbarEvents() {
     loadArtifacts({ preserveQuery: true });
   });
 
+  function togglePreviewAddon(addonId, checked, label) {
+    const current = new Set(getEnabledPreviewAddons());
+    if (checked) current.add(addonId);
+    else current.delete(addonId);
+    const nextList = [...current];
+    persistBrowserPref('previewAddons', nextList, {
+      syncControl: syncPreviewAddonControls,
+      successToast: checked
+        ? `已启用「${label}」模块（重新打开文件浏览器侧栏即可按需生效）`
+        : `已关闭「${label}」模块`,
+    });
+  }
+
+  if (el.chkAddonModel3d) {
+    el.chkAddonModel3d.addEventListener('change', () => {
+      togglePreviewAddon('model3d', el.chkAddonModel3d.checked, '3D 模型预览');
+    });
+  }
+  if (el.chkAddonHardware) {
+    el.chkAddonHardware.addEventListener('change', () => {
+      togglePreviewAddon('hardware', el.chkAddonHardware.checked, '硬件与科研格式');
+    });
+  }
+
   el.btnBack.addEventListener('click', () => navigateHistory(-1));
   el.btnForward.addEventListener('click', () => navigateHistory(1));
 
@@ -497,6 +521,7 @@ function bindToolbarEvents() {
     }
   });
   el.quickLookDialog.addEventListener('close', () => {
+    previewAddonHost.disposeActive();
     state.quickLookItem = null;
   });
 

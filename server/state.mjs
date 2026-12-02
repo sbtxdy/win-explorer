@@ -6,6 +6,7 @@ import {
   normalizePathValue,
   samePath,
 } from './paths.mjs';
+import { sanitizePreviewAddons } from './preview-addons.mjs';
 
 export const VALID_SORT_BY = new Set(['name', 'mtime', 'size', 'ext']);
 export const VALID_TERMINAL_APPS = new Set(['auto', 'wt', 'pwsh', 'gitbash', 'powershell']);
@@ -21,10 +22,11 @@ const DEFAULT_STATE = Object.freeze({
   sortDir: 'asc', // 'asc' | 'desc'
   terminalApp: 'auto', // 'auto' | 'wt' | 'pwsh' | 'gitbash' | 'powershell'
   wtMode: 'new_tab', // 'new_tab' | 'new_window'
+  previewAddons: [], // optional offline preview modules injected into app.html on demand
 });
 
 function createDefaultState() {
-  return { ...DEFAULT_STATE, pinnedPaths: [], recentDirs: [] };
+  return { ...DEFAULT_STATE, pinnedPaths: [], recentDirs: [], previewAddons: [] };
 }
 
 function sanitizeState(parsed) {
@@ -44,6 +46,7 @@ function sanitizeState(parsed) {
     sortDir: parsed.sortDir === 'desc' ? 'desc' : 'asc',
     terminalApp: VALID_TERMINAL_APPS.has(parsed.terminalApp) ? parsed.terminalApp : 'auto',
     wtMode: parsed.wtMode === 'new_window' ? 'new_window' : 'new_tab',
+    previewAddons: sanitizePreviewAddons(parsed.previewAddons),
   };
 }
 
@@ -57,6 +60,7 @@ export function createStateStore(stateFile) {
       ...s,
       pinnedPaths: [...s.pinnedPaths],
       recentDirs: [...s.recentDirs],
+      previewAddons: [...(s.previewAddons || [])],
     }),
   });
 

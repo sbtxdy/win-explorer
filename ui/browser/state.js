@@ -54,6 +54,7 @@ const state = {
     sortDir: 'asc',
     terminalApp: 'auto',
     wtMode: 'new_tab',
+    previewAddons: [],
   },
   includeInternal: false,
   sortBy: 'name',
@@ -139,6 +140,8 @@ const el = {
   selWtMode: document.getElementById('sel-wt-mode'),
   wrapInternal: document.getElementById('wrap-internal'),
   chkInternal: document.getElementById('chk-internal'),
+  chkAddonModel3d: document.getElementById('chk-addon-model3d'),
+  chkAddonHardware: document.getElementById('chk-addon-hardware'),
   rootsBar: document.getElementById('roots-bar'),
   pathRow: document.getElementById('path-row'),
   btnBack: document.getElementById('btn-back'),
@@ -490,6 +493,16 @@ function syncTerminalPrefControls() {
   }
 }
 
+function getEnabledPreviewAddons() {
+  return Array.isArray(state.prefs.previewAddons) ? state.prefs.previewAddons : [];
+}
+
+function syncPreviewAddonControls() {
+  const enabled = new Set(getEnabledPreviewAddons());
+  if (el.chkAddonModel3d) el.chkAddonModel3d.checked = enabled.has('model3d');
+  if (el.chkAddonHardware) el.chkAddonHardware.checked = enabled.has('hardware');
+}
+
 function pushHistory(dirPath) {
   if (!dirPath) return;
   if (state.historyIdx >= 0 && samePath(state.history[state.historyIdx], dirPath)) {
@@ -568,6 +581,7 @@ function handleStructuredPayload(
     el.chkHidden.checked = Boolean(state.prefs.showHidden);
     el.selFolderDbl.value = state.prefs.folderDoubleClick || 'enter';
     syncTerminalPrefControls();
+    syncPreviewAddonControls();
   }
   if (resetSort) {
     state.sortBy = (sc.prefs && sc.prefs.sortBy) || 'name';
@@ -1004,6 +1018,7 @@ async function cleanPastedCache() {
 function openQuickLook(item) {
   if (!item || !item.path) return;
   ctxMenu.close();
+  previewAddonHost.disposeActive();
   state.quickLookItem = item;
   el.qlTitle.textContent = item.name || item.path;
   el.qlBadge.style.display = item.ext ? 'inline-block' : 'none';
@@ -1021,6 +1036,72 @@ function openQuickLook(item) {
   }
 
   const seq = ++quickLookReqSeq;
+  const addonHost = previewAddonHost;
+  const matchedAddon = addonHost.matchItem(item);
+
+  if (matchedAddon) {
+    const enabled = getEnabledPreviewAddons();
+    const isEnabled = enabled.includes(matchedAddon.id);
+    const isLoaded = addonHost.has(matchedAddon.id);
+    if (isEnabled && isLoaded) {
+      el.qlBadge.style.display = 'inline-block';
+      el.qlBadge.textContent = matchedAddon.shortLabel;
+      rpc.callServerTool('read_preview_addon_file', { path: item.path, addonId: matchedAddon.id })
+        .then((res) => {
+          if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
+          const payload = res?.structuredContent?.payload;
+          if (!payload || !payload.ok) {
+            setEmptyMessage(el.qlBody, res?.content?.[0]?.text || '无法读取扩展预览文件', 'ql-placeholder');
+            return;
+          }
+          addonHost.renderLoaded(matchedAddon.id, el.qlBody, payload);
+          const meta = payload.meta || item;
+          const parts = [meta.path || item.path];
+          if (typeof meta.size === 'number') parts.push(`${formatSize(meta.size)} (${meta.size.toLocaleString()} B)`);
+          if (meta.mtimeMs) parts.push(`修改于 ${formatFullTime(meta.mtimeMs)}`);
+          el.qlMeta.textContent = parts.join(' · ');
+        })
+        .catch((err) => {
+          if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
+          setEmptyMessage(el.qlBody, `加载扩展预览失败：${err.message}`, 'ql-placeholder');
+        });
+      return;
+    }
+    if (isEnabled && !isLoaded) {
+      addonHost.renderPrompt(el.qlBody, {
+        title: `已启用「${matchedAddon.title}」模块`,
+        desc: '该离线预览模块会在重新打开文件浏览器侧栏时按需注入 app.html（默认未加载以保持主包轻量）。重新打开面板后按 Space 即可预览，或先用系统默认程序打开。',
+      });
+      return;
+    }
+    addonHost.renderPrompt(el.qlBody, {
+      title: `此格式需要可选模块：${matchedAddon.title}`,
+      desc: `${matchedAddon.summary}。为保持文件浏览器主包轻量，该离线模块默认关闭且不计入默认 HTML 体积；点击下方启用并重新打开侧栏即可按需加载。`,
+      buttonText: `启用「${matchedAddon.shortLabel}」模块`,
+      onEnable: async (btn) => {
+        const next = [...new Set([...getEnabledPreviewAddons(), matchedAddon.id])];
+        try {
+          const res = await rpc.callServerTool('update_browser_prefs', { previewAddons: next });
+          if (res?.structuredContent?.prefs) {
+            state.prefs.previewAddons = res.structuredContent.prefs.previewAddons || next;
+          } else {
+            state.prefs.previewAddons = next;
+          }
+          syncPreviewAddonControls();
+          showToast(`已启用「${matchedAddon.title}」，重新打开文件浏览器侧栏即可生效`);
+          addonHost.renderPrompt(el.qlBody, {
+            title: `已启用「${matchedAddon.title}」模块`,
+            desc: '配置已保存到本地。重新打开文件浏览器侧栏后，该离线模块将按需注入生效。',
+          });
+        } catch (err) {
+          if (btn) btn.disabled = false;
+          showToast(`启用模块失败：${err.message}`, true);
+        }
+      },
+    });
+    return;
+  }
+
   rpc.callServerTool('preview_file_content', { path: item.path })
     .then((res) => {
       if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;

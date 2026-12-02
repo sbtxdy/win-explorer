@@ -63,6 +63,17 @@
         <input type="checkbox" id="chk-internal" />
         包含内部元数据文件
       </label>
+      <div class="prefs-addons-group" role="group" aria-label="可选离线预览模块">
+        <span class="prefs-addons-title">扩展预览（按需注入）：</span>
+        <label class="prefs-label" title="默认关闭以保持主包轻量；启用后重新打开侧栏按需注入离线 3D 渲染器">
+          <input type="checkbox" id="chk-addon-model3d" />
+          3D 模型 (STL/OBJ/PLY/GLB)
+        </label>
+        <label class="prefs-label" title="默认关闭以保持主包轻量；启用后重新打开侧栏按需注入硬件/科研解析器">
+          <input type="checkbox" id="chk-addon-hardware" />
+          硬件/科研 (KiCad/VCD/JCAMP/HEX/DFU)
+        </label>
+      </div>
     </div>
 
     <div class="toolbar">
@@ -163,5 +174,6 @@
 /*__SHARED_JS__*/
 /*__PAGE_JS__*/
   </script>
+  <!-- win-explorer:optional-addons -->
 </body>
 </html>

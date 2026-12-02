@@ -40,6 +40,7 @@ export const TARGETS = [
     pageCss: 'ui/browser/browser.css',
     sharedScripts: SHARED_SCRIPTS,
     pageScripts: [
+      'ui/browser/addon-host.js',
       'ui/browser/state.js',
       'ui/browser/render.js',
       'ui/browser/events.js',
@@ -252,7 +253,22 @@ export function buildAll({ checkOnly = false } = {}) {
 
     results.push({ outPath: target.outPath, bytes: Buffer.byteLength(html, 'utf8'), version });
   }
+  validateOptionalAddons();
   return results;
+}
+
+export function validateOptionalAddons() {
+  const addonsDir = path.join(ROOT, 'ui/browser/addons');
+  if (!fs.existsSync(addonsDir)) return [];
+  const checked = [];
+  for (const name of fs.readdirSync(addonsDir).sort()) {
+    if (!name.endsWith('.js')) continue;
+    const rel = `ui/browser/addons/${name}`;
+    const code = readText(rel);
+    new vm.Script(`(function () {\n${code}\n})();`, { filename: rel });
+    checked.push({ rel, bytes: Buffer.byteLength(code, 'utf8') });
+  }
+  return checked;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
