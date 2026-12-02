@@ -501,6 +501,7 @@ function bindToolbarEvents() {
     quickLookReqSeq += 1;
     state.quickLookItem = null;
     resetPdfQuickLookState();
+    resetArchiveQuickLookState();
   });
 
   // Action dialog (New Folder / Trash confirm) events.

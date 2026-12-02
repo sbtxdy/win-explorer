@@ -1439,6 +1439,229 @@ html, body {
   color: var(--text-secondary);
 }
 
+/* Archive Quick Look */
+.ql-archive-view {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.ql-archive-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 6px 12px;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-secondary);
+  flex-shrink: 0;
+}
+
+.ql-archive-summary {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ql-archive-search {
+  flex: 1;
+  min-width: 120px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border-primary);
+  background: var(--input-bg);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  transition:
+    border-color var(--dur-fast) var(--ease-out),
+    background var(--dur-fast) var(--ease-out);
+}
+
+.ql-archive-search:focus-visible {
+  border-color: var(--ring-primary);
+  outline-offset: 1px;
+}
+
+.ql-archive-crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--border-secondary);
+  background: var(--bg-primary);
+  flex-shrink: 0;
+}
+
+.ql-archive-crumbs[hidden] {
+  display: none;
+}
+
+.ql-archive-crumb {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm, 6px);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.ql-archive-crumb:hover {
+  background: var(--bg-hover, var(--surface-hover));
+  color: var(--text-primary);
+}
+
+.ql-archive-crumb.last {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.ql-archive-crumb-sep {
+  color: var(--text-tertiary);
+  font-size: 11px;
+  padding: 0 1px;
+  user-select: none;
+}
+
+.ql-archive-content {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 6px 6px;
+}
+
+.ql-archive-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.ql-archive-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border: none;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12.5px;
+  text-align: start;
+  cursor: pointer;
+  transition:
+    background var(--dur-instant) var(--ease-out),
+    color var(--dur-instant) var(--ease-out);
+}
+
+.ql-archive-row:hover {
+  background: var(--bg-hover, var(--surface-hover));
+}
+
+.ql-archive-row[aria-selected="true"],
+.ql-archive-row:focus-visible {
+  background: var(--bg-selected, var(--surface-selected));
+  outline-offset: -2px;
+}
+
+.ql-archive-tag {
+  flex-shrink: 0;
+  min-width: 34px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-secondary);
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 500;
+  text-align: center;
+  text-transform: uppercase;
+}
+
+.ql-archive-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ql-archive-size {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-family: var(--font-mono-ui);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+
+.ql-archive-more {
+  padding: 6px 8px;
+}
+
+.ql-archive-entry-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-secondary);
+  padding: 5px 8px;
+}
+
+.ql-archive-entry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ql-archive-entry-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono-ui);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.ql-archive-entry-size {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-family: var(--font-mono-ui);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+
+.ql-archive-copy {
+  background: var(--bg-info);
+  color: var(--text-info);
+}
+
+.ql-archive-notice {
+  padding: 18px 12px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ql-archive-row:active,
+  .ql-archive-crumb:active {
+    transform: scale(0.985);
+  }
+
+  .ql-archive-list {
+    animation: uiFadeRise 150ms var(--ease-out);
+  }
+}
+
 .ql-meta {
   flex-shrink: 0;
   display: flex;
