@@ -77,15 +77,16 @@ export async function resolveRealPathSafe(
   const realpathImpl =
     typeof realpath === 'function' ? realpath : (p) => fs.promises.realpath(p);
 
+  const localIoOpts = isRemote ? {} : { bypassRemoteCache: true, recordNegativeCache: false };
   let isSymlink = false;
   let linkTarget = null;
   try {
-    const lstatRes = await runRemoteIo(original, timeoutMs, () => fs.promises.lstat(original));
+    const lstatRes = await runRemoteIo(original, timeoutMs, () => fs.promises.lstat(original), localIoOpts);
     if (lstatRes === TIMEOUT_SENTINEL) return { realPath: original, isSymlink: false, timedOut: true };
     isSymlink = Boolean(lstatRes?.isSymbolicLink?.());
     if (isSymlink) {
       try {
-        const rl = await runRemoteIo(original, timeoutMs, () => fs.promises.readlink(original));
+        const rl = await runRemoteIo(original, timeoutMs, () => fs.promises.readlink(original), localIoOpts);
         if (rl !== TIMEOUT_SENTINEL && typeof rl === 'string' && rl) {
           linkTarget = path.resolve(path.dirname(original), rl);
         }
@@ -101,7 +102,7 @@ export async function resolveRealPathSafe(
 
   const probeTimeout = isRemote ? 0 : timeoutMs;
   try {
-    const res = await runRemoteIo(original, probeTimeout, () => realpathImpl(original));
+    const res = await runRemoteIo(original, probeTimeout, () => realpathImpl(original), localIoOpts);
     if (res === TIMEOUT_SENTINEL) return { realPath: linkTarget || original, isSymlink, timedOut: true };
     if (typeof res === 'string' && res) return { realPath: res, isSymlink, timedOut: false };
   } catch {
@@ -143,7 +144,7 @@ export function runInspectInWorker(
     try {
       child = typeof workerFactory === 'function'
         ? workerFactory()
-        : spawn(process.execPath, [SQLITE_WORKER_PATH], {
+        : spawn(process.execPath, ['--no-warnings', SQLITE_WORKER_PATH], {
           stdio: ['pipe', 'pipe', 'pipe'],
           windowsHide: true,
         });
@@ -218,6 +219,9 @@ export function runInspectInWorker(
       if (typeof timer.unref === 'function') timer.unref();
     }
 
+    child.stdin?.on('error', () => {
+      // Ignore asynchronous EPIPE if child exited before consuming stdin.
+    });
     try {
       child.stdin?.end(JSON.stringify({ dbPath, table, offset, limit }));
     } catch {
@@ -243,7 +247,7 @@ function hasPrefetchedMeta(meta) {
  * Inspect a local SQLite 3 database safely in read-only mode:
  * - Lazy-imports `node:sqlite` so Node 20 startup never crashes (graceful fallback on Node < 22.5).
  * - Rejects remote/SMB paths, including local symlinks whose resolved target is remote.
- * - Executes all blocking SQLite work inside a worker thread with a hard timeout.
+ * - Executes all blocking SQLite work inside a child process with a hard timeout.
  * - Never runs `SELECT COUNT(*)`; paginates the active table via `LIMIT (n + 1)`.
  */
 export async function inspectSqliteFile(

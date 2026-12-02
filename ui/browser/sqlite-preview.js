@@ -121,7 +121,7 @@ function renderSqliteQuickLook(item, payload, viewState) {
 
   const btnSchema = document.createElement('button');
   btnSchema.type = 'button';
-  btnSchema.className = 'ql-sqlite-btn';
+  btnSchema.className = 'ql-sqlite-btn ql-sqlite-schema-btn';
   btnSchema.textContent = viewState.showSchema ? '隐藏建表 SQL' : '建表 SQL';
   btnSchema.setAttribute('aria-pressed', viewState.showSchema ? 'true' : 'false');
   btnSchema.disabled = !sqlite.schemaSql;
@@ -277,7 +277,7 @@ function renderSqliteQuickLook(item, payload, viewState) {
   renderSqliteMetaLine(meta, [tableCountLabel, `${sqlite.columns.length} 列`]);
 }
 
-function showSqliteContentError(message) {
+function showSqliteContentError(message, viewState = null) {
   const tableScroll = el.qlBody.querySelector('.ql-sqlite-table-scroll');
   if (!tableScroll) {
     setEmptyMessage(el.qlBody, message, 'ql-placeholder');
@@ -287,10 +287,19 @@ function showSqliteContentError(message) {
   errDiv.className = 'ql-placeholder ql-sqlite-query-error';
   errDiv.textContent = message;
   tableScroll.replaceChildren(errDiv);
+  const schemaPre = el.qlBody.querySelector('.ql-sqlite-schema');
+  if (schemaPre) schemaPre.style.display = 'none';
+  if (viewState) viewState.showSchema = false;
+  const schemaBtn = el.qlBody.querySelector('.ql-sqlite-schema-btn');
+  if (schemaBtn) {
+    schemaBtn.textContent = '建表 SQL';
+    schemaBtn.setAttribute('aria-pressed', 'false');
+    schemaBtn.disabled = true;
+  }
   const copyBtn = [...el.qlBody.querySelectorAll('.ql-sqlite-btn')].find((b) => b.textContent === '复制本页');
   if (copyBtn) copyBtn.disabled = true;
   const prevBtn = el.qlBody.querySelector('.ql-sqlite-prev');
-  if (prevBtn) prevBtn.disabled = true;
+  if (prevBtn) prevBtn.disabled = !viewState || viewState.offset <= 0;
   const nextBtn = el.qlBody.querySelector('.ql-sqlite-next');
   if (nextBtn) nextBtn.disabled = true;
 }
@@ -307,12 +316,12 @@ async function loadSqlitePage(item, viewState) {
     if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
     if (res?.isError) {
       const errText = res.content?.[0]?.text || '加载 SQLite 视图失败';
-      showSqliteContentError(errText);
+      showSqliteContentError(errText, viewState);
       return;
     }
     const sc = res?.structuredContent;
     if (!sc) {
-      showSqliteContentError('无法读取 SQLite 数据库预览');
+      showSqliteContentError('无法读取 SQLite 数据库预览', viewState);
       return;
     }
     if (sc.sqlite && sc.sqlite.activeTable) {
@@ -322,7 +331,7 @@ async function loadSqlitePage(item, viewState) {
     renderSqliteQuickLook(item, sc, viewState);
   } catch (err) {
     if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
-    showSqliteContentError(`加载 SQLite 预览失败：${err.message}`);
+    showSqliteContentError(`加载 SQLite 预览失败：${err.message}`, viewState);
   }
 }
 

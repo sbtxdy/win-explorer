@@ -483,14 +483,41 @@ async function handleInspectSqliteFile(args, { shell }) {
     remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
     prefetchedMeta: check.meta,
   });
-  if (!res.ok) return errorResult(res.error);
+  if (!res.ok) {
+    const fallbackCode = res.unsupportedNodeVersion
+      ? 'unsupported_node'
+      : res.remoteSkipped
+        ? 'remote_skipped'
+        : res.notSqlite
+          ? 'not_sqlite'
+          : res.tooLarge
+            ? 'too_large'
+            : null;
+    if (fallbackCode) {
+      return {
+        content: [{ type: 'text', text: res.error }],
+        structuredContent: {
+          ok: true,
+          meta: res.meta || check.meta,
+          sqlite: null,
+          fallback: { code: fallbackCode, message: res.error },
+        },
+      };
+    }
+    return errorResult(res.error || '读取 SQLite 数据库失败');
+  }
   return {
-    content: [{ type: 'text', text: `已读取 SQLite 预览：${res.meta?.name || path.basename(check.targetPath)}` }],
+    content: [
+      {
+        type: 'text',
+        text: `已读取 SQLite 数据库：${check.meta.name}（${res.sqlite.tables.length} 张表/视图）`,
+      },
+    ],
     structuredContent: {
       ok: true,
-      meta: res.meta,
-      fallback: res.fallback || null,
-      sqlite: res.sqlite || null,
+      meta: res.meta || check.meta,
+      sqlite: res.sqlite,
+      fallback: null,
     },
   };
 }
@@ -541,47 +568,6 @@ async function handleRenderPdfPage(args, { shell }) {
   }
 }
 
-=======
-  if (!res.ok) {
-    const fallbackCode = res.unsupportedNodeVersion
-      ? 'unsupported_node'
-      : res.remoteSkipped
-        ? 'remote_skipped'
-        : res.notSqlite
-          ? 'not_sqlite'
-          : res.tooLarge
-            ? 'too_large'
-            : null;
-    if (fallbackCode) {
-      return {
-        content: [{ type: 'text', text: res.error }],
-        structuredContent: {
-          ok: true,
-          meta: res.meta || check.meta,
-          sqlite: null,
-          fallback: { code: fallbackCode, message: res.error },
-        },
-      };
-    }
-    return errorResult(res.error || '读取 SQLite 数据库失败');
-  }
-  return {
-    content: [
-      {
-        type: 'text',
-        text: `已读取 SQLite 数据库：${check.meta.name}（${res.sqlite.tables.length} 张表/视图）`,
-      },
-    ],
-    structuredContent: {
-      ok: true,
-      meta: res.meta || check.meta,
-      sqlite: res.sqlite,
-      fallback: null,
-    },
-  };
-}
-
->>>>>>> 74ab0f9 (feat(browser): add Node 20-safe non-blocking SQLite Quick Look preview)
 async function handleManagePastedCache(args, { questionStore, pastedImagesDir }) {
   const action = args.action === 'prune' ? 'prune' : 'stats';
   const keepPaths = questionStore?.getReferencedFilePaths?.() || [];

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { TARGETS, buildAll } from '../scripts/build-ui.mjs';
-import { PLUGIN_ROOT, resetRemoteProbeState } from '../server/paths.mjs';
+import { PLUGIN_ROOT, TIMEOUT_SENTINEL, resetRemoteProbeState, runRemoteIo } from '../server/paths.mjs';
 import {
   inspectSqliteFile,
   isSqlite3Header,
@@ -413,6 +413,11 @@ test('browser app.html Quick Look renders SQLite tables, switches tables, pagina
   const keptSel = qlBody.querySelector('.ql-sqlite-select');
   assert.ok(keptSel, 'Table selector toolbar must stay rendered after a broken view error');
   assert.ok(qlBody.querySelector('.ql-sqlite-query-error'), 'Error message must appear inside table area');
+  assert.equal(qlBody.querySelector('.ql-sqlite-schema').style.display, 'none', 'Old schema panel must be hidden on table error');
+  const resetSchemaBtn = qlBody.querySelector('.ql-sqlite-schema-btn');
+  assert.equal(resetSchemaBtn.textContent, '建表 SQL');
+  assert.equal(resetSchemaBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(qlBody.querySelector('.ql-sqlite-prev').disabled, true, 'Prev button disabled at offset 0');
 
   // User can immediately switch back to healthy table 'users' from the preserved <select>.
   keptSel.value = 'users';
@@ -446,4 +451,34 @@ test('browser app.html Quick Look renders SQLite tables, switches tables, pagina
   assert.ok(fallbackEl);
   assert.equal(fallbackEl.dataset.fallbackCode, 'unsupported_node');
   assert.match(fallbackEl.textContent, /Node >= 22\.5/);
+});
+
+test('local symlink realpath timeout does not poison the local drive negative cache', async () => {
+  const tmpDir = makeTempDir('win-explorer-sqlite-nocache-');
+  const dbPath = path.join(tmpDir, 'link.sqlite');
+  const siblingPath = path.join(tmpDir, 'sibling.txt');
+  fs.writeFileSync(dbPath, Buffer.from('SQLite format 3\0' + '\0'.repeat(96)));
+  fs.writeFileSync(siblingPath, 'ok');
+  try {
+    resetRemoteProbeState();
+    const timedOut = await inspectSqliteFile(dbPath, {
+      knownDrives: SAMPLE_DRIVES,
+      isRemote: false,
+      realpathTimeoutMs: 40,
+      realpath: async () => {
+        await new Promise((r) => setTimeout(r, 150));
+        return '\\\\offline-server\\share\\target.sqlite';
+      },
+    });
+    assert.equal(timedOut.ok, false);
+    assert.equal(timedOut.timedOut, true);
+
+    // A subsequent normal IO on the exact same local drive must NOT fail immediately from drive negative cache.
+    const probe = await runRemoteIo(siblingPath, 1000, async () => 'local-drive-healthy');
+    assert.notEqual(probe, TIMEOUT_SENTINEL, 'Local drive must not be poisoned by symlink probe timeout');
+    assert.equal(probe, 'local-drive-healthy');
+  } finally {
+    resetRemoteProbeState();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
