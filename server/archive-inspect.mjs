@@ -12,6 +12,8 @@ export const MAX_CD_BYTES = 32 * 1024 * 1024;
 export const MAX_EXTRACT_OUT_BYTES = 2 * 1024 * 1024;
 export const MAX_EXTRACT_COMP_BYTES = 24 * 1024 * 1024;
 export const MAX_TEXT_PREVIEW_BYTES = 200 * 1024;
+export const MAX_TAR_META_BYTES = 1 * 1024 * 1024;
+export const MAX_TAR_GZ_TOTAL_BYTES = 128 * 1024 * 1024;
 export const EOCD_SEARCH_BYTES = 65557;
 export const TAR_TOOL_TIMEOUT_MS = 12000;
 export const SYSTEM_TAR_EXE = 'C:\\Windows\\System32\\tar.exe';
@@ -45,7 +47,11 @@ export function isArchivePath(filePath) {
 }
 
 function normalizeEntryPath(entryPath) {
-  return String(entryPath || '').replace(/\\/g, '/').replace(/^\.?\//, '');
+  let clean = String(entryPath || '').replace(/\\/g, '/');
+  while (clean.startsWith('./') || clean.startsWith('/')) {
+    clean = clean.startsWith('./') ? clean.slice(2) : clean.slice(1);
+  }
+  return clean;
 }
 
 function entryBaseName(entryPath) {
@@ -435,8 +441,11 @@ function parsePaxRecords(paxBuf) {
   return out;
 }
 
-function createAsyncByteReader(stream) {
-  let buffered = Buffer.alloc(0);
+function createAsyncByteReader(stream, { maxTotalBytes = 0 } = {}) {
+  const chunks = [];
+  let headOffset = 0;
+  let bufferedLen = 0;
+  let totalRead = 0;
   let ended = false;
   let waiter = null;
   let failure = null;
@@ -448,8 +457,30 @@ function createAsyncByteReader(stream) {
     w.resolve();
   };
 
+  const fail = (err) => {
+    if (!failure) failure = err;
+    ended = true;
+    wake();
+  };
+
   stream.on('data', (chunk) => {
-    buffered = buffered.length ? Buffer.concat([buffered, chunk]) : chunk;
+    if (ended) return;
+    if (chunk && chunk.length > 0) {
+      totalRead += chunk.length;
+      if (maxTotalBytes > 0 && totalRead > maxTotalBytes) {
+        const limitErr = new Error('压缩包解压总体积超过安全上限，请使用系统默认程序查看');
+        limitErr.code = 'TAR_DECOMPRESS_LIMIT';
+        try {
+          stream.destroy(limitErr);
+        } catch {
+          // Ignore destroy errors.
+        }
+        fail(limitErr);
+        return;
+      }
+      chunks.push(chunk);
+      bufferedLen += chunk.length;
+    }
     wake();
   });
   stream.on('end', () => {
@@ -461,55 +492,102 @@ function createAsyncByteReader(stream) {
     wake();
   });
   stream.on('error', (err) => {
-    ended = true;
-    failure = err;
-    wake();
+    fail(err);
   });
+
+  const consumeBytes = (nBytes) => {
+    const want = Math.min(nBytes, bufferedLen);
+    if (want <= 0) return Buffer.alloc(0);
+    const first = chunks[0];
+    const firstAvail = first.length - headOffset;
+    if (firstAvail >= want) {
+      const slice = first.subarray(headOffset, headOffset + want);
+      headOffset += want;
+      bufferedLen -= want;
+      if (headOffset >= first.length) {
+        chunks.shift();
+        headOffset = 0;
+      }
+      return slice;
+    }
+    const out = Buffer.allocUnsafe(want);
+    let written = 0;
+    while (written < want && chunks.length > 0) {
+      const cur = chunks[0];
+      const avail = cur.length - headOffset;
+      const take = Math.min(avail, want - written);
+      cur.copy(out, written, headOffset, headOffset + take);
+      written += take;
+      headOffset += take;
+      bufferedLen -= take;
+      if (headOffset >= cur.length) {
+        chunks.shift();
+        headOffset = 0;
+      }
+    }
+    return out;
+  };
+
+  const dropBytes = (nBytes) => {
+    let left = Math.min(nBytes, bufferedLen);
+    bufferedLen -= left;
+    while (left > 0 && chunks.length > 0) {
+      const cur = chunks[0];
+      const avail = cur.length - headOffset;
+      if (avail <= left) {
+        left -= avail;
+        chunks.shift();
+        headOffset = 0;
+      } else {
+        headOffset += left;
+        left = 0;
+      }
+    }
+  };
 
   const reader = {
     get bufferedLength() {
-      return buffered.length;
+      return bufferedLen;
     },
+    fail,
     async ensure(nBytes) {
-      while (buffered.length < nBytes && !ended) {
+      if (failure) throw failure;
+      while (bufferedLen < nBytes && !ended) {
         await new Promise((resolve) => {
           waiter = { resolve };
         });
         if (failure) throw failure;
       }
-      return buffered.length >= nBytes;
+      if (failure) throw failure;
+      return bufferedLen >= nBytes;
     },
     async take(nBytes) {
-      if (!(await reader.ensure(nBytes))) {
-        const out = buffered.subarray(0, buffered.length);
-        buffered = Buffer.alloc(0);
-        return out;
-      }
-      const out = buffered.subarray(0, nBytes);
-      buffered = buffered.subarray(nBytes);
-      return out;
+      await reader.ensure(nBytes);
+      return consumeBytes(nBytes);
     },
     async skip(nBytes) {
       let remaining = nBytes;
       while (remaining > 0) {
-        if (buffered.length === 0) {
+        if (bufferedLen === 0) {
           const ok = await reader.ensure(1);
           if (!ok) return false;
         }
-        const step = Math.min(remaining, buffered.length);
-        buffered = buffered.subarray(step);
+        const step = Math.min(remaining, bufferedLen);
+        dropBytes(step);
         remaining -= step;
       }
       return true;
     },
     release() {
-      buffered = Buffer.alloc(0);
+      chunks.length = 0;
+      headOffset = 0;
+      bufferedLen = 0;
     },
   };
   return reader;
 }
 
-function createTarWalk(filePath, isGzip, onEntry) {
+function createTarWalk(filePath, isGzip, onEntry, { maxTotalBytes = isGzip ? MAX_TAR_GZ_TOTAL_BYTES : 0 } = {}) {
   let fileStream = null;
   let gunzip = null;
   let destroyed = false;
@@ -532,81 +610,101 @@ function createTarWalk(filePath, isGzip, onEntry) {
   const promise = (async () => {
     if (destroyed) throw new RemoteTimeoutError();
     try {
-    fileStream = fs.createReadStream(filePath);
-    const source = isGzip ? (gunzip = fileStream.pipe(zlib.createGunzip())) : fileStream;
-    const reader = createAsyncByteReader(source);
+      fileStream = fs.createReadStream(filePath);
+      if (isGzip) {
+        gunzip = zlib.createGunzip();
+      }
+      const source = isGzip ? gunzip : fileStream;
+      const reader = createAsyncByteReader(source, { maxTotalBytes });
+      if (isGzip) {
+        // Explicit upstream error handler prevents uncaughtException when the .tar.gz file vanishes or disconnects mid-stream.
+        fileStream.on('error', (err) => {
+          reader.fail(err);
+          try {
+            gunzip?.destroy(err);
+          } catch {
+            // Ignore secondary destroy errors.
+          }
+        });
+        fileStream.pipe(gunzip);
+      }
 
-    const entries = [];
-    let longName = null;
-    let paxPath = null;
-    let captured = null;
-    let totalEntries = 0;
-    let truncated = false;
+      let longName = null;
+      let paxPath = null;
 
-    for (;;) {
-      const header = await reader.take(512);
-      if (header.length < 512) break;
-      // End-of-archive marker: two zero blocks; the first all-zero header ends the walk.
-      let allZero = true;
-      for (let i = 0; i < 512; i += 1) {
-        if (header[i] !== 0) {
-          allZero = false;
-          break;
+      for (;;) {
+        const header = await reader.take(512);
+        if (header.length < 512) break;
+        // End-of-archive marker: two zero blocks; the first all-zero header ends the walk.
+        let allZero = true;
+        for (let i = 0; i < 512; i += 1) {
+          if (header[i] !== 0) {
+            allZero = false;
+            break;
+          }
         }
-      }
-      if (allZero) break;
+        if (allZero) break;
 
-      const typeFlag = String.fromCharCode(header[156] || 0x30);
-      const size = parseTarNumber(header, 124, 12);
-      const paddedSize = Math.ceil(size / 512) * 512;
-
-      if (typeFlag === 'L' || typeFlag === 'x' || typeFlag === 'g' || typeFlag === 'K') {
-        const payload = await reader.take(size);
-        if (paddedSize > size) await reader.skip(paddedSize - size);
-        if (typeFlag === 'L') {
-          longName = parseTarString(payload, 0, payload.length);
-        } else if (typeFlag === 'x') {
-          const pax = parsePaxRecords(payload);
-          if (pax.path) paxPath = pax.path;
+        const typeFlag = String.fromCharCode(header[156] || 0x30);
+        const size = parseTarNumber(header, 124, 12);
+        if (size < 0 || !Number.isSafeInteger(size)) {
+          throw new Error('TAR 条目头包含非法文件大小');
         }
-        // 'g' (global PAX) and 'K' (long linkname) are intentionally skipped.
-        if (payload.length < size) break;
-        continue;
+        const paddedSize = Math.ceil(size / 512) * 512;
+        if (!Number.isSafeInteger(paddedSize)) {
+          throw new Error('TAR 条目头包含非法对齐大小');
+        }
+
+        if (typeFlag === 'L' || typeFlag === 'x' || typeFlag === 'g' || typeFlag === 'K') {
+          if (size > MAX_TAR_META_BYTES) {
+            throw new Error('TAR 扩展元数据块超过安全上限');
+          }
+          const payload = await reader.take(size);
+          if (paddedSize > size) await reader.skip(paddedSize - size);
+          if (typeFlag === 'L') {
+            longName = parseTarString(payload, 0, payload.length);
+          } else if (typeFlag === 'x') {
+            const pax = parsePaxRecords(payload);
+            if (pax.path) paxPath = pax.path;
+          }
+          // 'g' (global PAX) and 'K' (long linkname) are intentionally skipped.
+          if (payload.length < size) break;
+          continue;
+        }
+
+        const nameField = parseTarString(header, 0, 100);
+        const prefixField = parseTarString(header, 345, 155);
+        let entryPath = prefixField ? `${prefixField}/${nameField}` : nameField;
+        if (paxPath) entryPath = paxPath;
+        else if (longName) entryPath = longName;
+        longName = null;
+        paxPath = null;
+
+        const isDirectory = typeFlag === '5' || entryPath.endsWith('/');
+        const entry = {
+          entryPath,
+          name: entryBaseName(entryPath) || entryPath,
+          isDirectory,
+          size,
+          compressedSize: size,
+          method: isGzip ? 'gzip' : 'none',
+          encrypted: false,
+          mtimeMs: parseTarNumber(header, 136, 12) * 1000,
+        };
+
+        const verdict = await onEntry(entry);
+        if (verdict && verdict.stop) break;
+        if (verdict && verdict.wantPayload) {
+          const payload = await reader.take(size);
+          const done = await onEntry.payload(payload, entry);
+          if (paddedSize > size && !(await reader.skip(paddedSize - size))) break;
+          if (done === false) break;
+          continue;
+        }
+        if (!(await reader.skip(paddedSize))) break;
       }
 
-      const nameField = parseTarString(header, 0, 100);
-      const prefixField = parseTarString(header, 345, 155);
-      let entryPath = prefixField ? `${prefixField}/${nameField}` : nameField;
-      if (paxPath) entryPath = paxPath;
-      else if (longName) entryPath = longName;
-      longName = null;
-      paxPath = null;
-
-      const isDirectory = typeFlag === '5' || entryPath.endsWith('/');
-      const entry = {
-        entryPath,
-        name: entryBaseName(entryPath) || entryPath,
-        isDirectory,
-        size,
-        compressedSize: size,
-        method: isGzip ? 'gzip' : 'none',
-        encrypted: false,
-        mtimeMs: parseTarNumber(header, 136, 12) * 1000,
-      };
-
-      const verdict = await onEntry(entry);
-      if (verdict && verdict.stop) break;
-      if (verdict && verdict.wantPayload) {
-        const payload = await reader.take(size);
-        const done = await onEntry.payload(payload, entry);
-        if (paddedSize > size && !(await reader.skip(paddedSize - size))) break;
-        if (done === false) break;
-        continue;
-      }
-      if (!(await reader.skip(paddedSize))) break;
-    }
-
-    return onEntry.finish ? await onEntry.finish() : undefined;
+      return onEntry.finish ? await onEntry.finish() : undefined;
     } finally {
       destroy();
     }
@@ -615,21 +713,30 @@ function createTarWalk(filePath, isGzip, onEntry) {
   return { promise, destroy };
 }
 
-async function runTarWalk(filePath, isGzip, onEntry, timeoutMs) {
-  const walk = createTarWalk(filePath, isGzip, onEntry);
+async function runTarWalk(filePath, isGzip, onEntry, timeoutMs, walkOptions = {}) {
   if (!timeoutMs || timeoutMs <= 0) {
-    return walk.promise;
+    const walk = createTarWalk(filePath, isGzip, onEntry, walkOptions);
+    try {
+      return await walk.promise;
+    } finally {
+      walk.destroy();
+    }
   }
-  const res = await runRemoteIo(filePath, timeoutMs, () => walk.promise);
+  let walk = null;
+  // Create the read stream inside runRemoteIo so negative-cache & concurrency gates run before opening any fd.
+  const res = await runRemoteIo(filePath, timeoutMs, () => {
+    walk = createTarWalk(filePath, isGzip, onEntry, walkOptions);
+    return walk.promise;
+  });
   if (res === TIMEOUT_SENTINEL) {
-    walk.destroy();
+    walk?.destroy();
     throw new RemoteTimeoutError();
   }
-  walk.destroy();
+  walk?.destroy();
   return res;
 }
 
-async function listTarEntries(filePath, timeoutMs, maxEntries, isGzip) {
+async function listTarEntries(filePath, timeoutMs, maxEntries, isGzip, walkOptions = {}) {
   const entries = [];
   let totalEntries = 0;
   let truncated = false;
@@ -647,10 +754,10 @@ async function listTarEntries(filePath, timeoutMs, maxEntries, isGzip) {
     truncated,
     entries,
   });
-  return runTarWalk(filePath, isGzip, onEntry, timeoutMs);
+  return runTarWalk(filePath, isGzip, onEntry, timeoutMs, walkOptions);
 }
 
-async function readTarEntry(filePath, entryPath, timeoutMs, isGzip, maxOutBytes) {
+async function readTarEntry(filePath, entryPath, timeoutMs, isGzip, maxOutBytes, walkOptions = {}) {
   const wanted = normalizeEntryPath(entryPath);
   let result = null;
   const onEntry = async (entry) => {
@@ -673,7 +780,7 @@ async function readTarEntry(filePath, entryPath, timeoutMs, isGzip, maxOutBytes)
     return false;
   };
   onEntry.finish = () => result || { ok: false, error: `压缩包中不存在条目：${entryPath}` };
-  return runTarWalk(filePath, isGzip, onEntry, timeoutMs);
+  return runTarWalk(filePath, isGzip, onEntry, timeoutMs, walkOptions);
 }
 
 // ---------------------------------------------------------------------------
@@ -690,7 +797,9 @@ function systemTarAvailable() {
 }
 
 function runSystemTar(args, filePath, timeoutMs, { encoding = 'utf8', maxBuffer = 8 * 1024 * 1024 } = {}) {
-  const effectiveTimeout = timeoutMs > 0 ? Math.min(TAR_TOOL_TIMEOUT_MS, timeoutMs) : TAR_TOOL_TIMEOUT_MS;
+  // Keep execFile's own timeout above runRemoteIo's timeoutMs so runRemoteIo owns remote-timeout
+  // classification instead of execFile killing first and being swallowed as an unsupported archive.
+  const execTimeout = timeoutMs > 0 ? Math.max(TAR_TOOL_TIMEOUT_MS, timeoutMs + 2000) : TAR_TOOL_TIMEOUT_MS;
   let child = null;
   const run = () =>
     new Promise((resolve, reject) => {
@@ -698,13 +807,17 @@ function runSystemTar(args, filePath, timeoutMs, { encoding = 'utf8', maxBuffer 
         SYSTEM_TAR_EXE,
         args,
         {
-          timeout: effectiveTimeout,
+          timeout: execTimeout,
           maxBuffer,
           windowsHide: true,
           encoding,
         },
         (err, stdout, stderr) => {
           if (err) {
+            if (err.killed || err.code === 'ETIMEDOUT') {
+              reject(new RemoteTimeoutError());
+              return;
+            }
             const msg = stderr ? String(stderr).trim() : err.message;
             reject(new Error(msg || err.message));
             return;
@@ -743,20 +856,31 @@ function unsupportedTarResult(format, hint) {
   };
 }
 
-function parseTarListOutput(stdout) {
+// GNU tar (`-rw-r--r-- root/root 123 2024-01-01 10:00 name`)
+const GNU_TAR_LIST_RE =
+  /^([drwxlpscbh-])[rwxsStT-]{9}[+@.]?\s+\S+\/\S+\s+(\d+)\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?\s+(.*)$/;
+// Windows bsdtar / libarchive (`-rwxr-xr-x  0 0      0           2 2月 26  2024 docs/a b.txt`,
+// `drwxr-xr-x  0 root   root       0 Dec  2 16:50 docs/`, or `26 Feb  2024` day-first locales)
+const BSD_TAR_LIST_RE =
+  /^([drwxlpscbh-])[rwxsStT-]{9}[+@.]?\s+\d+\s+\S+\s+\S+\s+(\d+)\s+(?:\S+\s+\d{1,2}|\d{1,2}\s+\S+|\d{4}-\d{2}-\d{2})\s+(?:\d{4}|\d{1,2}:\d{2}(?::\d{2})?)\s+(.*)$/;
+
+export function parseTarListOutput(stdout) {
   const entries = [];
   for (const rawLine of String(stdout || '').split(/\r?\n/)) {
     const line = rawLine.replace(/\r$/, '');
     if (!line.trim()) continue;
-    // Accept both verbose (`-rw-r--r-- 0/0 123 2024-01-01 10:00 name`) and plain (`name`) output.
-    const match = /^([drwxlps-])[rwxsStT-]{9}\s+\S+\s+(\d+)\s+(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})\s+(.*)$/.exec(line);
+    const match = GNU_TAR_LIST_RE.exec(line) || BSD_TAR_LIST_RE.exec(line);
     let entryPath = line;
     let size = 0;
     let isDirectory = line.endsWith('/');
     if (match) {
-      entryPath = match[5];
+      const modeChar = match[1];
       size = Number(match[2]) || 0;
-      isDirectory = match[1] === 'd' || entryPath.endsWith('/');
+      entryPath = match[3];
+      if (modeChar === 'l') {
+        entryPath = entryPath.replace(/ -> .*$/, '');
+      }
+      isDirectory = modeChar === 'd' || entryPath.endsWith('/');
     }
     if (!entryPath) continue;
     entries.push({
@@ -798,18 +922,29 @@ async function listViaSystemTar(filePath, timeoutMs, maxEntries, format) {
   }
 }
 
-function validateEntryPathForExtract(entryPath) {
+export function validateEntryPathForExtract(entryPath) {
   if (typeof entryPath !== 'string' || !entryPath.trim()) {
     return { ok: false, error: '条目路径不能为空' };
   }
-  if (entryPath.startsWith('-')) {
+  if (entryPath.includes('\0') || /[\r\n]/.test(entryPath)) {
+    return { ok: false, error: '条目路径包含非法控制字符' };
+  }
+  const slashNorm = entryPath.replace(/\\/g, '/');
+  if (slashNorm.startsWith('/') || /^[A-Za-z]:/.test(slashNorm)) {
+    return { ok: false, error: '条目路径不能为绝对路径或包含盘符' };
+  }
+  const cleanEntry = normalizeEntryPath(slashNorm);
+  if (!cleanEntry) {
+    return { ok: false, error: '条目路径不能为空' };
+  }
+  if (cleanEntry.startsWith('-')) {
     return { ok: false, error: '条目路径不能以 - 开头' };
   }
-  if (entryPath.includes('\0')) {
-    return { ok: false, error: '条目路径不能包含 NUL 字节' };
+  if (/^[A-Za-z]:/.test(cleanEntry) || cleanEntry.startsWith('/')) {
+    return { ok: false, error: '条目路径不能为绝对路径或包含盘符' };
   }
-  const cleanEntry = normalizeEntryPath(entryPath);
-  if (cleanEntry.split(/[\\/]/).includes('..')) {
+  const segments = cleanEntry.split('/');
+  if (segments.includes('..')) {
     return { ok: false, error: '条目路径不能包含 .. 上级目录引用' };
   }
   return { ok: true, entryPath: cleanEntry };
@@ -823,7 +958,7 @@ async function readViaSystemTar(filePath, entryPath, timeoutMs, maxOutBytes) {
   }
   try {
     const { stdout } = await runSystemTar(
-      ['-x', '-f', filePath, '-O', validated.entryPath],
+      ['-x', '-f', filePath, '-O', '--', validated.entryPath],
       filePath,
       timeoutMs,
       { encoding: 'buffer', maxBuffer: maxOutBytes }
@@ -1071,6 +1206,7 @@ export async function listArchiveFile(
   filePath,
   {
     maxEntries = MAX_LIST_ENTRIES,
+    maxTarGzTotalBytes = MAX_TAR_GZ_TOTAL_BYTES,
     knownDrives = [],
     remoteTimeoutMs = REMOTE_ACTION_TIMEOUT_MS,
     prefetchedMeta = null,
@@ -1081,12 +1217,13 @@ export async function listArchiveFile(
 
   const { meta, timeoutMs, format } = prep;
   const limit = Math.max(1, Math.min(MAX_LIST_ENTRIES, Number(maxEntries) || MAX_LIST_ENTRIES));
+  const tarWalkOpts = format === 'tar.gz' ? { maxTotalBytes: maxTarGzTotalBytes } : {};
   try {
     let res;
     if (format === 'zip') {
       res = await listZipEntries(filePath, timeoutMs, limit, meta.size);
     } else if (format === 'tar' || format === 'tar.gz') {
-      res = await listTarEntries(filePath, timeoutMs, limit, format === 'tar.gz');
+      res = await listTarEntries(filePath, timeoutMs, limit, format === 'tar.gz', tarWalkOpts);
     } else if (format === 'unknown') {
       res = {
         ok: true,
@@ -1107,6 +1244,9 @@ export async function listArchiveFile(
     if (err instanceof RemoteTimeoutError) {
       return { ok: false, timedOut: true, error: REMOTE_ARCHIVE_TIMEOUT_REASON };
     }
+    if (err?.code === 'TAR_DECOMPRESS_LIMIT') {
+      return { ok: false, error: err.message };
+    }
     return { ok: false, error: `读取压缩包目录失败：${err.code || err.message}` };
   }
 }
@@ -1117,6 +1257,7 @@ export async function readArchiveEntryFile(
   {
     maxOutBytes = MAX_EXTRACT_OUT_BYTES,
     maxCompressedBytes = MAX_EXTRACT_COMP_BYTES,
+    maxTarGzTotalBytes = MAX_TAR_GZ_TOTAL_BYTES,
     knownDrives = [],
     remoteTimeoutMs = REMOTE_ACTION_TIMEOUT_MS,
     prefetchedMeta = null,
@@ -1131,6 +1272,7 @@ export async function readArchiveEntryFile(
   const { meta, timeoutMs, format } = prep;
   const clampedOut = Math.max(1, Math.min(MAX_EXTRACT_OUT_BYTES, Number(maxOutBytes) || MAX_EXTRACT_OUT_BYTES));
   const clampedComp = Math.max(1, Math.min(MAX_EXTRACT_COMP_BYTES, Number(maxCompressedBytes) || MAX_EXTRACT_COMP_BYTES));
+  const tarWalkOpts = format === 'tar.gz' ? { maxTotalBytes: maxTarGzTotalBytes } : {};
 
   try {
     let extracted;
@@ -1140,7 +1282,7 @@ export async function readArchiveEntryFile(
         maxCompressedBytes: clampedComp,
       });
     } else if (format === 'tar' || format === 'tar.gz') {
-      extracted = await readTarEntry(filePath, entryPath, timeoutMs, format === 'tar.gz', clampedOut);
+      extracted = await readTarEntry(filePath, entryPath, timeoutMs, format === 'tar.gz', clampedOut, tarWalkOpts);
     } else if (format === 'unknown') {
       return { ok: false, error: '无法识别的压缩包格式，请使用系统默认程序打开' };
     } else {
@@ -1151,6 +1293,9 @@ export async function readArchiveEntryFile(
   } catch (err) {
     if (err instanceof RemoteTimeoutError) {
       return { ok: false, timedOut: true, error: REMOTE_ARCHIVE_TIMEOUT_REASON };
+    }
+    if (err?.code === 'TAR_DECOMPRESS_LIMIT') {
+      return { ok: false, error: err.message };
     }
     return { ok: false, error: `读取压缩包条目失败：${err.code || err.message}` };
   }

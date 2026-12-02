@@ -1,9 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { listArchiveFile, readArchiveEntryFile } from '../server/archive-inspect.mjs';
+import {
+  SYSTEM_TAR_EXE,
+  listArchiveFile,
+  parseTarListOutput,
+  readArchiveEntryFile,
+  validateEntryPathForExtract,
+} from '../server/archive-inspect.mjs';
 import { resetRemoteProbeState } from '../server/paths.mjs';
 import { TOOLS } from '../server/tools/index.mjs';
 import { makeTempDir, ONE_PX_PNG } from './helpers/fixtures.mjs';
@@ -647,5 +654,160 @@ test('browser Quick Look browses archive folders and reads entries via tools/cal
     },
   });
   await flush();
-  assert.equal(env.elements.get('ql-body').querySelector('.ql-archive-view'), null, 'stale listing reply after close must be ignored');
+  const afterView = env.elements.get('ql-body').querySelector('.ql-archive-view');
+  assert.equal(afterView, null, 'stale listing reply after close must be ignored');
+});
+
+// ---------------------------------------------------------------------------
+// 7) Regression tests for PR #3 review items (bsdtar, stream errors, caps, validation).
+// ---------------------------------------------------------------------------
+
+test('parseTarListOutput parses Windows bsdtar (localized & English), GNU tar, and plain formats', () => {
+  const sample = [
+    '-rwxr-xr-x  0 0      0           2 2月 26  2024 docs/a b.txt',
+    'drwxr-xr-x  0 0      0           0 12月  2 16:50 docs/',
+    '-rw-r--r--  0 root   root     1024 Feb  6  2024 assets/pic 01.png',
+    '-rw-r--r-- root/root 512 2024-01-01 10:00 gnu/readme.md',
+    'plain/file.txt',
+  ].join('\r\n');
+
+  const entries = parseTarListOutput(sample);
+  assert.equal(entries.length, 5);
+
+  assert.equal(entries[0].entryPath, 'docs/a b.txt');
+  assert.equal(entries[0].name, 'a b.txt');
+  assert.equal(entries[0].size, 2);
+  assert.equal(entries[0].isDirectory, false);
+
+  assert.equal(entries[1].entryPath, 'docs/');
+  assert.equal(entries[1].isDirectory, true);
+
+  assert.equal(entries[2].entryPath, 'assets/pic 01.png');
+  assert.equal(entries[2].size, 1024);
+
+  assert.equal(entries[3].entryPath, 'gnu/readme.md');
+  assert.equal(entries[3].size, 512);
+
+  assert.equal(entries[4].entryPath, 'plain/file.txt');
+});
+
+test('validateEntryPathForExtract blocks option injection bypasses (./-rf, \\-x), drive letters, UNC and traversal', () => {
+  const blocked = [
+    '',
+    '   ',
+    '-rf',
+    './-rf',
+    '././--checkpoint=1',
+    '\\-x',
+    '/-x',
+    '/etc/passwd',
+    '//server/share/a.txt',
+    '\\\\server\\share\\a.txt',
+    'C:/Windows/win.ini',
+    'C:secret.txt',
+    './C:/secret.txt',
+    '../evil.txt',
+    'a/../../b.txt',
+    'a\0b.txt',
+    'a\nb.txt',
+  ];
+  for (const bad of blocked) {
+    const res = validateEntryPathForExtract(bad);
+    assert.equal(res.ok, false, `must reject dangerous entryPath: ${JSON.stringify(bad)}`);
+  }
+
+  const ok = validateEntryPathForExtract('./docs/a b.txt');
+  assert.equal(ok.ok, true);
+  assert.equal(ok.entryPath, 'docs/a b.txt');
+});
+
+test('real Windows tar.exe fallback lists and extracts .tar.bz2 entries with spaces cleanly', {
+  skip: process.platform !== 'win32' || !fs.existsSync(SYSTEM_TAR_EXE),
+}, async () => {
+  const tmpDir = makeTempDir('win-explorer-bsdtar-');
+  try {
+    const srcDir = path.join(tmpDir, 'src');
+    fs.mkdirSync(path.join(srcDir, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(srcDir, 'docs', 'a b.txt'), 'hello bsdtar world\n', 'utf8');
+    const archivePath = path.join(tmpDir, 'bundle.tar.bz2');
+    execFileSync(SYSTEM_TAR_EXE, ['-c', '-j', '-f', archivePath, '-C', srcDir, 'docs/a b.txt'], {
+      windowsHide: true,
+    });
+
+    const listed = await listArchiveFile(archivePath);
+    assert.equal(listed.ok, true, JSON.stringify(listed));
+    assert.equal(listed.format, 'tar.bz2');
+    assert.equal(listed.canExtract, true);
+    const target = listed.entries.find((e) => e.entryPath === 'docs/a b.txt');
+    assert.ok(target, `expected docs/a b.txt in bsdtar output, got: ${JSON.stringify(listed.entries)}`);
+    assert.equal(target.isDirectory, false);
+    assert.ok(target.size > 0);
+
+    const extracted = await readArchiveEntryFile(archivePath, 'docs/a b.txt');
+    assert.equal(extracted.ok, true, JSON.stringify(extracted));
+    assert.equal(extracted.kind, 'text');
+    assert.equal(extracted.text, 'hello bsdtar world\n');
+
+    // Bypass attempts must be rejected cleanly before reaching tar.exe.
+    const bypass = await readArchiveEntryFile(archivePath, './-rf');
+    assert.equal(bypass.ok, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('.tar.gz upstream fileStream error is caught cleanly without uncaughtException', async () => {
+  const tmpDir = makeTempDir('win-explorer-targz-err-');
+  const origCreateReadStream = fs.createReadStream;
+  try {
+    const gzPath = path.join(tmpDir, 'vanish.tar.gz');
+    fs.writeFileSync(gzPath, zlib.gzipSync(buildTar([{ name: 'a.txt', data: 'ok' }])));
+
+    // Point createReadStream to a missing path after prepareArchive succeeds to force an upstream ENOENT error.
+    fs.createReadStream = function patchedCreateReadStream(p, ...rest) {
+      if (p === gzPath) {
+        return origCreateReadStream.call(fs, path.join(tmpDir, 'deleted-mid-flight.tar.gz'), ...rest);
+      }
+      return origCreateReadStream.call(fs, p, ...rest);
+    };
+
+    const res = await listArchiveFile(gzPath);
+    assert.equal(res.ok, false, 'upstream stream error must return ok:false without crashing');
+  } finally {
+    fs.createReadStream = origCreateReadStream;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('TAR parser rejects negative sizes, oversized metadata blocks, and enforces .tar.gz total decompressed byte cap', async () => {
+  const tmpDir = makeTempDir('win-explorer-tar-guards-');
+  try {
+    // 1. Negative base-256 size in TAR header.
+    const negHeader = tarHeader({ name: 'neg.txt', size: 0 });
+    negHeader[124] = 0xc0; // 0x80 (base-256) | 0x40 (negative)
+    negHeader[135] = 0x01; // -1
+    const negPath = path.join(tmpDir, 'neg.tar');
+    fs.writeFileSync(negPath, Buffer.concat([negHeader, Buffer.alloc(1024)]));
+    const negRes = await listArchiveFile(negPath);
+    assert.equal(negRes.ok, false);
+    assert.match(String(negRes.error), /非法文件大小/);
+
+    // 2. Oversized GNU LongName ('L') metadata block (> 1 MiB).
+    const bigMetaHeader = tarHeader({ name: '././@LongLink', size: 2 * 1024 * 1024, typeFlag: 'L' });
+    const bigMetaPath = path.join(tmpDir, 'big-meta.tar');
+    fs.writeFileSync(bigMetaPath, Buffer.concat([bigMetaHeader, Buffer.alloc(1024)]));
+    const bigMetaRes = await listArchiveFile(bigMetaPath);
+    assert.equal(bigMetaRes.ok, false);
+    assert.match(String(bigMetaRes.error), /安全上限/);
+
+    // 3. .tar.gz total decompressed byte circuit breaker.
+    const bombTar = buildTar([{ name: 'huge.txt', data: Buffer.alloc(64 * 1024, 0x41) }]);
+    const bombGzPath = path.join(tmpDir, 'bomb.tar.gz');
+    fs.writeFileSync(bombGzPath, zlib.gzipSync(bombTar));
+    const bombRes = await listArchiveFile(bombGzPath, { maxTarGzTotalBytes: 8 * 1024 });
+    assert.equal(bombRes.ok, false);
+    assert.match(String(bombRes.error), /安全上限/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
