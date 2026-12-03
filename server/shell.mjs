@@ -231,7 +231,7 @@ export class WinShellWorker {
     if (this.disposed) return;
     assertWindows();
     this.ensureStarted().catch(() => {
-      // Non-fatal: real calls will retry or fall back gracefully.
+      // Non-fatal: real calls will retry when invoked.
     });
   }
 
@@ -278,72 +278,6 @@ export class WinShellWorker {
     this.disposed = true;
     this.recycle('Win32 Shell helper disposed');
   }
-}
-
-export function spawnDetachedSafe(command, argsList, options = {}) {
-  const child = spawn(command, argsList, {
-    detached: true,
-    stdio: 'ignore',
-    ...options,
-  });
-  child.on('error', (err) => {
-    logShellWarn(`Detached spawn failed (${command}): ${err.message}`);
-  });
-  child.unref();
-  return child;
-}
-
-function spawnExplorerFallback(argsList) {
-  spawnDetachedSafe('explorer.exe', argsList, {
-    windowsVerbatimArguments: true,
-  });
-}
-
-function spawnStartProcessFallback(targetPath) {
-  spawnDetachedSafe(
-    'powershell.exe',
-    [
-      '-NoLogo',
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      '$psi = New-Object System.Diagnostics.ProcessStartInfo; $psi.FileName = $env:WIN_EXPLORER_TARGET; $psi.UseShellExecute = $true; [void][System.Diagnostics.Process]::Start($psi)',
-    ],
-    {
-      env: { ...process.env, WIN_EXPLORER_TARGET: targetPath },
-      windowsHide: true,
-    }
-  );
-}
-
-async function spawnTerminalFallbackWindows(dir, { terminalApp = 'auto', wtMode = 'new_tab' } = {}) {
-  const wtDir = dir.replace(/;/g, '\\;');
-  const wtArgs = wtMode === 'new_window' ? ['-d', wtDir] : ['-w', '0', 'nt', '-d', wtDir];
-  const all = {
-    wt: ['wt.exe', wtArgs, 'wt_fallback'],
-    pwsh: ['pwsh.exe', ['-NoLogo'], 'pwsh_fallback'],
-    powershell: ['powershell.exe', ['-NoLogo'], 'powershell_fallback'],
-  };
-  const order =
-    terminalApp === 'powershell'
-      ? [all.powershell]
-      : terminalApp === 'pwsh'
-        ? [all.pwsh, all.powershell]
-        : [all.wt, all.pwsh, all.powershell];
-  let lastError;
-  for (const [command, args, engine] of order) {
-    try {
-      await new Promise((resolve, reject) => {
-        const child = spawn(command, args, { cwd: dir, detached: true, stdio: 'ignore' });
-        child.once('error', reject);
-        child.once('spawn', () => { child.unref(); resolve(); });
-      });
-      return engine;
-    } catch (err) {
-      lastError = err;
-    }
-  }
-  throw lastError;
 }
 
 let cachedDrives = null;
@@ -485,62 +419,52 @@ async function probeWindowsDrives() {
   return drives;
 }
 
-async function sendWithSpawnFallback(action, payload, fallbackLabel, onSuccess, onFallback) {
-  try {
-    return onSuccess(await winShell.send(action, payload));
-  } catch (err) {
-    if (err?.fromHelper || err?.timedOut) throw err;
-    logShellWarn(`${action} via winShell failed, ${fallbackLabel}: ${err.message}`);
-    return onFallback();
+async function resolveTargetDirectory(targetPath, { isDirectory, requireExists = false } = {}) {
+  const hasExplicitType = typeof isDirectory === 'boolean';
+  const isTargetDir = hasExplicitType ? isDirectory : await isDirectoryPathAsync(targetPath);
+  const dir = isTargetDir ? targetPath : path.dirname(targetPath);
+  if (requireExists && !hasExplicitType && !isTargetDir && !(await isDirectoryPathAsync(dir))) {
+    throw new Error(`目录不存在：${dir}`);
   }
+  return dir;
+}
+
+function filterNonEmptyStrings(list) {
+  return Array.isArray(list) ? list.filter((p) => typeof p === 'string' && p.trim()) : [];
+}
+
+function requirePathList(paths, emptyMessage) {
+  const list = filterNonEmptyStrings(paths);
+  if (list.length === 0) throw new Error(emptyMessage);
+  return list;
+}
+
+function formatBatchPathResult(engine, res, { fallbackPaths = [], fallbackCount = 0 } = {}) {
+  return {
+    engine,
+    count: res.count || fallbackCount,
+    paths: Array.isArray(res.paths) ? res.paths : fallbackPaths,
+    skipped: res.skipped || 0,
+  };
 }
 
 export async function revealInSystemExplorer(targetPath) {
   assertWindows();
-  return sendWithSpawnFallback(
-    'reveal',
-    { path: targetPath },
-    'using explorer.exe fallback',
-    (res) => ({ engine: res.mode || 'sh_select' }),
-    () => {
-      const safe = targetPath.replace(/"/g, '');
-      spawnExplorerFallback([`/select,"${safe}"`]);
-      return { engine: 'explorer_fallback' };
-    }
-  );
+  const res = await winShell.send('reveal', { path: targetPath });
+  return { engine: res.mode || 'sh_select' };
 }
 
 export async function openFolderInSystemExplorer(targetPath, { isDirectory } = {}) {
   assertWindows();
-  const isTargetDir = typeof isDirectory === 'boolean'
-    ? isDirectory
-    : await isDirectoryPathAsync(targetPath);
-  const folder = isTargetDir ? targetPath : path.dirname(targetPath);
-  return sendWithSpawnFallback(
-    'open_folder',
-    { path: folder },
-    'using explorer.exe fallback',
-    () => ({ engine: 'win_shell' }),
-    () => {
-      const safe = folder.replace(/"/g, '');
-      spawnExplorerFallback([`"${safe}"`]);
-      return { engine: 'explorer_fallback' };
-    }
-  );
+  const folder = await resolveTargetDirectory(targetPath, { isDirectory });
+  await winShell.send('open_folder', { path: folder });
+  return { engine: 'win_shell' };
 }
 
 export async function openWithDefaultApp(targetPath) {
   assertWindows();
-  return sendWithSpawnFallback(
-    'open',
-    { path: targetPath },
-    'using ShellExecute fallback',
-    (res) => ({ engine: 'win_shell', mode: res.mode || 'shell_open' }),
-    () => {
-      spawnStartProcessFallback(targetPath);
-      return { engine: 'start_process_fallback', mode: 'shell_open' };
-    }
-  );
+  const res = await winShell.send('open', { path: targetPath });
+  return { engine: 'win_shell', mode: res.mode || 'shell_open' };
 }
 
 export async function openTerminalInDir(
@@ -548,23 +472,12 @@ export async function openTerminalInDir(
   { isDirectory, terminalApp, wtMode } = {}
 ) {
   assertWindows();
-  const isTargetDir = typeof isDirectory === 'boolean'
-    ? isDirectory
-    : await isDirectoryPathAsync(targetPath);
-  const dir = isTargetDir ? targetPath : path.dirname(targetPath);
-  if (typeof isDirectory !== 'boolean' && !isTargetDir && !(await isDirectoryPathAsync(dir))) {
-    throw new Error(`目录不存在：${dir}`);
-  }
+  const dir = await resolveTargetDirectory(targetPath, { isDirectory, requireExists: true });
   const payload = { path: dir };
   if (terminalApp) payload.terminalApp = terminalApp;
   if (wtMode) payload.wtMode = wtMode;
-  return sendWithSpawnFallback(
-    'open_terminal',
-    payload,
-    'starting terminal directly',
-    (res) => ({ engine: res.engine || 'wt', dir }),
-    async () => ({ engine: await spawnTerminalFallbackWindows(dir, { terminalApp, wtMode }), dir })
-  );
+  const res = await winShell.send('open_terminal', payload);
+  return { engine: res.engine || 'wt', dir };
 }
 
 function formatClipboardHelperError(err) {
@@ -591,17 +504,12 @@ async function sendClipboardAction(action, payload) {
 
 export async function copyFilesToSystemClipboard(paths) {
   assertWindows();
-  const list = Array.isArray(paths) ? paths.filter((p) => typeof p === 'string' && p.trim()) : [];
-  if (list.length === 0) {
-    throw new Error('缺少可复制的文件路径');
-  }
+  const list = requirePathList(paths, '缺少可复制的文件路径');
   const res = await sendClipboardAction('copy_file', { paths: list });
-  return {
-    engine: 'win_cf_hdrop',
-    count: res.count || list.length,
-    paths: Array.isArray(res.paths) ? res.paths : list,
-    skipped: res.skipped || 0,
-  };
+  return formatBatchPathResult('win_cf_hdrop', res, {
+    fallbackPaths: list,
+    fallbackCount: list.length,
+  });
 }
 
 export async function copyTextToSystemClipboard(text) {
@@ -618,7 +526,7 @@ export async function readFilesFromSystemClipboard(imageDir = '', { preferText =
   return {
     engine: 'win_clipboard',
     kind: res.kind || 'empty',
-    paths: Array.isArray(res.paths) ? res.paths.filter((p) => typeof p === 'string' && p.trim()) : [],
+    paths: filterNonEmptyStrings(res.paths),
     text: typeof res.text === 'string' ? res.text : '',
     truncated: Boolean(res.truncated),
   };
@@ -651,17 +559,9 @@ export async function renderPdfPage(targetPath, { pageIndex = 0, maxDim = 1400 }
 
 export async function moveToRecycleBin(paths) {
   assertWindows();
-  const list = Array.isArray(paths) ? paths.filter((p) => typeof p === 'string' && p.trim()) : [];
-  if (list.length === 0) {
-    throw new Error('缺少要移入回收站的路径');
-  }
+  const list = requirePathList(paths, '缺少要移入回收站的路径');
   const res = await winShell.send('recycle_items', { paths: list }, 20000);
-  return {
-    engine: 'win_recycle_bin',
-    count: res.count || 0,
-    paths: Array.isArray(res.paths) ? res.paths : [],
-    skipped: res.skipped || 0,
-  };
+  return formatBatchPathResult('win_recycle_bin', res);
 }
 
 const activePickerProcesses = new Set();
@@ -779,9 +679,7 @@ export function pickLocalFiles({
       if (lastLine) {
         try {
           const parsed = JSON.parse(Buffer.from(lastLine, 'base64').toString('utf8'));
-          const paths = Array.isArray(parsed.paths)
-            ? parsed.paths.filter((p) => typeof p === 'string' && p.trim())
-            : [];
+          const paths = filterNonEmptyStrings(parsed.paths);
           finish(null, { cancelled: Boolean(parsed.cancelled), paths });
           return;
         } catch {

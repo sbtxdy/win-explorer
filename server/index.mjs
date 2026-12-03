@@ -124,6 +124,15 @@ const RESOURCE_MAP = new Map(RESOURCE_CATALOG.map((r) => [r.uri, r]));
 
 const resourceHtmlCache = new Map();
 
+function buildResourceMeta(resource, csp = null) {
+  return {
+    ui: {
+      prefersBorder: resource.prefersBorder,
+      ...(csp ? { csp } : {}),
+    },
+  };
+}
+
 function readResourceHtml(resource) {
   const overridePath = process.env[resource.envVar];
   if (overridePath) {
@@ -211,18 +220,14 @@ async function handleMessage(msg) {
 
     if (method === 'resources/list') {
       const currentOrigin = mediaServer.getOrigin();
+      const appCsp = currentOrigin ? { resourceDomains: [currentOrigin] } : null;
       sendResponse(id, {
         resources: RESOURCE_CATALOG.map((r) => ({
           uri: r.uri,
           name: r.name,
           description: r.description,
           mimeType: r.mimeType,
-          _meta: {
-            ui: {
-              prefersBorder: r.prefersBorder,
-              ...(r.uri === APP_URI && currentOrigin ? { csp: { resourceDomains: [currentOrigin] } } : {}),
-            },
-          },
+          _meta: buildResourceMeta(r, r.uri === APP_URI ? appCsp : null),
         })),
       });
       return;
@@ -251,12 +256,7 @@ async function handleMessage(msg) {
             uri,
             mimeType: APP_MIME_TYPE,
             text: readResourceHtml(resource),
-            _meta: {
-              ui: {
-                prefersBorder: resource.prefersBorder,
-                ...(appCsp ? { csp: appCsp } : {}),
-              },
-            },
+            _meta: buildResourceMeta(resource, appCsp),
           },
         ],
       });

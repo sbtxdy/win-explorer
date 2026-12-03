@@ -108,6 +108,14 @@ export function createJsonStore({
     }
   }
 
+  function resetToDefaultIfLoaded() {
+    if (lastKnownStat === null) return false;
+    data = createDefault();
+    lastKnownStat = null;
+    version += 1;
+    return true;
+  }
+
   function sync({ strict = false } = {}) {
     if (!filePath) return false;
     try {
@@ -120,24 +128,15 @@ export function createJsonStore({
             version += 1;
             return true;
           }
-          if (disk.status === 'enoent' && lastKnownStat !== null) {
-            data = createDefault();
-            lastKnownStat = null;
-            version += 1;
-            return true;
+          if (disk.status === 'enoent') {
+            return resetToDefaultIfLoaded();
           }
         }
         return false;
       });
     } catch (err) {
       if (err && err.code === 'ENOENT') {
-        if (lastKnownStat !== null) {
-          data = createDefault();
-          lastKnownStat = null;
-          version += 1;
-          return true;
-        }
-        return false;
+        return resetToDefaultIfLoaded();
       }
       if (strict) {
         throw err instanceof Error && err.message.startsWith(`[win-explorer:${logTag}]`)

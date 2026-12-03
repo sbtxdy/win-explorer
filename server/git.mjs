@@ -47,7 +47,7 @@ function firstLine(text) {
   return String(text || '').split(/\r?\n/).map((line) => line.trim()).find(Boolean) || '';
 }
 
-export function runGit(args, { cwd, timeoutMs = GIT_TIMEOUT_MS, maxBytes = 8 * 1024 * 1024 } = {}) {
+function runGit(args, { cwd, timeoutMs = GIT_TIMEOUT_MS, maxBytes = 8 * 1024 * 1024 } = {}) {
   return new Promise((resolve, reject) => {
     let settled = false;
     const finish = (fn, value) => {
@@ -133,7 +133,7 @@ function decodeText(buf) {
 
 const repoCache = new Map();
 
-export async function findRepoRoot(startPath) {
+async function findRepoRoot(startPath) {
   let dir = normalizePathValue(startPath);
   if (!dir) return null;
   try {
@@ -247,7 +247,7 @@ export function parseNumstat(text) {
   return stats;
 }
 
-export function parseNameStatus(text) {
+function parseNameStatus(text) {
   const records = String(text || '').split('\0');
   const entries = [];
   for (let i = 0; i < records.length; i += 1) {
@@ -316,7 +316,7 @@ function pathspecArgs(pathspecs) {
   return Array.isArray(pathspecs) && pathspecs.length ? ['--', ...pathspecs] : [];
 }
 
-export async function collectWorkingChanges(root, { pathspecs = null, branch = false, countUntracked = true } = {}) {
+async function collectWorkingChanges(root, { pathspecs = null, branch = false, countUntracked = true } = {}) {
   const spec = pathspecArgs(pathspecs);
   const [statusRes, unstagedRes, stagedRes] = await Promise.all([
     runGit(['status', '--porcelain=v2', '-z', '--untracked-files=all', ...(branch ? ['--branch'] : []), ...spec], { cwd: root }),
@@ -355,7 +355,7 @@ export async function collectWorkingChanges(root, { pathspecs = null, branch = f
   return { branch: parsed.branch, changes };
 }
 
-export async function collectRangeChanges(root, base, { pathspecs = null } = {}) {
+async function collectRangeChanges(root, base, { pathspecs = null } = {}) {
   assertGitRef(base);
   const spec = Array.isArray(pathspecs) && pathspecs.length ? pathspecs : [];
   const [nameRes, numRes] = await Promise.all([

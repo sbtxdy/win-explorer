@@ -62,25 +62,33 @@ export function parseArgs(argv) {
 
 const WIN32_MAX_PATH = 260;
 
+function stripExtendedPathPrefix(input) {
+  const uncMatch = /^(?:\\\\|\/\/)\?[\\/]UNC[\\/](.+)$/i.exec(input);
+  if (uncMatch) {
+    return {
+      stripped: true,
+      value: `\\\\${uncMatch[1].replace(/^[\\/]+/, '').replace(/\//g, '\\')}`,
+    };
+  }
+  const driveMatch = /^(?:\\\\|\/\/)\?[\\/]([a-zA-Z]:(?:[\\/].*)?)$/.exec(input);
+  if (driveMatch) {
+    const drivePart = driveMatch[1].replace(/\//g, '\\');
+    return {
+      stripped: true,
+      value: /^[a-zA-Z]:$/.test(drivePart) ? `${drivePart}\\` : drivePart,
+    };
+  }
+  return { stripped: false, value: input };
+}
+
 export function normalizePathValue(p) {
   if (!p) return '';
   let input = String(p);
-  const extUncMatch = /^(?:\\\\|\/\/)\?[\\/]UNC[\\/](.+)$/i.exec(input);
-  if (extUncMatch) {
-    const uncCandidate = `\\\\${extUncMatch[1].replace(/^[\\/]+/, '').replace(/\//g, '\\')}`;
-    const resolvedUnc = path.win32.resolve(uncCandidate);
-    if (resolvedUnc.length < WIN32_MAX_PATH) {
-      input = resolvedUnc;
-    }
-  } else {
-    const extDriveMatch = /^(?:\\\\|\/\/)\?[\\/]([a-zA-Z]:(?:[\\/].*)?)$/.exec(input);
-    if (extDriveMatch) {
-      const drivePart = extDriveMatch[1].replace(/\//g, '\\');
-      const driveRooted = /^[a-zA-Z]:$/.test(drivePart) ? `${drivePart}\\` : drivePart;
-      const resolvedDrive = path.win32.resolve(driveRooted);
-      if (resolvedDrive.length < WIN32_MAX_PATH) {
-        input = resolvedDrive;
-      }
+  const { stripped, value } = stripExtendedPathPrefix(input);
+  if (stripped) {
+    const resolvedCandidate = path.win32.resolve(value);
+    if (resolvedCandidate.length < WIN32_MAX_PATH) {
+      input = resolvedCandidate;
     }
   }
   let resolved = path.win32.resolve(input);
@@ -247,18 +255,121 @@ const REMOTE_GLOBAL_MAX_CONCURRENCY = 2;
 const REMOTE_PER_ROOT_MAX_CONCURRENCY = 1;
 const SYMLINK_STAT_MAX_CONCURRENCY = 2;
 
-const remoteNegativeCache = new Map();
-const remoteActiveByRoot = new Map();
-const remoteWaitQueue = [];
-let remoteGlobalInFlight = 0;
+function createBoundedSlotGate({ maxConcurrent, maxPerKey = Infinity, shouldRejectWaiter = null }) {
+  let inFlight = 0;
+  let generation = 0;
+  const activeByKey = new Map();
+  const waitQueue = [];
+  const hasPerKeyLimit = Number.isFinite(maxPerKey);
 
-let symlinkStatInFlight = 0;
-const symlinkStatWaitQueue = [];
+  const canTake = (key) => {
+    if (inFlight >= maxConcurrent) return false;
+    if (hasPerKeyLimit && key) {
+      return (activeByKey.get(key) || 0) < maxPerKey;
+    }
+    return true;
+  };
+
+  const settleWaiter = (waiter, value) => {
+    if (waiter.timer) clearTimeout(waiter.timer);
+    waiter.resolve(value);
+  };
+
+  const drain = () => {
+    if (waitQueue.length === 0) return;
+    const now = shouldRejectWaiter ? Date.now() : 0;
+    for (let i = 0; i < waitQueue.length; ) {
+      const waiter = waitQueue[i];
+      if (shouldRejectWaiter && shouldRejectWaiter(waiter, now)) {
+        waitQueue.splice(i, 1);
+        settleWaiter(waiter, null);
+        continue;
+      }
+      if (!canTake(waiter.key)) {
+        i += 1;
+        continue;
+      }
+      waitQueue.splice(i, 1);
+      settleWaiter(waiter, takeSlot(waiter.key));
+    }
+  };
+
+  const takeSlot = (key) => {
+    inFlight += 1;
+    if (hasPerKeyLimit && key) {
+      activeByKey.set(key, (activeByKey.get(key) || 0) + 1);
+    }
+    const tokenGen = generation;
+    let released = false;
+    return () => {
+      if (released || tokenGen !== generation) return;
+      released = true;
+      if (hasPerKeyLimit && key) {
+        const next = (activeByKey.get(key) || 1) - 1;
+        if (next <= 0) activeByKey.delete(key);
+        else activeByKey.set(key, next);
+      }
+      inFlight = Math.max(0, inFlight - 1);
+      drain();
+    };
+  };
+
+  return {
+    acquire({ key = null, waitMs = 0, meta = null } = {}) {
+      if (canTake(key)) {
+        return Promise.resolve(takeSlot(key));
+      }
+      if (waitMs <= 0) return Promise.resolve(null);
+      return new Promise((resolve) => {
+        const waiter = { key, meta, resolve, timer: null };
+        waiter.timer = setTimeout(() => {
+          const idx = waitQueue.indexOf(waiter);
+          if (idx >= 0) waitQueue.splice(idx, 1);
+          resolve(null);
+        }, waitMs);
+        waitQueue.push(waiter);
+      });
+    },
+    failWaiters(predicate) {
+      for (let i = 0; i < waitQueue.length; ) {
+        const waiter = waitQueue[i];
+        if (predicate(waiter)) {
+          waitQueue.splice(i, 1);
+          settleWaiter(waiter, null);
+        } else {
+          i += 1;
+        }
+      }
+    },
+    getKeyActive(key) {
+      return key ? (activeByKey.get(key) || 0) : 0;
+    },
+    reset() {
+      generation += 1;
+      inFlight = 0;
+      activeByKey.clear();
+      while (waitQueue.length > 0) {
+        settleWaiter(waitQueue.shift(), null);
+      }
+    },
+  };
+}
+
+const remoteNegativeCache = new Map();
+const remoteSlotGate = createBoundedSlotGate({
+  maxConcurrent: REMOTE_GLOBAL_MAX_CONCURRENCY,
+  maxPerKey: REMOTE_PER_ROOT_MAX_CONCURRENCY,
+  shouldRejectWaiter: (waiter, now) =>
+    Boolean(waiter.key && !waiter.meta?.bypassRemoteCache && (remoteNegativeCache.get(waiter.key) || 0) > now),
+});
+const symlinkStatGate = createBoundedSlotGate({
+  maxConcurrent: SYMLINK_STAT_MAX_CONCURRENCY,
+});
 
 export function extractDriveLetter(targetPath) {
   if (!targetPath || typeof targetPath !== 'string') return null;
-  const trimmed = targetPath.trim();
-  const match = /^(?:(?:\\\\|\/\/)\?[\\/])?([a-zA-Z]):/.exec(trimmed);
+  const plain = stripExtendedPathPrefix(targetPath.trim()).value;
+  const match = /^([a-zA-Z]):/.exec(plain);
   return match ? match[1].toUpperCase() : null;
 }
 
@@ -266,15 +377,12 @@ function getRemoteRootKey(targetPath) {
   if (!targetPath || typeof targetPath !== 'string') return null;
   const trimmed = targetPath.trim();
   if (!trimmed) return null;
-  const extUnc = /^(?:\\\\|\/\/)\?[\\/]UNC[\\/]([^\\/]+)[\\/]([^\\/]+)/i.exec(trimmed);
-  if (extUnc) {
-    return `unc:\\\\${extUnc[1].toLowerCase()}\\${extUnc[2].toLowerCase()}`;
-  }
-  const unc = /^(?:\\\\|\/\/)([^\\/?]+)[\\/]([^\\/]+)/.exec(trimmed);
+  const plain = stripExtendedPathPrefix(trimmed).value;
+  const unc = /^(?:\\\\|\/\/)([^\\/?]+)[\\/]([^\\/]+)/.exec(plain);
   if (unc) {
     return `unc:\\\\${unc[1].toLowerCase()}\\${unc[2].toLowerCase()}`;
   }
-  const letter = extractDriveLetter(trimmed);
+  const letter = extractDriveLetter(plain);
   if (letter) {
     return `drive:${letter.toLowerCase()}:`;
   }
@@ -291,114 +399,13 @@ export function clearRemoteNegativeCache(targetPaths) {
 
 export function resetRemoteProbeState() {
   remoteNegativeCache.clear();
-  remoteActiveByRoot.clear();
-  remoteGlobalInFlight = 0;
-  while (remoteWaitQueue.length > 0) {
-    const waiter = remoteWaitQueue.shift();
-    if (waiter.timer) clearTimeout(waiter.timer);
-    waiter.resolve(false);
-  }
-  symlinkStatInFlight = 0;
-  while (symlinkStatWaitQueue.length > 0) {
-    const waiter = symlinkStatWaitQueue.shift();
-    if (waiter.timer) clearTimeout(waiter.timer);
-    waiter.resolve(false);
-  }
+  remoteSlotGate.reset();
+  symlinkStatGate.reset();
 }
 
 function failWaitersForRoot(rootKey) {
   if (!rootKey) return;
-  for (let i = 0; i < remoteWaitQueue.length; ) {
-    const waiter = remoteWaitQueue[i];
-    if (waiter.rootKey === rootKey && !waiter.bypassRemoteCache) {
-      remoteWaitQueue.splice(i, 1);
-      if (waiter.timer) clearTimeout(waiter.timer);
-      waiter.resolve(false);
-    } else {
-      i += 1;
-    }
-  }
-}
-
-function drainRemoteWaitQueue() {
-  if (remoteWaitQueue.length === 0) return;
-  const now = Date.now();
-  for (let i = 0; i < remoteWaitQueue.length; ) {
-    const waiter = remoteWaitQueue[i];
-    if (waiter.rootKey && !waiter.bypassRemoteCache) {
-      const blockedUntil = remoteNegativeCache.get(waiter.rootKey) || 0;
-      if (blockedUntil > now) {
-        remoteWaitQueue.splice(i, 1);
-        if (waiter.timer) clearTimeout(waiter.timer);
-        waiter.resolve(false);
-        continue;
-      }
-    }
-    if (remoteGlobalInFlight >= REMOTE_GLOBAL_MAX_CONCURRENCY) {
-      i += 1;
-      continue;
-    }
-    const rootActive = waiter.rootKey ? (remoteActiveByRoot.get(waiter.rootKey) || 0) : 0;
-    if (rootActive >= REMOTE_PER_ROOT_MAX_CONCURRENCY) {
-      i += 1;
-      continue;
-    }
-    remoteWaitQueue.splice(i, 1);
-    if (waiter.timer) clearTimeout(waiter.timer);
-    remoteGlobalInFlight += 1;
-    if (waiter.rootKey) {
-      remoteActiveByRoot.set(waiter.rootKey, rootActive + 1);
-    }
-    waiter.resolve(true);
-  }
-}
-
-function acquireRemoteSlot(rootKey, waitMs, bypassRemoteCache = false) {
-  const rootActive = rootKey ? (remoteActiveByRoot.get(rootKey) || 0) : 0;
-  if (
-    remoteGlobalInFlight < REMOTE_GLOBAL_MAX_CONCURRENCY &&
-    rootActive < REMOTE_PER_ROOT_MAX_CONCURRENCY
-  ) {
-    remoteGlobalInFlight += 1;
-    if (rootKey) remoteActiveByRoot.set(rootKey, rootActive + 1);
-    return Promise.resolve(true);
-  }
-  if (waitMs <= 0) return Promise.resolve(false);
-  return new Promise((resolve) => {
-    const waiter = { rootKey, bypassRemoteCache, resolve, timer: null };
-    waiter.timer = setTimeout(() => {
-      const idx = remoteWaitQueue.indexOf(waiter);
-      if (idx >= 0) remoteWaitQueue.splice(idx, 1);
-      resolve(false);
-    }, waitMs);
-    remoteWaitQueue.push(waiter);
-  });
-}
-
-function drainSymlinkStatQueue() {
-  while (symlinkStatInFlight < SYMLINK_STAT_MAX_CONCURRENCY && symlinkStatWaitQueue.length > 0) {
-    const waiter = symlinkStatWaitQueue.shift();
-    if (waiter.timer) clearTimeout(waiter.timer);
-    symlinkStatInFlight += 1;
-    waiter.resolve(true);
-  }
-}
-
-function acquireSymlinkStatSlot(waitMs) {
-  if (symlinkStatInFlight < SYMLINK_STAT_MAX_CONCURRENCY) {
-    symlinkStatInFlight += 1;
-    return Promise.resolve(true);
-  }
-  if (waitMs <= 0) return Promise.resolve(false);
-  return new Promise((resolve) => {
-    const waiter = { resolve, timer: null };
-    waiter.timer = setTimeout(() => {
-      const idx = symlinkStatWaitQueue.indexOf(waiter);
-      if (idx >= 0) symlinkStatWaitQueue.splice(idx, 1);
-      resolve(false);
-    }, waitMs);
-    symlinkStatWaitQueue.push(waiter);
-  });
+  remoteSlotGate.failWaiters((waiter) => waiter.key === rootKey && !waiter.meta?.bypassRemoteCache);
 }
 
 async function runBoundedSymlinkStat(fullPath, timeoutMs) {
@@ -406,23 +413,14 @@ async function runBoundedSymlinkStat(fullPath, timeoutMs) {
     return fs.promises.stat(fullPath);
   }
   const deadline = Date.now() + timeoutMs;
-  const acquired = await acquireSymlinkStatSlot(timeoutMs);
-  if (!acquired) return TIMEOUT_SENTINEL;
+  const release = await symlinkStatGate.acquire({ waitMs: timeoutMs });
+  if (!release) return TIMEOUT_SENTINEL;
 
   const remaining = deadline - Date.now();
   if (remaining <= 0) {
-    symlinkStatInFlight = Math.max(0, symlinkStatInFlight - 1);
-    drainSymlinkStatQueue();
+    release();
     return TIMEOUT_SENTINEL;
   }
-
-  let released = false;
-  const release = () => {
-    if (released) return;
-    released = true;
-    symlinkStatInFlight = Math.max(0, symlinkStatInFlight - 1);
-    drainSymlinkStatQueue();
-  };
 
   let rawPromise;
   try {
@@ -461,24 +459,22 @@ export async function runRemoteIo(
   }
 
   const deadline = now + timeoutMs;
-  const acquired = await acquireRemoteSlot(rootKey, timeoutMs, bypassRemoteCache);
-  if (!acquired) {
-    if (recordNegativeCache && rootKey && (remoteActiveByRoot.get(rootKey) || 0) >= REMOTE_PER_ROOT_MAX_CONCURRENCY) {
+  const releaseSlot = await remoteSlotGate.acquire({
+    key: rootKey,
+    waitMs: timeoutMs,
+    meta: { bypassRemoteCache },
+  });
+  if (!releaseSlot) {
+    if (
+      recordNegativeCache &&
+      rootKey &&
+      remoteSlotGate.getKeyActive(rootKey) >= REMOTE_PER_ROOT_MAX_CONCURRENCY
+    ) {
       remoteNegativeCache.set(rootKey, Date.now() + REMOTE_NEGATIVE_CACHE_TTL_MS);
       failWaitersForRoot(rootKey);
     }
     return TIMEOUT_SENTINEL;
   }
-
-  const releaseSlot = () => {
-    if (rootKey) {
-      const next = (remoteActiveByRoot.get(rootKey) || 1) - 1;
-      if (next <= 0) remoteActiveByRoot.delete(rootKey);
-      else remoteActiveByRoot.set(rootKey, next);
-    }
-    remoteGlobalInFlight = Math.max(0, remoteGlobalInFlight - 1);
-    drainRemoteWaitQueue();
-  };
 
   const remaining = deadline - Date.now();
   if (remaining <= 0) {

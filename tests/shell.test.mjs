@@ -18,7 +18,6 @@ import {
   readFilesFromSystemClipboard,
   resetDriveCache,
   revealInSystemExplorer,
-  spawnDetachedSafe,
   winShell,
 } from '../server/shell.mjs';
 
@@ -162,12 +161,6 @@ test('WinShellWorker dispose rejects queued sends without spawning a replacement
   await assert.rejects(p2, /disposed/);
   await assert.rejects(() => worker.send('after_dispose'), /disposed/);
   assert.equal(spawnCount, 1, 'dispose() must not allow queued sends to respawn PowerShell');
-});
-
-test('spawnDetachedSafe handles missing binaries cleanly without crashing process', async () => {
-  const child = spawnDetachedSafe('__nonexistent_binary_win_explorer_xyz__', []);
-  await new Promise((resolve) => setTimeout(resolve, 60));
-  assert.ok(child);
 });
 
 test('concurrent drive requests share one helper call, including forced refresh', async (t) => {
@@ -398,9 +391,14 @@ test('WinShellWorker tags helper business errors with fromHelper and actions ret
   await assert.rejects(() => openWithDefaultApp('C:\\setup.exe'), /1223/);
   await assert.rejects(() => openTerminalInDir('C:\\missing', { isDirectory: true }), /1223/);
 
-  const shellSrc = fs.readFileSync(new URL('../server/shell.mjs', import.meta.url), 'utf8');
-  assert.equal(shellSrc.includes('Start-Process -FilePath'), false, 'fallback open must avoid PS 5.1 wildcard Start-Process');
-  assert.match(shellSrc, /ProcessStartInfo[\s\S]*UseShellExecute = \$true/);
+  // Transport/startup errors must also propagate directly without spawning secondary fallback processes.
+  t.mock.method(winShell, 'send', async () => {
+    throw new Error('Win32 Shell helper startup timed out');
+  });
+  await assert.rejects(() => revealInSystemExplorer('C:\\missing.txt'), /startup timed out/);
+  await assert.rejects(() => openFolderInSystemExplorer('C:\\missing', { isDirectory: true }), /startup timed out/);
+  await assert.rejects(() => openWithDefaultApp('C:\\setup.exe'), /startup timed out/);
+  await assert.rejects(() => openTerminalInDir('C:\\missing', { isDirectory: true }), /startup timed out/);
 });
 
 test('WinShellWorker tags dispatched request timeouts with timedOut and skips duplicate fallback launches', async (t) => {

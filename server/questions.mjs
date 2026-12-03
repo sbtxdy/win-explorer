@@ -1,18 +1,9 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import {
-  inspectResolvedEntryMeta,
-  resolveBaseDirAsync,
-  resolveUniquePathEntries,
-} from './fs-browse.mjs';
+import { resolveEntryListWithMeta } from './fs-browse.mjs';
 import { createJsonStore } from './json-store.mjs';
-import {
-  assignRelativePaths,
-  computeCommonDir,
-  mapWithConcurrency,
-  pathKey,
-} from './paths.mjs';
+import { pathKey } from './paths.mjs';
 
 const MAX_QUESTIONS = 5;
 const MAX_OPTIONS = 8;
@@ -37,12 +28,27 @@ function trimAnswerText(val) {
   return clipText(val, Infinity);
 }
 
-function nextUniqueKey(prefix, startIdx, usedSet) {
-  let num = startIdx;
-  while (usedSet.has(`${prefix}${num}`)) {
-    num += 1;
+function createUniqueKeyAllocator(items, prefix, extractExplicit) {
+  // Reserve valid explicit keys first so auto-generated keys never collide with them.
+  const reserved = new Set();
+  for (const item of items) {
+    const explicit = extractExplicit(item);
+    if (explicit) reserved.add(explicit);
   }
-  return `${prefix}${num}`;
+  const used = new Set();
+
+  return (item, idx) => {
+    let key = extractExplicit(item);
+    if (!key) {
+      let num = idx + 1;
+      while (reserved.has(`${prefix}${num}`)) num += 1;
+      key = `${prefix}${num}`;
+    }
+    if (used.has(key)) return { key, duplicate: true };
+    used.add(key);
+    reserved.add(key);
+    return { key, duplicate: false };
+  };
 }
 
 export async function resolveFileListWithMeta(
@@ -52,9 +58,6 @@ export async function resolveFileListWithMeta(
   if (!Array.isArray(rawList) || rawList.length === 0 || maxLen <= 0) {
     return { items: [], truncated: false, omittedCount: 0 };
   }
-  const baseInfo = await resolveBaseDirAsync(baseDir, { knownDrives, remoteTimeoutMs });
-  const explicitBase = baseInfo?.path || null;
-
   const candidates = [];
   for (const entry of rawList) {
     const rawPath = typeof entry === 'string' ? entry : entry && typeof entry === 'object' ? entry.path : '';
@@ -66,28 +69,19 @@ export async function resolveFileListWithMeta(
     return { items: [], truncated: false, omittedCount: 0 };
   }
 
-  const { entries: resolvedEntries, truncated, omittedCount } = await resolveUniquePathEntries(candidates, {
-    baseDir: explicitBase,
+  const { items, truncated, omittedCount } = await resolveEntryListWithMeta(candidates, {
+    baseDir,
     maxLen,
     knownDrives,
     remoteTimeoutMs,
-    includeMeta: true,
     literalOnly,
     getRawPath: (candidate) => candidate.rawPath,
+    mapItem: (meta, resolvedEntry) => ({
+      ...meta,
+      note: clipText(resolvedEntry.entry.note, 120) || null,
+    }),
   });
-
-  const out = await mapWithConcurrency(resolvedEntries, 16, async (resolvedEntry) => ({
-    ...(await inspectResolvedEntryMeta(resolvedEntry, { knownDrives, remoteTimeoutMs })),
-    note: clipText(resolvedEntry.entry.note, 120) || null,
-  }));
-
-  const refBase =
-    explicitBase && baseInfo?.isDirectory
-      ? explicitBase
-      : computeCommonDir(out.filter((f) => f.exists).map((f) => (f.isDirectory ? f.path : f.parentDir)));
-
-  if (refBase) assignRelativePaths(out, refBase);
-  return { items: out, truncated, omittedCount };
+  return { items, truncated, omittedCount };
 }
 
 export async function resolveFileList(rawList, options = {}) {
@@ -101,19 +95,13 @@ function normalizeOptions(rawOptions, qPath, issues) {
     return [];
   }
 
-  // Reserve explicit option values first so auto-generated o1..oN never collide with them.
-  const explicitValues = new Set();
-  for (const entry of rawOptions) {
-    if (entry && typeof entry === 'object' && !Array.isArray(entry) && entry.value !== undefined) {
-      const v = clipText(entry.value, 60);
-      if (v) explicitValues.add(v);
-    }
-  }
+  const allocateValue = createUniqueKeyAllocator(rawOptions, 'o', (entry) =>
+    entry && typeof entry === 'object' && !Array.isArray(entry) && entry.value !== undefined
+      ? clipText(entry.value, 60)
+      : ''
+  );
 
   const options = [];
-  const usedValues = new Set();
-  const reservedForAuto = new Set(explicitValues);
-
   rawOptions.forEach((entry, idx) => {
     const isObj = entry && typeof entry === 'object' && !Array.isArray(entry);
     const label = clipText(isObj ? entry.label : entry, 100);
@@ -122,14 +110,11 @@ function normalizeOptions(rawOptions, qPath, issues) {
       return;
     }
 
-    const explicitVal = isObj && entry.value !== undefined ? clipText(entry.value, 60) : '';
-    const val = explicitVal || nextUniqueKey('o', idx + 1, reservedForAuto);
-    if (usedValues.has(val)) {
+    const { key: val, duplicate } = allocateValue(entry, idx);
+    if (duplicate) {
       issues.push(`${qPath}.options[${idx}]: 选项值 "${val}" 重复`);
       return;
     }
-    usedValues.add(val);
-    reservedForAuto.add(val);
     const hint = clipText(isObj ? entry.hint : '', 160);
     options.push(hint ? { value: val, label, hint } : { value: val, label });
   });
@@ -172,18 +157,13 @@ export async function normalizeQuestionCardInput(args = {}, { knownDrives = [], 
     return { ok: false, issues };
   }
 
-  // Reserve valid explicit IDs first so fallback q1..qN never collides with an explicit q1 on another item.
-  const explicitIds = new Set();
-  for (const rawQ of args.questions) {
-    if (rawQ && typeof rawQ === 'object') {
-      const candidate = clipText(rawQ.id, 24);
-      if (candidate && SAFE_ID_RE.test(candidate)) explicitIds.add(candidate);
-    }
-  }
+  const allocateId = createUniqueKeyAllocator(args.questions, 'q', (rawQ) => {
+    if (!rawQ || typeof rawQ !== 'object') return '';
+    const candidate = clipText(rawQ.id, 24);
+    return candidate && SAFE_ID_RE.test(candidate) ? candidate : '';
+  });
 
   const questions = [];
-  const usedIds = new Set();
-  const reservedForAuto = new Set(explicitIds);
 
   args.questions.forEach((rawQ, idx) => {
     const qPath = `questions[${idx}]`;
@@ -192,17 +172,11 @@ export async function normalizeQuestionCardInput(args = {}, { knownDrives = [], 
       return;
     }
 
-    const rawId = clipText(rawQ.id, 24);
-    const id =
-      rawId && SAFE_ID_RE.test(rawId)
-        ? rawId
-        : nextUniqueKey('q', idx + 1, reservedForAuto);
-    if (usedIds.has(id)) {
+    const { key: id, duplicate } = allocateId(rawQ, idx);
+    if (duplicate) {
       issues.push(`${qPath}.id: 问题 ID "${id}" 重复`);
       return;
     }
-    usedIds.add(id);
-    reservedForAuto.add(id);
 
     const prompt = clipText(rawQ.prompt || rawQ.question, 300);
     if (!prompt) {
@@ -321,11 +295,36 @@ async function normalizeAnswerSet(
   return { ok: true, answers, extraFiles };
 }
 
+function extractRawText(raw, obj) {
+  return typeof raw === 'string' ? raw : obj ? obj.text : '';
+}
+
+function extractSelectedOptions(q, raw, obj, { strict }) {
+  const rawSelected = extractRawSelected(raw, obj);
+  const validValues = new Set((q.options || []).map((o) => o.value));
+  const selected = [];
+  for (const v of rawSelected) {
+    if (typeof v !== 'string' || !v.trim()) continue;
+    if (!validValues.has(v)) {
+      if (strict) return { error: `问题「${q.prompt}」包含无效选项：${v}` };
+      continue;
+    }
+    if (!selected.includes(v)) {
+      selected.push(v);
+      if (!strict && q.type === 'single') break;
+    }
+  }
+  if (strict && q.type === 'single' && selected.length > 1) {
+    return { error: `单选题「${q.prompt}」只能选择一项` };
+  }
+  return { selected };
+}
+
 function normalizeSubmittedAnswer(q, raw, obj, files) {
   const requiredError = () => (q.optional ? {} : { error: `请先回答必填问题：${q.prompt}` });
 
   if (q.type === 'text') {
-    const textVal = trimAnswerText(typeof raw === 'string' ? raw : obj ? obj.text : '');
+    const textVal = trimAnswerText(extractRawText(raw, obj));
     if (textVal.length > MAX_ANSWER_LEN) {
       return {
         error: `问题「${q.prompt}」回答过长（${textVal.length}/${MAX_ANSWER_LEN} 字），请精简或改为附带文件`,
@@ -335,17 +334,9 @@ function normalizeSubmittedAnswer(q, raw, obj, files) {
     return { answer: { text: textVal, files } };
   }
 
-  const rawSelected = extractRawSelected(raw, obj);
-
-  const validValues = new Set((q.options || []).map((o) => o.value));
-  const selected = [];
-  for (const v of rawSelected) {
-    if (typeof v !== 'string' || !v.trim()) continue;
-    if (!validValues.has(v)) {
-      return { error: `问题「${q.prompt}」包含无效选项：${v}` };
-    }
-    if (!selected.includes(v)) selected.push(v);
-  }
+  const selRes = extractSelectedOptions(q, raw, obj, { strict: true });
+  if (selRes.error) return { error: selRes.error };
+  const { selected } = selRes;
 
   const custom = q.allowCustom !== false && obj ? trimAnswerText(obj.custom) : '';
   if (custom.length > MAX_ANSWER_LEN) {
@@ -354,9 +345,6 @@ function normalizeSubmittedAnswer(q, raw, obj, files) {
     };
   }
 
-  if (q.type === 'single' && selected.length > 1) {
-    return { error: `单选题「${q.prompt}」只能选择一项` };
-  }
   if (q.type === 'single' && selected.length > 0 && custom) {
     selected.length = 0;
   }
@@ -375,19 +363,12 @@ function normalizeSubmittedAnswer(q, raw, obj, files) {
 
 function normalizeDraftAnswer(q, raw, obj, files) {
   if (q.type === 'text') {
-    const textVal = (typeof raw === 'string' ? raw : obj && typeof obj.text === 'string' ? obj.text : '').slice(0, MAX_ANSWER_LEN);
+    const rawText = extractRawText(raw, obj);
+    const textVal = typeof rawText === 'string' ? rawText.slice(0, MAX_ANSWER_LEN) : '';
     return { answer: { text: textVal, files } };
   }
 
-  const rawSelected = extractRawSelected(raw, obj);
-  const validValues = new Set((q.options || []).map((o) => o.value));
-  const selected = [];
-  for (const v of rawSelected) {
-    if (typeof v === 'string' && validValues.has(v) && !selected.includes(v)) {
-      selected.push(v);
-      if (q.type === 'single') break;
-    }
-  }
+  const { selected } = extractSelectedOptions(q, raw, obj, { strict: false });
   const rawCustom = q.allowCustom !== false && obj && typeof obj.custom === 'string'
     ? obj.custom.slice(0, MAX_ANSWER_LEN)
     : '';
@@ -575,10 +556,16 @@ function isStorableCardId(cardId) {
   return Boolean(cardId) && typeof cardId === 'string' && cardId !== '__proto__';
 }
 
-function carriedFileFlags(existing) {
+function carriedFileFlags(existing, overrides = null) {
+  const truncated = Boolean(overrides?.filesTruncated || existing?.filesTruncated);
+  const omitted = Number.isInteger(overrides?.filesOmittedCount) && overrides.filesOmittedCount > 0
+    ? overrides.filesOmittedCount
+    : (Number.isInteger(existing?.filesOmittedCount) && existing.filesOmittedCount > 0
+        ? existing.filesOmittedCount
+        : 0);
   return {
-    ...(existing?.filesTruncated ? { filesTruncated: true } : {}),
-    ...(existing?.filesOmittedCount > 0 ? { filesOmittedCount: existing.filesOmittedCount } : {}),
+    ...(truncated ? { filesTruncated: true } : {}),
+    ...(omitted > 0 ? { filesOmittedCount: omitted } : {}),
   };
 }
 
@@ -607,20 +594,13 @@ export function createQuestionStore(storeFile) {
 
   function saveCard(card, { filesTruncated = false, filesOmittedCount = 0 } = {}) {
     if (!card || !isStorableCardId(card.cardId)) return;
-    upsertRecord(card.cardId, (existing) => {
-      const truncated = Boolean(filesTruncated || existing?.filesTruncated);
-      const omitted = Number.isInteger(filesOmittedCount) && filesOmittedCount > 0
-        ? filesOmittedCount
-        : (Number.isInteger(existing?.filesOmittedCount) && existing.filesOmittedCount > 0 ? existing.filesOmittedCount : 0);
-      return {
-        card,
-        submission: existing ? existing.submission : null,
-        ...(existing && existing.draft ? { draft: existing.draft } : {}),
-        ...(truncated ? { filesTruncated: true } : {}),
-        ...(omitted > 0 ? { filesOmittedCount: omitted } : {}),
-        updatedAt: Date.now(),
-      };
-    });
+    upsertRecord(card.cardId, (existing) => ({
+      card,
+      submission: existing ? existing.submission : null,
+      ...(existing && existing.draft ? { draft: existing.draft } : {}),
+      ...carriedFileFlags(existing, { filesTruncated, filesOmittedCount }),
+      updatedAt: Date.now(),
+    }));
   }
 
   function getRecord(cardId) {

@@ -2,20 +2,14 @@ import { win32 as path } from 'node:path';
 import { collectRecentArtifacts } from './artifacts.mjs';
 import {
   REMOTE_ACTION_TIMEOUT_MS,
-  inspectResolvedEntryMeta,
   isRemoteOrNetworkPath,
   readDirectoryEntries,
   resolveBaseDirAsync,
+  resolveEntryListWithMeta,
   resolveExplicitPath,
-  resolveUniquePathEntries,
 } from './fs-browse.mjs';
 import { STATUS_BADGES, annotateItemsWithGit, listGitChanges } from './git.mjs';
-import {
-  assignRelativePaths,
-  computeCommonDir,
-  mapWithConcurrency,
-  normalizePathValue,
-} from './paths.mjs';
+import { normalizePathValue } from './paths.mjs';
 
 const GENERATED_BADGE = { key: 'generated', label: '产物' };
 const STATUS_BADGE_MAP = {
@@ -84,18 +78,6 @@ export function normalizeStatusBadge(rawStatus) {
   return { key: 'custom', label: trimmed.slice(0, 16) };
 }
 
-export function mapDirectoryEntriesToInlineItems(listing) {
-  return (listing?.entries || []).map((e) => ({
-    ...e,
-    parentDir: listing.currentPath,
-    parentExists: true,
-    relativePath: e.name,
-    exists: true,
-    status: null,
-    note: null,
-  }));
-}
-
 export async function readInlineDirectory(dirPath, stateStore, { knownDrives, remoteTimeoutMs, bypassRemoteCache = false }) {
   const listing = await readDirectoryEntries(dirPath, {
     showHidden: Boolean(stateStore?.getState?.().showHidden),
@@ -106,7 +88,15 @@ export async function readInlineDirectory(dirPath, stateStore, { knownDrives, re
     remoteTimeoutMs,
     bypassRemoteCache,
   });
-  const items = mapDirectoryEntriesToInlineItems(listing);
+  const items = (listing?.entries || []).map((e) => ({
+    ...e,
+    parentDir: listing.currentPath,
+    parentExists: true,
+    relativePath: e.name,
+    exists: true,
+    status: null,
+    note: null,
+  }));
   const omittedCount = listing.truncated ? Math.max(0, listing.totalCount - items.length) : 0;
   return { listing, items, omittedCount };
 }
@@ -122,26 +112,21 @@ export async function buildInlineItems(
   const baseInfo = await resolveBaseDirAsync(args.baseDir, { knownDrives, remoteTimeoutMs });
   const explicitBaseDir = baseInfo?.path || null;
 
+  const rawEntries = [
+    ...(Array.isArray(args.items) ? args.items : []),
+    ...(Array.isArray(args.paths) ? args.paths.filter((p) => typeof p === 'string') : []),
+  ];
   const richEntries = [];
-  if (Array.isArray(args.items)) {
-    for (const entry of args.items) {
-      if (typeof entry === 'string' && entry.trim()) {
-        richEntries.push({ path: entry, status: null, note: null });
-      } else if (entry && typeof entry === 'object' && typeof entry.path === 'string' && entry.path.trim()) {
-        richEntries.push({
-          path: entry.path,
-          line: Number.isSafeInteger(entry.line) && entry.line > 0 ? entry.line : null,
-          status: normalizeStatusBadge(entry.status || entry.badge),
-          note: typeof entry.note === 'string' && entry.note.trim() ? entry.note.trim().slice(0, 120) : null,
-        });
-      }
-    }
-  }
-  if (Array.isArray(args.paths)) {
-    for (const p of args.paths) {
-      if (typeof p === 'string' && p.trim()) {
-        richEntries.push({ path: p, status: null, note: null });
-      }
+  for (const entry of rawEntries) {
+    if (typeof entry === 'string') {
+      if (entry.trim()) richEntries.push({ path: entry, status: null, note: null });
+    } else if (entry && typeof entry === 'object' && typeof entry.path === 'string' && entry.path.trim()) {
+      richEntries.push({
+        path: entry.path,
+        line: Number.isSafeInteger(entry.line) && entry.line > 0 ? entry.line : null,
+        status: normalizeStatusBadge(entry.status || entry.badge),
+        note: typeof entry.note === 'string' && entry.note.trim() ? entry.note.trim().slice(0, 120) : null,
+      });
     }
   }
 
@@ -154,44 +139,32 @@ export async function buildInlineItems(
   }
 
   if (richEntries.length > 0 || (hasExplicitList && !hasDirectory)) {
-    const { entries: resolvedEntries, truncated, omittedCount } = await resolveUniquePathEntries(richEntries, {
-      baseDir: explicitBaseDir,
+    const {
+      items,
+      commonDir: sourceDir,
+      truncated,
+      omittedCount,
+    } = await resolveEntryListWithMeta(richEntries, {
+      baseInfo,
       maxLen: 200,
       rawCap: 2000,
       knownDrives,
       remoteTimeoutMs,
-      includeMeta: true,
-    });
-
-    const items = await mapWithConcurrency(
-      resolvedEntries,
-      16,
-      async (resolvedEntry) => ({
-        ...(await inspectResolvedEntryMeta(resolvedEntry, { knownDrives, remoteTimeoutMs })),
+      fallbackToParentDir: true,
+      mapItem: (meta, resolvedEntry) => ({
+        ...meta,
         location: resolvedEntry.location || (resolvedEntry.entry.line ? `L${resolvedEntry.entry.line}` : null),
         status: resolvedEntry.entry.status,
         note: resolvedEntry.entry.note,
-      })
-    );
+      }),
+    });
     await annotateItemsWithGit(items, {
       base: typeof args.gitBase === 'string' ? args.gitBase.trim() : '',
       knownDrives,
     });
     applyGitDefaults(items);
 
-    const existingDirs = items
-      .filter((it) => it.exists)
-      .map((it) => (it.isDirectory ? it.path : it.parentDir));
-    const fallbackDirs = items
-      .filter((it) => it.parentExists)
-      .map((it) => it.parentDir);
-    const sourceDir =
-      explicitBaseDir && baseInfo?.isDirectory
-        ? explicitBaseDir
-        : computeCommonDir(existingDirs.length ? existingDirs : fallbackDirs);
-
     if (sourceDir) {
-      assignRelativePaths(items, sourceDir);
       await recordInlineRecentDir(stateStore, sourceDir, knownDrives);
     }
 

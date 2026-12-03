@@ -641,20 +641,49 @@ public static class WinExplorerNative {
     public const uint FOFX_RECYCLEONDELETE = 0x00080000;
     public const uint FOFX_EARLYFAILURE = 0x00100000;
 
-    public static int RecycleItem(string path, out bool aborted) {
-        aborted = false;
+    public static string ValidateRecyclablePath(string path) {
         if (string.IsNullOrWhiteSpace(path)) {
-            return unchecked((int)0x80070057);
+            throw new ArgumentException("Refusing to recycle empty path.");
         }
-        if (IsNetworkLikePath(path) || IsExtendedDeviceOnlyPath(path)) {
-            return unchecked((int)0x80070032);
+        string trimmed = path.Trim();
+        if (IsNetworkLikePath(trimmed)) {
+            throw new NotSupportedException("Refusing to recycle network path: " + trimmed);
         }
-        string shellPath = ToShellPath(path);
-        if (string.IsNullOrWhiteSpace(shellPath) || shellPath.StartsWith("\\\\")) {
-            return unchecked((int)0x80070032);
+        if (IsExtendedDeviceOnlyPath(trimmed)) {
+            throw new NotSupportedException("Refusing to recycle non-fixed drive path (unsupported device path): " + trimmed);
+        }
+        string shellPath = ToShellPath(trimmed);
+        if (string.IsNullOrWhiteSpace(shellPath)) {
+            throw new NotSupportedException("Refusing to recycle non-fixed drive path (invalid path): " + trimmed);
+        }
+        if (shellPath.StartsWith("\\\\") || IsNetworkLikePath(shellPath)) {
+            throw new NotSupportedException("Refusing to recycle network path: " + trimmed);
         }
         string root = GetPathRootSafe(shellPath);
-        if (string.IsNullOrEmpty(root) || GetDriveTypeW(root) != DRIVE_FIXED) {
+        if (string.IsNullOrEmpty(root)) {
+            throw new NotSupportedException("Refusing to recycle non-fixed drive path (missing root): " + shellPath);
+        }
+        if (shellPath.TrimEnd('\\').Equals(root.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) {
+            throw new NotSupportedException("Refusing to recycle root directory: " + shellPath);
+        }
+        if (GetDriveTypeW(root) != DRIVE_FIXED) {
+            uint driveType = GetDriveTypeW(root);
+            if (driveType == DRIVE_REMOTE) {
+                throw new NotSupportedException("Refusing to recycle network drive path: " + shellPath);
+            }
+            throw new NotSupportedException("Refusing to recycle non-fixed drive path (driveType=" + driveType + "): " + shellPath);
+        }
+        return shellPath;
+    }
+
+    public static int RecycleItem(string path, out bool aborted) {
+        aborted = false;
+        string shellPath;
+        try {
+            shellPath = ValidateRecyclablePath(path);
+        } catch (ArgumentException) {
+            return unchecked((int)0x80070057);
+        } catch (NotSupportedException) {
             return unchecked((int)0x80070032);
         }
         Type fileOpType = Type.GetTypeFromCLSID(CLSID_FileOperation, true);
@@ -1003,6 +1032,23 @@ function Start-GitBashInDir([string]$dirPath) {
     return ($rc -gt 32)
 }
 
+function Save-JpegBytes([System.Drawing.Image]$image, [int64]$quality = 85) {
+    $jpegCodec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
+    if ($null -eq $jpegCodec) { return $null }
+    $jpgMs = $null
+    $encParams = $null
+    try {
+        $jpgMs = New-Object System.IO.MemoryStream
+        $encParams = New-Object System.Drawing.Imaging.EncoderParameters(1)
+        $encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, $quality)
+        $image.Save($jpgMs, $jpegCodec, $encParams)
+        return ,$jpgMs.ToArray()
+    } finally {
+        if ($null -ne $encParams) { $encParams.Dispose() }
+        if ($null -ne $jpgMs) { $jpgMs.Dispose() }
+    }
+}
+
 function New-ImageThumbnailDataUrl([string]$filePath, [int]$maxDim) {
     if ($maxDim -lt 48) { $maxDim = 48 }
     if ($maxDim -gt 1920) { $maxDim = 1920 }
@@ -1016,8 +1062,7 @@ function New-ImageThumbnailDataUrl([string]$filePath, [int]$maxDim) {
         $origW = [int]$src.Width
         $origH = [int]$src.Height
         if ($origW -le 0 -or $origH -le 0) { throw 'Invalid image dimensions' }
-        $maxThumbPixels = [int64]67108864
-        if (([int64]$origW * [int64]$origH) -gt $maxThumbPixels) {
+        if (([int64]$origW * [int64]$origH) -gt $MaxClipboardImagePixels) {
             throw ('Image dimensions exceed safety limit: ' + $origW + 'x' + $origH)
         }
         $scale = 1.0
@@ -1043,23 +1088,21 @@ function New-ImageThumbnailDataUrl([string]$filePath, [int]$maxDim) {
             $g.Clear([System.Drawing.Color]::White)
         }
         $g.DrawImage($src, 0, 0, $tw, $th)
-        $ms = New-Object System.IO.MemoryStream
+        $outBytes = $null
         $mime = 'image/png'
-        if ($usePng) {
-            $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
-        } else {
-            $jpegCodec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
-            if ($null -ne $jpegCodec) {
-                $encParams = New-Object System.Drawing.Imaging.EncoderParameters(1)
-                $encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [int64]84)
-                $bmp.Save($ms, $jpegCodec, $encParams)
-                $encParams.Dispose()
+        if (-not $usePng) {
+            $jpegBytes = Save-JpegBytes $bmp 84
+            if ($null -ne $jpegBytes) {
+                $outBytes = $jpegBytes
                 $mime = 'image/jpeg'
-            } else {
-                $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
             }
         }
-        $b64 = [System.Convert]::ToBase64String($ms.ToArray())
+        if ($null -eq $outBytes) {
+            $ms = New-Object System.IO.MemoryStream
+            $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+            $outBytes = $ms.ToArray()
+        }
+        $b64 = [System.Convert]::ToBase64String($outBytes)
         return @{
             dataUrl = ('data:' + $mime + ';base64,' + $b64)
             width = $tw
@@ -1191,21 +1234,14 @@ function Render-PdfPageDataUrl([string]$filePath, [int]$pageIndex, [int]$maxDim)
         if ($pngBytes.Length -gt 1500000) {
             $netMs.Position = 0
             $srcImg = $null
-            $jpgMs = $null
             try {
                 $srcImg = [System.Drawing.Image]::FromStream($netMs)
-                $jpegCodec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
-                if ($null -ne $jpegCodec) {
-                    $jpgMs = New-Object System.IO.MemoryStream
-                    $encParams = New-Object System.Drawing.Imaging.EncoderParameters(1)
-                    $encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [int64]85)
-                    $srcImg.Save($jpgMs, $jpegCodec, $encParams)
-                    $encParams.Dispose()
-                    $outBytes = $jpgMs.ToArray()
+                $jpegBytes = Save-JpegBytes $srcImg 85
+                if ($null -ne $jpegBytes) {
+                    $outBytes = $jpegBytes
                     $mime = 'image/jpeg'
                 }
             } finally {
-                if ($null -ne $jpgMs) { $jpgMs.Dispose() }
                 if ($null -ne $srcImg) { $srcImg.Dispose() }
             }
         }
@@ -1427,32 +1463,12 @@ while ($true) {
             $rawList = Get-ReqPathList $req $target 'recycle_items'
             $validated = New-Object 'System.Collections.Generic.List[string]'
             foreach ($itemPath in $rawList) {
-                $trimmed = $itemPath.Trim()
-                if ([WinExplorerNative]::IsNetworkLikePath($trimmed)) {
-                    throw "Refusing to recycle network path: $trimmed"
+                try {
+                    $validated.Add([WinExplorerNative]::ValidateRecyclablePath($itemPath))
+                } catch {
+                    if ($null -ne $_.Exception.InnerException) { throw $_.Exception.InnerException.Message }
+                    throw
                 }
-                if ([WinExplorerNative]::IsExtendedDeviceOnlyPath($trimmed)) {
-                    throw "Refusing to recycle non-fixed drive path (unsupported device path): $trimmed"
-                }
-                $full = Convert-ToShellPath $trimmed
-                if ([WinExplorerNative]::IsNetworkLikePath($full)) {
-                    throw "Refusing to recycle network path: $trimmed"
-                }
-                $root = [WinExplorerNative]::GetPathRootSafe($full)
-                if ([string]::IsNullOrEmpty($root)) {
-                    throw "Refusing to recycle non-fixed drive path (missing root): $full"
-                }
-                if ($full.TrimEnd('\').Equals($root.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase)) {
-                    throw "Refusing to recycle root directory: $full"
-                }
-                $driveType = [WinExplorerNative]::GetDriveTypeW($root)
-                if ($driveType -eq [WinExplorerNative]::DRIVE_REMOTE) {
-                    throw "Refusing to recycle network drive path: $full"
-                }
-                if ($driveType -ne [WinExplorerNative]::DRIVE_FIXED) {
-                    throw "Refusing to recycle non-fixed drive path (driveType=$driveType): $full"
-                }
-                $validated.Add($full)
             }
             $moved = New-Object 'System.Collections.Generic.List[string]'
             $skipped = 0

@@ -6,7 +6,9 @@ import {
   PLUGIN_ROOT,
   SYMLINK_TARGET_TIMEOUT_MS,
   TIMEOUT_SENTINEL,
+  assignRelativePaths,
   buildBreadcrumbs,
+  computeCommonDir,
   extractDriveLetter,
   getBrainDir,
   inspectFilePathAsync,
@@ -31,17 +33,40 @@ export const REMOTE_ACTION_TIMEOUT_MS = 3000;
 
 const DIR_COLLATOR = new Intl.Collator('zh-Hans-CN', { numeric: true, sensitivity: 'base' });
 
+function probeLocalEntry(targetPath, symlinkTimeoutMs = SYMLINK_TARGET_TIMEOUT_MS) {
+  return probeEntryMetadata(targetPath, null, {
+    symlinkTimeoutMs,
+    ioTimeoutMs: symlinkTimeoutMs,
+    isRemote: false,
+  });
+}
+
 async function isLocalDirectorySafeAsync(
   targetPath,
   { symlinkTimeoutMs = SYMLINK_TARGET_TIMEOUT_MS } = {}
 ) {
   if (!targetPath) return false;
-  const meta = await readEntryMetadata(targetPath, null, {
-    symlinkTimeoutMs,
-    ioTimeoutMs: symlinkTimeoutMs,
-    isRemote: false,
-  });
-  return meta.exists && meta.isDirectory;
+  const { metadata } = await probeLocalEntry(targetPath, symlinkTimeoutMs);
+  return metadata.exists && metadata.isDirectory;
+}
+
+function resolveInfoDir(info) {
+  if (!info?.exists) return null;
+  return info.isDirectory ? info.path : normalizePathValue(path.dirname(info.path));
+}
+
+function createDeadlineBudget(budgetMs, { ioTimeoutMs = 0 } = {}) {
+  const deadline = Date.now() + budgetMs;
+  const minTailBudgetMs = ioTimeoutMs > 0
+    ? Math.min(150, Math.floor(ioTimeoutMs / 4), Math.floor(budgetMs / 4))
+    : 0;
+  return {
+    isExpired: () => Date.now() > deadline,
+    remainingSlice() {
+      const remaining = deadline - Date.now();
+      return remaining <= minTailBudgetMs ? 0 : remaining;
+    },
+  };
 }
 
 async function resolveUserFolderAsync(
@@ -221,25 +246,76 @@ export function inspectResolvedEntryMeta({ resolved, timedOut, meta }, { knownDr
   return inspectFilePathAsync(resolved, { timeoutMs, timedOut });
 }
 
+export async function resolveEntryListWithMeta(
+  entries,
+  {
+    baseDir = null,
+    baseInfo = undefined,
+    maxLen = 200,
+    rawCap,
+    knownDrives = [],
+    remoteTimeoutMs = 0,
+    literalOnly = false,
+    getRawPath = (entry) => (typeof entry === 'string' ? entry : entry?.path || ''),
+    mapItem = (meta) => meta,
+    fallbackToParentDir = false,
+  } = {}
+) {
+  const resolvedBaseInfo =
+    baseInfo !== undefined
+      ? baseInfo
+      : await resolveBaseDirAsync(baseDir, { knownDrives, remoteTimeoutMs });
+  const explicitBase = resolvedBaseInfo?.path || null;
+  const validBaseDir = explicitBase && resolvedBaseInfo?.isDirectory ? explicitBase : null;
+
+  if (!Array.isArray(entries) || entries.length === 0 || maxLen <= 0) {
+    return { items: [], commonDir: validBaseDir, truncated: false, omittedCount: 0 };
+  }
+
+  const { entries: resolvedEntries, truncated, omittedCount } = await resolveUniquePathEntries(entries, {
+    baseDir: explicitBase,
+    maxLen,
+    ...(rawCap !== undefined ? { rawCap } : {}),
+    knownDrives,
+    remoteTimeoutMs,
+    includeMeta: true,
+    literalOnly,
+    getRawPath,
+  });
+
+  const items = await mapWithConcurrency(resolvedEntries, 16, async (resolvedEntry) =>
+    mapItem(await inspectResolvedEntryMeta(resolvedEntry, { knownDrives, remoteTimeoutMs }), resolvedEntry)
+  );
+
+  let commonDir = validBaseDir;
+  if (!commonDir) {
+    const existingDirs = items
+      .filter((item) => item.exists)
+      .map((item) => (item.isDirectory ? item.path : item.parentDir));
+    const candidates = existingDirs.length > 0 || !fallbackToParentDir
+      ? existingDirs
+      : items.filter((item) => item.parentExists).map((item) => item.parentDir);
+    commonDir = computeCommonDir(candidates);
+  }
+
+  if (commonDir) assignRelativePaths(items, commonDir);
+  return { items, commonDir, truncated, omittedCount };
+}
+
 async function probePinStatusAsync(
   targetPath,
   drives,
   { symlinkTimeoutMs = SYMLINK_TARGET_TIMEOUT_MS } = {}
 ) {
   if (isRemoteOrNetworkPath(targetPath, drives)) return 'valid';
-  const probeLocal = (p) => probeEntryMetadata(p, null, {
-    symlinkTimeoutMs,
-    ioTimeoutMs: symlinkTimeoutMs,
-    isRemote: false,
-  });
-  const probe = await probeLocal(targetPath);
+  const probe = await probeLocalEntry(targetPath, symlinkTimeoutMs);
   if (probe.timedOut) return 'valid';
   if (probe.metadata.exists && !probe.errorCode) {
     return probe.metadata.isDirectory ? 'valid' : 'invalid';
   }
   if (probe.errorCode !== 'ENOENT' && probe.errorCode !== 'ENOTDIR') return 'unavailable';
   // Keep pins on a disconnected or unavailable drive for the next time it is mounted.
-  const rootProbe = await probeLocal(path.parse(targetPath).root);
+  const rootProbe = await probeLocalEntry(path.parse(targetPath).root, symlinkTimeoutMs);
   if (rootProbe.timedOut) return 'unavailable';
   return rootProbe.metadata.exists && !rootProbe.errorCode && rootProbe.metadata.isDirectory
     ? 'invalid'
@@ -258,16 +334,57 @@ export async function resolveExplicitPath(
   if (!info.path) {
     throw new Error('路径不能为空');
   }
-  if (info.isDirectory) {
-    return { dirPath: info.path, highlightPath: null };
+  const dirPath = resolveInfoDir(info);
+  if (!dirPath) {
+    throw new Error(`路径不存在：${requestedPath}`);
   }
-  if (info.exists) {
-    return {
-      dirPath: normalizePathValue(path.dirname(info.path)),
-      highlightPath: info.path,
-    };
+  return {
+    dirPath,
+    highlightPath: info.isDirectory ? null : info.path,
+  };
+}
+
+function collectDefaultDirEntries(appState, { includeLastPath = false, excludeHomeCwd = false } = {}) {
+  const home = normalizePathValue(os.homedir());
+  const brainDir = getBrainDir();
+  const rawCwd = normalizePathValue(process.cwd());
+  const cwd =
+    rawCwd &&
+    !isFsRoot(rawCwd) &&
+    !samePath(rawCwd, PLUGIN_ROOT) &&
+    (!excludeHomeCwd || !samePath(rawCwd, home))
+      ? rawCwd
+      : null;
+  return {
+    home,
+    brainDir,
+    cwd,
+    lastPath: includeLastPath ? appState?.lastPath || null : null,
+    recentDirs: Array.isArray(appState?.recentDirs) ? appState.recentDirs : [],
+  };
+}
+
+function dedupeDirCandidates(items, { knownDrives = [], normalize = normalizePathValue } = {}) {
+  const out = [];
+  const seen = new Set();
+  for (const item of items) {
+    if (!item?.path) continue;
+    const norm = normalize(item.path);
+    const key = pathKey(norm);
+    if (!norm || seen.has(key)) continue;
+    if (item.skipRemote !== false && isRemoteOrNetworkPath(norm, knownDrives)) continue;
+    seen.add(key);
+    out.push({ path: norm, key, verifyLocal: item.verifyLocal !== false });
   }
-  throw new Error(`路径不存在：${requestedPath}`);
+  return out;
+}
+
+async function verifyLocalDirsAsync(candidates, { symlinkTimeoutMs = SYMLINK_TARGET_TIMEOUT_MS } = {}) {
+  const toCheck = candidates.filter((item) => item.verifyLocal);
+  const checks = await mapWithConcurrency(toCheck, 8, (item) =>
+    isLocalDirectorySafeAsync(item.path, { symlinkTimeoutMs })
+  );
+  return new Set(toCheck.filter((_, i) => checks[i]).map((item) => item.key));
 }
 
 export async function getDefaultPathCandidatesAsync(
@@ -275,33 +392,23 @@ export async function getDefaultPathCandidatesAsync(
   knownDrives = [],
   { symlinkTimeoutMs = SYMLINK_TARGET_TIMEOUT_MS } = {}
 ) {
-  const rawCandidates = [];
-  const seen = new Set();
-  const addCandidate = (raw, { skipRemote = true, verifyLocal = true } = {}) => {
-    if (!raw) return;
-    const norm = normalizePathValue(raw);
-    const key = pathKey(norm);
-    if (!norm || seen.has(key)) return;
-    if (skipRemote && isRemoteOrNetworkPath(norm, knownDrives)) return;
-    seen.add(key);
-    rawCandidates.push({ norm, verifyLocal });
-  };
-
-  addCandidate(appState?.lastPath);
-  const cwd = normalizePathValue(process.cwd());
-  if (cwd && !isFsRoot(cwd) && !samePath(cwd, PLUGIN_ROOT)) {
-    addCandidate(cwd);
-  }
-  for (const recentDir of appState?.recentDirs || []) {
-    addCandidate(recentDir);
-  }
-  addCandidate(getBrainDir(), { skipRemote: false, verifyLocal: true });
-  addCandidate(os.homedir(), { skipRemote: false, verifyLocal: false });
-
-  const checks = await mapWithConcurrency(rawCandidates, 8, (item) =>
-    item.verifyLocal ? isLocalDirectorySafeAsync(item.norm, { symlinkTimeoutMs }) : Promise.resolve(true)
+  const { home, brainDir, cwd, lastPath, recentDirs } = collectDefaultDirEntries(appState, {
+    includeLastPath: true,
+  });
+  const candidates = dedupeDirCandidates(
+    [
+      { path: lastPath },
+      { path: cwd },
+      ...recentDirs.map((dir) => ({ path: dir })),
+      { path: brainDir, skipRemote: false },
+      { path: home, skipRemote: false, verifyLocal: false },
+    ],
+    { knownDrives }
   );
-  return rawCandidates.filter((_, i) => checks[i]).map((item) => item.norm);
+  const verifiedKeys = await verifyLocalDirsAsync(candidates, { symlinkTimeoutMs });
+  return candidates
+    .filter((item) => !item.verifyLocal || verifiedKeys.has(item.key))
+    .map((item) => item.path);
 }
 
 export async function readDefaultDirectory(appState, requestedPath, options = {}, knownDrives = []) {
@@ -316,8 +423,7 @@ export async function readDefaultDirectory(appState, requestedPath, options = {}
         knownDrives,
         remoteTimeoutMs: options.remoteTimeoutMs ?? REMOTE_FALLBACK_TIMEOUT_MS,
       });
-      if (info.isDirectory) primaryDir = info.path;
-      else if (info.exists) primaryDir = normalizePathValue(path.dirname(info.path));
+      primaryDir = resolveInfoDir(info);
     }
   }
   let lastError = null;
@@ -391,25 +497,21 @@ async function collectRecursiveMatches(
 ) {
   const rootDirents = await readDirentsOrThrow(rootDir, ioTimeoutMs, bypassRemoteCache);
 
-  const effectiveBudgetMs = Math.max(200, timeBudgetMs);
-  const deadline = Date.now() + effectiveBudgetMs;
-  const minTailBudgetMs = ioTimeoutMs > 0
-    ? Math.min(150, Math.floor(ioTimeoutMs / 4), Math.floor(effectiveBudgetMs / 4))
-    : 0;
+  const budget = createDeadlineBudget(Math.max(200, timeBudgetMs), { ioTimeoutMs });
   const matches = [];
   let timedOut = false;
 
   const walk = async (dir, depth, preloadedDirents = null) => {
     if (timedOut || matches.length >= maxMatches) return;
-    if (Date.now() > deadline) {
+    if (budget.isExpired()) {
       timedOut = true;
       return;
     }
     let dirents = preloadedDirents;
     if (!dirents) {
       try {
-        const remainingMs = deadline - Date.now();
-        if (remainingMs <= minTailBudgetMs) {
+        const remainingMs = budget.remainingSlice();
+        if (remainingMs <= 0) {
           timedOut = true;
           return;
         }
@@ -434,7 +536,7 @@ async function collectRecursiveMatches(
     }
     const subdirs = [];
     for (const dirent of dirents) {
-      if (Date.now() > deadline) {
+      if (budget.isExpired()) {
         timedOut = true;
         return;
       }
@@ -488,13 +590,12 @@ export async function readDirectoryEntries(dirPath, options = {}) {
   const metaConcurrency = ioTimeoutMs > 0 ? 1 : 32;
 
   const createMetaReader = () => {
-    const metaDeadline = ioTimeoutMs > 0 ? Date.now() + ioTimeoutMs : 0;
-    const minTailBudgetMs = ioTimeoutMs > 0 ? Math.min(150, Math.floor(ioTimeoutMs / 4)) : 0;
+    const budget = ioTimeoutMs > 0 ? createDeadlineBudget(ioTimeoutMs, { ioTimeoutMs }) : null;
     let firstRemoteProbe = true;
     return (fullPath, dirent) => {
-      if (ioTimeoutMs > 0) {
-        const remaining = metaDeadline - Date.now();
-        if (remaining <= minTailBudgetMs) {
+      if (budget) {
+        const remaining = budget.remainingSlice();
+        if (remaining <= 0) {
           const isSymlink = dirent?.isSymbolicLink?.() ?? false;
           const isDirectory = dirent?.isDirectory?.() ?? false;
           return Promise.resolve({ isDirectory, isSymlink, isBrokenLink: false, size: 0, mtimeMs: 0 });
@@ -648,53 +749,31 @@ export function createBrowserService({
     const drives = typeof getDrives === 'function' ? await getDrives(forceRefresh) : [];
     const versionRead = stateStore.getVersion();
     const appState = stateStore.getState();
-    const home = normalizePathValue(os.homedir());
-    const brainDir = getBrainDir();
-    const cwd = normalizePathValue(process.cwd());
-    const isUsefulCwd =
-      cwd &&
-      !isFsRoot(cwd) &&
-      !samePath(cwd, PLUGIN_ROOT) &&
-      !samePath(cwd, home);
+    const { home, brainDir, cwd, recentDirs } = collectDefaultDirEntries(appState, {
+      excludeHomeCwd: true,
+    });
+    const localCandidates = dedupeDirCandidates(
+      [
+        { path: cwd },
+        ...recentDirs.map((dir) => ({ path: dir })),
+        { path: brainDir },
+        { path: home },
+        ...drives.filter((drv) => drv.driveType !== 'network').map((drv) => ({ path: drv.path })),
+      ],
+      { knownDrives: drives, normalize: (raw) => parsePathReferenceLexical(raw).literal }
+    );
 
-    const localDirsToProbe = new Map();
-    const queueLocalProbe = (rawPath, category) => {
-      if (!rawPath) return;
-      const resolved = parsePathReferenceLexical(rawPath).literal;
-      const key = pathKey(resolved);
-      if (!resolved || localDirsToProbe.has(key)) return;
-      if (category === 'drive-network' || isRemoteOrNetworkPath(resolved, drives)) return;
-      localDirsToProbe.set(key, resolved);
-    };
-
-    if (isUsefulCwd) queueLocalProbe(cwd, 'workspace');
-    for (const recentDir of appState.recentDirs) queueLocalProbe(recentDir, 'recent-dir');
-    queueLocalProbe(brainDir, 'artifacts');
-    queueLocalProbe(home, 'system');
-    for (const drv of drives) {
-      const category = drv.driveType === 'network' ? 'drive-network' : 'drive';
-      queueLocalProbe(drv.path, category);
-    }
-
-    const probeEntries = [...localDirsToProbe.entries()];
-    const [pinStatuses, localChecks, userFolders] = await Promise.all([
+    const [pinStatuses, verifiedLocalDirs, userFolders] = await Promise.all([
       mapWithConcurrency(appState.pinnedPaths, 8, (p) =>
         probePinStatusAsync(p, drives, { symlinkTimeoutMs })
       ),
-      mapWithConcurrency(probeEntries, 8, ([, resolved]) =>
-        isLocalDirectorySafeAsync(resolved, { symlinkTimeoutMs })
-      ),
+      verifyLocalDirsAsync(localCandidates, { symlinkTimeoutMs }),
       Promise.all([
         resolveUserFolderAsync(home, 'Desktop', { symlinkTimeoutMs }),
         resolveUserFolderAsync(home, 'Downloads', { symlinkTimeoutMs }),
         resolveUserFolderAsync(home, 'Documents', { symlinkTimeoutMs }),
       ]),
     ]);
-
-    const verifiedLocalDirs = new Set();
-    for (let i = 0; i < probeEntries.length; i += 1) {
-      if (localChecks[i]) verifiedLocalDirs.add(probeEntries[i][0]);
-    }
     const [desktopDir, downloadsDir, documentsDir] = userFolders;
 
     const roots = [];
@@ -711,7 +790,7 @@ export function createBrowserService({
       roots.push({ label, path: resolved, category, badge: badge || null });
     };
 
-    if (isUsefulCwd) {
+    if (cwd) {
       pushRoot(path.basename(cwd) || '当前工作区', cwd, 'workspace', '工作区');
     }
 
@@ -726,7 +805,7 @@ export function createBrowserService({
       }
     }
 
-    for (const recentDir of appState.recentDirs) {
+    for (const recentDir of recentDirs) {
       pushRoot(path.basename(recentDir) || recentDir, recentDir, 'recent-dir', '最近');
     }
 
@@ -798,12 +877,16 @@ export function createBrowserService({
       );
     },
     resolveExplicitPath(requestedPath, options = {}) {
-      const knownDrives = Array.isArray(options.knownDrives) ? options.knownDrives : readKnownDrives();
-      return resolveExplicitPath(requestedPath, { ...options, knownDrives });
+      return resolveExplicitPath(requestedPath, {
+        ...options,
+        knownDrives: Array.isArray(options.knownDrives) ? options.knownDrives : readKnownDrives(),
+      });
     },
     readDirectoryEntries(dirPath, options = {}) {
-      const knownDrives = Array.isArray(options.knownDrives) ? options.knownDrives : readKnownDrives();
-      return readDirectoryEntries(dirPath, { ...options, knownDrives });
+      return readDirectoryEntries(dirPath, {
+        ...options,
+        knownDrives: Array.isArray(options.knownDrives) ? options.knownDrives : readKnownDrives(),
+      });
     },
     collectRecentArtifacts,
   };
