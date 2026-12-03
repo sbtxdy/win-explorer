@@ -220,7 +220,25 @@ test('theme tokens meet WCAG contrast, avoid IACVT light-dark() values, and temp
       const expr = match[1];
       assert.equal(/\binset\b|\b\d+px\b/i.test(expr), false, `${name} must not pass shadow/length into light-dark(): ${match[0]}`);
     }
+    // Root html/:root must stay at browser default (1rem = 16px) so rem-based --fs-* tokens never compound-shrink.
+    for (const match of css.matchAll(/(^|[}\s,])(?:html|:root)(?:\[[^\]]*\])?(?:\s*,\s*body)?\s*\{([^}]*)\}/gm)) {
+      assert.equal(
+        /\bfont-size\s*:/i.test(match[2]),
+        false,
+        `${name} must not set font-size on html/:root (breaks rem --fs-* scale)`
+      );
+    }
   }
+  const remScale = ['--fs-title', '--fs-heading', '--fs-body', '--fs-sub', '--fs-caption', '--fs-micro'].map((token) => {
+    const val = parseFloat(rootBlock.match(new RegExp(`${token}:\\s*([0-9.]+)rem;`))?.[1] || 'NaN');
+    assert.ok(Number.isFinite(val), `missing rem typography token ${token}`);
+    return val;
+  });
+  for (let i = 1; i < remScale.length; i += 1) {
+    assert.ok(remScale[i - 1] > remScale[i], `typography scale must be strictly descending: ${remScale.join(' > ')}`);
+  }
+  assert.ok(remScale[2] >= 0.8125 && remScale[5] >= 0.6875, `typography scale too small (rem): ${remScale.join(', ')}`);
+  assert.match(themeCss, /(^|\n)body\s*\{[^}]*font-size:\s*var\(--fs-body\);/);
   const inlineTpl = fs.readFileSync(path.join(PLUGIN_ROOT, 'ui/inline/template.html'), 'utf8');
   const questionTpl = fs.readFileSync(path.join(PLUGIN_ROOT, 'ui/question/template.html'), 'utf8');
   const browserTpl = fs.readFileSync(path.join(PLUGIN_ROOT, 'ui/browser/template.html'), 'utf8');

@@ -196,23 +196,23 @@
   /* 12. Optical typography scale (Apple SF Pro / SF Mono first) */
   --font-sans-ui: var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI Variable Text", "PingFang SC", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif);
   --font-mono-ui: var(--font-mono, "SF Mono", ui-monospace, SFMono-Regular, Menlo, "Cascadia Code", "Consolas", monospace);
-  --fs-title: 0.9375rem;
-  --ls-title: -0.022em;
+  --fs-title: 1rem;
+  --ls-title: -0.02em;
   --lh-title: 1.28;
-  --fs-heading: 0.84375rem;
-  --ls-heading: -0.014em;
+  --fs-heading: 0.875rem;
+  --ls-heading: -0.012em;
   --lh-heading: 1.35;
-  --fs-body: 0.8125rem;
-  --ls-body: -0.006em;
-  --lh-body: 1.46;
-  --fs-sub: 0.75rem;
+  --fs-body: 0.84375rem;
+  --ls-body: -0.004em;
+  --lh-body: 1.45;
+  --fs-sub: 0.78125rem;
   --ls-sub: 0em;
-  --lh-sub: 1.44;
-  --fs-caption: 0.6875rem;
-  --ls-caption: 0.012em;
+  --lh-sub: 1.42;
+  --fs-caption: 0.75rem;
+  --ls-caption: 0.008em;
   --lh-caption: 1.34;
-  --fs-micro: 0.65625rem;
-  --ls-micro: 0.018em;
+  --fs-micro: 0.6875rem;
+  --ls-micro: 0.014em;
   --lh-micro: 1.25;
   --fw-regular: 400;
   --fw-medium: 500;
@@ -298,6 +298,10 @@ html, body {
   width: 100%;
   overflow: hidden;
   background: var(--bg-primary);
+}
+
+/* Keep root <html> at browser default (1rem = 16px) so --fs-* rem tokens never double-scale. */
+body {
   color: var(--text-primary);
   font-family: var(--font-sans-ui);
   font-size: var(--fs-body);
