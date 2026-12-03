@@ -55,9 +55,10 @@ function createContextMenu({
       ? menuEl.getAnimations()
       : [];
     if (anims.length > 0) {
+      const closeFallbackMs = (window.WinExplorerMotion?.MOTION_DURATIONS?.exitFast || 115) + 60;
       Promise.race([
         Promise.allSettled(anims.map((a) => a.finished)),
-        new Promise((r) => setTimeout(r, 200)),
+        new Promise((r) => setTimeout(r, closeFallbackMs)),
       ]).then(() => {
         if (!menuOpen && seq === closeCleanupSeq) {
           finalizeClosedMenuDom();

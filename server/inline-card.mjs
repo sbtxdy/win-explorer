@@ -49,7 +49,7 @@ function applyGitDefaults(items) {
   return items;
 }
 
-async function buildGitInlineItems(args, explicitBaseDir, { knownDrives, directoryTimeoutMs, maxVisible }) {
+async function buildGitInlineItems(args, explicitBaseDir, { knownDrives, directoryTimeoutMs, maxVisible, diffWrap }) {
   const rawTarget = args.git.trim();
   const target = explicitBaseDir && !path.isAbsolute(rawTarget) ? path.join(explicitBaseDir, rawTarget) : rawTarget;
   const { dirPath } = await resolveExplicitPath(target, { knownDrives, remoteTimeoutMs: directoryTimeoutMs });
@@ -62,6 +62,7 @@ async function buildGitInlineItems(args, explicitBaseDir, { knownDrives, directo
     sourceDir: result.root,
     sourceMode: 'git',
     maxVisible,
+    diffWrap,
     items: result.items,
     git: { root: result.root, scope: result.scope, base: result.base, branch: result.branch },
     totalCount: result.totalCount,
@@ -133,9 +134,10 @@ export async function buildInlineItems(
   const maxVisible = Number.isInteger(args.maxVisible) && args.maxVisible > 0
     ? Math.min(50, args.maxVisible)
     : 5;
+  const diffWrap = stateStore?.getState?.()?.diffWrap !== false;
 
   if (hasGit && richEntries.length === 0) {
-    return buildGitInlineItems(args, explicitBaseDir, { knownDrives, directoryTimeoutMs, maxVisible });
+    return buildGitInlineItems(args, explicitBaseDir, { knownDrives, directoryTimeoutMs, maxVisible, diffWrap });
   }
 
   if (richEntries.length > 0 || (hasExplicitList && !hasDirectory)) {
@@ -173,6 +175,7 @@ export async function buildInlineItems(
       sourceDir,
       sourceMode: 'list',
       maxVisible,
+      diffWrap,
       items,
       ...(truncated ? { truncated: true } : {}),
       ...(omittedCount > 0 ? { omittedCount } : {}),

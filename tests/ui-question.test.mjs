@@ -2997,3 +2997,55 @@ test('question UX upgrades: progress missing-required tooltip, delayed paste loa
   await flush();
   assert.match(env.elements.get('img-lightbox-status').textContent, /已复制完整路径/);
 });
+
+test('question card supports ArrowDown/ArrowUp option roving and lightbox zoom HUD + 0-key reset', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  answerInitialize(env, { message: {} });
+  await flush();
+
+  emitToolResult(env, {
+    card: {
+      cardId: 'qcard_roving_01',
+      title: '键盘选项漫游与灯箱缩放',
+      files: [{ name: 'shot.png', path: 'D:\\repo\\shot.png', exists: true, ext: '.png', thumbDataUrl: 'data:image/png;base64,AA==' }],
+      questions: [
+        {
+          id: 'q1',
+          prompt: '选择策略',
+          type: 'single',
+          allowCustom: false,
+          options: [
+            { value: 'a', label: '选项 A' },
+            { value: 'b', label: '选项 B' },
+            { value: 'c', label: '选项 C' },
+          ],
+        },
+      ],
+    },
+    submission: null,
+  });
+  await flush();
+
+  const optsWrap = env.elements.get('q-body').querySelector('.q-options');
+  const opts = optsWrap.querySelectorAll('.q-opt');
+  opts[0].focus();
+  optsWrap.dispatch('keydown', { key: 'ArrowDown', target: opts[0], preventDefault() {} });
+  assert.strictEqual(env.sandbox.document.activeElement, opts[1]);
+  optsWrap.dispatch('keydown', { key: 'ArrowUp', target: opts[1], preventDefault() {} });
+  assert.strictEqual(env.sandbox.document.activeElement, opts[0]);
+  optsWrap.dispatch('keydown', { key: 'ArrowUp', target: opts[0], preventDefault() {} });
+  assert.strictEqual(env.sandbox.document.activeElement, opts[2], 'ArrowUp from first option wraps to last');
+
+  // Lightbox mounts .zoom-hud and pressing 0 resets zoomed image back to 100%.
+  env.elements.get('ref-files-list').querySelector('.file-chip-thumb-btn').click();
+  const lbBody = env.elements.get('img-lightbox-body');
+  const lbImg = env.elements.get('img-lightbox-img');
+  const hud = lbBody.querySelector('.zoom-hud');
+  assert.ok(hud, 'lightbox must mount .zoom-hud');
+  lbImg.dispatch('click', { clientX: 100, clientY: 100 });
+  assert.equal(lbBody.classList.contains('is-zoomed'), true);
+  assert.equal(hud.getAttribute('aria-hidden'), 'false');
+  env.elements.get('img-lightbox').dispatch('keydown', { key: '0', target: env.elements.get('img-lightbox'), preventDefault() {}, stopPropagation() {} });
+  assert.equal(lbBody.classList.contains('is-zoomed'), false);
+  assert.equal(hud.getAttribute('aria-hidden'), 'true');
+});

@@ -21,6 +21,7 @@ const DEFAULT_STATE = Object.freeze({
   sortDir: 'asc', // 'asc' | 'desc'
   terminalApp: 'auto', // 'auto' | 'wt' | 'pwsh' | 'gitbash' | 'powershell'
   wtMode: 'new_tab', // 'new_tab' | 'new_window'
+  diffWrap: true,
 });
 
 function createDefaultState() {
@@ -44,6 +45,7 @@ function sanitizeState(parsed) {
     sortDir: parsed.sortDir === 'desc' ? 'desc' : 'asc',
     terminalApp: VALID_TERMINAL_APPS.has(parsed.terminalApp) ? parsed.terminalApp : 'auto',
     wtMode: parsed.wtMode === 'new_window' ? 'new_window' : 'new_tab',
+    diffWrap: parsed.diffWrap !== false,
   };
 }
 

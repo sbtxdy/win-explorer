@@ -93,6 +93,7 @@ function renderSqliteQuickLook(item, payload, viewState) {
   const btnCopyTsv = document.createElement('button');
   btnCopyTsv.type = 'button';
   btnCopyTsv.className = 'pill-btn ql-sqlite-btn';
+  btnCopyTsv.dataset.iconStart = 'copy';
   btnCopyTsv.textContent = '复制本页';
   btnCopyTsv.disabled = !sqlite.rows || sqlite.rows.length === 0;
   btnCopyTsv.addEventListener('click', async () => {
@@ -254,7 +255,10 @@ function renderSqliteQuickLook(item, payload, viewState) {
   viewState.navDir = null;
   el.qlBody.replaceChildren(wrap);
   if (navDir !== 'none' && window.WinExplorerMotion) {
-    window.WinExplorerMotion.animateDirectionalEnter(tableScroll, navDir, { distance: 8, duration: 160 });
+    window.WinExplorerMotion.animateDirectionalEnter(tableScroll, navDir, {
+      distance: 8,
+      duration: window.WinExplorerMotion.MOTION_DURATIONS.enterFast,
+    });
   }
   const tableCountLabel = sqlite.tablesTruncated
     ? `显示前 ${sqlite.tables.length} 张表/视图`

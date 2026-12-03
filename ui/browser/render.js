@@ -114,11 +114,11 @@ function openRootContextMenu(root, chipEl, clientX, clientY, options = {}) {
 function syncSearchPlaceholder() {
   if (!el.searchInput) return;
   if (state.mode !== 'directory') {
-    el.searchInput.placeholder = '按名称或对话过滤... (Ctrl+F)';
+    el.searchInput.placeholder = '按名称或对话过滤… (Ctrl+F)';
   } else if (state.recursiveSearch) {
-    el.searchInput.placeholder = '搜索当前目录及子目录... (Ctrl+F)';
+    el.searchInput.placeholder = '搜索当前目录及子目录… (Ctrl+F)';
   } else {
-    el.searchInput.placeholder = '按名称过滤... (Ctrl+F)';
+    el.searchInput.placeholder = '按名称过滤… (Ctrl+F)';
   }
 }
 
@@ -396,6 +396,22 @@ function renderQuickLookText(container, preview, item, seq) {
   appendText(preview.text || (preview.truncated ? '' : '（空文件）'));
   pre.appendChild(code);
 
+  const hasTextContent = Boolean(preview.text);
+  const makeCopyBtn = () => {
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'pill-btn ql-text-copy';
+    copyBtn.dataset.iconStart = 'copy';
+    copyBtn.textContent = '复制内容';
+    copyBtn.addEventListener('click', async () => {
+      const text = code.textContent || '';
+      if (!text) return;
+      const ok = await actions.copyText(text, '已复制预览文本');
+      if (ok) flashButtonCopied(copyBtn);
+    });
+    return copyBtn;
+  };
+
   let cursor = preview.nextCursor;
   if (preview.truncated && cursor && item) {
     const toolbar = document.createElement('div');
@@ -414,6 +430,7 @@ function renderQuickLookText(container, preview, item, seq) {
     status.textContent = formatProgress(preview);
     toolbar.appendChild(button);
     toolbar.appendChild(status);
+    if (hasTextContent) toolbar.appendChild(makeCopyBtn());
     container.appendChild(toolbar);
     button.addEventListener('click', async () => {
       if (!cursor || pending) return;
@@ -440,10 +457,25 @@ function renderQuickLookText(container, preview, item, seq) {
       }
     });
   } else if (preview.truncated) {
-    const note = document.createElement('div');
-    note.className = 'ql-trunc-note ql-content-enter';
-    note.textContent = `文件较大（${formatSize(preview.meta?.size)}），仅预览前 128 KB（约 ${preview.lineCount} 行）`;
-    container.appendChild(note);
+    const toolbar = document.createElement('div');
+    toolbar.className = 'ql-text-toolbar';
+    const status = document.createElement('span');
+    status.className = 'ql-text-status';
+    status.textContent = `文件较大（${formatSize(preview.meta?.size)}），仅预览前 128 KB（约 ${preview.lineCount} 行）`;
+    toolbar.appendChild(status);
+    if (hasTextContent) toolbar.appendChild(makeCopyBtn());
+    container.appendChild(toolbar);
+  } else if (hasTextContent) {
+    const toolbar = document.createElement('div');
+    toolbar.className = 'ql-text-toolbar';
+    if (typeof preview.lineCount === 'number' && preview.lineCount > 0) {
+      const status = document.createElement('span');
+      status.className = 'ql-text-status';
+      status.textContent = `共 ${preview.lineCount} 行`;
+      toolbar.appendChild(status);
+    }
+    toolbar.appendChild(makeCopyBtn());
+    container.appendChild(toolbar);
   }
   container.appendChild(pre);
 }

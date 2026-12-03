@@ -186,3 +186,40 @@ test('inline card shows diffstat, toggles red/green diff panel and reloads it on
   assert.equal(list.querySelector('.diff-panel'), null);
   assert.equal(diffButton().textContent, '差异');
 });
+
+test('state store and buildInlineItems persist diffWrap preference and default legacy state to true', async () => {
+  const os = await import('node:os');
+  const { createStateStore } = await import('../server/state.mjs');
+  const { handleUpdateBrowserPrefs } = await import('../server/tools/browser-tools.mjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-diffwrap-'));
+  try {
+    const stateFile = path.join(tmp, 'state.json');
+    // Legacy state file without diffWrap must default to true.
+    fs.writeFileSync(stateFile, JSON.stringify({ showHidden: true }), 'utf8');
+    const store = createStateStore(stateFile);
+    assert.equal(store.getState().diffWrap, true);
+
+    const res = await handleUpdateBrowserPrefs(
+      { diffWrap: false },
+      {
+        stateStore: store,
+        shell: {},
+        browserService: { getQuickRoots: async () => [], clearInvalidPins: async () => 0 },
+      }
+    );
+    assert.equal(res.structuredContent.prefs.diffWrap, false);
+    assert.equal(store.getState().diffWrap, false);
+
+    // Reloading from disk preserves diffWrap: false.
+    const reloaded = createStateStore(stateFile);
+    assert.equal(reloaded.getState().diffWrap, false);
+
+    // buildInlineItems forwards persisted diffWrap into payload.
+    const f = path.join(tmp, 'sample.txt');
+    fs.writeFileSync(f, 'hi\n', 'utf8');
+    const card = await buildInlineItems({ paths: [f] }, reloaded);
+    assert.equal(card.diffWrap, false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

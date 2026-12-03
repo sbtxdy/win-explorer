@@ -1002,7 +1002,7 @@
   .q-btn:is([data-pressed="true"], :active):not(:disabled),
   .file-chip-btn:is([data-pressed="true"], :active),
   .file-chip-thumb-btn:is([data-pressed="true"], :active) {
-    filter: brightness(0.93);
+    filter: var(--reduced-press-filter);
   }
 }
 

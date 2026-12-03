@@ -324,6 +324,15 @@ if (elBtnLightboxCopy) {
   });
 }
 elLightbox.addEventListener('keydown', (e) => {
+  if (e.key === '0' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    const tag = ((e.target && e.target.tagName) || '').toUpperCase();
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA' && lightboxZoomPan?.getState?.()?.zoomed) {
+      e.preventDefault();
+      e.stopPropagation();
+      lightboxZoomPan.setZoom(1);
+      return;
+    }
+  }
   if (e.key === ' ' && !e.repeat && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
     const tag = ((e.target && e.target.tagName) || '').toUpperCase();
     if (tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' || tag === 'TEXTAREA') return;
@@ -349,8 +358,9 @@ elLightbox.addEventListener('close', () => {
   if (anims.length > 0) {
     lightboxClosing = true;
     let failsafeTimer = null;
+    const failsafeMs = (window.WinExplorerMotion?.MOTION_DURATIONS?.exitModal || 175) + 45;
     const failsafe = new Promise((resolve) => {
-      failsafeTimer = setTimeout(resolve, 220);
+      failsafeTimer = setTimeout(resolve, failsafeMs);
     });
     Promise.race([
       Promise.allSettled(anims.map((a) => a.finished)),

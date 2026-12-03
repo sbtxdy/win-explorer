@@ -3507,3 +3507,104 @@ test('browser UX upgrades: undoable rename/unpin/batch-clear toasts, dynamic hin
   retryBtn.click();
   assert.equal(env.posted.filter((m) => m.params?.name === 'preview_file_content').length, countBeforeRetry + 1);
 });
+
+test('browser UX upgrades: text Quick Look copy button, empty-result Escape search clear, and archive Backspace navigation', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  const listing = {
+    currentPath: 'D:\\repo',
+    parentPath: 'D:\\',
+    breadcrumbs: [{ name: 'D:', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+    entries: [
+      { name: 'readme.md', path: 'D:\\repo\\readme.md', exists: true, isDirectory: false, size: 12, ext: '.md', mtimeMs: 100 },
+      { name: 'bundle.zip', path: 'D:\\repo\\bundle.zip', exists: true, isDirectory: false, size: 120, ext: '.zip', mtimeMs: 100 },
+    ],
+    totalCount: 2,
+    truncated: false,
+  };
+  emitToolResult(env, { mode: 'directory', listing, roots: [], prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] } });
+  await flush();
+
+  // 1) Text Quick Look renders a copy-content button with copy icon and copies loaded text.
+  const rows = el('list-container').querySelectorAll('.file-row');
+  rows[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ' });
+  const prevReq = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  reply(env, prevReq.id, {
+    structuredContent: {
+      preview: {
+        kind: 'text',
+        text: 'hello world\nline 2',
+        lineCount: 2,
+        truncated: false,
+        meta: { name: 'readme.md', path: 'D:\\repo\\readme.md', ext: '.md', size: 18 },
+      },
+    },
+  });
+  await flush();
+  const copyBtn = el('ql-body').querySelector('.ql-text-copy');
+  assert.ok(copyBtn, 'text Quick Look must expose copy-content button');
+  assert.equal(copyBtn.dataset.iconStart, 'copy');
+  copyBtn.click();
+  const copyReq = env.posted.filter((m) => m.params?.name === 'copy_text_to_clipboard').at(-1);
+  assert.equal(copyReq.params.arguments.text, 'hello world\nline 2');
+  reply(env, copyReq.id, { structuredContent: { ok: true } });
+  await flush();
+  el('btn-ql-close').click();
+
+  // 2) Archive Quick Look supports Backspace to return from entry preview to list and up one folder.
+  el('list-container').querySelectorAll('.file-row')[1].dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ' });
+  const archReq = env.posted.filter((m) => m.params?.name === 'list_archive_entries').at(-1);
+  reply(env, archReq.id, {
+    structuredContent: {
+      meta: { name: 'bundle.zip', path: 'D:\\repo\\bundle.zip', ext: '.zip', size: 120 },
+      archive: {
+        format: 'zip',
+        formatLabel: 'ZIP',
+        canExtract: true,
+        totalEntries: 2,
+        entries: [
+          { entryPath: 'docs/', isDirectory: true, size: 0 },
+          { entryPath: 'docs/guide.txt', isDirectory: false, size: 10 },
+        ],
+      },
+    },
+  });
+  await flush();
+  // Enter docs/ folder
+  el('ql-body').querySelector('.ql-archive-row').click();
+  // Enter guide.txt preview
+  el('ql-body').querySelector('.ql-archive-row').click();
+  assert.ok(el('ql-body').querySelector('.ql-archive-back'), 'should enter archive entry view');
+  // Backspace returns to docs/ listing
+  el('quick-look-dialog').dispatch('keydown', { key: 'Backspace', target: el('quick-look-dialog'), preventDefault() {}, stopPropagation() {} });
+  assert.equal(el('ql-body').querySelector('.ql-archive-back'), null);
+  assert.ok(el('ql-body').querySelector('.ql-archive-row').textContent.includes('guide.txt'));
+  // Second Backspace goes up from docs/ to archive root
+  el('quick-look-dialog').dispatch('keydown', { key: 'Backspace', target: el('quick-look-dialog'), preventDefault() {}, stopPropagation() {} });
+  assert.ok(el('ql-body').querySelector('.ql-archive-row').textContent.includes('docs'));
+  el('btn-ql-close').click();
+
+  // 3) Global Escape clears an active search query even when search yielded 0 items.
+  el('search-input').value = 'no-match-xyz';
+  el('search-input').dispatch('input');
+  // Simulate empty search result loaded
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: { ...listing, entries: [], totalCount: 0 },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  el('search-input').value = 'no-match-xyz';
+  el('search-input').dispatch('input');
+  const listCallsBeforeEsc = env.posted.filter((m) => m.params?.name === 'list_directory').length;
+  env.emitWindowEvent('keydown', { key: 'Escape', target: el('list-container'), preventDefault() {} });
+  assert.equal(el('search-input').value, '');
+  const listCallsAfterEsc = env.posted.filter((m) => m.params?.name === 'list_directory');
+  assert.equal(listCallsAfterEsc.length, listCallsBeforeEsc + 1);
+  assert.equal(listCallsAfterEsc.at(-1).params.arguments.query, '');
+});

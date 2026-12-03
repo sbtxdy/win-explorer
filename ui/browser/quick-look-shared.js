@@ -63,6 +63,7 @@ function mountZoomableImage(
           maxScale: 4,
           toggleScale: 2.2,
           allowClickToggle: true,
+          showHud: true,
           ...zoomOpts,
         })
       : null;

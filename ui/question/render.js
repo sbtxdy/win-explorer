@@ -337,7 +337,7 @@ function renderInputBox({ questionId, label, promptText, value, placeholder, fil
   ta.className = 'q-textarea';
   ta.dataset.qid = questionId;
   ta.value = value || '';
-  ta.placeholder = placeholder || '写下你的想法，或直接 Ctrl+V 粘贴文字 / 文件 / 截图...';
+  ta.placeholder = placeholder || '写下你的想法，或直接 Ctrl+V 粘贴文字 / 文件 / 截图…';
   ta.setAttribute('aria-label', label || '回答输入');
   ta.addEventListener('beforeinput', clearTextareaPasteFallbackTimer);
   ta.addEventListener('blur', clearTextareaPasteFallbackTimer);
@@ -699,6 +699,24 @@ function renderQuestionBlock(q, index) {
       optsWrap.appendChild(createCustomInputBox(q, draft));
     }
   }
+
+  optsWrap.addEventListener('keydown', (e) => {
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    const hitOpt = e.target && typeof e.target.closest === 'function' ? e.target.closest('.q-opt') : null;
+    if (!hitOpt || !optsWrap.contains(hitOpt)) return;
+    const optBtns = Array.from(optsWrap.querySelectorAll('.q-opt'));
+    if (optBtns.length < 2) return;
+    const idx = optBtns.indexOf(hitOpt);
+    if (idx < 0) return;
+    e.preventDefault();
+    const nextIdx = e.key === 'ArrowDown'
+      ? (idx + 1) % optBtns.length
+      : (idx - 1 + optBtns.length) % optBtns.length;
+    if (typeof optBtns[nextIdx].focus === 'function') {
+      optBtns[nextIdx].focus();
+    }
+  });
 
   block.appendChild(optsWrap);
   applyQuestionInvalidState(block, state.invalidQuestionIds.has(q.id));

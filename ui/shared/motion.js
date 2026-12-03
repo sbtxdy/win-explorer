@@ -21,8 +21,10 @@ const MOTION_DURATIONS = Object.freeze({
   enterBase: 220,
   exitModal: 175,
   enterModal: 250,
+  shake: 280,
   reduced: 80,
   copiedHold: 1150,
+  rubberBandSettle: 90,
 });
 
 const MOTION_EASINGS = Object.freeze({
@@ -794,7 +796,7 @@ function shake(el) {
       { transform: 'translate3d(1px, 0, 0)', offset: 0.85 },
       { transform: 'translate3d(0, 0, 0)' },
     ],
-    { duration: 280, easing: MOTION_EASINGS.out }
+    { duration: MOTION_DURATIONS.shake, easing: MOTION_EASINGS.out }
   );
   return trackAnimation(activeShakeAnims, el, anim);
 }
@@ -840,6 +842,7 @@ function attachZoomPanSurface(
     maxScale = 4,
     toggleScale = 2,
     allowClickToggle = true,
+    showHud = false,
     onScaleChange = null,
   } = {}
 ) {
@@ -883,6 +886,24 @@ function attachZoomPanSurface(
   viewportEl.classList.add('zoom-pan-viewport');
   contentEl.classList.add('zoom-pan-content');
 
+  let hudBtn = null;
+  if (showHud && typeof document !== 'undefined' && typeof document.createElement === 'function' && typeof viewportEl.appendChild === 'function') {
+    hudBtn = document.createElement('button');
+    hudBtn.type = 'button';
+    hudBtn.className = 'zoom-hud';
+    hudBtn.tabIndex = -1;
+    hudBtn.inert = true;
+    hudBtn.setAttribute('aria-hidden', 'true');
+    hudBtn.setAttribute('aria-label', '重置缩放为 100%');
+    hudBtn.title = '点击或按 0 恢复 100%';
+    hudBtn.textContent = '100% · 重置';
+    hudBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setZoom(1);
+    });
+    viewportEl.appendChild(hudBtn);
+  }
+
   function getBounds(s = scale) {
     const vpW = viewportEl.clientWidth || 1;
     const vpH = viewportEl.clientHeight || 1;
@@ -909,6 +930,25 @@ function attachZoomPanSurface(
     viewportEl.classList.toggle('is-zoomed', zoomed);
     viewportEl.classList.toggle('is-dragging', dragging);
     contentEl.classList.toggle('is-zoomed', zoomed);
+    if (hudBtn) {
+      const pct = Math.round(scale * 100);
+      hudBtn.textContent = `${pct}% · 重置`;
+      if (!zoomed && typeof document !== 'undefined' && document.activeElement === hudBtn) {
+        const focusHost =
+          (typeof viewportEl.closest === 'function' && viewportEl.closest('dialog, [tabindex]')) ||
+          viewportEl;
+        if (focusHost && focusHost !== hudBtn && typeof focusHost.focus === 'function') {
+          focusHost.focus({ preventScroll: true });
+        }
+        if (document.activeElement === hudBtn && typeof hudBtn.blur === 'function') {
+          hudBtn.blur();
+        }
+      }
+      hudBtn.inert = !zoomed;
+      hudBtn.tabIndex = zoomed ? 0 : -1;
+      hudBtn.setAttribute('aria-hidden', String(!zoomed));
+      hudBtn.setAttribute('aria-label', `当前缩放 ${pct}%，点击重置为 100%`);
+    }
     if (typeof onScaleChange === 'function') {
       onScaleChange({ scale, zoomed, tx, ty });
     }
@@ -1263,6 +1303,8 @@ function attachZoomPanSurface(
       }
       viewportEl.classList.remove('zoom-pan-viewport', 'is-zoomed', 'is-dragging');
       contentEl.classList.remove('zoom-pan-content', 'is-zoomed');
+      if (hudBtn && typeof hudBtn.remove === 'function') hudBtn.remove();
+      hudBtn = null;
       if (contentEl.style) contentEl.style.transform = '';
     },
   };
@@ -1329,6 +1371,17 @@ function attachHorizontalRubberBand(scrollEl) {
     }
   };
 
+  const readLiveChildOffsetX = () => {
+    const first = scrollEl.children && scrollEl.children[0];
+    if (!first || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return 0;
+    const tr = window.getComputedStyle(first)?.transform;
+    if (!tr || tr === 'none') return 0;
+    const m = tr.match(/^matrix\(([^)]+)\)$/);
+    if (!m) return 0;
+    const vals = m[1].split(',').map(Number);
+    return vals.length === 6 && Number.isFinite(vals[4]) ? vals[4] : 0;
+  };
+
   const onWheel = (e) => {
     if (!e || e.ctrlKey || prefersReducedMotion()) return;
     const maxScroll = Math.max(0, (scrollEl.scrollWidth || 0) - (scrollEl.clientWidth || 0));
@@ -1346,13 +1399,26 @@ function attachHorizontalRubberBand(scrollEl) {
       return;
     }
 
-    cancelReboundAnims();
+    const rbDim = 120;
+    const rbCoeff = 0.55;
+    if (reboundAnims.size > 0) {
+      // Seamlessly continue from current rendered rebound frame rather than snapping to 0.
+      const liveX = clamp(readLiveChildOffsetX(), -14, 14);
+      cancelReboundAnims();
+      overscroll = liveX;
+      const absLive = Math.min(rbDim - 1, Math.abs(liveX));
+      rawOverscroll = absLive > 0.1
+        ? Math.sign(liveX) * clamp((rbDim * absLive) / (rbCoeff * (rbDim - absLive)), 0, 160)
+        : 0;
+    } else {
+      cancelReboundAnims();
+    }
     // Accumulate uncompressed delta first so small consecutive ticks stay strictly monotonic outward.
     rawOverscroll = clamp(rawOverscroll - primary * 0.22, -160, 160);
-    const damped = clamp(rubberBandOffset(rawOverscroll, 48, 0.55), -14, 14);
+    const damped = clamp(rubberBandOffset(rawOverscroll, rbDim, rbCoeff), -14, 14);
     applyOverscroll(damped);
     clearTimeout(settleTimer);
-    settleTimer = setTimeout(rebound, 90);
+    settleTimer = setTimeout(rebound, MOTION_DURATIONS.rubberBandSettle);
   };
 
   scrollEl.addEventListener('wheel', onWheel, { passive: true });

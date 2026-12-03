@@ -1259,3 +1259,119 @@ test('inline UX upgrades: collapsed Ctrl+F auto-expands, F5 refreshes, clear-che
   closeDiffBtn.click();
   assert.equal(env.elements.get('list').querySelector('.diff-panel'), null);
 });
+
+test('inline git diff defaults to auto-wrap with persistent manual toggle, W shortcut, binary suppression, and Escape collapse', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  const items = [
+    {
+      name: 'long.js',
+      path: 'D:\\repo\\long.js',
+      exists: true,
+      size: 200,
+      ext: '.js',
+      status: { key: 'modified', label: '修改' },
+      git: { added: 1, deleted: 0, binary: false },
+    },
+    {
+      name: 'logo.png',
+      path: 'D:\\repo\\logo.png',
+      exists: true,
+      size: 400,
+      ext: '.png',
+      status: { key: 'added', label: '新增' },
+      git: { added: 0, deleted: 0, binary: true },
+    },
+  ];
+  emitToolResult(env, {
+    title: 'Git 换行测试',
+    sourceMode: 'git',
+    git: { root: 'D:\\repo', scope: 'D:\\repo' },
+    maxVisible: 5,
+    items,
+  });
+
+  // 1) Text diff defaults to wrapped (is-wrap + aria-pressed="true") and wraps lines in .diff-content.
+  const listEl = env.elements.get('list');
+  const rows = listEl.querySelectorAll('.row');
+  rows[0].querySelector('.mini-btn.diff').click();
+  const req1 = env.posted.filter((m) => m.params?.name === 'get_git_diff').at(-1);
+  reply(env, req1.id, {
+    structuredContent: {
+      sections: [{
+        label: '未暂存',
+        added: 1,
+        deleted: 0,
+        binary: false,
+        hunks: [{ header: '@@ -1 +1 @@', lines: [{ t: '+', o: null, n: 1, s: 'const longLine = "abc";' }] }],
+      }],
+    },
+  });
+  await flush();
+
+  const panel = listEl.querySelector('.diff-panel');
+  const wrapBtn = panel.querySelector('.diff-wrap-btn');
+  assert.ok(panel.classList.contains('is-wrap'), 'diff panel must default to auto-wrap');
+  assert.ok(panel.querySelector('.diff-content'), 'diff lines must be wrapped inside .diff-content');
+  assert.ok(wrapBtn && wrapBtn.getAttribute('aria-pressed') === 'true');
+
+  // 2) Clicking manual toggle switches in-place without rebuilding panel, and persists via update_browser_prefs.
+  wrapBtn.click();
+  assert.equal(panel.classList.contains('is-wrap'), false);
+  assert.equal(wrapBtn.getAttribute('aria-pressed'), 'false');
+  assert.strictEqual(listEl.querySelector('.diff-panel'), panel, 'toggling wrap must update panel in place');
+  const prefReq = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
+  assert.ok(prefReq);
+  assert.equal(prefReq.params.arguments.diffWrap, false);
+
+  // 3) Pressing W toggles wrap back ON.
+  env.emitWindowEvent('keydown', { key: 'w', target: listEl, preventDefault() {} });
+  assert.equal(panel.classList.contains('is-wrap'), true);
+  assert.equal(wrapBtn.getAttribute('aria-pressed'), 'true');
+
+  // 4) Binary diff hides redundant wrap toggle button.
+  listEl.querySelectorAll('.row')[1].querySelector('.mini-btn.diff').click();
+  const req2 = env.posted.filter((m) => m.params?.name === 'get_git_diff').at(-1);
+  reply(env, req2.id, {
+    structuredContent: {
+      sections: [{ label: '未暂存', added: 0, deleted: 0, binary: true, hunks: [] }],
+    },
+  });
+  await flush();
+  const panels = listEl.querySelectorAll('.diff-panel');
+  assert.equal(panels.length, 2);
+  assert.equal(panels[1].querySelector('.diff-wrap-btn'), null, 'binary diff must not show useless wrap toggle');
+
+  // 5) Escape progressively collapses open diff panels when nothing is checked.
+  env.emitWindowEvent('keydown', { key: 'Escape', target: listEl, preventDefault() {} });
+  assert.equal(listEl.querySelectorAll('.diff-panel').length, 1);
+
+  // 6) Server payload diffWrap: false starts unwrapped.
+  emitToolResult(env, {
+    title: '初始不换行',
+    sourceMode: 'git',
+    diffWrap: false,
+    git: { root: 'D:\\repo', scope: 'D:\\repo' },
+    maxVisible: 5,
+    items: [items[0]],
+  });
+  listEl.querySelector('.mini-btn.diff').click();
+  const req3 = env.posted.filter((m) => m.params?.name === 'get_git_diff').at(-1);
+  reply(env, req3.id, {
+    structuredContent: {
+      sections: [{
+        label: '未暂存',
+        added: 1,
+        deleted: 0,
+        binary: false,
+        hunks: [{ header: '@@ -1 +1 @@', lines: [{ t: '+', o: null, n: 1, s: 'hello' }] }],
+      }],
+    },
+  });
+  await flush();
+  const unwrappedPanel = listEl.querySelector('.diff-panel');
+  assert.equal(unwrappedPanel.classList.contains('is-wrap'), false);
+  assert.equal(unwrappedPanel.querySelector('.diff-wrap-btn')?.getAttribute('aria-pressed'), 'false');
+});

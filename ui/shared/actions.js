@@ -325,12 +325,13 @@ function flashButtonCopied(btnEl) {
 
   if (prefersReducedMotion()) {
     btnEl.classList.add('is-copied');
+    const holdMs = window.WinExplorerMotion?.MOTION_DURATIONS?.copiedHold || 1150;
     const timerId = setTimeout(() => {
       btnEl.classList.remove('is-copied');
       if (copiedBtnCleanups.get(btnEl) === cancelTimer) {
         copiedBtnCleanups.delete(btnEl);
       }
-    }, 1150);
+    }, holdMs);
     const cancelTimer = () => {
       clearTimeout(timerId);
       if (copiedBtnCleanups.get(btnEl) === cancelTimer) {
@@ -467,7 +468,8 @@ function createStatusNotifier(statusEl, { durationMs = 2800, onToggle = null } =
     if (!immediate && typeof statusEl.getAnimations === 'function') {
       const anims = statusEl.getAnimations().filter((a) => a && a.playState === 'running');
       if (anims.length > 0) {
-        hideTimer = setTimeout(() => finishHide(seq), 180);
+        const hideFallbackMs = (window.WinExplorerMotion?.MOTION_DURATIONS?.exitFast || 115) + 45;
+        hideTimer = setTimeout(() => finishHide(seq), hideFallbackMs);
         Promise.allSettled(anims.map((a) => a.finished)).then(() => finishHide(seq));
         return;
       }

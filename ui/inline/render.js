@@ -357,7 +357,7 @@ function createDiffLine(line) {
 
 function createDiffPanel(item, entry) {
   const panel = document.createElement('div');
-  panel.className = 'diff-panel';
+  panel.className = state.diffWrap ? 'diff-panel is-wrap' : 'diff-panel';
   panel.dataset.diffFor = item.path;
   panel.setAttribute('role', 'region');
   panel.setAttribute('aria-label', `${item.name} 的 git 差异`);
@@ -385,6 +385,7 @@ function createDiffPanel(item, entry) {
     appendDiffNote(panel, '当前没有 git 改动');
     return panel;
   }
+  const hasTextDiff = sections.some((s) => !s.binary && Array.isArray(s.hunks) && s.hunks.length > 0);
   sections.forEach((section, secIdx) => {
     const head = document.createElement('div');
     head.className = 'diff-section-head';
@@ -402,13 +403,29 @@ function createDiffPanel(item, entry) {
       head.appendChild(del);
     }
     if (secIdx === 0) {
+      const headActions = document.createElement('div');
+      headActions.className = 'diff-head-actions';
+      if (hasTextDiff) {
+        const wrapBtn = document.createElement('button');
+        wrapBtn.type = 'button';
+        wrapBtn.className = 'mini-btn diff-wrap-btn';
+        wrapBtn.dataset.iconStart = 'wrap';
+        wrapBtn.textContent = '自动换行';
+        wrapBtn.setAttribute('aria-pressed', String(state.diffWrap));
+        wrapBtn.title = state.diffWrap
+          ? '自动换行已开启（点击改为横向滚动查看）'
+          : '当前为横向滚动（点击开启自动换行）';
+        wrapBtn.addEventListener('click', () => toggleDiffWrap());
+        headActions.appendChild(wrapBtn);
+      }
       const closeBtn = document.createElement('button');
       closeBtn.type = 'button';
       closeBtn.className = 'mini-btn diff-close-btn';
       closeBtn.textContent = '收起';
       closeBtn.setAttribute('aria-label', `收起 ${item.name} 的差异`);
       closeBtn.addEventListener('click', () => toggleDiff(item));
-      head.appendChild(closeBtn);
+      headActions.appendChild(closeBtn);
+      head.appendChild(headActions);
     }
     panel.appendChild(head);
     if (section.binary) {
@@ -421,13 +438,16 @@ function createDiffPanel(item, entry) {
     }
     const body = document.createElement('div');
     body.className = 'diff-body';
+    const content = document.createElement('div');
+    content.className = 'diff-content';
     for (const hunk of section.hunks) {
       const hunkHead = document.createElement('div');
       hunkHead.className = 'diff-hunk';
       hunkHead.textContent = hunk.header;
-      body.appendChild(hunkHead);
-      for (const line of hunk.lines) body.appendChild(createDiffLine(line));
+      content.appendChild(hunkHead);
+      for (const line of hunk.lines) content.appendChild(createDiffLine(line));
     }
+    body.appendChild(content);
     panel.appendChild(body);
     if (section.truncated) appendDiffNote(panel, '差异过长，仅显示前一部分', 'is-warn');
   });
@@ -570,6 +590,13 @@ function render() {
 
   renderStatusFilters(showStatusFilter);
 
+  const revealFrom = pendingExpandRevealFrom;
+  pendingExpandRevealFrom = -1;
+  const diffMotion = pendingDiffMotion;
+  pendingDiffMotion = null;
+  const collapseFlipRects = pendingCollapseFlipRects;
+  pendingCollapseFlipRects = null;
+
   if (totalAll === 0) {
     renderCollapseBar(false, 0, limit);
     const emptyIcon = state.sourceMode === 'git' ? 'check' : 'folder';
@@ -601,10 +628,6 @@ function render() {
 
   renderCollapseBar(hasOverflow, totalAll, limit);
 
-  const revealFrom = pendingExpandRevealFrom;
-  pendingExpandRevealFrom = -1;
-  const diffMotion = pendingDiffMotion;
-  pendingDiffMotion = null;
   const frag = document.createDocumentFragment();
   let revealPanelEl = null;
   visibleItems.forEach((item, idx) => {
@@ -637,12 +660,8 @@ function render() {
         easing: window.WinExplorerMotion.MOTION_EASINGS.springCrisp,
       });
     }
-    if (diffMotion.prevRowRects && diffMotion.prevRowRects.size > 0) {
-      const remapped = new Map();
-      for (const rowEl of elList.querySelectorAll('.row')) {
-        const prevRect = diffMotion.prevRowRects.get(normalizeUiPath(rowEl.dataset?.path));
-        if (prevRect) remapped.set(rowEl, prevRect);
-      }
+    if (diffMotion.prevRects && diffMotion.prevRects.size > 0) {
+      const remapped = remapInlineListRects(diffMotion.prevRects);
       window.WinExplorerMotion.playFlip(remapped, null, {
         duration: diffMotion.isClosing
           ? window.WinExplorerMotion.MOTION_DURATIONS.exitBase
@@ -652,6 +671,16 @@ function render() {
           : window.WinExplorerMotion.MOTION_EASINGS.springCrisp,
       });
     }
+  } else if (collapseFlipRects && collapseFlipRects.size > 0 && window.WinExplorerMotion) {
+    const remapped = remapInlineListRects(collapseFlipRects);
+    window.WinExplorerMotion.playFlip(remapped, null, {
+      duration: state.collapsed
+        ? window.WinExplorerMotion.MOTION_DURATIONS.exitBase
+        : window.WinExplorerMotion.MOTION_DURATIONS.enterBase,
+      easing: state.collapsed
+        ? window.WinExplorerMotion.MOTION_EASINGS.exit
+        : window.WinExplorerMotion.MOTION_EASINGS.springCrisp,
+    });
   }
 
   restoreListFocus(elList, listFocusSnapshot, {

@@ -215,6 +215,7 @@ const PREF_VALIDATORS = {
   sortDir: (v) => v === 'asc' || v === 'desc',
   terminalApp: (v) => VALID_TERMINAL_APPS.has(v),
   wtMode: (v) => v === 'new_tab' || v === 'new_window',
+  diffWrap: (v) => typeof v === 'boolean',
 };
 
 export async function handleUpdateBrowserPrefs(args, { stateStore, shell, browserService }) {
@@ -763,6 +764,7 @@ export const BROWSER_TOOLS = [
           sortDir: { type: 'string', enum: ['asc', 'desc'] },
           terminalApp: { type: 'string', enum: ['auto', 'wt', 'pwsh', 'gitbash', 'powershell'] },
           wtMode: { type: 'string', enum: ['new_tab', 'new_window'] },
+          diffWrap: { type: 'boolean' },
         },
       },
       _meta: { ui: { visibility: ['app'] } },

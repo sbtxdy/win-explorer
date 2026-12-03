@@ -99,7 +99,7 @@ const elBtnSubmit = document.getElementById('btn-submit');
 const elStatus = document.getElementById('status-bar');
 const elCtxMenu = document.getElementById('ctx-menu');
 const elLightbox = document.getElementById('img-lightbox');
-const elLightboxBody = elLightbox?.querySelector?.('.img-lightbox-body') || null;
+const elLightboxBody = document.getElementById('img-lightbox-body') || elLightbox?.querySelector?.('.img-lightbox-body') || null;
 const elLightboxTitle = document.getElementById('img-lightbox-title');
 const elLightboxMeta = document.getElementById('img-lightbox-meta');
 const elLightboxImg = document.getElementById('img-lightbox-img');
@@ -473,6 +473,7 @@ function ensureLightboxZoomPan() {
       maxScale: 4,
       toggleScale: 2.2,
       allowClickToggle: true,
+      showHud: true,
     });
   }
   return lightboxZoomPan;

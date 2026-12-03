@@ -381,6 +381,10 @@
   .filter-indicator {
     transition: opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
   }
+
+  :where(.filter-chip, .collapse-bar):is([data-pressed="true"], :active) {
+    filter: var(--reduced-press-filter);
+  }
 }
 
 /* Unified Borderless Finder-Style Rows (base shared in theme.css) */
@@ -557,6 +561,7 @@
 
 .diff-section-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1-5);
   padding: var(--space-1-5) var(--space-2-5);
@@ -568,8 +573,27 @@
   border-bottom: 1px solid var(--border-hairline);
 }
 
-.diff-close-btn {
+.diff-head-actions {
   margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.diff-wrap-btn {
+  --icon-style-size: 12px;
+  --icon-style-spacing: 4px;
+}
+
+.diff-wrap-btn[aria-pressed="true"] {
+  color: var(--text-info);
+  background: var(--bg-info);
+  font-weight: var(--fw-semibold);
+}
+
+.diff-wrap-btn[aria-pressed="true"]:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--bg-info) 82%, var(--ring-primary) 18%);
+  color: var(--text-info);
 }
 
 .diff-section-head .add,
@@ -582,12 +606,18 @@
 .diff-body {
   max-height: 260px;
   overflow: auto;
+  overscroll-behavior: contain;
   scrollbar-width: thin;
   padding: var(--space-1) 0 var(--space-2);
   font-family: var(--font-mono-ui);
   font-size: var(--fs-caption);
   line-height: 1.54;
   background: var(--bg-primary);
+}
+
+.diff-content {
+  width: max-content;
+  min-width: 100%;
 }
 
 .diff-hunk {
@@ -600,8 +630,8 @@
 
 .diff-line {
   display: grid;
-  grid-template-columns: 3.4em 3.4em max-content;
-  min-width: max-content;
+  grid-template-columns: 3.4em 3.4em minmax(max-content, 1fr);
+  min-width: 100%;
 }
 
 .diff-ln {
@@ -617,6 +647,36 @@
   padding: 0 var(--space-2-5) 0 var(--space-1);
   white-space: pre;
   color: var(--text-primary);
+}
+
+.diff-panel.is-wrap .diff-body {
+  overflow-x: hidden;
+}
+
+.diff-panel.is-wrap .diff-content {
+  width: 100%;
+  min-width: 0;
+}
+
+.diff-panel.is-wrap .diff-hunk {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diff-panel.is-wrap .diff-line {
+  grid-template-columns: 3.4em 3.4em minmax(0, 1fr);
+  min-width: 0;
+}
+
+.diff-panel.is-wrap .diff-code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.diff-panel.is-wrap .diff-line:not(.meta) .diff-code {
+  padding-inline-start: calc(var(--space-1) + 1ch);
+  text-indent: -1ch;
 }
 
 .diff-line.add {

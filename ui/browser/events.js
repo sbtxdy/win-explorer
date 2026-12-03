@@ -492,6 +492,19 @@ function bindToolbarEvents() {
   });
   el.quickLookDialog.addEventListener('keydown', (e) => {
     if (handlePdfQuickLookKeydown(e)) return;
+    if (handleArchiveQuickLookKeydown(e)) return;
+    if (e.key === '0' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const tag = ((e.target && e.target.tagName) || '').toUpperCase();
+      if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+        const zoomCtrl = activeQuickLookZoomPan || activePdfZoomPan;
+        if (zoomCtrl && typeof zoomCtrl.getState === 'function' && zoomCtrl.getState().zoomed) {
+          e.preventDefault();
+          e.stopPropagation();
+          zoomCtrl.setZoom(1);
+          return;
+        }
+      }
+    }
     if (e.key === ' ' && !e.repeat && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
       if (e.target !== el.quickLookDialog) {
         const tag = ((e.target && e.target.tagName) || '').toUpperCase();
@@ -663,18 +676,26 @@ function handleGlobalKeydown(e) {
     }
   }
 
+  if (e.key === 'Escape') {
+    if (state.selectedPaths.size > 1) {
+      e.preventDefault();
+      clearSelectionWithUndo({ keepSinglePath: state.selectedPath || null });
+      return;
+    }
+    if (state.query) {
+      e.preventDefault();
+      clearSearchState();
+      reloadIntendedView({ preserveQuery: false });
+      return;
+    }
+  }
+
   const items = getCurrentItems();
   if (!items.length) return;
 
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
     e.preventDefault();
     selectAllItems();
-    return;
-  }
-
-  if (e.key === 'Escape' && state.selectedPaths.size > 1) {
-    e.preventDefault();
-    clearSelectionWithUndo({ keepSinglePath: state.selectedPath || null });
     return;
   }
 

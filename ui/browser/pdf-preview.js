@@ -146,6 +146,7 @@ function renderPdfQuickLook(item, pdf, meta) {
   toolbar.appendChild(pager);
 
   const textCopyBtn = makePdfButton('复制文本', 'pill-btn ql-pdf-copy');
+  textCopyBtn.dataset.iconStart = 'copy';
   toolbar.appendChild(textCopyBtn);
 
   const infoBar = buildPdfMetaBar(data.info);
@@ -202,7 +203,10 @@ function renderPdfQuickLook(item, pdf, meta) {
           : '',
       });
       if (navDir !== 'none' && window.WinExplorerMotion) {
-        window.WinExplorerMotion.animateDirectionalEnter(stage, navDir, { distance: 10, duration: 170 });
+        window.WinExplorerMotion.animateDirectionalEnter(stage, navDir, {
+          distance: 10,
+          duration: window.WinExplorerMotion.MOTION_DURATIONS.enterFast,
+        });
       }
       return;
     }
@@ -251,7 +255,10 @@ function renderPdfQuickLook(item, pdf, meta) {
     }
 
     if (navDir !== 'none' && window.WinExplorerMotion) {
-      window.WinExplorerMotion.animateDirectionalEnter(stage, navDir, { distance: 10, duration: 170 });
+      window.WinExplorerMotion.animateDirectionalEnter(stage, navDir, {
+        distance: 10,
+        duration: window.WinExplorerMotion.MOTION_DURATIONS.enterFast,
+      });
     }
   }
 
@@ -273,7 +280,7 @@ function renderPdfQuickLook(item, pdf, meta) {
     }
     cleanupPdfZoomPan();
     stage.replaceChildren();
-    setEmptyMessage(stage, '正在渲染页面...', 'ql-placeholder');
+    setEmptyMessage(stage, '正在渲染页面…', 'ql-placeholder');
     syncToolbar();
     const seq = ++pdfPageReqSeq;
     rpc.callServerTool(

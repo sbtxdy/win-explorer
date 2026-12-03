@@ -51,6 +51,7 @@ export function serializePrefs(appState) {
     sortDir: appState.sortDir || 'asc',
     terminalApp: appState.terminalApp || 'auto',
     wtMode: appState.wtMode || 'new_tab',
+    diffWrap: appState.diffWrap !== false,
   };
 }
 

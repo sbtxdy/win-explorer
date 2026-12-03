@@ -25,6 +25,7 @@ const ARCHIVE_QUICK_LOOK_EXTS = [
 const ARCHIVE_FILTER_ROW_LIMIT = 500;
 
 let archiveEntryReqSeq = 0;
+let activeArchiveNav = null;
 
 function isArchiveQuickLookItem(item) {
   if (!item || item.isDirectory || !item.path) return false;
@@ -34,6 +35,21 @@ function isArchiveQuickLookItem(item) {
 
 function resetArchiveQuickLookState() {
   archiveEntryReqSeq += 1;
+  activeArchiveNav = null;
+}
+
+function handleArchiveQuickLookKeydown(e) {
+  if (!activeArchiveNav || !el.quickLookDialog.open) return false;
+  const tag = ((e.target && e.target.tagName) || '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return false;
+  const isBackShortcut = (e.altKey && e.key === 'ArrowLeft') || (!e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'Backspace');
+  if (!isBackShortcut) return false;
+  if (activeArchiveNav.goBack()) {
+    e.preventDefault();
+    e.stopPropagation();
+    return true;
+  }
+  return false;
 }
 
 function normalizeArchiveEntryPath(rawPath) {
@@ -392,7 +408,7 @@ function renderArchiveQuickLook(item, archive, meta) {
           actRow.className = 'ql-archive-notice-actions';
           const back = document.createElement('button');
           back.type = 'button';
-          back.className = 'pill-btn';
+          back.className = 'pill-btn ql-archive-back';
           back.textContent = '返回列表';
           back.addEventListener('click', () => renderList('back', node.entryPath));
           const openBtn = document.createElement('button');
@@ -427,8 +443,28 @@ function renderArchiveQuickLook(item, archive, meta) {
       focusIfAvailable(targetFocus);
     }
     if (navDir !== 'none' && window.WinExplorerMotion) {
-      window.WinExplorerMotion.animateDirectionalEnter(content, navDir, { distance: 10, duration: 170 });
+      window.WinExplorerMotion.animateDirectionalEnter(content, navDir, {
+        distance: 10,
+        duration: window.WinExplorerMotion.MOTION_DURATIONS.enterFast,
+      });
     }
+  };
+
+  activeArchiveNav = {
+    goBack() {
+      const backBtn = content.querySelector('.ql-archive-back');
+      if (backBtn && typeof backBtn.click === 'function') {
+        backBtn.click();
+        return true;
+      }
+      if (!searchInput.value.trim() && currentDir) {
+        currentDir = archiveEntryParentDir(currentDir);
+        renderCrumbs();
+        renderList('back');
+        return true;
+      }
+      return false;
+    },
   };
 
   searchInput.addEventListener('input', () => {
@@ -496,6 +532,7 @@ function renderArchiveEntryPreview({ item, archivePath, entry, content, renderLi
   const copyBtn = document.createElement('button');
   copyBtn.type = 'button';
   copyBtn.className = 'pill-btn ql-archive-copy';
+  copyBtn.dataset.iconStart = 'copy';
   copyBtn.textContent = '复制内容';
   copyBtn.style.display = 'none';
   copyBtn.addEventListener('click', async () => {
@@ -517,7 +554,10 @@ function renderArchiveEntryPreview({ item, archivePath, entry, content, renderLi
   content.className = 'ql-archive-content ql-archive-entry';
   content.replaceChildren(head, bodyWrap);
   if (window.WinExplorerMotion) {
-    window.WinExplorerMotion.animateDirectionalEnter(content, 'forward', { distance: 10, duration: 170 });
+    window.WinExplorerMotion.animateDirectionalEnter(content, 'forward', {
+      distance: 10,
+      duration: window.WinExplorerMotion.MOTION_DURATIONS.enterFast,
+    });
   }
 
   rpc

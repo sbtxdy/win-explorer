@@ -276,7 +276,7 @@ function playListNavMotion(direction) {
   if (window.WinExplorerMotion && typeof window.WinExplorerMotion.animateDirectionalEnter === 'function') {
     window.WinExplorerMotion.animateDirectionalEnter(el.listContainer, direction, {
       distance: 10,
-      duration: 180,
+      duration: window.WinExplorerMotion.MOTION_DURATIONS.enterFast,
     });
   }
 }
@@ -1339,7 +1339,7 @@ function openTrashConfirmDialog(items, triggerEl = null) {
     }
     if (targets.length > 8) {
       const li = document.createElement('li');
-      li.textContent = `... 以及其余 ${targets.length - 8} 项`;
+      li.textContent = `… 以及其余 ${targets.length - 8} 项`;
       el.actionDialogList.appendChild(li);
     }
     el.actionDialogList.style.display = 'block';

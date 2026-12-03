@@ -260,7 +260,8 @@ html, body {
   .ql-pdf-tab:is([data-pressed="true"], :active),
   .ql-sqlite-btn:is([data-pressed="true"], :active):not(:disabled),
   .ql-archive-crumb:is([data-pressed="true"], :active),
-  .ql-media-rate:is([data-pressed="true"], :active) {
+  .ql-media-rate:is([data-pressed="true"], :active),
+  .toast-action:is([data-pressed="true"], :active) {
     transform: scale(0.965);
     transition-duration: var(--motion-dur-press);
     transition-timing-function: var(--motion-ease-press);
@@ -283,8 +284,8 @@ html, body {
     transition: opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
   }
 
-  :where(.icon-btn, .pill-btn, .tab-btn, .root-chip:not(.invalid), .crumb-btn, .ql-pdf-tab, .ql-sqlite-btn, .ql-archive-crumb, .ql-media-rate):is([data-pressed="true"], :active):not(:disabled) {
-    filter: brightness(0.93);
+  :where(.icon-btn, .pill-btn, .tab-btn, .root-chip:not(.invalid), .crumb-btn, .ql-pdf-tab, .ql-sqlite-btn, .ql-archive-crumb, .ql-media-rate, .toast-action):is([data-pressed="true"], :active):not(:disabled) {
+    filter: var(--reduced-press-filter);
   }
 }
 
@@ -930,15 +931,30 @@ html, body {
   opacity: 0.6;
 }
 
-/* Floating Liquid Glass Batch Action Dock */
+/* Floating Liquid Glass Batch Action Dock (true overlay — zero CLS on list) */
+.list-container:has(~ .batch-bar.is-open) {
+  padding-bottom: 72px;
+  scroll-padding-block-end: 78px;
+}
+
+@container browser-app (max-width: 640px) {
+  .list-container:has(~ .batch-bar.is-open) {
+    padding-bottom: 112px;
+    scroll-padding-block-end: 118px;
+  }
+}
+
 .batch-bar {
-  position: relative;
+  position: absolute;
+  inset-inline: var(--space-3);
+  inset-block-end: var(--space-2-5);
+  z-index: 30;
   anchor-name: --browser-batch-bar;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-  margin: var(--space-1-5) var(--space-3) var(--space-2-5);
+  margin: 0;
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-lg);
   border: 1px solid var(--glass-border);
@@ -1021,7 +1037,9 @@ html, body {
 
 @container browser-app (max-width: 540px) {
   .batch-bar {
-    margin: var(--space-1) var(--space-2) var(--space-2);
+    inset-inline: var(--space-2);
+    inset-block-end: var(--space-2);
+    margin: 0;
     gap: var(--space-1-5);
     padding: var(--space-2) var(--space-2-5);
   }
@@ -1179,6 +1197,10 @@ html, body {
 .ql-text-next[aria-disabled='true'] {
   opacity: 0.55;
   cursor: default;
+}
+
+.ql-text-copy {
+  margin-inline-start: auto;
 }
 
 .ql-code {

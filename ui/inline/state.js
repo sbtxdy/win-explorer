@@ -57,6 +57,7 @@ const state = {
   lastToolInputArgs: null,
   git: null,
   diffs: new Map(),
+  diffWrap: true,
 };
 
 const elTitle = document.getElementById('title');
@@ -83,6 +84,7 @@ const refreshSpinner = createDelayedSpinner(elBtnRefresh, { delayMs: 160 });
 let lastCheckedCount = 0;
 let pendingExpandRevealFrom = -1;
 let pendingDiffMotion = null;
+let pendingCollapseFlipRects = null;
 
 const rpc = window.WinExplorerRpc.createBridge({
   appName: 'Win Explorer Inline Card',
@@ -178,6 +180,7 @@ function applyPayload(sc) {
   lastCheckedCount = 0;
   pendingExpandRevealFrom = -1;
   pendingDiffMotion = null;
+  pendingCollapseFlipRects = null;
   state.title = sc.title || '产出文件列表';
   state.sourceDir = sc.sourceDir || null;
   state.sourceMode = sc.sourceMode || 'list';
@@ -185,6 +188,7 @@ function applyPayload(sc) {
   state.items = Array.isArray(sc.items) ? sc.items : [];
   state.git = sc.git && typeof sc.git === 'object' ? sc.git : null;
   state.diffs.clear();
+  state.diffWrap = sc.diffWrap !== false;
   state.truncated = Boolean(sc.truncated);
   state.omittedCount = Number.isInteger(sc.omittedCount) && sc.omittedCount > 0 ? sc.omittedCount : 0;
   state.totalCount = Number.isInteger(sc.totalCount) && sc.totalCount >= state.items.length ? sc.totalCount : null;
@@ -410,25 +414,82 @@ function getDiffMenuOptions(item) {
 
 let diffToken = 0;
 
-function captureInlineRowRects() {
+function captureInlineListRects() {
   const map = new Map();
   if (!elList || typeof elList.querySelectorAll !== 'function') return map;
   const rows = Array.from(elList.querySelectorAll('.row'));
-  const raw = window.WinExplorerMotion?.captureRects(rows);
+  const panels = Array.from(elList.querySelectorAll('.diff-panel'));
+  const targets = [...rows, ...panels];
+  if (elCollapseBar && elCollapseBar.classList?.contains('show')) {
+    targets.push(elCollapseBar);
+  }
+  const raw = window.WinExplorerMotion?.captureRects(targets);
   if (!raw) return map;
-  for (const [rowEl, rect] of raw) {
-    const key = normalizeUiPath(rowEl.dataset?.path);
-    if (key) map.set(key, rect);
+  for (const [node, rect] of raw) {
+    if (node === elCollapseBar) {
+      map.set('collapse-bar', rect);
+    } else if (node.classList?.contains('diff-panel')) {
+      const key = normalizeUiPath(node.dataset?.diffFor);
+      if (key) map.set(`diff:${key}`, rect);
+    } else {
+      const key = normalizeUiPath(node.dataset?.path);
+      if (key) map.set(`row:${key}`, rect);
+    }
   }
   return map;
+}
+
+function remapInlineListRects(prevRects) {
+  const remapped = new Map();
+  if (!prevRects || prevRects.size === 0 || !elList) return remapped;
+  for (const rowEl of elList.querySelectorAll('.row')) {
+    const prevRect = prevRects.get(`row:${normalizeUiPath(rowEl.dataset?.path)}`);
+    if (prevRect) remapped.set(rowEl, prevRect);
+  }
+  for (const panelEl of elList.querySelectorAll('.diff-panel')) {
+    const prevRect = prevRects.get(`diff:${normalizeUiPath(panelEl.dataset?.diffFor)}`);
+    if (prevRect) remapped.set(panelEl, prevRect);
+  }
+  if (elCollapseBar && elCollapseBar.classList?.contains('show') && prevRects.has('collapse-bar')) {
+    remapped.set(elCollapseBar, prevRects.get('collapse-bar'));
+  }
+  return remapped;
+}
+
+function toggleDiffWrap() {
+  const prevRects = captureInlineListRects();
+  state.diffWrap = !state.diffWrap;
+  const nextTitle = state.diffWrap
+    ? '自动换行已开启（点击改为横向滚动查看）'
+    : '当前为横向滚动（点击开启自动换行）';
+  for (const panel of elList.querySelectorAll('.diff-panel')) {
+    panel.classList.toggle('is-wrap', state.diffWrap);
+    const wrapBtn = panel.querySelector('.diff-wrap-btn');
+    if (wrapBtn) {
+      wrapBtn.setAttribute('aria-pressed', String(state.diffWrap));
+      wrapBtn.title = nextTitle;
+    }
+  }
+  if (window.WinExplorerMotion && prevRects.size > 0) {
+    const remapped = remapInlineListRects(prevRects);
+    window.WinExplorerMotion.playFlip(remapped, null, {
+      duration: window.WinExplorerMotion.MOTION_DURATIONS.enterBase,
+      easing: window.WinExplorerMotion.MOTION_EASINGS.springCrisp,
+    });
+  }
+  reportSize();
+  announceAria(state.diffWrap ? '已开启差异自动换行' : '已切换为横向滚动查看差异');
+  if (typeof rpc.callServerTool === 'function') {
+    Promise.resolve(rpc.callServerTool('update_browser_prefs', { diffWrap: state.diffWrap })).catch(() => {});
+  }
 }
 
 async function loadDiff(item) {
   const key = diffKey(item);
   const token = ++diffToken;
-  const prevRowRects = captureInlineRowRects();
+  const prevRects = captureInlineListRects();
   state.diffs.set(key, { status: 'loading', token });
-  pendingDiffMotion = { prevRowRects, revealKey: key, isClosing: false };
+  pendingDiffMotion = { prevRects, revealKey: key, isClosing: false };
   render();
   const isCurrent = () => state.diffs.get(key)?.token === token;
   try {
@@ -440,14 +501,14 @@ async function loadDiff(item) {
     if (!isCurrent()) return;
     const data = res?.structuredContent;
     if (!data || !Array.isArray(data.sections)) throw new Error('缺少差异数据');
-    const readyRowRects = captureInlineRowRects();
+    const readyRects = captureInlineListRects();
     state.diffs.set(key, { status: 'ready', token, data });
-    pendingDiffMotion = { prevRowRects: readyRowRects, revealKey: key, isClosing: false };
+    pendingDiffMotion = { prevRects: readyRects, revealKey: key, isClosing: false };
   } catch (err) {
     if (!isCurrent()) return;
-    const errRowRects = captureInlineRowRects();
+    const errRects = captureInlineListRects();
     state.diffs.set(key, { status: 'error', token, error: err.message });
-    pendingDiffMotion = { prevRowRects: errRowRects, revealKey: key, isClosing: false };
+    pendingDiffMotion = { prevRects: errRects, revealKey: key, isClosing: false };
   }
   render();
 }
@@ -456,7 +517,7 @@ function toggleDiff(item) {
   if (!canShowDiff(item)) return;
   const key = diffKey(item);
   if (state.diffs.has(key)) {
-    const prevRowRects = captureInlineRowRects();
+    const prevRects = captureInlineListRects();
     const existingPanel = Array.from(elList.querySelectorAll('.diff-panel')).find(
       (p) => normalizeUiPath(p.dataset?.diffFor) === key
     );
@@ -471,7 +532,7 @@ function toggleDiff(item) {
       });
     }
     state.diffs.delete(key);
-    pendingDiffMotion = { prevRowRects, revealKey: null, isClosing: true };
+    pendingDiffMotion = { prevRects, revealKey: null, isClosing: true };
     render();
     announceAria(`已收起 ${item.name} 的差异`);
     return;

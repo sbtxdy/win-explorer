@@ -326,6 +326,90 @@ test('attachZoomPanSurface handles anchored zoom, bounded rubber-band drag, and 
   assert.equal(img.style.transform, '');
 });
 
+test('attachZoomPanSurface showHud mounts contextual reset pill that appears only when zoomed', () => {
+  const { dom, motion } = loadMotionModule();
+  const vp = dom.document.createElement('div');
+  vp.clientWidth = 400;
+  vp.clientHeight = 300;
+  vp.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 300 });
+  const img = dom.document.createElement('img');
+  img.offsetWidth = 300;
+  img.offsetHeight = 200;
+  vp.appendChild(img);
+
+  const ctrl = motion.attachZoomPanSurface(vp, img, {
+    minScale: 1,
+    maxScale: 4,
+    toggleScale: 2,
+    showHud: true,
+  });
+  const hud = vp.querySelector('.zoom-hud');
+  assert.ok(hud, 'showHud must mount .zoom-hud reset pill');
+  assert.equal(hud.getAttribute('aria-hidden'), 'true');
+  assert.equal(hud.tabIndex, -1);
+
+  ctrl.toggleZoom({ clientX: 200, clientY: 150 });
+  assert.equal(hud.getAttribute('aria-hidden'), 'false');
+  assert.equal(hud.tabIndex, 0);
+  assert.equal(hud.inert, false);
+  assert.equal(hud.textContent, '200% · 重置');
+
+  // Focusing & clicking .zoom-hud must move focus off the hidden button before setting aria-hidden="true".
+  const dialogHost = dom.document.createElement('dialog');
+  dialogHost.tabIndex = -1;
+  dialogHost.appendChild(vp);
+  dom.document.body.appendChild(dialogHost);
+  hud.focus();
+  assert.strictEqual(dom.document.activeElement, hud);
+
+  hud.click();
+  assert.equal(ctrl.getState().scale, 1);
+  assert.equal(hud.getAttribute('aria-hidden'), 'true');
+  assert.equal(hud.tabIndex, -1);
+  assert.equal(hud.inert, true);
+  assert.notStrictEqual(dom.document.activeElement, hud, 'hiding .zoom-hud must not leave focus trapped on aria-hidden button');
+
+  ctrl.destroy();
+  assert.equal(vp.querySelector('.zoom-hud'), null, 'destroy must remove .zoom-hud');
+});
+
+test('JS motion callers avoid hardcoded numeric durations and overlay dock avoids layout jump', () => {
+  const jsFiles = [
+    'ui/shared/actions.js',
+    'ui/shared/context-menu.js',
+    'ui/inline/state.js',
+    'ui/inline/render.js',
+    'ui/inline/events.js',
+    'ui/browser/state.js',
+    'ui/browser/render.js',
+    'ui/browser/events.js',
+    'ui/browser/quick-look-shared.js',
+    'ui/browser/pdf-preview.js',
+    'ui/browser/sqlite-preview.js',
+    'ui/browser/archive-preview.js',
+    'ui/browser/media-preview.js',
+    'ui/question/state.js',
+    'ui/question/render.js',
+    'ui/question/events.js',
+  ];
+  for (const rel of jsFiles) {
+    const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    assert.doesNotMatch(
+      src,
+      /\b(?:animateDirectionalEnter|animateClipReveal|playFlip|spawnExitGhost)\s*\([^)]*duration\s*:\s*\d+/s,
+      `${rel} must use WinExplorerMotion.MOTION_DURATIONS instead of literal duration numbers`
+    );
+  }
+  const browserCss = fs.readFileSync(path.join(ROOT, 'ui/browser/browser.css'), 'utf8');
+  assert.match(browserCss, /\.batch-bar\s*\{[^}]*position:\s*absolute;/, '.batch-bar must be an absolute overlay to avoid 0-CLS list jumps');
+  assert.match(browserCss, /scroll-padding-block-end:\s*78px;/, 'overlay .batch-bar must pad list scrollIntoView clearance');
+  assert.match(browserCss, /var\(--reduced-press-filter\)/, 'browser.css reduced motion press must use theme-aware token');
+  const questionCss = fs.readFileSync(path.join(ROOT, 'ui/question/question.css'), 'utf8');
+  assert.match(questionCss, /var\(--reduced-press-filter\)/, 'question.css reduced motion press must use theme-aware token');
+  const inlineCss = fs.readFileSync(path.join(ROOT, 'ui/inline/inline.css'), 'utf8');
+  assert.match(inlineCss, /var\(--reduced-press-filter\)/, 'inline.css reduced motion press must use theme-aware token');
+});
+
 test('attachHorizontalRubberBand stays monotonic on small wheel ticks and cancels all child animations on interrupt', () => {
   const { dom, motion, animations } = loadMotionModule({ withAnimations: true });
   const timers = [];
@@ -354,11 +438,14 @@ test('attachHorizontalRubberBand stays monotonic on small wheel ticks and cancel
   }
   assert.ok(vals[0] > 0 && vals[1] > vals[0] && vals[2] > vals[1], `expected monotonic outward overscroll, got ${vals}`);
 
-  // Trigger rebound across all 3 children, then interrupt with another wheel event -> ALL 3 animations must cancel!
+  // Trigger rebound across all 3 children, then interrupt with another wheel event -> ALL 3 animations must cancel and continue outward from live offset (6px)!
   timers.at(-1)();
   assert.equal(animations.length, 3);
   bar.dispatch('wheel', { deltaX: -20, deltaY: 0, ctrlKey: false });
   assert.ok(animations.every((a) => a.cancelled), 'all child rebound animations must cancel on interrupt');
+  const resumedMatch = String(c1.style.transform || '').match(/translate3d\(([-\d.]+)px/);
+  const resumedPx = Number(resumedMatch ? resumedMatch[1] : 0);
+  assert.ok(resumedPx > 6 && resumedPx < 9.5, `interrupting rebound at live 6px must continue smoothly outward without jumping, got ${resumedPx}`);
 
   detach();
 });

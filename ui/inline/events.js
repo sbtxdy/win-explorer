@@ -55,6 +55,7 @@ elCollapseBar.addEventListener('click', () => {
   const limit = state.maxVisible || 5;
   if (state.items.length <= limit) return;
   const expanding = state.collapsed;
+  pendingCollapseFlipRects = captureInlineListRects();
   state.collapsed = !state.collapsed;
   if (expanding) {
     pendingExpandRevealFrom = limit;
@@ -131,10 +132,43 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
-  if (e.key === 'Escape' && state.checkedPaths.size > 0) {
-    e.preventDefault();
-    clearInlineCheckedSelection();
-    return;
+  if (e.key === 'Escape') {
+    if (state.checkedPaths.size > 0) {
+      e.preventDefault();
+      clearInlineCheckedSelection();
+      return;
+    }
+    if (state.diffs.size > 0) {
+      const selectedDiffItem = state.selectedPath
+        ? state.items.find((it) => samePath(it.path, state.selectedPath) && state.diffs.has(diffKey(it)))
+        : null;
+      const openKeys = Array.from(state.diffs.keys());
+      const fallbackDiffItem = selectedDiffItem || (
+        openKeys.length > 0
+          ? state.items.find((it) => diffKey(it) === openKeys[openKeys.length - 1])
+          : null
+      );
+      if (fallbackDiffItem) {
+        e.preventDefault();
+        toggleDiff(fallbackDiffItem);
+        return;
+      }
+    }
+    if (state.statusFilter || state.filterQuery) {
+      e.preventDefault();
+      resetInlineFilters();
+      render();
+      announceAria('已清除筛选条件');
+      return;
+    }
+  }
+
+  if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'w') {
+    if (elList.querySelector('.diff-wrap-btn')) {
+      e.preventDefault();
+      toggleDiffWrap();
+      return;
+    }
   }
 
   const { visibleItems, filtered } = computeViewState();
