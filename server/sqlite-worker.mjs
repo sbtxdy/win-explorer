@@ -9,6 +9,8 @@ const MAX_CELL_STR_LEN = 2000;
 const DEFAULT_MAX_SQLITE_TABLES = 200;
 const DEFAULT_PAGE_LIMIT = 50;
 const MAX_PAGE_LIMIT = 200;
+const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 
 function quoteIdent(name) {
   return `"${String(name).replace(/"/g, '""')}"`;
@@ -17,7 +19,10 @@ function quoteIdent(name) {
 function serializeCellValue(val) {
   if (val === null || val === undefined) return null;
   if (val instanceof Uint8Array || Buffer.isBuffer(val)) return `[BLOB ${val.byteLength} B]`;
-  if (typeof val === 'bigint') return val.toString();
+  if (typeof val === 'bigint') {
+    return val >= MIN_SAFE_BIGINT && val <= MAX_SAFE_BIGINT ? Number(val) : val.toString();
+  }
+  if (typeof val === 'number' && !Number.isFinite(val)) return String(val);
   if (typeof val === 'string') {
     return val.length > MAX_CELL_STR_LEN ? `${val.slice(0, MAX_CELL_STR_LEN)}…` : val;
   }
@@ -42,7 +47,15 @@ async function runInspect({ dbPath, table, offset, limit, maxTables }) {
   }
   let db = null;
   try {
-    db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true, readBigInts: true });
+    } catch (openErr) {
+      if (openErr?.code === 'ERR_INVALID_ARG_VALUE' || openErr instanceof TypeError) {
+        db = new DatabaseSync(dbPath, { readOnly: true });
+      } else {
+        throw openErr;
+      }
+    }
     try {
       db.exec(`PRAGMA busy_timeout = ${SQLITE_WORKER_BUSY_TIMEOUT_MS}; PRAGMA query_only = ON;`);
     } catch {
@@ -91,16 +104,26 @@ async function runInspect({ dbPath, table, offset, limit, maxTables }) {
     const activeObj = (requestedName && tables.find((t) => t.name === requestedName)) || tables[0];
 
     try {
-      const colRows = db.prepare(`PRAGMA table_info(${quoteIdent(activeObj.name)})`).all();
-      let columns = colRows.map((c) => ({
-        name: String(c.name),
-        type: String(c.type || ''),
-        pk: Boolean(c.pk),
-        notnull: Boolean(c.notnull),
-      }));
+      let colRows;
+      try {
+        colRows = db.prepare(`PRAGMA table_xinfo(${quoteIdent(activeObj.name)})`).all();
+      } catch {
+        colRows = db.prepare(`PRAGMA table_info(${quoteIdent(activeObj.name)})`).all();
+      }
+      let columns = colRows
+        .filter((c) => Number(c.hidden) !== 1)
+        .map((c) => ({
+          name: String(c.name),
+          type: String(c.type || ''),
+          pk: Boolean(c.pk),
+          notnull: Boolean(c.notnull),
+        }));
 
       // LIMIT + 1 avoids an expensive full-table row-count scan.
       const stmt = db.prepare(`SELECT * FROM ${quoteIdent(activeObj.name)} LIMIT ? OFFSET ?`);
+      if (typeof stmt.setReadBigInts === 'function') {
+        stmt.setReadBigInts(true);
+      }
       const fetchedRows = stmt.all(safeLimit + 1, safeOffset);
       const hasMore = fetchedRows.length > safeLimit;
       const pageRows = hasMore ? fetchedRows.slice(0, safeLimit) : fetchedRows;

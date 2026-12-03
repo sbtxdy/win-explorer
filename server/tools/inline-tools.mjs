@@ -56,7 +56,11 @@ async function handleShowFilesInline(args, { stateStore, shell }) {
 async function refreshInlineFiles({ paths, directory, mode, git, gitBase }, { shell, stateStore } = {}) {
   if (mode === 'git') {
     const knownDrives = await resolveDrivesForPaths([git], shell);
-    const data = await buildInlineItems({ git, gitBase }, stateStore, { knownDrives, remoteTimeoutMs: REMOTE_PROBE_TIMEOUT_MS });
+    const data = await buildInlineItems({ git, gitBase }, stateStore, {
+      knownDrives,
+      remoteTimeoutMs: REMOTE_PROBE_TIMEOUT_MS,
+      directoryTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+    });
     return {
       content: [{ type: 'text', text: `已重新读取 git 改动（共 ${data.items.length} 项）` }],
       structuredContent: {
@@ -197,12 +201,15 @@ export const INLINE_TOOLS = [
   },
 ];
 
-async function handleGetGitDiff({ path: targetPath, oldPath, base } = {}) {
+async function handleGetGitDiff({ path: targetPath, oldPath, base } = {}, { shell } = {}) {
   try {
+    const knownDrives = await resolveDrivesForPaths([targetPath, oldPath], shell);
     const diff = await readGitDiff({
       path: targetPath,
       oldPath: typeof oldPath === 'string' ? oldPath : '',
       base: typeof base === 'string' ? base.trim() : '',
+      knownDrives,
+      remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
     });
     const added = diff.sections.reduce((sum, s) => sum + s.added, 0);
     const deleted = diff.sections.reduce((sum, s) => sum + s.deleted, 0);

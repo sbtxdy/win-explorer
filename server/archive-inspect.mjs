@@ -11,6 +11,7 @@ import {
   decodeTextChunk,
   detectUtf16Bom,
   hasPrefetchedMeta,
+  isBinaryExt,
   openReadHandle as openReadHandleRaw,
   readHandleAt,
 } from './preview-common.mjs';
@@ -28,6 +29,8 @@ export const SYSTEM_TAR_EXE = 'C:\\Windows\\System32\\tar.exe';
 export const REMOTE_ARCHIVE_TIMEOUT_REASON = '读取网络压缩包超时，请稍后重试或用系统默认程序打开';
 
 const BINARY_ENTRY_REASON = '二进制条目，请使用系统默认程序解压查看';
+const BINARY_EXT_ENTRY_REASON = '该条目为二进制文件，暂不支持内置预览，请使用系统默认程序打开';
+const LOCAL_TAR_TIMEOUT_REASON = '读取压缩包超时（文件可能较大或为固实压缩），请使用系统默认程序打开';
 
 const inflateRawAsync = promisify(zlib.inflateRaw);
 
@@ -607,7 +610,9 @@ function createTarWalk(filePath, isGzip, onEntry, { maxTotalBytes = isGzip ? MAX
       }
 
       let longName = null;
+      let longLinkName = null;
       let paxPath = null;
+      let paxLinkPath = null;
 
       for (;;) {
         const header = await reader.take(512);
@@ -640,11 +645,14 @@ function createTarWalk(filePath, isGzip, onEntry, { maxTotalBytes = isGzip ? MAX
           if (paddedSize > size) await reader.skip(paddedSize - size);
           if (typeFlag === 'L') {
             longName = parseTarString(payload, 0, payload.length);
+          } else if (typeFlag === 'K') {
+            longLinkName = parseTarString(payload, 0, payload.length);
           } else if (typeFlag === 'x') {
             const pax = parsePaxRecords(payload);
             if (pax.path) paxPath = pax.path;
+            if (pax.linkpath) paxLinkPath = pax.linkpath;
           }
-          // 'g' (global PAX) and 'K' (long linkname) are intentionally skipped.
+          // 'g' (global PAX) is intentionally skipped.
           if (payload.length < size) break;
           continue;
         }
@@ -654,10 +662,14 @@ function createTarWalk(filePath, isGzip, onEntry, { maxTotalBytes = isGzip ? MAX
         let entryPath = prefixField ? `${prefixField}/${nameField}` : nameField;
         if (paxPath) entryPath = paxPath;
         else if (longName) entryPath = longName;
+        const linkType = typeFlag === '2' ? 'symlink' : typeFlag === '1' ? 'hardlink' : null;
+        const linkName = linkType ? (paxLinkPath || longLinkName || parseTarString(header, 157, 100) || '') : '';
         longName = null;
+        longLinkName = null;
         paxPath = null;
+        paxLinkPath = null;
 
-        const isDirectory = typeFlag === '5' || entryPath.endsWith('/');
+        const isDirectory = typeFlag === '5' || (!linkType && entryPath.endsWith('/'));
         const entry = {
           entryPath,
           name: entryBaseName(entryPath) || entryPath,
@@ -667,6 +679,7 @@ function createTarWalk(filePath, isGzip, onEntry, { maxTotalBytes = isGzip ? MAX
           method: isGzip ? 'gzip' : 'none',
           encrypted: false,
           mtimeMs: parseTarNumber(header, 136, 12) * 1000,
+          ...(linkType ? { linkType, linkName } : {}),
         };
 
         const verdict = await onEntry(entry);
@@ -742,6 +755,16 @@ async function readTarEntry(filePath, entryPath, timeoutMs, isGzip, maxOutBytes,
     if (normalizeEntryPath(entry.entryPath) !== wanted || entry.isDirectory) {
       return { stop: false };
     }
+    if (entry.linkType) {
+      result = {
+        ok: true,
+        isLink: true,
+        linkType: entry.linkType,
+        linkName: entry.linkName || '',
+        entryPath: entry.entryPath,
+      };
+      return { stop: true };
+    }
     if (entry.size > maxOutBytes) {
       result = { ok: false, error: '条目解压后体积过大，请使用系统默认程序查看' };
       return { stop: true };
@@ -778,6 +801,21 @@ function systemTarAvailable() {
   }
 }
 
+export function decodeTarText(buf) {
+  if (typeof buf === 'string') return buf;
+  if (!buf || buf.length === 0) return '';
+  const bytes = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    try {
+      return new TextDecoder('gb18030').decode(bytes);
+    } catch {
+      return bytes.toString('utf8');
+    }
+  }
+}
+
 function runSystemTar(args, filePath, timeoutMs, { encoding = 'utf8', maxBuffer = 8 * 1024 * 1024 } = {}) {
   // Keep execFile's own timeout above runRemoteIo's timeoutMs so runRemoteIo owns remote-timeout
   // classification instead of execFile killing first and being swallowed as an unsupported archive.
@@ -801,7 +839,13 @@ function runSystemTar(args, filePath, timeoutMs, { encoding = 'utf8', maxBuffer 
               return;
             }
             if (err.killed || err.code === 'ETIMEDOUT') {
-              reject(new RemoteTimeoutError());
+              if (timeoutMs > 0) {
+                reject(new RemoteTimeoutError());
+              } else {
+                const timeoutErr = new Error(LOCAL_TAR_TIMEOUT_REASON);
+                timeoutErr.code = 'TAR_LOCAL_TIMEOUT';
+                reject(timeoutErr);
+              }
               return;
             }
             const msg = stderr ? String(stderr).trim() : err.message;
@@ -895,8 +939,10 @@ async function listViaSystemTar(filePath, timeoutMs, maxEntries, format) {
     return unsupportedTarResult(format, '当前系统缺少 tar.exe，无法浏览该格式，请使用系统默认程序打开');
   }
   try {
-    const { stdout } = await runSystemTar(['-t', '-v', '-f', filePath], filePath, timeoutMs);
-    const entries = parseTarListOutput(stdout);
+    const { stdout } = await runSystemTar(['-t', '-v', '-f', filePath], filePath, timeoutMs, {
+      encoding: 'buffer',
+    });
+    const entries = parseTarListOutput(decodeTarText(stdout));
     const limited = entries.slice(0, maxEntries);
     return {
       ok: true,
@@ -908,6 +954,9 @@ async function listViaSystemTar(filePath, timeoutMs, maxEntries, format) {
     };
   } catch (err) {
     if (err instanceof RemoteTimeoutError) throw err;
+    if (err?.code === 'TAR_LOCAL_TIMEOUT') {
+      return { ok: false, timedOut: true, error: err.message };
+    }
     return unsupportedTarResult(
       format,
       '当前 tar.exe 无法读取该压缩包（可能已加密或不受支持），请使用系统默认程序打开'
@@ -963,6 +1012,9 @@ async function readViaSystemTar(filePath, entryPath, timeoutMs, maxOutBytes) {
     return { ok: true, buf, entryPath: validated.entryPath };
   } catch (err) {
     if (err instanceof RemoteTimeoutError) throw err;
+    if (err?.code === 'TAR_LOCAL_TIMEOUT') {
+      return { ok: false, timedOut: true, error: err.message };
+    }
     if (err?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
       return { ok: false, error: '条目解压后体积过大，请使用系统默认程序查看' };
     }
@@ -994,11 +1046,21 @@ export function classifyExtractedEntry(buf, entryPath) {
     };
   }
 
+  if (isBinaryExt(ext)) {
+    return {
+      ok: true,
+      kind: 'binary',
+      entryPath: normalized,
+      name,
+      size: buf.length,
+      reason: BINARY_EXT_ENTRY_REASON,
+    };
+  }
+
   const sample = buf.subarray(0, MAX_TEXT_PREVIEW_BYTES);
   const truncated = buf.length > MAX_TEXT_PREVIEW_BYTES;
   const chunk = decodeTextChunk(sample, detectUtf16Bom(sample), 0, truncated, {
     trimCr: false,
-    maxBinaryCheckBytes: 8192,
   });
   if (chunk) {
     const { text } = chunk;
@@ -1219,6 +1281,22 @@ export async function readArchiveEntryFile(
       extracted = await readViaSystemTar(filePath, entryPath, timeoutMs, clampedOut);
     }
     if (!extracted.ok) return extracted;
+    if (extracted.isLink) {
+      const normalized = normalizeEntryPath(extracted.entryPath || entryPath);
+      const name = path.win32.basename(normalized.replace(/\//g, '\\')) || normalized;
+      const typeLabel = extracted.linkType === 'hardlink' ? '硬链接' : '符号链接';
+      const reason = extracted.linkName
+        ? `该条目是指向「${extracted.linkName}」的${typeLabel}，不包含独立文件内容，请解压后查看`
+        : `该条目是${typeLabel}，不包含独立文件内容，请解压后查看`;
+      return {
+        ok: true,
+        kind: 'binary',
+        entryPath: normalized,
+        name,
+        size: 0,
+        reason,
+      };
+    }
     return classifyExtractedEntry(extracted.buf, extracted.entryPath || entryPath);
   } catch (err) {
     if (err instanceof RemoteTimeoutError) {

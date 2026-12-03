@@ -4,6 +4,24 @@ import { isRemoteOrNetworkPath } from './fs-browse.mjs';
 import { SYMLINK_TARGET_TIMEOUT_MS, TIMEOUT_SENTINEL, runRemoteIo } from './paths.mjs';
 
 const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+export const BINARY_EXTS = new Set([
+  '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.odt', '.ods', '.odp', '.epub', '.mobi', '.chm',
+  '.zip', '.7z', '.rar', '.gz', '.tgz', '.bz2', '.xz', '.zst', '.lz4', '.tar', '.cab', '.iso', '.dmg',
+  '.vhd', '.vhdx', '.msi', '.msix', '.appx', '.nupkg', '.vsix', '.jar', '.war', '.ear', '.apk', '.ipa',
+  '.deb', '.rpm', '.whl', '.crx',
+  '.exe', '.dll', '.sys', '.drv', '.ocx', '.scr', '.cpl', '.so', '.dylib', '.a', '.lib', '.o', '.class',
+  '.pyc', '.pyo', '.wasm', '.node', '.lnk',
+  '.mp3', '.wav', '.flac', '.aac', '.m4a', '.ogg', '.opus', '.wma', '.mid', '.midi',
+  '.mp4', '.mkv', '.avi', '.mov', '.wmv', '.flv', '.webm', '.m4v', '.mpg', '.mpeg', '.3gp',
+  '.tif', '.tiff', '.psd', '.heic', '.heif', '.avif', '.raw', '.cr2', '.nef', '.dng',
+  '.ttf', '.otf', '.woff', '.woff2', '.eot', '.fon',
+  '.sqlite', '.sqlite3', '.mdb', '.accdb', '.parquet', '.arrow', '.feather', '.pickle', '.pkl',
+  '.npy', '.npz', '.pt', '.pth', '.onnx', '.safetensors', '.gguf',
+]);
+
+export function isBinaryExt(ext) {
+  return BINARY_EXTS.has(String(ext || '').toLowerCase());
+}
 
 export function hasPrefetchedMeta(meta, { requirePath = false, requireExt = false } = {}) {
   if (
@@ -70,7 +88,8 @@ export async function resolveRealPathSafe(
   targetPath,
   {
     knownDrives = [],
-    isRemote = false,
+    isRemote = undefined,
+    knownIsSymlink = undefined,
     timeoutMs = 0,
     remoteTimeoutMs = 0,
     remoteRealpathTimeoutMs = undefined,
@@ -83,21 +102,21 @@ export async function resolveRealPathSafe(
   }
   const realpathImpl = typeof realpath === 'function' ? realpath : (p) => fs.promises.realpath(p);
   const originalIsRemote =
-    typeof isRemote === 'boolean'
-      ? isRemote
-      : knownDrives.length > 0 && isRemoteOrNetworkPath(original, knownDrives);
+    typeof isRemote === 'boolean' ? isRemote : isRemoteOrNetworkPath(original, knownDrives);
   const remoteProbeTimeout = remoteTimeoutMs > 0 ? remoteTimeoutMs : (timeoutMs > 0 ? timeoutMs : SYMLINK_TARGET_TIMEOUT_MS);
   const probeTimeout = originalIsRemote ? remoteProbeTimeout : timeoutMs;
   const localIoOpts = originalIsRemote ? {} : { bypassRemoteCache: true, recordNegativeCache: false };
 
-  let isSymlink = false;
+  let isSymlink = typeof knownIsSymlink === 'boolean' ? knownIsSymlink : false;
   let linkTarget = null;
   try {
-    const lstatRes = await runRemoteIo(original, probeTimeout, () => fs.promises.lstat(original), localIoOpts);
-    if (lstatRes === TIMEOUT_SENTINEL) {
-      return { ok: false, realPath: original, isRemote: originalIsRemote, isSymlink: false, timedOut: true };
+    if (typeof knownIsSymlink !== 'boolean') {
+      const lstatRes = await runRemoteIo(original, probeTimeout, () => fs.promises.lstat(original), localIoOpts);
+      if (lstatRes === TIMEOUT_SENTINEL) {
+        return { ok: false, realPath: original, isRemote: originalIsRemote, isSymlink: false, timedOut: true };
+      }
+      isSymlink = Boolean(lstatRes?.isSymbolicLink?.());
     }
-    isSymlink = Boolean(lstatRes?.isSymbolicLink?.());
     if (isSymlink) {
       try {
         const rl = await runRemoteIo(original, probeTimeout, () => fs.promises.readlink(original), localIoOpts);
@@ -230,12 +249,26 @@ export function decodeTextChunk(
   if (looksBinaryBuffer(slice, maxBinaryCheckBytes)) return null;
   const maybeTrimCr = (bytes) => (more && trimCr && bytes.at(-1) === 13 ? bytes.subarray(0, -1) : bytes);
   const decoderOpts = { ignoreBOM: offset !== 0 };
+  const hasUtf8Bom =
+    encoding === 'utf-8-bom' ||
+    (offset === 0 && slice.length >= 3 && slice[0] === 0xef && slice[1] === 0xbb && slice[2] === 0xbf);
   if (encoding !== 'gb18030') {
     const bytes = maybeTrimCr(more ? trimIncompleteTrailingUtf8(slice) : slice);
     try {
       const decoder = offset === 0 ? UTF8_FATAL_DECODER : new TextDecoder('utf-8', { fatal: true, ...decoderOpts });
-      return { encoding: 'utf-8', consumed: bytes.length, text: decoder.decode(bytes) };
+      return {
+        encoding: hasUtf8Bom ? 'utf-8-bom' : 'utf-8',
+        consumed: bytes.length,
+        text: decoder.decode(bytes),
+      };
     } catch {
+      if (hasUtf8Bom) {
+        return {
+          encoding: 'utf-8-bom',
+          consumed: bytes.length,
+          text: new TextDecoder('utf-8', { fatal: false, ...decoderOpts }).decode(bytes),
+        };
+      }
       // A file whose first segment is ASCII can still turn out to be GB18030.
     }
   }

@@ -2,15 +2,15 @@ import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import {
   REMOTE_ACTION_TIMEOUT_MS,
-  getRemoteProbeTimeoutMs,
   isRemoteOrNetworkPath,
 } from './fs-browse.mjs';
-import { TIMEOUT_SENTINEL, inspectFilePathAsync } from './paths.mjs';
+import { SYMLINK_TARGET_TIMEOUT_MS, TIMEOUT_SENTINEL, inspectFilePathAsync } from './paths.mjs';
 import {
   closeHandle,
   hasPrefetchedMeta,
   openReadHandle,
   readHandleAt,
+  resolveRealPathSafe,
   trimIncompleteTrailingUtf8,
 } from './preview-common.mjs';
 
@@ -28,9 +28,10 @@ const inflateAsync = promisify(zlib.inflate);
 const inflateRawAsync = promisify(zlib.inflateRaw);
 
 const MAX_BF_RANGE = 4096;
+const MAX_SCAN_STREAMS = 4000;
 const IMAGE_FILTER_RE = /\/(?:DCTDecode|JPXDecode|CCITTFaxDecode|JBIG2Decode)\b/;
 const NON_CONTENT_DICT_RE =
-  /\/Subtype\s*\/Image(?=$|[\s/<>[\]()])|\/Type\s*\/XRef(?=$|[\s/<>[\]()])|\/FontFile(?:2|3)?(?=$|[\s/<>[\]()])/;
+  /\/Subtype\s*\/(?:Image|Type1C|CIDFontType0C|OpenType)(?=$|[\s/<>[\]()])|\/Type\s*\/XRef(?=$|[\s/<>[\]()])|\/FontFile(?:2|3)?(?=$|[\s/<>[\]()])|\/Length1(?=$|[\s/<>[\]()])/;
 const CONTENT_STREAM_OP_RE = /(?:\bBT\b|\bTj\b|\bTJ\b|\bTd\b|\bTD\b)/;
 
 function normalizeHexToken(raw) {
@@ -140,31 +141,45 @@ export function looksLikeMojibake(text) {
   let replacement = 0;
   let privateUse = 0;
   let meaningful = 0;
-  let total = 0;
+  let nonSpace = 0;
   for (const ch of text) {
     const code = ch.codePointAt(0);
+    if (
+      code === 0x0a ||
+      code === 0x0d ||
+      code === 0x09 ||
+      code === 0x20 ||
+      code === 0x0b ||
+      code === 0x0c ||
+      code === 0xa0
+    ) {
+      continue;
+    }
+    nonSpace += 1;
     if (code === 0xfffd) {
       replacement += 1;
     } else if ((code >= 0xe000 && code <= 0xf8ff) || (code >= 0xf0000 && code <= 0x10ffff)) {
       privateUse += 1;
-    } else if (code === 0x0a || code === 0x0d || code === 0x09 || code === 0x20) {
-      // whitespace: neutral
     } else if (
-      (code >= 0x20 && code <= 0x7e) ||
+      (code >= 0x21 && code <= 0x7e) ||
+      (code >= 0x00a1 && code <= 0x024f) ||
+      (code >= 0x0370 && code <= 0x04ff) ||
+      (code >= 0x1100 && code <= 0x11ff) ||
+      (code >= 0x2000 && code <= 0x27bf) ||
+      (code >= 0x3000 && code <= 0x33ff) ||
+      (code >= 0x3400 && code <= 0x4dbf) ||
       (code >= 0x4e00 && code <= 0x9fff) ||
-      (code >= 0x3000 && code <= 0x303f) ||
-      (code >= 0xff00 && code <= 0xffef) ||
-      (code >= 0x2000 && code <= 0x206f) ||
-      (code >= 0x00c0 && code <= 0x024f)
+      (code >= 0xac00 && code <= 0xd7af) ||
+      (code >= 0xfe00 && code <= 0xfe6f) ||
+      (code >= 0xff00 && code <= 0xffef)
     ) {
       meaningful += 1;
     }
-    total += 1;
   }
-  if (total === 0) return false;
-  if (replacement > 0) return true;
-  if (privateUse / total > 0.05) return true;
-  return meaningful / total < 0.5;
+  if (nonSpace === 0) return false;
+  if (replacement > 0 && (nonSpace < 20 || replacement / nonSpace > 0.05)) return true;
+  if (privateUse / nonSpace > 0.05) return true;
+  return meaningful / nonSpace < 0.5;
 }
 
 function cleanText(raw) {
@@ -248,15 +263,46 @@ function readBalancedLiteral(text, start) {
   return null;
 }
 
+function decodePdfByteString(rawStr) {
+  const str = String(rawStr || '');
+  if (str.length >= 2) {
+    const b0 = str.charCodeAt(0) & 0xff;
+    const b1 = str.charCodeAt(1) & 0xff;
+    if (b0 === 0xfe && b1 === 0xff) {
+      let out = '';
+      for (let i = 2; i + 1 < str.length; i += 2) {
+        const code = ((str.charCodeAt(i) & 0xff) << 8) | (str.charCodeAt(i + 1) & 0xff);
+        if (code !== 0) out += String.fromCharCode(code);
+      }
+      return out;
+    }
+    if (b0 === 0xff && b1 === 0xfe) {
+      let out = '';
+      for (let i = 2; i + 1 < str.length; i += 2) {
+        const code = (str.charCodeAt(i) & 0xff) | ((str.charCodeAt(i + 1) & 0xff) << 8);
+        if (code !== 0) out += String.fromCharCode(code);
+      }
+      return out;
+    }
+    if (str.length >= 3 && b0 === 0xef && b1 === 0xbb && (str.charCodeAt(2) & 0xff) === 0xbf) {
+      return Buffer.from(str.slice(3), 'latin1').toString('utf8');
+    }
+  }
+  return str;
+}
+
 function decodePdfTextValue(rawValue) {
   const raw = String(rawValue || '').trim();
   if (!raw) return '';
   if (raw.startsWith('<') && raw.endsWith('>')) {
-    const hex = normalizeHexToken(raw.slice(1, -1));
+    const hex = normalizeHexToken(raw.slice(1, -1)).toUpperCase();
     if (!hex) return '';
     // Prefer UTF-16BE when a BOM (FEFF) is present, else try BE then LE then Latin1.
     if (hex.startsWith('FEFF')) return hexToUtf16BE(hex.slice(4));
     if (hex.startsWith('FFFE')) return hexToUtf16LE(hex.slice(4));
+    if (hex.startsWith('EFBBBF')) {
+      return Buffer.from(hexToLatin1(hex.slice(6)), 'latin1').toString('utf8');
+    }
     const be = hexToUtf16BE(hex);
     const hasPrintable = /[\x20-\x7e\u4e00-\u9fff]/.test(be);
     if (hasPrintable) return be;
@@ -265,7 +311,7 @@ function decodePdfTextValue(rawValue) {
     return hexToLatin1(hex);
   }
   if (raw.startsWith('(')) {
-    return decodeLiteralString(raw.slice(1, -1));
+    return decodePdfByteString(decodeLiteralString(raw.slice(1, -1)));
   }
   return raw;
 }
@@ -308,7 +354,7 @@ export function extractInfoDict(bufText) {
       if (rest.startsWith('(')) {
         const literal = readBalancedLiteral(body, valueStart);
         if (!literal) continue;
-        value = decodeLiteralString(literal.value);
+        value = decodePdfByteString(decodeLiteralString(literal.value));
       } else if (rest.startsWith('<')) {
         const close = body.indexOf('>', valueStart);
         if (close === -1) continue;
@@ -348,21 +394,60 @@ function extractPageCount(bufText, { partialRead = false } = {}) {
   return maxCount;
 }
 
-function decodePdfStringToken(token, cmap) {
+function analyzeCMap(cmap) {
+  let has2 = false;
+  let has4 = false;
+  if (cmap && cmap.size > 0) {
+    for (const key of cmap.keys()) {
+      if (key.length === 2) has2 = true;
+      else if (key.length === 4) has4 = true;
+      if (has2 && has4) break;
+    }
+  }
+  return { has2, has4 };
+}
+
+function decodePdfStringToken(token, cmap, cmapMeta = null) {
   const raw = String(token || '').trim();
   if (!raw) return '';
+  const meta = cmap && cmap.size > 0 ? (cmapMeta || analyzeCMap(cmap)) : null;
   if (raw.startsWith('<')) {
-    const hex = normalizeHexToken(raw.slice(1, -1));
+    const hex = normalizeHexToken(raw.slice(1, -1)).toUpperCase();
     if (!hex) return '';
-    if (cmap && cmap.size > 0) {
+    if (meta) {
+      const paddedHex = hex.length % 2 === 1 ? `${hex}0` : hex;
       let out = '';
-      for (let i = 0; i + 4 <= hex.length; i += 4) {
-        const key = hex.slice(i, i + 4).toUpperCase();
-        const mapped = cmap.get(key);
-        if (mapped !== undefined) {
-          out += mapped;
+      let i = 0;
+      while (i < paddedHex.length) {
+        if (i + 4 <= paddedHex.length) {
+          const k4 = paddedHex.slice(i, i + 4);
+          const m4 = cmap.get(k4);
+          if (m4 !== undefined) {
+            out += m4;
+            i += 4;
+            continue;
+          }
+        }
+        if (meta.has2 && i + 2 <= paddedHex.length) {
+          const k2 = paddedHex.slice(i, i + 2);
+          const m2 = cmap.get(k2);
+          if (m2 !== undefined) {
+            out += m2;
+            i += 2;
+            continue;
+          }
+          if (!meta.has4) {
+            out += hexToLatin1(k2);
+            i += 2;
+            continue;
+          }
+        }
+        if (i + 4 <= paddedHex.length) {
+          out += hexToUtf16BE(paddedHex.slice(i, i + 4));
+          i += 4;
         } else {
-          out += hexToUtf16BE(key);
+          out += hexToLatin1(paddedHex.slice(i, i + 2));
+          i += 2;
         }
       }
       return out;
@@ -371,22 +456,43 @@ function decodePdfStringToken(token, cmap) {
   }
   if (raw.startsWith('(')) {
     const decoded = decodeLiteralString(raw.slice(1, -1));
-    if (cmap && cmap.size > 0) {
-      // Some producers keep 2-byte CIDs in literal strings too.
+    if (meta) {
       let out = '';
       let mapped = false;
-      for (let i = 0; i + 1 < decoded.length; i += 2) {
-        const key = ((decoded.charCodeAt(i) << 8) | decoded.charCodeAt(i + 1))
-          .toString(16)
-          .toUpperCase()
-          .padStart(4, '0');
-        const val = cmap.get(key);
-        if (val !== undefined) {
-          out += val;
-          mapped = true;
+      let i = 0;
+      while (i < decoded.length) {
+        if (meta.has4 && i + 1 < decoded.length) {
+          const k4 = ((decoded.charCodeAt(i) << 8) | decoded.charCodeAt(i + 1))
+            .toString(16)
+            .toUpperCase()
+            .padStart(4, '0');
+          const v4 = cmap.get(k4);
+          if (v4 !== undefined) {
+            out += v4;
+            mapped = true;
+            i += 2;
+            continue;
+          }
+        }
+        if (meta.has2) {
+          const k2 = (decoded.charCodeAt(i) & 0xff)
+            .toString(16)
+            .toUpperCase()
+            .padStart(2, '0');
+          const v2 = cmap.get(k2);
+          if (v2 !== undefined) {
+            out += v2;
+            mapped = true;
+            i += 1;
+            continue;
+          }
+        }
+        if (meta.has4 && !meta.has2 && i + 1 < decoded.length) {
+          out += decoded[i] + decoded[i + 1];
+          i += 2;
         } else {
           out += decoded[i];
-          if (i + 2 <= decoded.length - 1) out += decoded[i + 1];
+          i += 1;
         }
       }
       return mapped ? out : decoded;
@@ -396,62 +502,273 @@ function decodePdfStringToken(token, cmap) {
   return '';
 }
 
+const PDF_DELIM_RE = /[\s()<>[\]{}/%'"]/;
+const PDF_NUM_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
+
+function readPdfArray(text, start) {
+  const items = [];
+  let i = start + 1;
+  const len = text.length;
+  while (i < len) {
+    const ch = text[i];
+    if (ch <= ' ') {
+      i += 1;
+      continue;
+    }
+    if (ch === '%') {
+      while (i < len && text[i] !== '\n' && text[i] !== '\r') i += 1;
+      continue;
+    }
+    if (ch === ']') {
+      return { items, end: i };
+    }
+    if (ch === '(') {
+      const literal = readBalancedLiteral(text, i);
+      if (!literal) {
+        i += 1;
+        continue;
+      }
+      items.push({ type: 'str', raw: `(${literal.value})` });
+      i = literal.end + 1;
+      continue;
+    }
+    if (ch === '<') {
+      if (text[i + 1] === '<') {
+        i += 2;
+        continue;
+      }
+      const close = text.indexOf('>', i + 1);
+      if (close === -1) {
+        i += 1;
+        continue;
+      }
+      items.push({ type: 'hex', raw: text.slice(i, close + 1) });
+      i = close + 1;
+      continue;
+    }
+    if (ch === '+' || ch === '-' || ch === '.' || (ch >= '0' && ch <= '9')) {
+      let j = i + 1;
+      while (j < len && !PDF_DELIM_RE.test(text[j])) j += 1;
+      const word = text.slice(i, j);
+      if (PDF_NUM_RE.test(word)) {
+        items.push({ type: 'num', value: Number(word) });
+      }
+      i = j;
+      continue;
+    }
+    i += 1;
+  }
+  return { items, end: len - 1 };
+}
+
 function extractTextFromContentStream(content, cmap) {
   const out = [];
-  const btRe = /BT([\s\S]*?)ET/g;
-  let bt;
-  while ((bt = btRe.exec(content)) !== null) {
-    const block = bt[1];
-    const tokenRe = /(<[0-9A-Fa-f\s]*>|\((?:\\[\s\S]|[^\\()])*\)|\[[^\]]*\]|\bT[jJdD*]|[-\d.]+\s+[-\d.]+\s+Td)/g;
-    let tk;
-    let pending = '';
-    const flush = (withNewline) => {
-      if (pending) {
-        out.push(pending);
-        pending = '';
+  const cmapMeta = analyzeCMap(cmap);
+  const len = content.length;
+  const operands = [];
+  let inText = false;
+  let pending = '';
+  let lastTmY = null;
+
+  const pushOperand = (op) => {
+    if (operands.length >= 16) operands.shift();
+    operands.push(op);
+  };
+
+  const flush = (withNewline) => {
+    if (pending) {
+      out.push(pending);
+      pending = '';
+    }
+    if (withNewline && out.length > 0 && out[out.length - 1] !== '\n') {
+      out.push('\n');
+    }
+  };
+
+  const popLastString = () => {
+    for (let k = operands.length - 1; k >= 0; k -= 1) {
+      const item = operands[k];
+      if (item.type === 'str' || item.type === 'hex') return item.raw;
+    }
+    return null;
+  };
+
+  const popLastNumbers = (count) => {
+    const nums = [];
+    for (let k = operands.length - 1; k >= 0 && nums.length < count; k -= 1) {
+      if (operands[k].type === 'num') nums.unshift(operands[k].value);
+    }
+    return nums;
+  };
+
+  let i = 0;
+  while (i < len) {
+    const ch = content[i];
+    if (ch <= ' ') {
+      i += 1;
+      continue;
+    }
+    if (ch === '%') {
+      while (i < len && content[i] !== '\n' && content[i] !== '\r') i += 1;
+      continue;
+    }
+    if (ch === '(') {
+      const literal = readBalancedLiteral(content, i);
+      if (!literal) {
+        i += 1;
+        continue;
       }
-      if (withNewline) out.push('\n');
-    };
-    while ((tk = tokenRe.exec(block)) !== null) {
-      const token = tk[1];
-      if (token.startsWith('[')) {
-        const inner = token.slice(1, -1);
-        const itemRe = /(<[0-9A-Fa-f\s]*>|\((?:\\[\s\S]|[^\\()])*\)|-?[\d.]+)/g;
-        let item;
+      if (inText) pushOperand({ type: 'str', raw: `(${literal.value})` });
+      i = literal.end + 1;
+      continue;
+    }
+    if (ch === '<') {
+      if (content[i + 1] === '<') {
+        i += 2;
+        continue;
+      }
+      const close = content.indexOf('>', i + 1);
+      if (close === -1) {
+        i += 1;
+        continue;
+      }
+      if (inText) pushOperand({ type: 'hex', raw: content.slice(i, close + 1) });
+      i = close + 1;
+      continue;
+    }
+    if (ch === '[') {
+      const arr = readPdfArray(content, i);
+      if (inText) pushOperand({ type: 'arr', items: arr.items });
+      i = arr.end + 1;
+      continue;
+    }
+    if (ch === '/') {
+      i += 1;
+      while (i < len && !PDF_DELIM_RE.test(content[i])) i += 1;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      if (inText) {
+        const strRaw = popLastString();
+        flush(true);
+        if (strRaw) {
+          pending += decodePdfStringToken(strRaw, cmap, cmapMeta);
+          flush(false);
+        }
+        operands.length = 0;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === ')' || ch === '>' || ch === ']' || ch === '{' || ch === '}') {
+      i += 1;
+      continue;
+    }
+
+    let j = i + 1;
+    while (j < len && !PDF_DELIM_RE.test(content[j])) j += 1;
+    const word = content.slice(i, j);
+    i = j;
+
+    if (word === 'BT') {
+      inText = true;
+      operands.length = 0;
+      continue;
+    }
+    if (word === 'ET') {
+      if (inText) {
+        flush(false);
+        inText = false;
+        operands.length = 0;
+      }
+      continue;
+    }
+    if (!inText) continue;
+
+    if (PDF_NUM_RE.test(word)) {
+      pushOperand({ type: 'num', value: Number(word) });
+      continue;
+    }
+
+    if (word === 'Tj') {
+      const strRaw = popLastString();
+      if (strRaw) pending += decodePdfStringToken(strRaw, cmap, cmapMeta);
+      flush(false);
+    } else if (word === 'TJ') {
+      let arr = null;
+      for (let k = operands.length - 1; k >= 0; k -= 1) {
+        if (operands[k].type === 'arr') {
+          arr = operands[k].items;
+          break;
+        }
+      }
+      if (arr) {
         let lastGap = 0;
-        while ((item = itemRe.exec(inner)) !== null) {
-          const part = item[1];
-          if (/^-?[\d.]+$/.test(part)) {
-            lastGap = Number(part);
+        for (const item of arr) {
+          if (item.type === 'num') {
+            lastGap = item.value;
             continue;
           }
           if (lastGap <= -180 && pending && !pending.endsWith(' ')) {
             pending += ' ';
           }
           lastGap = 0;
-          pending += decodePdfStringToken(part, cmap);
+          pending += decodePdfStringToken(item.raw, cmap, cmapMeta);
         }
-        continue;
+        flush(false);
       }
-      if (token === 'Tj' || token === "'" || token === '"') {
-        flush(token !== 'Tj');
-        continue;
+    } else if (word === 'Td' || word === 'TD') {
+      const nums = popLastNumbers(2);
+      const dy = nums.length === 2 ? nums[1] : NaN;
+      flush(!Number.isFinite(dy) || dy !== 0);
+      if (lastTmY !== null && Number.isFinite(dy)) lastTmY += dy;
+    } else if (word === 'T*') {
+      flush(true);
+    } else if (word === 'Tm') {
+      const nums = popLastNumbers(6);
+      if (nums.length === 6) {
+        const ty = nums[5];
+        if (lastTmY !== null && Number.isFinite(ty) && Math.abs(ty - lastTmY) > 0.5) {
+          flush(true);
+        } else {
+          flush(false);
+        }
+        if (Number.isFinite(ty)) lastTmY = ty;
       }
-      if (token === 'TJ') continue;
-      if (token === 'T*') {
-        flush(true);
-        continue;
-      }
-      if (/\sTd$/.test(token)) {
-        const dy = Number(token.trim().split(/\s+/)[0] === '' ? 0 : token.trim().split(/\s+/)[1]);
-        flush(!Number.isFinite(dy) || dy !== 0);
-        continue;
-      }
-      pending += decodePdfStringToken(token, cmap);
     }
-    flush(false);
+    operands.length = 0;
   }
+
+  flush(false);
   return out.join('');
+}
+
+function extractOuterStreamDict(header) {
+  const dictEnd = header.lastIndexOf('>>');
+  if (dictEnd < 0) {
+    const fallbackStart = header.lastIndexOf('<<');
+    return fallbackStart >= 0 ? header.slice(fallbackStart) : header;
+  }
+  let depth = 1;
+  let dictStart = 0;
+  for (let i = dictEnd - 1; i >= 1; ) {
+    if (header[i - 1] === '>' && header[i] === '>') {
+      depth += 1;
+      i -= 2;
+      continue;
+    }
+    if (header[i - 1] === '<' && header[i] === '<') {
+      depth -= 1;
+      if (depth === 0) {
+        dictStart = i - 1;
+        break;
+      }
+      i -= 2;
+      continue;
+    }
+    i -= 1;
+  }
+  return header.slice(dictStart, dictEnd + 2);
 }
 
 function collectStreams(buf) {
@@ -459,21 +776,27 @@ function collectStreams(buf) {
   const text = buf.toString('latin1');
   const streamRe = /\bstream\r?\n/g;
   let m;
-  while ((m = streamRe.exec(text)) !== null && streams.length < MAX_INFLATE_STREAMS) {
+  let scanned = 0;
+  while (
+    (m = streamRe.exec(text)) !== null &&
+    streams.length < MAX_INFLATE_STREAMS &&
+    scanned < MAX_SCAN_STREAMS
+  ) {
+    scanned += 1;
     const start = m.index + m[0].length;
     const end = text.indexOf('endstream', start);
     if (end === -1) break;
-    // Prefer the nearest preceding dict header.
-    const headerStart = Math.max(0, m.index - 1200);
+    streamRe.lastIndex = end + 9;
+    const headerStart = Math.max(0, m.index - 2048);
     const header = text.slice(headerStart, m.index);
-    const dictStart = header.lastIndexOf('<<');
-    const dict = dictStart >= 0 ? header.slice(dictStart) : header;
+    const dict = extractOuterStreamDict(header);
+    if (IMAGE_FILTER_RE.test(dict) || NON_CONTENT_DICT_RE.test(dict)) continue;
+    if (/\/Filter\b/.test(dict) && !/\/FlateDecode\b/.test(dict)) continue;
     streams.push({
       dict,
       startByte: start,
       endByte: end,
     });
-    streamRe.lastIndex = end + 9;
   }
   return streams;
 }
@@ -489,12 +812,27 @@ export async function inspectPdfFile(
     prefetchedMeta = null,
   } = {}
 ) {
-  const timeoutMs = getRemoteProbeTimeoutMs(filePath, knownDrives, remoteTimeoutMs);
   const remote = isRemoteOrNetworkPath(filePath, knownDrives);
+  const knownIsSymlink = hasPrefetchedMeta(prefetchedMeta) && typeof prefetchedMeta.isSymlink === 'boolean'
+    ? prefetchedMeta.isSymlink
+    : undefined;
+  const rp = await resolveRealPathSafe(filePath, {
+    knownDrives,
+    knownIsSymlink,
+    timeoutMs: SYMLINK_TARGET_TIMEOUT_MS,
+    remoteTimeoutMs,
+  });
+  if (rp.timedOut) {
+    return { ok: false, timedOut: true, error: REMOTE_PDF_TIMEOUT_REASON };
+  }
+  const effectiveRemote = Boolean(remote || rp.isRemote);
+  const ioTarget = rp.isSymlink || rp.isRemote ? (rp.realPath || filePath) : filePath;
+  const statTarget = rp.isRemote ? ioTarget : filePath;
+  const timeoutMs = effectiveRemote && remoteTimeoutMs > 0 ? remoteTimeoutMs : 0;
 
   const meta = hasPrefetchedMeta(prefetchedMeta)
     ? prefetchedMeta
-    : await inspectFilePathAsync(filePath, { timeoutMs });
+    : await inspectFilePathAsync(statTarget, { timeoutMs });
 
   if (!meta.exists) return { ok: false, error: '文件不存在或无法读取' };
   if (meta.isDirectory) return { ok: false, error: '目标不是 PDF 文件' };
@@ -503,7 +841,7 @@ export async function inspectPdfFile(
   let handle = null;
   let timedOut = false;
   try {
-    const opened = await openReadHandle(filePath, timeoutMs);
+    const opened = await openReadHandle(ioTarget, timeoutMs);
     if (opened === TIMEOUT_SENTINEL) {
       timedOut = true;
       return { ok: false, timedOut: true, error: REMOTE_PDF_TIMEOUT_REASON };
@@ -514,7 +852,7 @@ export async function inspectPdfFile(
     const buf = Buffer.allocUnsafe(Math.max(0, readLen));
     let bytesRead = 0;
     if (readLen > 0) {
-      const readRes = await readHandleAt(handle, filePath, timeoutMs, buf, 0, readLen, 0);
+      const readRes = await readHandleAt(handle, ioTarget, timeoutMs, buf, 0, readLen, 0);
       if (readRes === TIMEOUT_SENTINEL) {
         timedOut = true;
         return { ok: false, timedOut: true, error: REMOTE_PDF_TIMEOUT_REASON };
@@ -537,7 +875,7 @@ export async function inspectPdfFile(
       const tailLen = meta.size - tailStart;
       if (tailLen > 0) {
         const tailBuf = Buffer.allocUnsafe(tailLen);
-        const tailRes = await readHandleAt(handle, filePath, timeoutMs, tailBuf, 0, tailLen, tailStart);
+        const tailRes = await readHandleAt(handle, ioTarget, timeoutMs, tailBuf, 0, tailLen, tailStart);
         if (tailRes === TIMEOUT_SENTINEL) {
           timedOut = true;
           return { ok: false, timedOut: true, error: REMOTE_PDF_TIMEOUT_REASON };
@@ -548,7 +886,7 @@ export async function inspectPdfFile(
 
     const bufText = data.toString('latin1');
     const probeText = tailText ? `${bufText}\n${tailText}` : bufText;
-    const encrypted = /\/Encrypt(?=$|[\s/<>[\]()])/.test(probeText);
+    const encrypted = /\/Encrypt(?:\s+\d+\s+\d+\s+R\b|\s*<<)/.test(probeText);
     const info = extractInfoDict(probeText);
     const pageCount = extractPageCount(probeText, { partialRead });
 
@@ -620,7 +958,7 @@ export async function inspectPdfFile(
 
     const canRenderPages =
       process.platform === 'win32' &&
-      !remote &&
+      !effectiveRemote &&
       !encrypted &&
       meta.size <= MAX_PDF_RENDER_BYTES;
 
@@ -636,7 +974,7 @@ export async function inspectPdfFile(
         hasText: finalText.length > 0,
         textUnreadable,
         canRenderPages,
-        remote,
+        remote: effectiveRemote,
         partialRead: meta.size > bytesRead,
       },
     };

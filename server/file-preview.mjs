@@ -6,14 +6,16 @@ import {
   getRemoteProbeTimeoutMs,
   isRemoteOrNetworkPath,
 } from './fs-browse.mjs';
-import { TIMEOUT_SENTINEL, inspectFilePathAsync, runRemoteIo } from './paths.mjs';
+import { SYMLINK_TARGET_TIMEOUT_MS, TIMEOUT_SENTINEL, inspectFilePathAsync, runRemoteIo } from './paths.mjs';
 import {
   closeHandle,
   decodeTextChunk,
   detectUtf16Bom,
   hasPrefetchedMeta,
+  isBinaryExt,
   openReadHandle,
   readHandleAt,
+  resolveRealPathSafe,
 } from './preview-common.mjs';
 
 const IMAGE_MIME_MAP = new Map([
@@ -35,27 +37,8 @@ const MAX_DIRECT_IMAGE_BYTES = 2 * 1024 * 1024;
 const MAX_DIRECT_THUMB_BYTES = 200 * 1024;
 const MAX_GDI_THUMB_BYTES = 32 * 1024 * 1024;
 
-const BINARY_EXTS = new Set([
-  '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.odt', '.ods', '.odp', '.epub', '.mobi', '.chm',
-  '.zip', '.7z', '.rar', '.gz', '.tgz', '.bz2', '.xz', '.zst', '.lz4', '.tar', '.cab', '.iso', '.dmg',
-  '.vhd', '.vhdx', '.msi', '.msix', '.appx', '.nupkg', '.vsix', '.jar', '.war', '.ear', '.apk', '.ipa',
-  '.deb', '.rpm', '.whl', '.crx',
-  '.exe', '.dll', '.sys', '.drv', '.ocx', '.scr', '.cpl', '.so', '.dylib', '.a', '.lib', '.o', '.class',
-  '.pyc', '.pyo', '.wasm', '.node', '.lnk',
-  '.mp3', '.wav', '.flac', '.aac', '.m4a', '.ogg', '.opus', '.wma', '.mid', '.midi',
-  '.mp4', '.mkv', '.avi', '.mov', '.wmv', '.flv', '.webm', '.m4v', '.mpg', '.mpeg', '.3gp',
-  '.tif', '.tiff', '.psd', '.heic', '.heif', '.avif', '.raw', '.cr2', '.nef', '.dng',
-  '.ttf', '.otf', '.woff', '.woff2', '.eot', '.fon',
-  '.sqlite', '.sqlite3', '.mdb', '.accdb', '.parquet', '.arrow', '.feather', '.pickle', '.pkl',
-  '.npy', '.npz', '.pt', '.pth', '.onnx', '.safetensors', '.gguf',
-]);
-
 export function isImageExt(ext) {
   return IMAGE_MIME_MAP.has(String(ext || '').toLowerCase());
-}
-
-function isBinaryExt(ext) {
-  return BINARY_EXTS.has(String(ext || '').toLowerCase());
 }
 
 export function getImageMimeType(ext) {
@@ -98,10 +81,26 @@ export async function readImagePreviewDataUrl(
     return { ok: false, error: '不支持的图片格式' };
   }
   const remote = typeof isRemote === 'boolean' ? isRemote : isRemoteOrNetworkPath(targetPath, knownDrives);
-  const timeoutMs = remote && remoteTimeoutMs > 0 ? remoteTimeoutMs : 0;
+  const knownIsSymlink = hasPrefetchedMeta(prefetchedMeta) && typeof prefetchedMeta.isSymlink === 'boolean'
+    ? prefetchedMeta.isSymlink
+    : undefined;
+  const rp = await resolveRealPathSafe(targetPath, {
+    knownDrives,
+    isRemote: typeof isRemote === 'boolean' ? isRemote : undefined,
+    knownIsSymlink,
+    timeoutMs: SYMLINK_TARGET_TIMEOUT_MS,
+    remoteTimeoutMs,
+  });
+  if (rp.timedOut) {
+    return { ok: false, error: '读取网络图片超时，请稍后重试或用默认程序查看' };
+  }
+  const effectiveRemote = Boolean(remote || rp.isRemote);
+  const ioTarget = rp.isSymlink || rp.isRemote ? (rp.realPath || targetPath) : targetPath;
+  const statTarget = rp.isRemote ? ioTarget : targetPath;
+  const timeoutMs = effectiveRemote && remoteTimeoutMs > 0 ? remoteTimeoutMs : 0;
   const meta = hasPrefetchedMeta(prefetchedMeta)
     ? prefetchedMeta
-    : await inspectFilePathAsync(targetPath, { timeoutMs });
+    : await inspectFilePathAsync(statTarget, { timeoutMs });
   if (!meta.exists) {
     return { ok: false, error: '图片文件不存在或无法读取' };
   }
@@ -113,7 +112,7 @@ export async function readImagePreviewDataUrl(
   const directLimit = isThumbRequest ? MAX_DIRECT_THUMB_BYTES : MAX_DIRECT_IMAGE_BYTES;
   const preferResize = ext === '.bmp' || meta.size > directLimit;
   const canUseGdiThumb =
-    !remote &&
+    !effectiveRemote &&
     meta.size <= MAX_GDI_THUMB_BYTES &&
     ext !== '.svg' &&
     ext !== '.gif' &&
@@ -121,7 +120,7 @@ export async function readImagePreviewDataUrl(
 
   if (preferResize && canUseGdiThumb && shell && typeof shell.makeImageThumb === 'function') {
     try {
-      const thumb = await shell.makeImageThumb(targetPath, { maxDim: clampedMaxDim });
+      const thumb = await shell.makeImageThumb(ioTarget, { maxDim: clampedMaxDim });
       if (thumb && thumb.dataUrl) {
         return {
           ok: true,
@@ -141,7 +140,7 @@ export async function readImagePreviewDataUrl(
     }
   }
 
-  if (remote && isThumbRequest && meta.size > MAX_DIRECT_THUMB_BYTES) {
+  if (effectiveRemote && isThumbRequest && meta.size > MAX_DIRECT_THUMB_BYTES) {
     return { ok: false, error: '网络路径图片较大，已跳过缩略图生成' };
   }
   if (meta.size > MAX_DIRECT_IMAGE_BYTES) {
@@ -149,7 +148,7 @@ export async function readImagePreviewDataUrl(
   }
 
   try {
-    const buf = await runRemoteIo(targetPath, timeoutMs, () => fs.promises.readFile(targetPath));
+    const buf = await runRemoteIo(ioTarget, timeoutMs, () => fs.promises.readFile(ioTarget));
     if (buf === TIMEOUT_SENTINEL) {
       return { ok: false, error: '读取网络图片超时，请稍后重试或用默认程序查看' };
     }
@@ -183,7 +182,7 @@ function makeTextCursor(meta, offset, encoding) {
 
 function parseTextCursor(meta, token) {
   const match = typeof token === 'string' && token.length <= 96
-    ? /^(\d{1,16}):(utf-8|utf-16le|utf-16be|gb18030):([\w-]{43})$/.exec(token)
+    ? /^(\d{1,16}):(utf-8(?:-bom)?|utf-16le|utf-16be|gb18030):([\w-]{43})$/.exec(token)
     : null;
   if (!match) return null;
   const [, position, encoding, tag] = match;
@@ -250,7 +249,7 @@ export async function readQuickLookPreview(
       maxDim: 1200,
       shell,
       knownDrives,
-      isRemote: remote,
+      isRemote: remote ? true : undefined,
       remoteTimeoutMs,
       prefetchedMeta: meta,
     });

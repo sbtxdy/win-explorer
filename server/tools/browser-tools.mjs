@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { win32 as path } from 'node:path';
 import { readQuickLookPreview, validateWindowsEntryName } from '../file-preview.mjs';
 import { MAX_PDF_RENDER_BYTES, inspectPdfFile } from '../pdf-inspect.mjs';
+import { resolveRealPathSafe } from '../preview-common.mjs';
 import { inspectSqliteFile } from '../sqlite-inspect.mjs';
 import { listArchiveFile, readArchiveEntryFile } from '../archive-inspect.mjs';
 import { getMediaKind, isMediaExt } from '../media-server.mjs';
@@ -13,6 +14,7 @@ import {
 } from '../fs-browse.mjs';
 import {
   APP_URI,
+  SYMLINK_TARGET_TIMEOUT_MS,
   TIMEOUT_SENTINEL,
   isFsRoot,
   normalizePathValue,
@@ -516,6 +518,15 @@ async function handleRenderPdfPage(args, { shell }) {
     return errorResult('目标不是 PDF 文件');
   }
   if (isRemoteOrNetworkPath(check.targetPath, check.knownDrives)) {
+    return errorResult('网络路径 PDF 暂不进行本地逐页渲染，请查看提取文本或使用系统默认程序打开');
+  }
+  const realCheck = await resolveRealPathSafe(check.targetPath, {
+    knownDrives: check.knownDrives,
+    knownIsSymlink: typeof check.meta?.isSymlink === 'boolean' ? check.meta.isSymlink : undefined,
+    timeoutMs: SYMLINK_TARGET_TIMEOUT_MS,
+    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+  });
+  if (realCheck.timedOut || realCheck.isRemote) {
     return errorResult('网络路径 PDF 暂不进行本地逐页渲染，请查看提取文本或使用系统默认程序打开');
   }
   if (check.meta && check.meta.size > MAX_PDF_RENDER_BYTES) {

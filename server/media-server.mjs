@@ -127,7 +127,7 @@ function sendStatus(req, res, statusCode, extraHeaders = {}, body = '') {
 
 function resolveMediaTarget(
   filePath,
-  { knownDrives = [], isRemote = false, remoteTimeoutMs = 0, realpath = null } = {}
+  { knownDrives = [], isRemote = undefined, remoteTimeoutMs = 0, realpath = null } = {}
 ) {
   return resolveRealPathSafe(filePath, {
     knownDrives,
@@ -141,7 +141,7 @@ function resolveMediaTarget(
 export async function resolveMediaResourceCsp(mediaServer, onError = null) {
   if (!mediaServer || typeof mediaServer.ensureStarted !== 'function') return null;
   try {
-    const mediaOrigin = await mediaServer.ensureStarted();
+    const mediaOrigin = await mediaServer.ensureStarted({ lockForCsp: true });
     return mediaOrigin ? { resourceDomains: [mediaOrigin] } : null;
   } catch (err) {
     if (typeof onError === 'function') onError(err);
@@ -166,7 +166,10 @@ export function createMediaServer({
   let origin = null;
   let expectedHost = null;
   let pinnedPort = 0;
+  let cspLockedPort = 0;
   let startPromise = null;
+  let startAllowsPortChange = false;
+  let pendingLockForCsp = false;
   let activeStreams = 0;
   let idleTimer = null;
   let expiryTimer = null;
@@ -327,7 +330,9 @@ export function createMediaServer({
       sendStatus(req, res, 403, {}, 'Unsupported media type');
       return;
     }
-    const targetPath = targetCheck.isSymlink || typeof realpath === 'function' ? resolvedTarget : item.filePath;
+    const targetPath = targetCheck.isSymlink || targetCheck.isRemote || typeof realpath === 'function'
+      ? resolvedTarget
+      : item.filePath;
 
     const timeoutMs = effectiveRemote && item.remoteTimeoutMs > 0 ? item.remoteTimeoutMs : 0;
     let stat;
@@ -401,15 +406,32 @@ export function createMediaServer({
 
     activeStreams += 1;
     let released = false;
+    let clientAborted = Boolean(req.destroyed || res.destroyed || res.writableEnded);
+    let stream = null;
+    const onAbort = () => {
+      clientAborted = true;
+      if (stream && !stream.destroyed) stream.destroy();
+    };
+    const cleanupListeners = () => {
+      req.off('close', onAbort);
+      res.off('close', onAbort);
+    };
     const release = () => {
       if (released) return;
       released = true;
+      cleanupListeners();
       activeStreams = Math.max(0, activeStreams - 1);
       maybeScheduleIdleClose();
     };
+    req.on('close', onAbort);
+    res.on('close', onAbort);
 
     let handle = null;
     try {
+      if (clientAborted) {
+        release();
+        return;
+      }
       let opened;
       try {
         opened = await openReadHandle(targetPath, timeoutMs);
@@ -424,36 +446,67 @@ export function createMediaServer({
         return;
       }
       handle = opened;
+      if (clientAborted || req.destroyed || res.destroyed || res.writableEnded) {
+        handle.close().catch(() => {});
+        handle = null;
+        release();
+        return;
+      }
       res.writeHead(statusCode, responseHeaders);
-      const stream = handle.createReadStream({ start, end });
-      const abort = () => {
-        if (!stream.destroyed) stream.destroy();
-      };
-      req.on('close', abort);
-      res.on('close', abort);
+      stream = handle.createReadStream({ start, end });
+      const activeHandle = handle;
       stream.on('error', () => {
         if (!res.writableEnded) res.destroy();
       });
       stream.on('close', () => {
         release();
-        handle.close().catch(() => {});
+        activeHandle.close().catch(() => {});
       });
+      if (clientAborted || req.destroyed || res.destroyed || res.writableEnded) {
+        if (!stream.destroyed) stream.destroy();
+        return;
+      }
       stream.pipe(res);
     } catch {
       release();
+      if (stream && !stream.destroyed) {
+        try {
+          stream.destroy();
+        } catch {
+          // Ignore destroy failure.
+        }
+      }
       if (handle) handle.close().catch(() => {});
       sendStatus(req, res, 500, {}, 'Internal Server Error');
     }
   }
 
-  function ensureStarted() {
+  function ensureStarted(opts = {}) {
     if (closed) {
       return Promise.reject(new Error('Media server closed'));
     }
-    if (listening && origin) return Promise.resolve(origin);
-    if (startPromise) return startPromise;
+    const lockForCsp = Boolean(opts && opts.lockForCsp);
+    if (listening && origin) {
+      if (lockForCsp && pinnedPort > 0) cspLockedPort = pinnedPort;
+      return Promise.resolve(origin);
+    }
+    if (startPromise) {
+      if (lockForCsp) pendingLockForCsp = true;
+      if (!lockForCsp || startAllowsPortChange) return startPromise;
+      return startPromise.then(
+        (resolvedOrigin) => {
+          if (pinnedPort > 0) cspLockedPort = pinnedPort;
+          return resolvedOrigin;
+        },
+        () => ensureStarted(opts)
+      );
+    }
 
     const myEpoch = epoch;
+    const allowPortChange = lockForCsp || cspLockedPort === 0;
+    const desiredPort = cspLockedPort > 0 ? cspLockedPort : (pinnedPort || 0);
+    startAllowsPortChange = allowPortChange;
+    pendingLockForCsp = lockForCsp;
     startPromise = new Promise((resolve, reject) => {
       const bindOnPort = (portToTry, allowFallback) => {
         const srv = http.createServer((req, res) => {
@@ -462,8 +515,21 @@ export function createMediaServer({
           });
         });
         srv.once('error', (err) => {
-          if (allowFallback && portToTry !== 0 && err?.code === 'EADDRINUSE') {
-            bindOnPort(0, false);
+          if (portToTry !== 0 && err?.code === 'EADDRINUSE') {
+            if (allowFallback) {
+              bindOnPort(0, false);
+              return;
+            }
+            if (epoch === myEpoch) {
+              server = null;
+              listening = false;
+              origin = null;
+              expectedHost = null;
+              startPromise = null;
+              startAllowsPortChange = false;
+              pendingLockForCsp = false;
+            }
+            reject(new Error('本地流媒体端口已被占用，请关闭并重新打开文件浏览器面板以刷新预览通道'));
             return;
           }
           if (epoch === myEpoch) {
@@ -472,6 +538,8 @@ export function createMediaServer({
             origin = null;
             expectedHost = null;
             startPromise = null;
+            startAllowsPortChange = false;
+            pendingLockForCsp = false;
           }
           reject(err);
         });
@@ -491,14 +559,19 @@ export function createMediaServer({
           const addr = srv.address();
           const port = typeof addr === 'object' && addr ? addr.port : 0;
           pinnedPort = port;
+          if (lockForCsp || pendingLockForCsp) {
+            cspLockedPort = port;
+          }
           expectedHost = `127.0.0.1:${port}`;
           origin = `http://${expectedHost}`;
           startPromise = null;
+          startAllowsPortChange = false;
+          pendingLockForCsp = false;
           maybeScheduleIdleClose();
           resolve(origin);
         });
       };
-      bindOnPort(pinnedPort || 0, true);
+      bindOnPort(desiredPort, allowPortChange);
     });
 
     return startPromise;
@@ -526,7 +599,7 @@ export function createMediaServer({
 
   async function registerFile(
     filePath,
-    { preferInline = false, isRemote = false, remoteTimeoutMs = 0, knownDrives = [] } = {}
+    { preferInline = false, isRemote = undefined, remoteTimeoutMs = 0, knownDrives = [] } = {}
   ) {
     const mime = getMediaMimeType(filePath);
     const kind = getMediaKind(filePath);
@@ -602,6 +675,9 @@ export function createMediaServer({
     closed = true;
     tokens.clear();
     activeStreams = 0;
+    cspLockedPort = 0;
+    startAllowsPortChange = false;
+    pendingLockForCsp = false;
     stopServer();
   }
 

@@ -1,14 +1,18 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { win32 as path } from 'node:path';
-import { isRemoteOrNetworkPath } from './fs-browse.mjs';
+import { REMOTE_ACTION_TIMEOUT_MS, isRemoteOrNetworkPath } from './fs-browse.mjs';
 import {
+  IS_WIN,
+  TIMEOUT_SENTINEL,
   computeRelativePath,
   inspectFilePathAsync,
   mapWithConcurrency,
   normalizePathValue,
   pathKey,
+  runRemoteIo,
 } from './paths.mjs';
+import { closeHandle, openReadHandle, readHandleAt } from './preview-common.mjs';
 
 const GIT_TIMEOUT_MS = 8000;
 const GIT_LIST_LIMIT = 200;
@@ -61,9 +65,10 @@ function runGit(args, { cwd, timeoutMs = GIT_TIMEOUT_MS, maxBytes = 8 * 1024 * 1
         cwd,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
-        // Literal pathspecs keep file names with * ? [ from being treated as globs;
+        // Pathspecs use explicit magic prefixes (:(icase,literal) on Windows, :(literal) elsewhere)
+        // so filenames with * ? [ stay literal while remaining case-insensitive on Windows;
         // optional locks off so status never rewrites the index behind the user's back.
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_LITERAL_PATHSPECS: '1' },
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' },
       });
     } catch (err) {
       finish(reject, toGitError(err));
@@ -133,12 +138,24 @@ function decodeText(buf) {
 
 const repoCache = new Map();
 
-async function findRepoRoot(startPath) {
+async function findRepoRoot(startPath, { knownDrives = [], remoteTimeoutMs = 0 } = {}) {
   let dir = normalizePathValue(startPath);
   if (!dir) return null;
+  const runBoundedFs = async (target, fn) => {
+    if (remoteTimeoutMs > 0 && isRemoteOrNetworkPath(target, knownDrives)) {
+      const res = await runRemoteIo(target, remoteTimeoutMs, fn);
+      if (res === TIMEOUT_SENTINEL) {
+        throw new GitError('网络路径访问超时，无法读取 git 状态', 'ETIMEDOUT');
+      }
+      return res;
+    }
+    return fn();
+  };
   try {
-    if (!(await fs.stat(dir)).isDirectory()) dir = path.dirname(dir);
-  } catch {
+    const st = await runBoundedFs(dir, () => fs.stat(dir));
+    if (!st.isDirectory()) dir = path.dirname(dir);
+  } catch (err) {
+    if (err instanceof GitError) throw err;
     dir = path.dirname(dir);
   }
   const now = Date.now();
@@ -152,11 +169,13 @@ async function findRepoRoot(startPath) {
       break;
     }
     visited.push(key);
+    const gitPath = path.join(dir, '.git');
     try {
-      await fs.lstat(path.join(dir, '.git'));
+      await runBoundedFs(gitPath, () => fs.lstat(gitPath));
       root = dir;
       break;
-    } catch {
+    } catch (err) {
+      if (err instanceof GitError) throw err;
       // keep walking up
     }
     const parent = path.dirname(dir);
@@ -238,7 +257,7 @@ export function parseNumstat(text) {
     }
     if (!rel) continue;
     const binary = match[1] === '-';
-    stats.set(rel, {
+    stats.set(rel.toLowerCase(), {
       added: binary ? 0 : Number(match[1]),
       deleted: binary ? 0 : Number(match[2]),
       binary,
@@ -297,11 +316,16 @@ function buildNote(stage, oldRel, badge) {
   return parts.length ? parts.join(' · ') : null;
 }
 
-async function countFileLines(absPath) {
+async function countFileLines(absPath, timeoutMs = 0) {
   try {
-    const stat = await fs.stat(absPath);
-    if (!stat.isFile() || stat.size > UNTRACKED_COUNT_MAX_BYTES) return null;
-    const buf = await fs.readFile(absPath);
+    const stat = timeoutMs > 0
+      ? await runRemoteIo(absPath, timeoutMs, () => fs.stat(absPath))
+      : await fs.stat(absPath);
+    if (stat === TIMEOUT_SENTINEL || !stat.isFile() || stat.size > UNTRACKED_COUNT_MAX_BYTES) return null;
+    const buf = timeoutMs > 0
+      ? await runRemoteIo(absPath, timeoutMs, () => fs.readFile(absPath))
+      : await fs.readFile(absPath);
+    if (buf === TIMEOUT_SENTINEL) return null;
     if (buf.subarray(0, 8000).includes(0)) return { added: 0, deleted: 0, binary: true };
     let lines = 0;
     for (const byte of buf) if (byte === 10) lines += 1;
@@ -312,16 +336,26 @@ async function countFileLines(absPath) {
   }
 }
 
-function pathspecArgs(pathspecs) {
-  return Array.isArray(pathspecs) && pathspecs.length ? ['--', ...pathspecs] : [];
+function formatPathspec(spec) {
+  return `${IS_WIN ? ':(icase,literal)' : ':(literal)'}${spec}`;
 }
 
-async function collectWorkingChanges(root, { pathspecs = null, branch = false, countUntracked = true } = {}) {
+function pathspecArgs(pathspecs) {
+  return Array.isArray(pathspecs) && pathspecs.length ? ['--', ...pathspecs.map(formatPathspec)] : [];
+}
+
+async function collectWorkingChanges(
+  root,
+  { pathspecs = null, branch = false, countUntracked = true, timeoutMs = GIT_TIMEOUT_MS, ioTimeoutMs = 0 } = {}
+) {
   const spec = pathspecArgs(pathspecs);
   const [statusRes, unstagedRes, stagedRes] = await Promise.all([
-    runGit(['status', '--porcelain=v2', '-z', '--untracked-files=all', ...(branch ? ['--branch'] : []), ...spec], { cwd: root }),
-    runGit(['diff', '--numstat', '-z', ...spec], { cwd: root }).catch(() => null),
-    runGit(['diff', '--cached', '--numstat', '-z', '-M', ...spec], { cwd: root }).catch(() => null),
+    runGit(['status', '--porcelain=v2', '-z', '--untracked-files=all', ...(branch ? ['--branch'] : []), ...spec], {
+      cwd: root,
+      timeoutMs,
+    }),
+    runGit(['diff', '--numstat', '-z', ...spec], { cwd: root, timeoutMs }).catch(() => null),
+    runGit(['diff', '--cached', '--numstat', '-z', '-M', ...spec], { cwd: root, timeoutMs }).catch(() => null),
   ]);
   const parsed = parsePorcelainV2(statusRes.stdout.toString('utf8'));
   const unstaged = parseNumstat(unstagedRes?.stdout.toString('utf8'));
@@ -330,9 +364,10 @@ async function collectWorkingChanges(root, { pathspecs = null, branch = false, c
     const info = describeWorkingEntry(entry);
     let stat = null;
     if (entry.type === 'untracked') {
-      stat = countUntracked ? await countFileLines(toAbs(root, entry.rel)) : null;
+      stat = countUntracked ? await countFileLines(toAbs(root, entry.rel), ioTimeoutMs) : null;
     } else {
-      const parts = [staged.get(entry.rel), unstaged.get(entry.rel)].filter(Boolean);
+      const relKey = entry.rel.toLowerCase();
+      const parts = [staged.get(relKey), unstaged.get(relKey)].filter(Boolean);
       if (parts.length) {
         stat = parts.reduce(
           (acc, part) => ({
@@ -355,12 +390,12 @@ async function collectWorkingChanges(root, { pathspecs = null, branch = false, c
   return { branch: parsed.branch, changes };
 }
 
-async function collectRangeChanges(root, base, { pathspecs = null } = {}) {
+async function collectRangeChanges(root, base, { pathspecs = null, timeoutMs = GIT_TIMEOUT_MS } = {}) {
   assertGitRef(base);
-  const spec = Array.isArray(pathspecs) && pathspecs.length ? pathspecs : [];
+  const spec = Array.isArray(pathspecs) && pathspecs.length ? pathspecs.map(formatPathspec) : [];
   const [nameRes, numRes] = await Promise.all([
-    runGit(['diff', '--name-status', '-z', '-M', base, '--', ...spec], { cwd: root }),
-    runGit(['diff', '--numstat', '-z', '-M', base, '--', ...spec], { cwd: root }).catch(() => null),
+    runGit(['diff', '--name-status', '-z', '-M', base, '--', ...spec], { cwd: root, timeoutMs }),
+    runGit(['diff', '--numstat', '-z', '-M', base, '--', ...spec], { cwd: root, timeoutMs }).catch(() => null),
   ]);
   const stats = parseNumstat(numRes?.stdout.toString('utf8'));
   const changes = parseNameStatus(nameRes.stdout.toString('utf8')).map((entry) => {
@@ -373,7 +408,7 @@ async function collectRangeChanges(root, base, { pathspecs = null } = {}) {
       index: entry.letter,
       worktree: null,
       note: buildNote('range', entry.oldRel, badge),
-      ...(stats.get(entry.rel) || {}),
+      ...(stats.get(entry.rel.toLowerCase()) || {}),
     };
   });
   return { branch: null, changes };
@@ -395,19 +430,28 @@ function toGitInfo(root, change, base) {
   };
 }
 
-export async function listGitChanges(targetPath, { base = '' } = {}) {
+export async function listGitChanges(
+  targetPath,
+  { base = '', knownDrives = [], remoteTimeoutMs = 0 } = {}
+) {
   const target = normalizePathValue(targetPath);
-  const root = await findRepoRoot(target);
+  const isRemote = isRemoteOrNetworkPath(target, knownDrives);
+  const effectiveRemoteTimeoutMs = isRemote
+    ? (remoteTimeoutMs > 0 ? remoteTimeoutMs : REMOTE_ACTION_TIMEOUT_MS)
+    : remoteTimeoutMs;
+  const root = await findRepoRoot(target, { knownDrives, remoteTimeoutMs: effectiveRemoteTimeoutMs });
   if (!root) throw new GitError(`不是 git 仓库：${targetPath}`, 'ENOREPO');
   const scope = toRel(root, target);
   const pathspecs = scope ? [scope] : null;
+  const gitTimeoutMs = isRemote ? Math.min(GIT_TIMEOUT_MS, effectiveRemoteTimeoutMs) : GIT_TIMEOUT_MS;
+  const ioTimeoutMs = isRemote ? effectiveRemoteTimeoutMs : 0;
   const result = base
-    ? await collectRangeChanges(root, base, { pathspecs })
-    : await collectWorkingChanges(root, { pathspecs, branch: true });
+    ? await collectRangeChanges(root, base, { pathspecs, timeoutMs: gitTimeoutMs })
+    : await collectWorkingChanges(root, { pathspecs, branch: true, timeoutMs: gitTimeoutMs, ioTimeoutMs });
   const totalCount = result.changes.length;
   const items = await mapWithConcurrency(result.changes.slice(0, GIT_LIST_LIMIT), 16, async (change) => {
     const absPath = toAbs(root, change.rel);
-    const meta = await inspectFilePathAsync(absPath);
+    const meta = await inspectFilePathAsync(absPath, { timeoutMs: ioTimeoutMs });
     return {
       ...meta,
       relativePath: computeRelativePath(absPath, root) || change.rel,
@@ -553,18 +597,39 @@ function summarizeSection(label, parsed, extraTruncated = false) {
   };
 }
 
-async function readUntrackedSection(absPath, maxLines) {
+async function readUntrackedSection(absPath, maxLines, timeoutMs = 0) {
   let buf;
   let truncated = false;
-  const handle = await fs.open(absPath, 'r');
+  let handle = null;
+  let timedOut = false;
   try {
-    const { size } = await handle.stat();
+    const opened = await openReadHandle(absPath, timeoutMs);
+    if (opened === TIMEOUT_SENTINEL) {
+      timedOut = true;
+      throw new GitError('网络路径访问超时，无法读取 git 差异', 'ETIMEDOUT');
+    }
+    handle = opened;
+    const statRes = timeoutMs > 0
+      ? await runRemoteIo(absPath, timeoutMs, () => handle.stat())
+      : await handle.stat();
+    if (statRes === TIMEOUT_SENTINEL) {
+      timedOut = true;
+      throw new GitError('网络路径访问超时，无法读取 git 差异', 'ETIMEDOUT');
+    }
+    const { size } = statRes;
     const length = Math.min(size, UNTRACKED_DIFF_MAX_BYTES);
     buf = Buffer.alloc(length);
-    if (length > 0) await handle.read(buf, 0, length, 0);
+    if (length > 0) {
+      const readRes = await readHandleAt(handle, absPath, timeoutMs, buf, 0, length, 0);
+      if (readRes === TIMEOUT_SENTINEL) {
+        timedOut = true;
+        throw new GitError('网络路径访问超时，无法读取 git 差异', 'ETIMEDOUT');
+      }
+      buf = buf.subarray(0, readRes.bytesRead);
+    }
     truncated = size > length;
   } finally {
-    await handle.close();
+    await closeHandle(handle, timedOut);
   }
   if (buf.subarray(0, 8000).includes(0)) {
     return summarizeSection('未跟踪的新文件', { hunks: [], binary: true, truncated: false, lineCount: 0 });
@@ -587,24 +652,39 @@ async function readUntrackedSection(absPath, maxLines) {
   });
 }
 
-export async function readGitDiff({ path: targetPath, oldPath = '', base = '' } = {}) {
+export async function readGitDiff({
+  path: targetPath,
+  oldPath = '',
+  base = '',
+  knownDrives = [],
+  remoteTimeoutMs = 0,
+} = {}) {
   const absPath = normalizePathValue(targetPath);
   if (!absPath) throw new GitError('路径不能为空', 'EARG');
-  const root = await findRepoRoot(absPath);
+  const isRemote = isRemoteOrNetworkPath(absPath, knownDrives);
+  const effectiveRemoteTimeoutMs = isRemote
+    ? (remoteTimeoutMs > 0 ? remoteTimeoutMs : REMOTE_ACTION_TIMEOUT_MS)
+    : remoteTimeoutMs;
+  const root = await findRepoRoot(absPath, { knownDrives, remoteTimeoutMs: effectiveRemoteTimeoutMs });
   if (!root) throw new GitError(`不在 git 仓库内：${targetPath}`, 'ENOREPO');
   const rel = toRel(root, absPath);
   if (!rel) throw new GitError('路径不在仓库内', 'EARG');
   const oldRel = oldPath ? toRel(root, oldPath) : '';
   const specs = oldRel && oldRel !== rel ? [rel, oldRel] : [rel];
+  const formattedSpecs = specs.map(formatPathspec);
+  const formattedRel = formatPathspec(rel);
+  const gitTimeoutMs = isRemote ? Math.min(GIT_TIMEOUT_MS, effectiveRemoteTimeoutMs) : GIT_TIMEOUT_MS;
+  const ioTimeoutMs = isRemote ? effectiveRemoteTimeoutMs : 0;
   const diffArgs = ['diff', '--no-color', '--no-ext-diff', '-M', '-U3'];
   let remaining = DIFF_MAX_LINES;
   const sections = [];
-  const pushGitSection = async (label, args) => {
+  const pushGitSection = async (label, args, { skipIfEmpty = false } = {}) => {
     if (remaining <= 0) {
       sections.push(summarizeSection(label, { hunks: [], binary: false, truncated: true, lineCount: 0 }));
       return;
     }
-    const res = await runGit(args, { cwd: root, maxBytes: DIFF_MAX_BYTES });
+    const res = await runGit(args, { cwd: root, timeoutMs: gitTimeoutMs, maxBytes: DIFF_MAX_BYTES });
+    if (skipIfEmpty && res.stdout.length === 0) return;
     const section = summarizeSection(label, parseUnifiedDiff(decodeText(res.stdout), { maxLines: remaining }), res.truncated);
     remaining -= section.lineCount;
     sections.push(section);
@@ -612,17 +692,22 @@ export async function readGitDiff({ path: targetPath, oldPath = '', base = '' } 
 
   if (base) {
     assertGitRef(base);
-    await pushGitSection(`对比 ${base}`, [...diffArgs, base, '--', ...specs]);
+    await pushGitSection(`对比 ${base}`, [...diffArgs, base, '--', ...formattedSpecs], { skipIfEmpty: true });
   } else {
-    const { changes } = await collectWorkingChanges(root, { pathspecs: specs, countUntracked: false });
+    const { changes } = await collectWorkingChanges(root, {
+      pathspecs: specs,
+      countUntracked: false,
+      timeoutMs: gitTimeoutMs,
+      ioTimeoutMs,
+    });
     const change = changes.find((c) => c.rel.toLowerCase() === rel.toLowerCase()) || changes[0];
     if (change?.stage === 'untracked') {
-      sections.push(await readUntrackedSection(absPath, remaining));
+      sections.push(await readUntrackedSection(absPath, remaining, ioTimeoutMs));
     } else if (change?.stage === 'conflict') {
-      await pushGitSection('冲突', [...diffArgs, '--', rel]);
+      await pushGitSection('冲突', [...diffArgs, '--', formattedRel]);
     } else if (change) {
-      if (change.index && change.index !== '.') await pushGitSection('已暂存', [...diffArgs, '--cached', '--', ...specs]);
-      if (change.worktree && change.worktree !== '.') await pushGitSection('未暂存', [...diffArgs, '--', rel]);
+      if (change.index && change.index !== '.') await pushGitSection('已暂存', [...diffArgs, '--cached', '--', ...formattedSpecs]);
+      if (change.worktree && change.worktree !== '.') await pushGitSection('未暂存', [...diffArgs, '--', formattedRel]);
     }
   }
   return {

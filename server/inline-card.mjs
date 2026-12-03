@@ -54,7 +54,11 @@ async function buildGitInlineItems(args, explicitBaseDir, { knownDrives, directo
   const target = explicitBaseDir && !path.isAbsolute(rawTarget) ? path.join(explicitBaseDir, rawTarget) : rawTarget;
   const { dirPath } = await resolveExplicitPath(target, { knownDrives, remoteTimeoutMs: directoryTimeoutMs });
   const base = typeof args.gitBase === 'string' ? args.gitBase.trim() : '';
-  const result = await listGitChanges(dirPath, { base });
+  const result = await listGitChanges(dirPath, {
+    base,
+    knownDrives,
+    remoteTimeoutMs: directoryTimeoutMs,
+  });
   const repoName = path.basename(result.root) || result.root;
   const label = `${repoName}${result.branch && result.branch !== '(detached)' ? `@${result.branch}` : ''}`;
   return {
