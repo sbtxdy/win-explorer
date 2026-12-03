@@ -470,3 +470,95 @@ test('setDialogOrigin projects bounded trigger offsets and clearDialogOrigin res
   motion.clearDialogOrigin(dialog);
   assert.equal(props.size, 0);
 });
+
+test('hasActiveDownwardMotion and onDownwardMotionSettled track positive-Y FLIP/enter transforms and clear synchronously on cancel', async () => {
+  const { dom, motion } = loadMotionModule();
+  const makeDeferredAnim = () => {
+    let resolveFinished;
+    const finished = new Promise((resolve) => {
+      resolveFinished = resolve;
+    });
+    const anim = {
+      playState: 'running',
+      effect: { getComputedTiming: () => ({ progress: 0.5 }) },
+      finished,
+      cancel() {
+        anim.playState = 'idle';
+        resolveFinished();
+      },
+      finish() {
+        anim.playState = 'finished';
+        resolveFinished();
+      },
+    };
+    return anim;
+  };
+  const anims = [];
+  const attachAnimate = (node) => {
+    node.animate = (frames, opts) => {
+      const anim = makeDeferredAnim();
+      anim.target = node;
+      anim.frames = frames;
+      anim.opts = opts;
+      anims.push(anim);
+      return anim;
+    };
+    return node;
+  };
+
+  const container = dom.document.createElement('div');
+  const row = attachAnimate(dom.document.createElement('div'));
+  const other = attachAnimate(dom.document.createElement('div'));
+  container.appendChild(row);
+  dom.document.body.appendChild(container);
+  dom.document.body.appendChild(other);
+
+  let settledCount = 0;
+  const off = motion.onDownwardMotionSettled(() => {
+    settledCount += 1;
+  });
+
+  // Expanding downward (prev.top < next.top => dy < 0, upward transform) must NOT mark downward motion.
+  let rowTop = 100;
+  row.getBoundingClientRect = () => ({ left: 0, top: rowTop, width: 300, height: 40 });
+  const prevExpand = motion.captureRects([row]);
+  rowTop = 260;
+  motion.playFlip(prevExpand, [row]);
+  assert.equal(motion.hasActiveDownwardMotion(container), false);
+
+  // Collapsing upward (prev.top > next.top => dy > 0, downward translate3d) MUST mark downward motion.
+  const prevCollapse = motion.captureRects([row]);
+  rowTop = 100;
+  motion.playFlip(prevCollapse, [row]);
+  assert.equal(motion.hasActiveDownwardMotion(container), true);
+  assert.equal(motion.hasActiveDownwardMotion(other), false);
+
+  // Finishing the animation clears tracking and invokes settle listeners once.
+  anims.at(-1).finish();
+  await Promise.resolve();
+  assert.equal(motion.hasActiveDownwardMotion(container), false);
+  assert.equal(settledCount, 1);
+
+  // Synchronous cancel via captureRects clears hasActiveDownwardMotion immediately (before microtasks flush).
+  rowTop = 260;
+  const prev2 = motion.captureRects([row]);
+  rowTop = 100;
+  motion.playFlip(prev2, [row]);
+  assert.equal(motion.hasActiveDownwardMotion(container), true);
+  motion.captureRects([row]);
+  assert.equal(motion.hasActiveDownwardMotion(container), false);
+  await Promise.resolve();
+  assert.equal(settledCount, 2);
+
+  // animateDirectionalEnter('up') applies positive startY and is also tracked, whereas 'down' is not.
+  motion.animateDirectionalEnter(other, 'down', { distance: 6 });
+  assert.equal(motion.hasActiveDownwardMotion(other), false);
+  motion.animateDirectionalEnter(other, 'up', { distance: 6 });
+  assert.equal(motion.hasActiveDownwardMotion(other), true);
+  anims.at(-1).finish();
+  await Promise.resolve();
+  assert.equal(motion.hasActiveDownwardMotion(other), false);
+  assert.equal(settledCount, 3);
+
+  off();
+});

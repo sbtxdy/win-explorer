@@ -871,3 +871,127 @@ test('createSizeReporter coalesces same-frame ResizeObserver bursts, latches A->
   runNextFrame();
   assert.equal(sizeHeights().length, countBeforeTeardown);
 });
+
+test('createSizeReporter ignores downward FLIP scrollHeight inflation and re-syncs cleanly when FLIP settles', async () => {
+  const env = createBrowserSandbox();
+  let observerCb = null;
+  env.sandbox.ResizeObserver = class {
+    constructor(cb) {
+      observerCb = cb;
+    }
+    observe() {}
+    disconnect() {}
+  };
+  env.sandbox.window.matchMedia = () => ({ matches: false });
+  env.sandbox.performance = { now: () => Date.now() };
+  env.sandbox.WeakMap = WeakMap;
+  env.sandbox.WeakSet = WeakSet;
+  env.sandbox.window.getComputedStyle = (node) => ({
+    display: node.style?.display || 'block',
+    position: node.style?.position || 'static',
+    paddingBottom: node.dataset?.padBottom || '0px',
+    marginBottom: node.dataset?.marginBottom || '0px',
+  });
+
+  env.loadScript('ui/shared/motion.js');
+  env.loadScript('ui/shared/rpc.js');
+
+  const rpc = env.sandbox.window.WinExplorerRpc.createBridge();
+  const connected = rpc.connect();
+  env.emitWindowMessage({ id: env.posted[0].id, result: {} });
+  await connected;
+
+  const cardEl = env.sandbox.document.createElement('div');
+  const headerEl = env.sandbox.document.createElement('div');
+  const scrollEl = env.sandbox.document.createElement('div');
+  const rowEl = env.sandbox.document.createElement('div');
+  const footerEl = env.sandbox.document.createElement('div');
+  const ghostLayer = env.sandbox.document.createElement('div');
+  ghostLayer.style.position = 'absolute';
+  ghostLayer.offsetTop = 0;
+  ghostLayer.offsetHeight = 470;
+
+  cardEl.appendChild(headerEl);
+  cardEl.appendChild(scrollEl);
+  cardEl.appendChild(footerEl);
+  cardEl.appendChild(ghostLayer);
+  scrollEl.appendChild(rowEl);
+  scrollEl.dataset.padBottom = '6px';
+
+  // Untransformed layout geometry after collapsing a diff panel: header(74) + list(290) + footer(36) = 400.
+  cardEl.offsetTop = 0;
+  cardEl.clientTop = 0;
+  cardEl.clientHeight = 400;
+  cardEl.offsetHeight = 400;
+  headerEl.offsetParent = cardEl;
+  headerEl.offsetTop = 0;
+  headerEl.offsetHeight = 74;
+  scrollEl.offsetParent = cardEl;
+  scrollEl.offsetTop = 74;
+  scrollEl.clientTop = 0;
+  scrollEl.clientHeight = 290;
+  scrollEl.offsetHeight = 290;
+  rowEl.offsetParent = cardEl;
+  rowEl.offsetTop = 80;
+  rowEl.offsetHeight = 278; // 80 - 74 + 278 + padBottom(6) = 290
+  footerEl.offsetParent = cardEl;
+  footerEl.offsetTop = 364;
+  footerEl.offsetHeight = 36;
+  ghostLayer.offsetParent = cardEl;
+
+  let resolveFlip;
+  const flipAnim = {
+    playState: 'running',
+    effect: { getComputedTiming: () => ({ progress: 0.1 }) },
+    finished: new Promise((resolve) => {
+      resolveFlip = resolve;
+    }),
+    cancel() {
+      flipAnim.playState = 'idle';
+      resolveFlip();
+    },
+  };
+  rowEl.animate = () => flipAnim;
+  let rowTop = 380;
+  rowEl.getBoundingClientRect = () => ({ left: 0, top: rowTop, width: 600, height: 278 });
+
+  const reporter = rpc.createSizeReporter({
+    observeEl: cardEl,
+    scrollEl,
+    maxScrollHeight: 360,
+    fallbackMaxHeight: 800,
+  });
+  const sizeHeights = () =>
+    env.posted.filter((m) => m.method === 'ui/notifications/size-changed').map((m) => m.params.height);
+
+  // Initial diff-open state at 470px.
+  cardEl.scrollHeight = 470;
+  scrollEl.scrollHeight = 599;
+  scrollEl.clientHeight = 360;
+  reporter.report();
+  assert.deepEqual(sizeHeights(), [470]);
+
+  // Collapse diff: start downward FLIP on rowEl while Chromium reports transform-inflated scrollHeight (593).
+  const prevRects = env.sandbox.window.WinExplorerMotion.captureRects([rowEl]);
+  rowTop = 80;
+  env.sandbox.window.WinExplorerMotion.playFlip(prevRects, [rowEl]);
+  cardEl.scrollHeight = 400;
+  scrollEl.clientHeight = 290;
+  scrollEl.scrollHeight = 593;
+
+  // Both explicit report() and ResizeObserver must compute true untransformed height 400 (never 470 or 540).
+  reporter.report();
+  observerCb?.();
+  assert.deepEqual(sizeHeights(), [470, 400]);
+
+  // When FLIP settles and Chromium's real scrollHeight adjusts (e.g. 398), settle callback syncs automatically.
+  cardEl.scrollHeight = 398;
+  cardEl.clientHeight = 398;
+  cardEl.offsetHeight = 398;
+  scrollEl.scrollHeight = 288;
+  scrollEl.clientHeight = 288;
+  flipAnim.playState = 'finished';
+  resolveFlip();
+  await flush();
+  assert.deepEqual(sizeHeights(), [470, 400, 398]);
+});

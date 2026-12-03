@@ -230,10 +230,12 @@ const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
   }
 });
 
-function measureFileBarOverflow(barEl, maxCssH) {
+function measureFileBarOverflow(barEl, maxCssH, measureScrollHeight = null) {
   if (!barEl || barEl.style.display === 'none') return 0;
   const clientH = typeof barEl.clientHeight === 'number' ? barEl.clientHeight : 0;
-  const scrollH = typeof barEl.scrollHeight === 'number' ? barEl.scrollHeight : 0;
+  const scrollH = typeof measureScrollHeight === 'function'
+    ? measureScrollHeight(barEl)
+    : (typeof barEl.scrollHeight === 'number' ? barEl.scrollHeight : 0);
   if (clientH <= 0 || scrollH <= clientH) return 0;
   const borderY = typeof barEl.offsetHeight === 'number'
     ? Math.max(0, barEl.offsetHeight - clientH)
@@ -247,15 +249,15 @@ sizeReporter = rpc.createSizeReporter({
   scrollEl: elBody,
   minHeight: 110,
   fallbackMaxHeight: 800,
-  measureHeight: ({ measureFlexCardHeight, maxHeight }) => {
+  measureHeight: ({ measureFlexCardHeight, measureScrollHeight, maxHeight }) => {
     const baseH = measureFlexCardHeight();
     const cardW = elCard.clientWidth || elCard.offsetWidth || 0;
     const barMaxH = cardW > 0 && cardW <= 420 ? 180 : 120;
     const totalH =
       baseH +
-      measureFileBarOverflow(elSubtitle, Infinity) +
-      measureFileBarOverflow(elRefBar, barMaxH) +
-      measureFileBarOverflow(elExtraBar, barMaxH);
+      measureFileBarOverflow(elSubtitle, Infinity, measureScrollHeight) +
+      measureFileBarOverflow(elRefBar, barMaxH, measureScrollHeight) +
+      measureFileBarOverflow(elExtraBar, barMaxH, measureScrollHeight);
     if (elCard && typeof elCard.setAttribute === 'function' && typeof elCard.removeAttribute === 'function') {
       if (totalH > maxHeight) {
         elCard.setAttribute('data-height-constrained', '');

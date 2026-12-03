@@ -91,10 +91,65 @@ function stepSpring(pos, vel, target, dtSec, preset = SPRING_PRESETS.gentle) {
   return { pos: x, vel: v };
 }
 
+const activeDownwardAnims = new Map();
+const downwardSettleListeners = new Set();
+
+function notifyDownwardSettled() {
+  if (activeDownwardAnims.size > 0 || downwardSettleListeners.size === 0) return;
+  for (const cb of Array.from(downwardSettleListeners)) {
+    try {
+      cb();
+    } catch (err) {
+      console.error(err);
+    }
+  }
+}
+
+function trackDownwardAnim(el, anim) {
+  if (!el || !anim) return;
+  activeDownwardAnims.set(anim, el);
+  let settled = false;
+  const done = () => {
+    if (settled) return;
+    settled = true;
+    activeDownwardAnims.delete(anim);
+    notifyDownwardSettled();
+  };
+  if (anim.finished && typeof anim.finished.then === 'function') {
+    anim.finished.then(done, done);
+  } else {
+    done();
+  }
+}
+
+function hasActiveDownwardMotion(rootEl = null) {
+  if (activeDownwardAnims.size === 0) return false;
+  let found = false;
+  for (const [anim, el] of Array.from(activeDownwardAnims)) {
+    if (!el || el.isConnected === false || anim.playState === 'finished' || anim.playState === 'idle') {
+      activeDownwardAnims.delete(anim);
+      continue;
+    }
+    if (!rootEl || rootEl === el || (typeof rootEl.contains === 'function' && rootEl.contains(el))) {
+      found = true;
+    }
+  }
+  return found;
+}
+
+function onDownwardMotionSettled(callback) {
+  if (typeof callback !== 'function') return () => {};
+  downwardSettleListeners.add(callback);
+  return () => {
+    downwardSettleListeners.delete(callback);
+  };
+}
+
 function cancelTrackedAnimation(map, key) {
   const prev = map.get(key);
   if (!prev) return null;
   map.delete(key);
+  activeDownwardAnims.delete(prev);
   let progress = null;
   try {
     const timing = prev.effect && typeof prev.effect.getComputedTiming === 'function'
@@ -369,6 +424,7 @@ function playFlip(
       { duration, easing }
     );
     trackAnimation(activeFlipAnims, el, anim);
+    if (dy > 0) trackDownwardAnim(el, anim);
   }
 }
 
@@ -749,6 +805,7 @@ function animateDirectionalEnter(
     duration: direction === 'fade' ? MOTION_DURATIONS.enterFast : duration,
     easing: direction === 'fade' ? MOTION_EASINGS.out : easing,
   });
+  if (direction !== 'fade' && startY > 0) trackDownwardAnim(el, anim);
   return trackAnimation(activeDirAnims, el, anim);
 }
 
@@ -1461,4 +1518,6 @@ window.WinExplorerMotion = {
   clearDialogOrigin,
   attachZoomPanSurface,
   attachHorizontalRubberBand,
+  hasActiveDownwardMotion,
+  onDownwardMotionSettled,
 };

@@ -1375,3 +1375,60 @@ test('inline git diff defaults to auto-wrap with persistent manual toggle, W sho
   assert.equal(unwrappedPanel.classList.contains('is-wrap'), false);
   assert.equal(unwrappedPanel.querySelector('.diff-wrap-btn')?.getAttribute('aria-pressed'), 'false');
 });
+
+test('inline diff collapse and list collapse never FLIP #collapse-bar outside the card viewport', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  const items = Array.from({ length: 8 }, (_, i) => ({
+    name: `f-${i}.js`,
+    path: `D:\\repo\\f-${i}.js`,
+    exists: true,
+    size: 100 + i,
+    ext: '.js',
+    status: { key: 'modified', label: '修改' },
+    git: { added: 2, deleted: 1, binary: false },
+  }));
+  emitToolResult(env, {
+    title: 'Collapse FLIP 边界测试',
+    sourceMode: 'git',
+    git: { root: 'D:\\repo', scope: 'D:\\repo' },
+    maxVisible: 5,
+    items,
+  });
+
+  const flippedNodes = [];
+  const origPlayFlip = env.sandbox.window.WinExplorerMotion.playFlip;
+  env.sandbox.window.WinExplorerMotion.playFlip = (prevRects, elements, opts) => {
+    const targets = elements ? Array.from(elements) : Array.from(prevRects.keys());
+    flippedNodes.push(...targets);
+    return origPlayFlip(prevRects, elements, opts);
+  };
+
+  const listEl = env.elements.get('list');
+  const collapseBar = env.elements.get('collapse-bar');
+
+  // Open then close diff on first row.
+  listEl.querySelector('.mini-btn.diff').click();
+  const req = env.posted.filter((m) => m.params?.name === 'get_git_diff').at(-1);
+  reply(env, req.id, {
+    structuredContent: {
+      sections: [{
+        label: '未暂存',
+        added: 2,
+        deleted: 1,
+        binary: false,
+        hunks: [{ header: '@@ -1 +1 @@', lines: [{ t: '+', o: null, n: 1, s: 'ok' }] }],
+      }],
+    },
+  });
+  await flush();
+  listEl.querySelector('.diff-close-btn').click();
+
+  // Expand then collapse list.
+  collapseBar.click();
+  collapseBar.click();
+
+  assert.equal(flippedNodes.includes(collapseBar), false, '#collapse-bar must never be passed to playFlip');
+});

@@ -455,12 +455,75 @@ function createBridge(options = {}) {
     return hasConversationSurface();
   }
 
+  function hasActiveDownwardMotion(rootEl) {
+    const motion = typeof window !== 'undefined' ? window.WinExplorerMotion : null;
+    return Boolean(
+      motion &&
+      typeof motion.hasActiveDownwardMotion === 'function' &&
+      motion.hasActiveDownwardMotion(rootEl)
+    );
+  }
+
+  function measureUntransformedScrollHeight(containerEl) {
+    if (!containerEl) return 0;
+    const rawScrollH = typeof containerEl.scrollHeight === 'number' ? containerEl.scrollHeight : 0;
+    if (!hasActiveDownwardMotion(containerEl)) return rawScrollH;
+    const children = containerEl.children;
+    if (!children || !children.length) return rawScrollH;
+
+    let padBottom = 0;
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      const cs = window.getComputedStyle(containerEl);
+      const pb = parseFloat(cs?.paddingBottom);
+      if (Number.isFinite(pb)) padBottom = pb;
+    }
+    const containerTop = typeof containerEl.offsetTop === 'number' ? containerEl.offsetTop : 0;
+    const containerBorderTop = typeof containerEl.clientTop === 'number' ? containerEl.clientTop : 0;
+    const containerParent = containerEl.offsetParent;
+
+    let maxBottom = 0;
+    let sawFlowChild = false;
+    for (let i = 0; i < children.length; i += 1) {
+      const ch = children[i];
+      if (!ch || typeof ch.offsetHeight !== 'number' || typeof ch.offsetTop !== 'number') continue;
+      let marginBottom = 0;
+      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        const chStyle = window.getComputedStyle(ch);
+        if (chStyle) {
+          if (chStyle.display === 'none' || chStyle.position === 'absolute' || chStyle.position === 'fixed') {
+            continue;
+          }
+          const mb = parseFloat(chStyle.marginBottom);
+          if (Number.isFinite(mb)) marginBottom = mb;
+        }
+      } else if (ch.style && ch.style.display === 'none') {
+        continue;
+      }
+      const chParent = ch.offsetParent;
+      let relTop;
+      if (chParent === containerEl) {
+        relTop = ch.offsetTop;
+      } else if (chParent === containerParent) {
+        relTop = ch.offsetTop - containerTop - containerBorderTop;
+      } else {
+        return rawScrollH;
+      }
+      sawFlowChild = true;
+      const bottom = relTop + ch.offsetHeight + marginBottom;
+      if (bottom > maxBottom) maxBottom = bottom;
+    }
+    if (!sawFlowChild) return rawScrollH;
+    const clientH = typeof containerEl.clientHeight === 'number' ? containerEl.clientHeight : 0;
+    const measured = Math.ceil(maxBottom + padBottom);
+    return Math.min(rawScrollH, Math.max(clientH, measured));
+  }
+
   function measureFlexCardHeight(cardEl, scrollEl, maxScrollHeight = Infinity) {
     const borderY =
       cardEl && typeof cardEl.offsetHeight === 'number' && typeof cardEl.clientHeight === 'number'
         ? Math.max(0, cardEl.offsetHeight - cardEl.clientHeight)
         : 0;
-    let baseH = cardEl ? (cardEl.scrollHeight || 0) + borderY : 0;
+    let baseH = cardEl ? measureUntransformedScrollHeight(cardEl) + borderY : 0;
     if (cardEl && typeof cardEl.getBoundingClientRect === 'function') {
       const rectH = cardEl.getBoundingClientRect()?.height;
       if (Number.isFinite(rectH) && rectH > baseH && rectH - baseH < 1) {
@@ -474,7 +537,7 @@ function createBridge(options = {}) {
       typeof scrollEl.scrollHeight === 'number' &&
       baseH >= scrollEl.clientHeight
     ) {
-      const targetScrollH = Math.min(scrollEl.scrollHeight, maxScrollHeight);
+      const targetScrollH = Math.min(measureUntransformedScrollHeight(scrollEl), maxScrollHeight);
       if (targetScrollH > scrollEl.clientHeight) {
         return baseH + (targetScrollH - scrollEl.clientHeight);
       }
@@ -501,6 +564,7 @@ function createBridge(options = {}) {
     let observedRafId = 0;
     let observedRafSeq = 0;
     let observedDirty = false;
+    let pendingMotionSettleMode = null;
 
     function cancelObservedFrame() {
       observedRafSeq += 1;
@@ -524,6 +588,7 @@ function createBridge(options = {}) {
       const measured = typeof measureHeight === 'function'
         ? measureHeight({
             measureFlexCardHeight: () => measureFlexCardHeight(observeEl, scrollEl, maxScrollHeight),
+            measureScrollHeight: measureUntransformedScrollHeight,
             maxHeight: maxH,
           })
         : measureFlexCardHeight(observeEl, scrollEl, maxScrollHeight);
@@ -535,6 +600,7 @@ function createBridge(options = {}) {
       if (disposed) return;
       cancelObservedFrame();
       clearOscillationHold();
+      pendingMotionSettleMode = hasActiveDownwardMotion(observeEl) ? 'explicit' : null;
       const { h } = measureTarget();
       if (connected) {
         lastReportedH = h;
@@ -544,6 +610,9 @@ function createBridge(options = {}) {
 
     function flushObserved() {
       if (disposed) return;
+      if (hasActiveDownwardMotion(observeEl) && !pendingMotionSettleMode) {
+        pendingMotionSettleMode = 'observed';
+      }
       const { maxH, h: rawH } = measureTarget();
       if (!connected) return;
       let h = rawH;
@@ -601,6 +670,20 @@ function createBridge(options = {}) {
       const observer = new ResizeObserver(reportObserved);
       observer.observe(observeEl);
       onTeardown(() => observer.disconnect());
+    }
+    const motion = typeof window !== 'undefined' ? window.WinExplorerMotion : null;
+    if (motion && typeof motion.onDownwardMotionSettled === 'function') {
+      const offMotionSettled = motion.onDownwardMotionSettled(() => {
+        if (disposed || !pendingMotionSettleMode) return;
+        const mode = pendingMotionSettleMode;
+        pendingMotionSettleMode = null;
+        if (mode === 'explicit') report();
+        else reportObserved();
+      });
+      onTeardown(() => {
+        pendingMotionSettleMode = null;
+        offMotionSettled();
+      });
     }
     onTeardown(cancelObservedFrame);
 

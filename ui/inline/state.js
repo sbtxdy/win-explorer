@@ -419,16 +419,10 @@ function captureInlineListRects() {
   if (!elList || typeof elList.querySelectorAll !== 'function') return map;
   const rows = Array.from(elList.querySelectorAll('.row'));
   const panels = Array.from(elList.querySelectorAll('.diff-panel'));
-  const targets = [...rows, ...panels];
-  if (elCollapseBar && elCollapseBar.classList?.contains('show')) {
-    targets.push(elCollapseBar);
-  }
-  const raw = window.WinExplorerMotion?.captureRects(targets);
+  const raw = window.WinExplorerMotion?.captureRects([...rows, ...panels]);
   if (!raw) return map;
   for (const [node, rect] of raw) {
-    if (node === elCollapseBar) {
-      map.set('collapse-bar', rect);
-    } else if (node.classList?.contains('diff-panel')) {
+    if (node.classList?.contains('diff-panel')) {
       const key = normalizeUiPath(node.dataset?.diffFor);
       if (key) map.set(`diff:${key}`, rect);
     } else {
@@ -449,9 +443,6 @@ function remapInlineListRects(prevRects) {
   for (const panelEl of elList.querySelectorAll('.diff-panel')) {
     const prevRect = prevRects.get(`diff:${normalizeUiPath(panelEl.dataset?.diffFor)}`);
     if (prevRect) remapped.set(panelEl, prevRect);
-  }
-  if (elCollapseBar && elCollapseBar.classList?.contains('show') && prevRects.has('collapse-bar')) {
-    remapped.set(elCollapseBar, prevRects.get('collapse-bar'));
   }
   return remapped;
 }
