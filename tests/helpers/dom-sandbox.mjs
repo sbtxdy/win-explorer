@@ -3,25 +3,169 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { extractTemplateIds } from '../../scripts/build-ui.mjs';
 import { PLUGIN_ROOT } from '../../server/paths.mjs';
+import { TOOLS } from '../../server/tools/index.mjs';
+
+const TOOL_SCHEMA_MAP = new Map(TOOLS.map((tool) => [tool.name, tool.inputSchema || {}]));
+
+function validateValueAgainstSchema(val, schema, pathLabel, errors) {
+  if (!schema || typeof schema !== 'object') return;
+  const expectedType = schema.type;
+  if (expectedType) {
+    const types = Array.isArray(expectedType) ? expectedType : [expectedType];
+    const matchesType = types.some((t) => {
+      if (t === 'string') return typeof val === 'string';
+      if (t === 'boolean') return typeof val === 'boolean';
+      if (t === 'number') return typeof val === 'number' && Number.isFinite(val);
+      if (t === 'integer') return typeof val === 'number' && Number.isInteger(val);
+      if (t === 'array') return Array.isArray(val);
+      if (t === 'object') return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+      if (t === 'null') return val === null;
+      return true;
+    });
+    if (!matchesType) {
+      errors.push(`${pathLabel}: expected ${types.join('|')}, got ${val === null ? 'null' : Array.isArray(val) ? 'array' : typeof val}`);
+      return;
+    }
+  }
+  if (Array.isArray(schema.enum) && !schema.enum.includes(val)) {
+    errors.push(`${pathLabel}: value ${JSON.stringify(val)} not in enum [${schema.enum.map((v) => JSON.stringify(v)).join(', ')}]`);
+  }
+  if (typeof val === 'number') {
+    if (typeof schema.minimum === 'number' && val < schema.minimum) {
+      errors.push(`${pathLabel}: ${val} < minimum ${schema.minimum}`);
+    }
+    if (typeof schema.maximum === 'number' && val > schema.maximum) {
+      errors.push(`${pathLabel}: ${val} > maximum ${schema.maximum}`);
+    }
+  }
+  if (Array.isArray(val) && schema.items) {
+    for (let i = 0; i < val.length; i += 1) {
+      validateValueAgainstSchema(val[i], schema.items, `${pathLabel}[${i}]`, errors);
+    }
+  }
+  if (val && typeof val === 'object' && !Array.isArray(val) && schema.properties) {
+    if (Array.isArray(schema.required)) {
+      for (const reqKey of schema.required) {
+        if (val[reqKey] === undefined) {
+          errors.push(`${pathLabel}.${reqKey}: required property missing`);
+        }
+      }
+    }
+    for (const [k, v] of Object.entries(val)) {
+      if (v === undefined) continue;
+      if (Object.prototype.hasOwnProperty.call(schema.properties, k)) {
+        validateValueAgainstSchema(v, schema.properties[k], `${pathLabel}.${k}`, errors);
+      } else if (schema.additionalProperties === false) {
+        errors.push(`${pathLabel}.${k}: unexpected property`);
+      }
+    }
+  }
+}
+
+export function validateToolCallAgainstSchema(toolName, args = {}) {
+  const errors = [];
+  if (typeof toolName !== 'string' || !TOOL_SCHEMA_MAP.has(toolName)) {
+    errors.push(`Unknown MCP tool "${String(toolName)}"`);
+    return { ok: false, errors };
+  }
+  const schema = TOOL_SCHEMA_MAP.get(toolName);
+  const payload = args === undefined ? {} : args;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    errors.push(`${toolName}: arguments must be an object`);
+    return { ok: false, errors };
+  }
+  const strictSchema = schema.properties && schema.additionalProperties === undefined
+    ? { ...schema, additionalProperties: false }
+    : schema;
+  validateValueAgainstSchema(payload, strictSchema, toolName, errors);
+  return { ok: errors.length === 0, errors };
+}
+
+function splitSelectorList(selector) {
+  const parts = [];
+  let cur = '';
+  let bracketDepth = 0;
+  let parenDepth = 0;
+  let quote = '';
+  for (let i = 0; i < selector.length; i += 1) {
+    const ch = selector[i];
+    if (quote) {
+      cur += ch;
+      if (ch === quote && selector[i - 1] !== '\\') quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === '[') bracketDepth += 1;
+    else if (ch === ']' && bracketDepth > 0) bracketDepth -= 1;
+    else if (ch === '(') parenDepth += 1;
+    else if (ch === ')' && parenDepth > 0) parenDepth -= 1;
+    if (ch === ',' && bracketDepth === 0 && parenDepth === 0) {
+      if (cur.trim()) parts.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) parts.push(cur.trim());
+  return parts;
+}
+
+function readElementAttr(el, attrName) {
+  const lower = attrName.toLowerCase();
+  if (lower === 'id') return el.id ? el.id : null;
+  if (lower === 'class') return el.className ? el.className : null;
+  if (lower === 'type') return el.type ? el.type : el.getAttribute('type');
+  if (lower === 'disabled') return el.disabled ? '' : el.getAttribute('disabled');
+  if (lower === 'open') return el.open ? '' : el.getAttribute('open');
+  if (lower === 'checked') return el.checked ? '' : el.getAttribute('checked');
+  if (lower === 'title') return el.title ? el.title : el.getAttribute('title');
+  if (lower === 'value') return el.getAttribute('value') !== null ? el.getAttribute('value') : el.value;
+  if (lower.startsWith('data-')) {
+    const camel = lower.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+    if (el.dataset && Object.prototype.hasOwnProperty.call(el.dataset, camel) && el.dataset[camel] !== undefined) {
+      return String(el.dataset[camel]);
+    }
+    return el.getAttribute(lower);
+  }
+  return el.getAttribute(attrName) ?? el.getAttribute(lower);
+}
 
 function matchesSimpleSelector(el, token) {
   if (!el || !token) return false;
   let rest = token.trim();
-  const attrMatches = [...rest.matchAll(/\[([^=\]]+)(?:="([^"]*)")?\]/g)];
+  if (!rest) return false;
+  if (rest === '*') return true;
+
+  const notSelectors = [];
+  rest = rest.replace(/:not\(([^)]+)\)/g, (_, inner) => {
+    notSelectors.push(inner.trim());
+    return '';
+  });
+  for (const neg of notSelectors) {
+    if (matchesSelectorList(el, neg)) return false;
+  }
+
+  const attrMatches = [...rest.matchAll(/\[([^=\]]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/g)];
   rest = rest.replace(/\[[^\]]+\]/g, '');
 
-  for (const [, attrName, attrVal] of attrMatches) {
-    if (attrName.startsWith('data-')) {
-      const camel = attrName.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
-      const actual = el.dataset?.[camel];
-      if (attrVal === undefined ? actual === undefined : String(actual) !== attrVal) {
-        return false;
-      }
+  for (const [, rawName, dq, sq, bare] of attrMatches) {
+    const attrName = rawName.trim();
+    const expected = dq !== undefined ? dq : (sq !== undefined ? sq : bare);
+    const actual = readElementAttr(el, attrName);
+    if (expected === undefined) {
+      if (actual === null || actual === undefined) return false;
+    } else if (actual === null || actual === undefined || String(actual) !== expected) {
+      return false;
     }
   }
 
   const parts = rest.split(/(?=[.#])/).filter(Boolean);
   for (const part of parts) {
+    if (part === '*') continue;
     if (part.startsWith('#')) {
       if (el.id !== part.slice(1)) return false;
     } else if (part.startsWith('.')) {
@@ -33,19 +177,84 @@ function matchesSimpleSelector(el, token) {
   return true;
 }
 
-function matchesSelectorChain(el, selector) {
-  const tokens = selector.trim().split(/\s+/).filter(Boolean);
-  if (tokens.length === 0) return false;
-  if (!matchesSimpleSelector(el, tokens[tokens.length - 1])) return false;
-  let idx = tokens.length - 2;
-  let cur = el.parentElement;
-  while (idx >= 0 && cur) {
-    if (matchesSimpleSelector(cur, tokens[idx])) {
-      idx -= 1;
+function tokenizeCombinatorChain(selector) {
+  const steps = [];
+  let i = 0;
+  const len = selector.length;
+  let pendingCombinator = null;
+  while (i < len) {
+    while (i < len && /\s/.test(selector[i])) {
+      if (steps.length > 0 && pendingCombinator === null) pendingCombinator = ' ';
+      i += 1;
     }
+    if (i >= len) break;
+    if (selector[i] === '>') {
+      pendingCombinator = '>';
+      i += 1;
+      continue;
+    }
+    let token = '';
+    let bracketDepth = 0;
+    let parenDepth = 0;
+    let quote = '';
+    while (i < len) {
+      const ch = selector[i];
+      if (quote) {
+        token += ch;
+        if (ch === quote && selector[i - 1] !== '\\') quote = '';
+        i += 1;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        token += ch;
+        i += 1;
+        continue;
+      }
+      if (ch === '[') bracketDepth += 1;
+      else if (ch === ']' && bracketDepth > 0) bracketDepth -= 1;
+      else if (ch === '(') parenDepth += 1;
+      else if (ch === ')' && parenDepth > 0) parenDepth -= 1;
+      else if (bracketDepth === 0 && parenDepth === 0 && (/\s/.test(ch) || ch === '>')) {
+        break;
+      }
+      token += ch;
+      i += 1;
+    }
+    if (token) {
+      steps.push({ combinator: pendingCombinator, simple: token });
+      pendingCombinator = null;
+    }
+  }
+  return steps;
+}
+
+function matchesCombinatorSteps(el, steps, idx) {
+  if (!el || idx < 0) return false;
+  if (!matchesSimpleSelector(el, steps[idx].simple)) return false;
+  if (idx === 0) return true;
+  const combinator = steps[idx].combinator;
+  if (combinator === '>') {
+    return matchesCombinatorSteps(el.parentElement, steps, idx - 1);
+  }
+  let cur = el.parentElement;
+  while (cur) {
+    if (matchesCombinatorSteps(cur, steps, idx - 1)) return true;
     cur = cur.parentElement;
   }
-  return idx < 0;
+  return false;
+}
+
+function matchesSelectorChain(el, selector) {
+  const steps = tokenizeCombinatorChain(selector.trim());
+  if (steps.length === 0) return false;
+  return matchesCombinatorSteps(el, steps, steps.length - 1);
+}
+
+function matchesSelectorList(el, selector) {
+  if (!el || typeof selector !== 'string' || !selector.trim()) return false;
+  const groups = splitSelectorList(selector);
+  return groups.some((group) => matchesSelectorChain(el, group));
 }
 
 export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
@@ -57,6 +266,7 @@ export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
   let disabled = false;
   let inert = false;
   let value = '';
+  let hasExplicitValue = false;
   let selectionStart = 0;
   let selectionEnd = 0;
   let selectionDirection = 'none';
@@ -110,6 +320,7 @@ export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
       tabIndexVal = Number(val);
     },
     title: '',
+    placeholder: '',
     checked: false,
     dataset: {},
     style,
@@ -123,9 +334,14 @@ export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
     parentElement: null,
     children,
     get value() {
+      if (!hasExplicitValue && el.tagName === 'SELECT') {
+        const firstOpt = children.find((ch) => ch.tagName === 'OPTION');
+        if (firstOpt) return firstOpt.value || firstOpt.getAttribute('value') || firstOpt.textContent || '';
+      }
       return value;
     },
     set value(val) {
+      hasExplicitValue = true;
       value = String(val ?? '');
       selectionStart = value.length;
       selectionEnd = value.length;
@@ -207,38 +423,79 @@ export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
       contains: (n) => classSet.has(n),
     },
     appendChild(child) {
+      const attach = (node) => {
+        node.isConnected = el.isConnected;
+        for (const g of node.children || []) attach(g);
+      };
       if (child && child._isFragment) {
         for (const ch of child.children) {
           ch.parentElement = el;
+          attach(ch);
           children.push(ch);
         }
       } else if (child) {
         child.parentElement = el;
+        attach(child);
         children.push(child);
       }
       return child;
     },
     setAttribute(name, val) {
       const key = String(name);
+      const lower = key.toLowerCase();
       const strVal = String(val);
       attrs.set(key, strVal);
-      if (key.toLowerCase() === 'tabindex') {
+      if (lower !== key) attrs.set(lower, strVal);
+      if (lower === 'tabindex') {
         tabIndexVal = Number(strVal);
+      } else if (lower === 'class') {
+        el.className = strVal;
+      } else if (lower === 'type') {
+        el.type = strVal;
+      } else if (lower === 'title') {
+        el.title = strVal;
+      } else if (lower === 'placeholder') {
+        el.placeholder = strVal;
+      } else if (lower === 'disabled') {
+        el.disabled = true;
+      } else if (lower === 'checked') {
+        el.checked = true;
+      } else if (lower === 'value') {
+        el.value = strVal;
+      } else if (lower.startsWith('data-')) {
+        const camel = lower.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+        el.dataset[camel] = strVal;
       }
     },
     getAttribute(name) {
-      return attrs.has(String(name)) ? attrs.get(String(name)) : null;
+      const key = String(name);
+      if (attrs.has(key)) return attrs.get(key);
+      const lower = key.toLowerCase();
+      return attrs.has(lower) ? attrs.get(lower) : null;
     },
     removeAttribute(name) {
-      attrs.delete(String(name));
+      const key = String(name);
+      const lower = key.toLowerCase();
+      attrs.delete(key);
+      attrs.delete(lower);
+      if (lower === 'disabled') el.disabled = false;
+      else if (lower === 'checked') el.checked = false;
+      else if (lower.startsWith('data-')) {
+        const camel = lower.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+        delete el.dataset[camel];
+      }
     },
     addEventListener(type, fn) {
       if (!listeners.has(type)) listeners.set(type, []);
       listeners.get(type).push(fn);
     },
+    removeEventListener(type, fn) {
+      if (!listeners.has(type)) return;
+      listeners.set(type, listeners.get(type).filter((handler) => handler !== fn));
+    },
     dispatch(type, event = {}) {
       const evt = { type, preventDefault() {}, stopPropagation() {}, target: el, ...event };
-      for (const fn of listeners.get(type) || []) fn(evt);
+      for (const fn of (listeners.get(type) || []).slice()) fn(evt);
     },
     dispatchEvent(event) {
       if (!event || !event.type) return true;
@@ -248,6 +505,9 @@ export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
     click() {
       this.dispatch('click');
     },
+    matches(selector) {
+      return matchesSelectorList(this, selector);
+    },
     querySelector(selector) {
       return this.querySelectorAll(selector)[0] || null;
     },
@@ -255,7 +515,7 @@ export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
       const matches = [];
       const visit = (node) => {
         for (const ch of node.children || []) {
-          if (matchesSelectorChain(ch, selector)) matches.push(ch);
+          if (matchesSelectorList(ch, selector)) matches.push(ch);
           visit(ch);
         }
       };
@@ -265,7 +525,7 @@ export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
     closest(selector) {
       let cur = this;
       while (cur) {
-        if (matchesSimpleSelector(cur, selector)) return cur;
+        if (matchesSelectorList(cur, selector)) return cur;
         cur = cur.parentElement;
       }
       return null;
@@ -344,7 +604,117 @@ export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
   return el;
 }
 
-export function createBrowserSandbox(elementIds = [], { strictIds = false } = {}) {
+const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
+
+function decodeHtmlEntities(str) {
+  return String(str || '')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+function parseRawAttributes(rawAttrs) {
+  const attrs = [];
+  const re = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let m;
+  while ((m = re.exec(rawAttrs))) {
+    const name = m[1];
+    const value = m[2] !== undefined ? m[2] : (m[3] !== undefined ? m[3] : (m[4] !== undefined ? m[4] : ''));
+    attrs.push([name, decodeHtmlEntities(value)]);
+  }
+  return attrs;
+}
+
+function applyParsedAttributes(el, rawAttrs) {
+  for (const [name, value] of parseRawAttributes(rawAttrs)) {
+    const lower = name.toLowerCase();
+    if (lower === 'id') {
+      el.id = value;
+      el.setAttribute('id', value);
+    } else if (lower === 'style') {
+      el.setAttribute('style', value);
+      for (const decl of value.split(';')) {
+        const colon = decl.indexOf(':');
+        if (colon === -1) continue;
+        const prop = decl.slice(0, colon).trim().toLowerCase();
+        const propVal = decl.slice(colon + 1).trim();
+        if (prop === 'display') {
+          el.style.display = propVal;
+        } else if (prop) {
+          const camel = prop.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+          el.style[camel] = propVal;
+        }
+      }
+    } else {
+      el.setAttribute(name, value);
+    }
+  }
+}
+
+function populateTemplateDom(templateHtml, bodyEl, elements, focusControl) {
+  const bodyMatch = templateHtml.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
+  let bodyContent = bodyMatch ? bodyMatch[1] : templateHtml;
+  bodyContent = bodyContent
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
+
+  const stack = [bodyEl];
+  const tokenRe = /<(\/)?([a-zA-Z][a-zA-Z0-9-]*)\b((?:[^>"']|"[^"]*"|'[^']*')*?)(\/)?>|([^<]+)/g;
+  let m;
+  while ((m = tokenRe.exec(bodyContent))) {
+    if (m[5] !== undefined) {
+      const text = decodeHtmlEntities(m[5]);
+      if (text.trim()) {
+        const current = stack[stack.length - 1];
+        if (current && current !== bodyEl && current.children.length === 0) {
+          current.textContent = (current.textContent || '') + text.trim();
+        }
+      }
+      continue;
+    }
+    const isClose = Boolean(m[1]);
+    const tag = m[2].toLowerCase();
+    const rawAttrs = m[3] || '';
+    const isSelfClose = Boolean(m[4]) || VOID_TAGS.has(tag);
+
+    if (isClose) {
+      for (let i = stack.length - 1; i >= 1; i -= 1) {
+        if (stack[i].tagName === tag.toUpperCase()) {
+          stack.length = i;
+          break;
+        }
+      }
+      continue;
+    }
+
+    const parent = stack[stack.length - 1] || bodyEl;
+    const node = makeFakeElement(tag, '', focusControl);
+    applyParsedAttributes(node, rawAttrs);
+    parent.appendChild(node);
+    if (node.id) {
+      elements.set(node.id, node);
+    }
+    if (!isSelfClose) {
+      stack.push(node);
+    }
+  }
+
+  for (const id of extractTemplateIds(templateHtml)) {
+    if (!elements.has(id)) {
+      const fallback = makeFakeElement('div', id, focusControl);
+      bodyEl.appendChild(fallback);
+      elements.set(id, fallback);
+    }
+  }
+}
+
+export function createBrowserSandbox(
+  elementIds = [],
+  { strictIds = false, templateHtml = null, validateToolCalls = false } = {}
+) {
   let activeElement = null;
   let bodyEl = null;
   const hasUnfocusableAncestor = (node) => {
@@ -382,30 +752,47 @@ export function createBrowserSandbox(elementIds = [], { strictIds = false } = {}
   bodyEl = makeFakeElement('body', '', focusControl);
 
   const elements = new Map();
-  for (const spec of elementIds) {
-    if (typeof spec === 'string') {
-      elements.set(spec, makeFakeElement('div', spec, focusControl));
-    } else if (spec && spec.id) {
-      const fake = makeFakeElement(spec.tag || 'div', spec.id, focusControl);
-      if (spec.attrs) {
-        for (const [k, v] of Object.entries(spec.attrs)) {
-          fake.setAttribute(k, v);
+  if (typeof templateHtml === 'string' && templateHtml.length > 0) {
+    populateTemplateDom(templateHtml, bodyEl, elements, focusControl);
+  } else {
+    for (const spec of elementIds) {
+      if (typeof spec === 'string') {
+        const fake = makeFakeElement('div', spec, focusControl);
+        bodyEl.appendChild(fake);
+        elements.set(spec, fake);
+      } else if (spec && spec.id) {
+        const fake = makeFakeElement(spec.tag || 'div', spec.id, focusControl);
+        if (spec.attrs) {
+          for (const [k, v] of Object.entries(spec.attrs)) {
+            fake.setAttribute(k, v);
+          }
         }
+        bodyEl.appendChild(fake);
+        elements.set(spec.id, fake);
       }
-      elements.set(spec.id, fake);
     }
   }
+
   const winListeners = new Map();
   const docListeners = new Map();
   const posted = [];
+  const toolCallSchemaErrors = [];
   const parentWin = {
     postMessage(payload) {
+      if (validateToolCalls && payload && payload.method === 'tools/call') {
+        const check = validateToolCallAgainstSchema(payload.params?.name, payload.params?.arguments);
+        if (!check.ok) {
+          toolCallSchemaErrors.push({ payload, errors: check.errors });
+          throw new Error(`Invalid outbound MCP tools/call: ${check.errors.join('; ')}`);
+        }
+      }
       posted.push(payload);
     },
   };
 
   const docEl = makeFakeElement('html', '', focusControl);
   docEl.style.setProperty = () => {};
+  docEl.appendChild(bodyEl);
 
   const sandbox = {
     console,
@@ -445,16 +832,28 @@ export function createBrowserSandbox(elementIds = [], { strictIds = false } = {}
       getElementById: (id) => {
         if (!elements.has(id)) {
           if (strictIds) throw new Error(`Unknown DOM element id "#${id}" in sandbox`);
-          elements.set(id, makeFakeElement('div', id, focusControl));
+          const fake = makeFakeElement('div', id, focusControl);
+          bodyEl.appendChild(fake);
+          elements.set(id, fake);
         }
         return elements.get(id);
       },
+      querySelector: (selector) => bodyEl.querySelector(selector),
+      querySelectorAll: (selector) => bodyEl.querySelectorAll(selector),
       createElement: (tag) => makeFakeElement(tag, '', focusControl),
       createDocumentFragment: () => ({ _isFragment: true, children: [], appendChild(c) { this.children.push(c); } }),
       addEventListener(type, fn, options) {
         if (!docListeners.has(type)) docListeners.set(type, []);
         const capture = Boolean(typeof options === 'boolean' ? options : options?.capture);
         docListeners.get(type).push({ fn, capture });
+      },
+      removeEventListener(type, fn, options) {
+        if (!docListeners.has(type)) return;
+        const capture = Boolean(typeof options === 'boolean' ? options : options?.capture);
+        docListeners.set(
+          type,
+          docListeners.get(type).filter((entry) => !(entry.fn === fn && entry.capture === capture))
+        );
       },
     },
     window: {
@@ -492,19 +891,19 @@ export function createBrowserSandbox(elementIds = [], { strictIds = false } = {}
   }
 
   function emitWindowMessage(data, source = parentWin) {
-    for (const fn of winListeners.get('message') || []) {
+    for (const fn of (winListeners.get('message') || []).slice()) {
       fn({ data, source });
     }
   }
 
   function emitWindowEvent(type, event = {}) {
     const evt = { preventDefault() {}, stopPropagation() {}, target: sandbox.document.body, ...event };
-    for (const fn of winListeners.get(type) || []) fn(evt);
+    for (const fn of (winListeners.get(type) || []).slice()) fn(evt);
   }
 
   function emitDocumentEvent(type, event = {}) {
     const evt = { preventDefault() {}, stopPropagation() {}, target: sandbox.document.body, ...event };
-    for (const entry of docListeners.get(type) || []) entry.fn(evt);
+    for (const entry of (docListeners.get(type) || []).slice()) entry.fn(evt);
   }
 
   function getDocumentListeners(type) {
@@ -515,6 +914,7 @@ export function createBrowserSandbox(elementIds = [], { strictIds = false } = {}
     sandbox,
     elements,
     posted,
+    toolCallSchemaErrors,
     parentWin,
     loadScript,
     loadScriptsTogether,
@@ -526,33 +926,9 @@ export function createBrowserSandbox(elementIds = [], { strictIds = false } = {}
   };
 }
 
-function extractTemplateElementSpecs(templateHtml) {
-  const tagsById = new Map();
-  const attrsById = new Map();
-  for (const m of templateHtml.matchAll(/<([a-zA-Z][a-zA-Z0-9-]*)\b([^>]*)>/g)) {
-    const tag = m[1].toLowerCase();
-    const rawAttrs = m[2] || '';
-    const idMatch = rawAttrs.match(/\bid="([^"]+)"/);
-    if (!idMatch) continue;
-    const id = idMatch[1];
-    tagsById.set(id, tag);
-    const parsedAttrs = {};
-    for (const am of rawAttrs.matchAll(/\b(role|tabindex|aria-[a-z-]+)="([^"]*)"/gi)) {
-      parsedAttrs[am[1].toLowerCase()] = am[2];
-    }
-    attrsById.set(id, parsedAttrs);
-  }
-  return [...extractTemplateIds(templateHtml)].map((id) => ({
-    id,
-    tag: tagsById.get(id) || 'div',
-    attrs: attrsById.get(id) || {},
-  }));
-}
-
-export function createPageSandbox(target, { loadScripts = true, strictIds = true } = {}) {
+export function createPageSandbox(target, { loadScripts = true, strictIds = true, validateToolCalls = true } = {}) {
   const templateHtml = fs.readFileSync(path.join(PLUGIN_ROOT, target.template), 'utf8');
-  const specs = extractTemplateElementSpecs(templateHtml);
-  const env = createBrowserSandbox(specs, { strictIds });
+  const env = createBrowserSandbox([], { strictIds, templateHtml, validateToolCalls });
   if (loadScripts) {
     for (const relPath of target.sharedScripts || []) {
       env.loadScript(relPath);

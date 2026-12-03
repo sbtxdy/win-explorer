@@ -1456,6 +1456,10 @@ test('browser preserves shortcuts after partial selection deletion and returns f
   assert.equal(env.elements.get('ql-body').children.length, 0);
 
   // Shift+ArrowUp from focused batch toolbar button also moves focus to list-container.
+  const rowsForBatch = listEl.querySelectorAll('.file-row');
+  rowsForBatch[0].dispatch('click');
+  rowsForBatch[1].dispatch('click', { ctrlKey: true });
+  assert.equal(env.elements.get('batch-bar').style.display, 'flex');
   const btnBatchTrash = env.elements.get('btn-batch-trash');
   btnBatchTrash.focus();
   assert.strictEqual(env.sandbox.document.activeElement, btnBatchTrash);
@@ -3607,4 +3611,403 @@ test('browser UX upgrades: text Quick Look copy button, empty-result Escape sear
   const listCallsAfterEsc = env.posted.filter((m) => m.params?.name === 'list_directory');
   assert.equal(listCallsAfterEsc.length, listCallsBeforeEsc + 1);
   assert.equal(listCallsAfterEsc.at(-1).params.arguments.query, '');
+});
+
+test('browser prevents ghost selection when highlightPath is excluded by active filter', async () => {
+  const { env, clock } = createTimedPageSandbox('browser');
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  const foo = { name: 'foo.txt', path: 'D:\\repo\\foo.txt', exists: true, isDirectory: false, size: 10, ext: '.txt', mtimeMs: 100 };
+  const bar = { name: 'bar', path: 'D:\\repo\\bar', exists: true, isDirectory: true, size: 0, mtimeMs: 200 };
+  const other = { name: 'other.txt', path: 'D:\\repo\\other.txt', exists: true, isDirectory: false, size: 20, ext: '.txt', mtimeMs: 150 };
+  const makeListing = (entries) => ({
+    currentPath: 'D:\\repo',
+    parentPath: 'D:\\',
+    breadcrumbs: [{ name: 'D:', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+    entries,
+    totalCount: entries.length,
+    truncated: false,
+  });
+
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: makeListing([foo, other]),
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+
+  // Apply filter "foo" so only foo.txt is visible.
+  el('search-input').value = 'foo';
+  el('search-input').dispatch('input');
+  clock.flushAll((t) => t.ms === 160);
+  const filterReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  assert.equal(filterReq.params.arguments.query, 'foo');
+  reply(env, filterReq.id, { structuredContent: { listing: makeListing([foo]) } });
+  await flush();
+  assert.equal(el('list-container').querySelectorAll('.file-row').length, 1);
+
+  // Create folder "bar" that does NOT match filter "foo"; backend returns path D:\repo\bar as highlightPath,
+  // and subsequent filtered list_directory only returns [foo].
+  el('btn-new-folder').click();
+  el('action-dialog-input').value = 'bar';
+  el('btn-action-confirm').click();
+  const mkdirReq = env.posted.filter((m) => m.params?.name === 'create_directory').at(-1);
+  reply(env, mkdirReq.id, { structuredContent: { ok: true, path: 'D:\\repo\\bar' } });
+  await flush();
+
+  const reloadReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  assert.equal(reloadReq.params.arguments.query, 'foo');
+  reply(env, reloadReq.id, { structuredContent: { listing: makeListing([foo]) } });
+  await flush();
+
+  // Hidden highlightPath must NOT enter selectedPaths, and Delete must NOT trigger trash dialog.
+  assert.equal(el('list-container').querySelectorAll('.file-row.selected').length, 0);
+  env.emitWindowEvent('keydown', { key: 'Delete', target: el('list-container'), preventDefault() {} });
+  assert.equal(el('action-dialog').open, false, 'ghost highlightPath must not be deletable while filtered');
+
+  // Clearing filter shows bar alongside foo.txt -> bar must STILL not appear selected!
+  el('btn-clear-search').click();
+  const clearReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  assert.equal(clearReq.params.arguments.query, '');
+  reply(env, clearReq.id, { structuredContent: { listing: makeListing([bar, foo, other]) } });
+  await flush();
+  assert.equal(
+    el('list-container').querySelectorAll('.file-row.selected').length,
+    0,
+    'clearing filter must not resurrect ghost selection for previously hidden highlightPath'
+  );
+  env.emitWindowEvent('keydown', { key: 'Delete', target: el('list-container'), preventDefault() {} });
+  assert.equal(el('action-dialog').open, false);
+
+  // Positive control: when highlightPath IS present in visible entries, it selects normally.
+  emitToolResult(env, {
+    mode: 'directory',
+    highlightPath: 'D:\\repo\\bar',
+    listing: makeListing([bar, foo, other]),
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  assert.equal(el('list-container').querySelector('.file-row.selected')?.dataset.path, 'D:\\repo\\bar');
+});
+
+test('browser blocks keyboard fallthrough onto submitting inline rename while allowing rename switch to another row', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  const a = { name: 'a.txt', path: 'D:\\repo\\a.txt', exists: true, isDirectory: false, size: 10, ext: '.txt', mtimeMs: 100 };
+  const b = { name: 'b.txt', path: 'D:\\repo\\b.txt', exists: true, isDirectory: false, size: 20, ext: '.txt', mtimeMs: 200 };
+  const listing = {
+    currentPath: 'D:\\repo',
+    parentPath: 'D:\\',
+    breadcrumbs: [{ name: 'D:', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+    entries: [a, b],
+    totalCount: 2,
+    truncated: false,
+  };
+  emitToolResult(env, {
+    mode: 'directory',
+    listing,
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+
+  const listEl = el('list-container');
+  listEl.querySelectorAll('.file-row')[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: 'F2', target: listEl, preventDefault() {} });
+  const renInput = listEl.querySelector('.inline-rename-input');
+  assert.ok(renInput);
+  assert.strictEqual(env.sandbox.document.activeElement, renInput);
+
+  // Submit rename with Enter -> input becomes disabled, causing browser focus to drop to document.body.
+  renInput.value = 'a-new.txt';
+  renInput.dispatch('keydown', { key: 'Enter', preventDefault() {}, stopPropagation() {} });
+  assert.equal(renInput.disabled, true);
+  assert.strictEqual(env.sandbox.document.activeElement, env.sandbox.document.body);
+  const renameReq = env.posted.filter((m) => m.params?.name === 'rename_entry').at(-1);
+  assert.ok(renameReq);
+
+  const postedCountBeforeKeys = env.posted.length;
+  // While rename_entry is in-flight, Delete / Enter / Space / F2 / Ctrl+C targeting a.txt must all be blocked.
+  env.emitWindowEvent('keydown', { key: 'Delete', target: env.sandbox.document.body, preventDefault() {} });
+  assert.equal(el('action-dialog').open, false, 'Delete must not open trash dialog during in-flight rename');
+
+  env.emitWindowEvent('keydown', { key: ' ', target: env.sandbox.document.body, preventDefault() {} });
+  assert.equal(el('quick-look-dialog').open, false, 'Space must not open Quick Look during in-flight rename');
+
+  env.emitWindowEvent('keydown', { key: 'Enter', target: env.sandbox.document.body, preventDefault() {} });
+  env.emitWindowEvent('keydown', { key: 'F2', target: env.sandbox.document.body, preventDefault() {} });
+  env.emitWindowEvent('keydown', { key: 'c', ctrlKey: true, target: env.sandbox.document.body, preventDefault() {} });
+  assert.equal(env.posted.length, postedCountBeforeKeys, 'Enter/F2/Ctrl+C must not fire RPCs on submitting rename row');
+  assert.strictEqual(listEl.querySelector('.inline-rename-input'), renInput);
+
+  // Even multi-selection including submitting a.txt must still block Delete.
+  listEl.querySelectorAll('.file-row')[1].dispatch('click', { ctrlKey: true });
+  env.emitWindowEvent('keydown', { key: 'Delete', target: listEl, preventDefault() {} });
+  assert.equal(el('action-dialog').open, false, 'Delete on multi-selection touching submitting rename must be blocked');
+
+  // Manually selecting another row b.txt (excluding a.txt) and pressing F2 still starts rename on b.txt.
+  listEl.querySelectorAll('.file-row')[1].dispatch('click');
+  env.emitWindowEvent('keydown', { key: 'F2', target: listEl, preventDefault() {} });
+  const bRenameInput = listEl.querySelector('.inline-rename-input');
+  assert.ok(bRenameInput && bRenameInput !== renInput);
+  assert.equal(bRenameInput.value, 'b.txt');
+  assert.equal(bRenameInput.disabled, false);
+
+  // When earlier rename_entry for a.txt settles, it must not clobber active rename input on b.txt.
+  reply(env, renameReq.id, { structuredContent: { ok: true, newPath: 'D:\\repo\\a-new.txt' } });
+  await flush();
+  assert.strictEqual(listEl.querySelector('.inline-rename-input'), bRenameInput);
+});
+
+test('browser Quick Look previewers guard races and state across SQLite, PDF, Archive, and Media', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  const dbItem = { name: 'app.sqlite', path: 'D:\\repo\\app.sqlite', exists: true, isDirectory: false, size: 4096, ext: '.sqlite', mtimeMs: 100 };
+  const pdfItem = { name: 'manual.pdf', path: 'D:\\repo\\manual.pdf', exists: true, isDirectory: false, size: 8192, ext: '.pdf', mtimeMs: 200 };
+  const zipItem = { name: 'pkg.zip', path: 'D:\\repo\\pkg.zip', exists: true, isDirectory: false, size: 2048, ext: '.zip', mtimeMs: 300 };
+  const vidA = { name: 'a.mp4', path: 'D:\\repo\\a.mp4', exists: true, isDirectory: false, size: 5000, ext: '.mp4', mtimeMs: 400 };
+  const vidB = { name: 'b.mp4', path: 'D:\\repo\\b.mp4', exists: true, isDirectory: false, size: 6000, ext: '.mp4', mtimeMs: 500 };
+  const txtItem = { name: 'note.txt', path: 'D:\\repo\\note.txt', exists: true, isDirectory: false, size: 12, ext: '.txt', mtimeMs: 600 };
+
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: [dbItem, pdfItem, zipItem, vidA, vidB, txtItem],
+      totalCount: 6,
+      truncated: false,
+    },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+
+  const openRowQuickLook = (index) => {
+    const rows = el('list-container').querySelectorAll('.file-row');
+    rows[index].dispatch('click');
+    env.emitWindowEvent('keydown', { key: ' ', target: el('list-container'), preventDefault() {} });
+  };
+
+  // --- 1. SQLite: table switch resets offset to 0, and failure Retry button recovers cleanly ---
+  openRowQuickLook(0);
+  const sqlReq1 = env.posted.filter((m) => m.params?.name === 'inspect_sqlite_file').at(-1);
+  assert.equal(sqlReq1.params.arguments.offset, 0);
+  const makeSqliteResp = (activeTable, offset, rows, hasMore = false) => ({
+    structuredContent: {
+      meta: dbItem,
+      sqlite: {
+        tables: [{ name: 'users', type: 'table' }, { name: 'logs', type: 'table' }],
+        activeTable,
+        offset,
+        limit: 100,
+        hasMore,
+        columns: [{ name: 'id', type: 'INTEGER', pk: 1 }],
+        rows,
+        schemaSql: `CREATE TABLE ${activeTable}(id INT);`,
+      },
+    },
+  });
+  reply(env, sqlReq1.id, makeSqliteResp('users', 0, [[1]], true));
+  await flush();
+
+  // Advance table "users" to page 2 (offset=100).
+  el('ql-body').querySelector('.ql-sqlite-next').click();
+  const sqlReqPage2 = env.posted.filter((m) => m.params?.name === 'inspect_sqlite_file').at(-1);
+  assert.equal(sqlReqPage2.params.arguments.table, 'users');
+  assert.equal(sqlReqPage2.params.arguments.offset, 100);
+  reply(env, sqlReqPage2.id, makeSqliteResp('users', 100, [[101]], false));
+  await flush();
+
+  // Switch table to "logs" -> offset MUST reset to 0 (never carry over 100 from table "users").
+  const tableSelect = el('ql-body').querySelector('.ql-sqlite-select');
+  tableSelect.value = 'logs';
+  tableSelect.dispatch('change');
+  const sqlReqTableB = env.posted.filter((m) => m.params?.name === 'inspect_sqlite_file').at(-1);
+  assert.equal(sqlReqTableB.params.arguments.table, 'logs');
+  assert.equal(sqlReqTableB.params.arguments.offset, 0, 'switching SQLite table must reset offset to 0');
+
+  // Fail loading table "logs", then click Retry -> must issue fresh inspect_sqlite_file and render table.
+  reply(env, sqlReqTableB.id, { isError: true, content: [{ type: 'text', text: 'SQLITE_BUSY' }] });
+  await flush();
+  const sqlRetryBtn = el('ql-body').querySelector('.ql-sqlite-retry');
+  assert.ok(sqlRetryBtn && sqlRetryBtn.textContent === '重试');
+  sqlRetryBtn.click();
+  const sqlReqRetry = env.posted.filter((m) => m.params?.name === 'inspect_sqlite_file').at(-1);
+  assert.notEqual(sqlReqRetry.id, sqlReqTableB.id);
+  assert.equal(sqlReqRetry.params.arguments.table, 'logs');
+  assert.equal(sqlReqRetry.params.arguments.offset, 0);
+  reply(env, sqlReqRetry.id, makeSqliteResp('logs', 0, [['log-ok']], false));
+  await flush();
+  assert.match(el('ql-body').querySelector('.ql-sqlite-table').textContent, /log-ok/);
+  el('btn-ql-close').click();
+
+  // --- 2. PDF: stale slow page 3 response does not overwrite cached page 2, and IME Enter is ignored ---
+  openRowQuickLook(1);
+  const pdfInspectReq = env.posted.filter((m) => m.params?.name === 'inspect_pdf_file').at(-1);
+  reply(env, pdfInspectReq.id, {
+    structuredContent: {
+      meta: pdfItem,
+      pdf: { path: pdfItem.path, version: '1.7', pageCount: 5, canRenderPages: true, encrypted: false, hasText: true, text: 'pdf text' },
+    },
+  });
+  await flush();
+
+  const pdfPage1Req = env.posted.filter((m) => m.params?.name === 'render_pdf_page').at(-1);
+  assert.equal(pdfPage1Req.params.arguments.pageIndex, 0);
+  reply(env, pdfPage1Req.id, { structuredContent: { page: { pageIndex: 0, pageCount: 5, dataUrl: 'data:image/png;base64,PAGE1' } } });
+  await flush();
+
+  // Navigate to page 2 and populate pageCache.
+  const pdfPagerBtns = () => el('ql-body').querySelectorAll('.ql-pdf-pager button');
+  pdfPagerBtns().find((b) => b.textContent === '下一页').click();
+  const pdfPage2Req = env.posted.filter((m) => m.params?.name === 'render_pdf_page').at(-1);
+  assert.equal(pdfPage2Req.params.arguments.pageIndex, 1);
+  reply(env, pdfPage2Req.id, { structuredContent: { page: { pageIndex: 1, pageCount: 5, dataUrl: 'data:image/png;base64,PAGE2' } } });
+  await flush();
+  assert.equal(el('ql-body').querySelector('.ql-pdf-page-img').getAttribute('src'), 'data:image/png;base64,PAGE2');
+
+  // Click Next to start slow render of page 3, then immediately go back to cached page 2.
+  pdfPagerBtns().find((b) => b.textContent === '下一页').click();
+  const pdfPage3Req = env.posted.filter((m) => m.params?.name === 'render_pdf_page').at(-1);
+  assert.equal(pdfPage3Req.params.arguments.pageIndex, 2);
+
+  pdfPagerBtns().find((b) => b.textContent === '上一页').click();
+  assert.equal(el('ql-body').querySelector('.ql-pdf-page-img').getAttribute('src'), 'data:image/png;base64,PAGE2');
+
+  // Stale page 3 arrives late -> page 2 image and page number must NOT be clobbered.
+  reply(env, pdfPage3Req.id, { structuredContent: { page: { pageIndex: 2, pageCount: 5, dataUrl: 'data:image/png;base64,PAGE3' } } });
+  await flush();
+  assert.equal(el('ql-body').querySelector('.ql-pdf-page-img').getAttribute('src'), 'data:image/png;base64,PAGE2');
+  assert.equal(el('ql-body').querySelector('.ql-pdf-page-input').value, '2');
+
+  // Page input ignores IME composing Enter (isComposing / keyCode 229) and jumps on real Enter.
+  const pdfPageInput = el('ql-body').querySelector('.ql-pdf-page-input');
+  const pdfRenderCountBeforeIme = env.posted.filter((m) => m.params?.name === 'render_pdf_page').length;
+  pdfPageInput.value = '4';
+  pdfPageInput.dispatch('keydown', { key: 'Enter', isComposing: true, preventDefault() {} });
+  pdfPageInput.dispatch('keydown', { key: 'Enter', keyCode: 229, preventDefault() {} });
+  assert.equal(env.posted.filter((m) => m.params?.name === 'render_pdf_page').length, pdfRenderCountBeforeIme);
+  pdfPageInput.dispatch('keydown', { key: 'Enter', isComposing: false, preventDefault() {} });
+  const pdfPage4Req = env.posted.filter((m) => m.params?.name === 'render_pdf_page').at(-1);
+  assert.equal(pdfPage4Req.params.arguments.pageIndex, 3);
+  el('btn-ql-close').click();
+
+  // --- 3. Archive: late read_archive_entry is discarded after search filter or breadcrumb return ---
+  openRowQuickLook(2);
+  const archListReq = env.posted.filter((m) => m.params?.name === 'list_archive_entries').at(-1);
+  reply(env, archListReq.id, {
+    structuredContent: {
+      meta: zipItem,
+      archive: {
+        format: 'zip',
+        formatLabel: 'ZIP',
+        canExtract: true,
+        totalEntries: 2,
+        entries: [
+          { entryPath: 'src/a.txt', isDirectory: false, size: 20 },
+          { entryPath: 'src/b.txt', isDirectory: false, size: 30 },
+        ],
+      },
+    },
+  });
+  await flush();
+
+  // Enter src/ -> open a.txt (keep read_archive_entry pending) -> type search "b" -> late a.txt response must be dropped.
+  el('ql-body').querySelector('.ql-archive-row').click();
+  el('ql-body').querySelectorAll('.ql-archive-row')[0].click();
+  const entryReq1 = env.posted.filter((m) => m.params?.name === 'read_archive_entry').at(-1);
+  assert.equal(entryReq1.params.arguments.entryPath, 'src/a.txt');
+
+  const archSearch = el('ql-body').querySelector('.ql-archive-search');
+  archSearch.value = 'b';
+  archSearch.dispatch('input');
+  assert.ok(el('ql-body').querySelector('.ql-archive-list'));
+
+  reply(env, entryReq1.id, { structuredContent: { entry: { kind: 'text', text: 'STALE_SEARCH_HIJACK' } } });
+  await flush();
+  assert.ok(el('ql-body').querySelector('.ql-archive-list'), 'late archive entry must not hijack filtered list view');
+  assert.equal(el('ql-body').querySelector('code'), null);
+
+  // Clear search -> open a.txt again -> click root breadcrumb -> late a.txt response must be dropped.
+  archSearch.value = '';
+  archSearch.dispatch('input');
+  el('ql-body').querySelectorAll('.ql-archive-row')[0].click();
+  const entryReq2 = env.posted.filter((m) => m.params?.name === 'read_archive_entry').at(-1);
+  assert.notEqual(entryReq2.id, entryReq1.id);
+
+  const rootCrumb = el('ql-body').querySelectorAll('.ql-archive-crumb').find((b) => b.textContent === '根目录');
+  assert.ok(rootCrumb);
+  rootCrumb.click();
+  reply(env, entryReq2.id, { structuredContent: { entry: { kind: 'text', text: 'STALE_CRUMB_HIJACK' } } });
+  await flush();
+  assert.ok(el('ql-body').querySelector('.ql-archive-list'), 'late archive entry must not hijack breadcrumb list view');
+  assert.equal(el('ql-body').querySelector('code'), null);
+  el('btn-ql-close').click();
+
+  // --- 4. Media: stale prepare revokes token, and detached video loadedmetadata never clobbers new preview meta ---
+  openRowQuickLook(3); // a.mp4
+  const mediaReqA = env.posted.filter((m) => m.params?.name === 'prepare_media_stream').at(-1);
+  assert.equal(mediaReqA.params.arguments.path, vidA.path);
+
+  // Immediately close a.mp4 and open b.mp4 while a.mp4's prepare_media_stream is still in flight.
+  el('btn-ql-close').click();
+  openRowQuickLook(4); // b.mp4
+  const mediaReqB = env.posted.filter((m) => m.params?.name === 'prepare_media_stream').at(-1);
+  assert.equal(mediaReqB.params.arguments.path, vidB.path);
+
+  // Late response for a.mp4 triggers onStale -> must proactively revoke_media_stream for tok-a.
+  reply(env, mediaReqA.id, {
+    structuredContent: {
+      media: { kind: 'video', url: 'http://127.0.0.1:9999/a', token: 'tok-stale-a', mime: 'video/mp4', meta: vidA },
+    },
+  });
+  await flush();
+  assert.ok(
+    env.posted.some((m) => m.params?.name === 'revoke_media_stream' && m.params.arguments.token === 'tok-stale-a'),
+    'stale prepare_media_stream must immediately revoke its media token'
+  );
+
+  // Resolve b.mp4, capture its <video> node, then close and switch to note.txt.
+  reply(env, mediaReqB.id, {
+    structuredContent: {
+      media: { kind: 'video', url: 'http://127.0.0.1:9999/b', token: 'tok-live-b', mime: 'video/mp4', meta: vidB },
+    },
+  });
+  await flush();
+  const oldVideoNode = el('ql-body').querySelector('video');
+  assert.ok(oldVideoNode);
+
+  el('btn-ql-close').click();
+  assert.ok(
+    env.posted.some((m) => m.params?.name === 'revoke_media_stream' && m.params.arguments.token === 'tok-live-b'),
+    'closing active media Quick Look must revoke its active token'
+  );
+
+  openRowQuickLook(5); // note.txt
+  const txtReq = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  reply(env, txtReq.id, {
+    structuredContent: {
+      preview: { kind: 'text', text: 'plain note', lineCount: 1, truncated: false, meta: txtItem },
+    },
+  });
+  await flush();
+  const metaBeforeLateEvent = el('ql-meta').textContent;
+  assert.match(metaBeforeLateEvent, /note\.txt/);
+
+  // Late loadedmetadata on detached oldVideoNode must NOT overwrite note.txt's metadata bar.
+  oldVideoNode.videoWidth = 1920;
+  oldVideoNode.videoHeight = 1080;
+  oldVideoNode.duration = 95;
+  oldVideoNode.dispatch('loadedmetadata');
+  assert.equal(el('ql-meta').textContent, metaBeforeLateEvent);
+  assert.equal(el('ql-meta').textContent.includes('1920×1080'), false);
+  el('btn-ql-close').click();
 });

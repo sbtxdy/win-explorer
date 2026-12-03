@@ -1141,14 +1141,22 @@ test('inline capability race, status filter and refresh preserve user selections
   assert.equal(el('status-filters').style.display, 'none');
 });
 
-test('inline card leaves checkbox Space/Enter native and disconnects status-filter ResizeObserver on teardown', async () => {
+test('inline card leaves checkbox Space/Enter native, calls open_in_system from menu, and disconnects all ResizeObservers on teardown', async () => {
   const target = getTarget('inline');
   const env = createPageSandbox(target, { loadScripts: false });
+  let created = 0;
   let disconnected = 0;
   env.sandbox.ResizeObserver = class {
+    constructor() {
+      created += 1;
+      this._disconnected = false;
+    }
     observe() {}
     disconnect() {
-      disconnected += 1;
+      if (!this._disconnected) {
+        this._disconnected = true;
+        disconnected += 1;
+      }
     }
   };
   for (const relPath of target.sharedScripts) env.loadScript(relPath);
@@ -1175,11 +1183,31 @@ test('inline card leaves checkbox Space/Enter native and disconnects status-filt
   let enterPrevented = false;
   env.emitWindowEvent('keydown', { key: 'Enter', target: secondCheck, preventDefault() { enterPrevented = true; } });
   assert.equal(enterPrevented, false, 'Enter on row checkbox must not trigger row openDefault');
-  assert.equal(env.posted.some((m) => m.params?.name === 'open_with_default_app'), false);
+  assert.equal(env.posted.some((m) => m.params?.name === 'open_in_system'), false);
+  assert.equal(env.posted.some((m) => m.params?.name === 'reveal_in_explorer'), false);
+
+  // Positive control: Enter on list triggers reveal_in_explorer, and context-menu "打开" triggers open_in_system.
+  env.emitWindowEvent('keydown', { key: 'Enter', target: env.elements.get('list'), preventDefault() {} });
+  const revealReq = env.posted.find((m) => m.params?.name === 'reveal_in_explorer');
+  assert.ok(revealReq, 'Enter on selected row must call reveal_in_explorer');
+  assert.equal(revealReq.params.arguments.path, 'D:\\repo\\a.txt');
+  reply(env, revealReq.id, { structuredContent: { ok: true } });
+  await flush();
+
+  rows[0].dispatch('contextmenu', { clientX: 12, clientY: 12 });
+  const openBtn = env.elements.get('ctx-menu').querySelectorAll('.ctx-bar-btn').find((b) => b.textContent === '打开');
+  assert.ok(openBtn, 'context menu must expose "打开" action');
+  openBtn.click();
+  const openReq = env.posted.find((m) => m.params?.name === 'open_in_system');
+  assert.ok(openReq, 'clicking "打开" in context menu must call open_in_system');
+  assert.equal(openReq.params.arguments.path, 'D:\\repo\\a.txt');
+  reply(env, openReq.id, { structuredContent: { ok: true, mode: 'default' } });
+  await flush();
 
   env.emitWindowMessage({ jsonrpc: '2.0', id: 999, method: 'ui/resource-teardown', params: {} });
   await flush();
-  assert.ok(disconnected >= 1, 'status-filter ResizeObserver must disconnect on teardown');
+  assert.ok(created >= 2, `expected at least 2 ResizeObservers (sizeReporter + statusFilters), got ${created}`);
+  assert.equal(disconnected, created, 'every ResizeObserver must disconnect on teardown');
 });
 
 test('inline UX upgrades: collapsed Ctrl+F auto-expands, F5 refreshes, clear-check offers undo, git summary & diff retry/close render', async () => {
@@ -1431,4 +1459,374 @@ test('inline diff collapse and list collapse never FLIP #collapse-bar outside th
   collapseBar.click();
 
   assert.equal(flippedNodes.includes(collapseBar), false, '#collapse-bar must never be passed to playFlip');
+});
+
+test('inline card isolates hidden checked items across filter, Ctrl+A, Ctrl+C, and collapse', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  const names = [
+    'alpha.mjs', 'beta-1.mjs', 'beta-2.mjs', 'gamma.mjs', 'delta.mjs',
+    'epsilon.mjs', 'theta.mjs', 'omega.mjs', 'zeta.mjs',
+  ];
+  const items = names.map((name) => ({
+    name,
+    path: `D:\\repo\\${name}`,
+    relativePath: name,
+    exists: true,
+    isDirectory: false,
+    size: 100,
+    ext: '.mjs',
+    fileUri: `file:///D:/repo/${name}`,
+  }));
+  emitToolResult(env, {
+    title: '隐形勾选作用域隔离',
+    sourceDir: 'D:\\repo',
+    maxVisible: 5,
+    items,
+  });
+
+  const el = (id) => env.elements.get(id);
+  // Expand all 9 items so filter bar is visible and both index 0 and index 8 can be checked.
+  el('collapse-bar').click();
+  const initialRows = el('list').querySelectorAll('.row');
+  assert.equal(initialRows.length, 9);
+  initialRows[0].querySelector('.row-check').dispatch('change'); // alpha.mjs
+  el('list').querySelectorAll('.row')[8].querySelector('.row-check').dispatch('change'); // zeta.mjs
+  assert.equal(el('count-pill').textContent, '已选 2 / 9');
+
+  // (a) Filter down to only alpha.mjs (zeta.mjs is checked but hidden):
+  // header counts, attach, copy-files, copy-paths, and Ctrl+C must export ONLY visible checked alpha.mjs.
+  el('filter-input').value = 'alpha';
+  el('filter-input').dispatch('input');
+  assert.equal(el('count-pill').textContent, '已选 1 / 9');
+  assert.equal(el('btn-attach-all').textContent, '引用已选 (1)');
+  assert.equal(el('btn-copy-files').textContent, '复制文件（已选 1）');
+  assert.equal(el('btn-copy-all').textContent, '复制路径（已选 1）');
+
+  el('btn-attach-all').click();
+  const attachReq = env.posted.filter((m) => m.method === 'ui/update-model-context').at(-1);
+  assert.ok(attachReq.params.content[0].text.includes('alpha.mjs'));
+  assert.equal(attachReq.params.content[0].text.includes('zeta.mjs'), false);
+  reply(env, attachReq.id, {});
+  await flush();
+
+  el('btn-copy-files').click();
+  const copyFilesReq = env.posted.filter((m) => m.params?.name === 'copy_file_to_clipboard').at(-1);
+  assert.deepEqual(Array.from(copyFilesReq.params.arguments.paths), ['D:\\repo\\alpha.mjs']);
+  reply(env, copyFilesReq.id, { structuredContent: { count: 1 } });
+  await flush();
+
+  el('btn-copy-all').click();
+  const copyPathsReq = env.posted.filter((m) => m.params?.name === 'copy_text_to_clipboard').at(-1);
+  assert.equal(copyPathsReq.params.arguments.text, 'D:\\repo\\alpha.mjs');
+  reply(env, copyPathsReq.id, { structuredContent: { ok: true } });
+  await flush();
+
+  env.emitWindowEvent('keydown', { key: 'c', ctrlKey: true, target: el('list'), preventDefault() {} });
+  const ctrlCReq = env.posted.filter((m) => m.params?.name === 'copy_text_to_clipboard').at(-1);
+  assert.notEqual(ctrlCReq.id, copyPathsReq.id);
+  assert.equal(ctrlCReq.params.arguments.text, 'D:\\repo\\alpha.mjs');
+  reply(env, ctrlCReq.id, { structuredContent: { ok: true } });
+  await flush();
+
+  // Filter to non-checked rows ("beta") -> hidden checked rows must not hijack export scope or count.
+  el('filter-input').value = 'beta';
+  el('filter-input').dispatch('input');
+  assert.equal(el('count-pill').textContent, '2 / 9');
+  assert.equal(el('btn-clear-check').style.display, 'none');
+  assert.equal(el('btn-attach-all').textContent, '引用筛选');
+
+  // (b) Ctrl+A selects ONLY currently visible filtered rows (beta-1.mjs & beta-2.mjs).
+  env.emitWindowEvent('keydown', { key: 'a', ctrlKey: true, target: el('list'), preventDefault() {} });
+  assert.equal(el('count-pill').textContent, '已选 2 / 9');
+  el('filter-input').value = '';
+  el('filter-input').dispatch('input');
+  const checkedAfterCtrlA = el('list')
+    .querySelectorAll('.row')
+    .filter((r) => r.querySelector('.row-check').checked)
+    .map((r) => r.dataset.path);
+  assert.deepEqual(checkedAfterCtrlA, ['D:\\repo\\beta-1.mjs', 'D:\\repo\\beta-2.mjs']);
+
+  // (c) Collapsing the list prunes checked rows beyond maxVisible so they are neither exported nor resurrected on re-expand.
+  el('btn-clear-check').click();
+  el('list').querySelectorAll('.row')[0].querySelector('.row-check').dispatch('change'); // alpha.mjs (visible when collapsed)
+  el('list').querySelectorAll('.row')[8].querySelector('.row-check').dispatch('change'); // zeta.mjs (hidden when collapsed)
+  assert.equal(el('count-pill').textContent, '已选 2 / 9');
+  el('collapse-bar').click();
+  assert.equal(el('list').querySelectorAll('.row').length, 5);
+  assert.equal(el('count-pill').textContent, '已选 1 / 9');
+
+  el('btn-copy-all').click();
+  const collapsedCopyReq = env.posted.filter((m) => m.params?.name === 'copy_text_to_clipboard').at(-1);
+  assert.equal(collapsedCopyReq.params.arguments.text, 'D:\\repo\\alpha.mjs');
+  reply(env, collapsedCopyReq.id, { structuredContent: { ok: true } });
+  await flush();
+
+  el('collapse-bar').click();
+  const checkedAfterReexpand = el('list')
+    .querySelectorAll('.row')
+    .filter((r) => r.querySelector('.row-check').checked)
+    .map((r) => r.dataset.path);
+  assert.deepEqual(checkedAfterReexpand, ['D:\\repo\\alpha.mjs']);
+});
+
+test('inline card preserves user state on identical onToolResult replay and resets on a new payload', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  const makeItems = () =>
+    Array.from({ length: 7 }, (_, i) => ({
+      name: `mod-${i}.js`,
+      path: `D:\\repo\\mod-${i}.js`,
+      exists: true,
+      size: 120 + i,
+      ext: '.js',
+      status: { key: 'modified', label: '修改' },
+      git: { added: 2, deleted: 1, binary: false },
+    }));
+  const payload = {
+    title: 'Git 重放保态',
+    sourceMode: 'git',
+    git: { root: 'D:\\repo', scope: 'D:\\repo' },
+    maxVisible: 5,
+    items: makeItems(),
+  };
+  emitToolResult(env, payload);
+
+  const el = (id) => env.elements.get(id);
+  // Expand list, check mod-0.js, open its diff, and apply filter.
+  el('collapse-bar').click();
+  el('list').querySelector('.row-check').dispatch('change');
+  el('list').querySelector('.mini-btn.diff').click();
+  const diffReq = env.posted.filter((m) => m.params?.name === 'get_git_diff').at(-1);
+  reply(env, diffReq.id, {
+    structuredContent: {
+      sections: [{
+        label: '未暂存',
+        added: 2,
+        deleted: 1,
+        binary: false,
+        hunks: [{ header: '@@ -1 +1 @@', lines: [{ t: '+', o: null, n: 1, s: 'kept()' }] }],
+      }],
+    },
+  });
+  await flush();
+
+  env.emitWindowEvent('keydown', { key: 'f', ctrlKey: true, target: el('list') });
+  el('filter-input').value = 'mod-0';
+  el('filter-input').dispatch('input');
+  assert.equal(el('list').querySelectorAll('.row').length, 1);
+  assert.equal(el('list').querySelector('.row-check').checked, true);
+  assert.ok(el('list').querySelector('.diff-panel'));
+
+  // Replaying an identical payload must keep expand, check, filter, and open diff intact.
+  const diffCallsBeforeReplay = env.posted.filter((m) => m.params?.name === 'get_git_diff').length;
+  emitToolResult(env, { ...payload, items: makeItems() });
+  assert.equal(el('collapse-bar').getAttribute('aria-expanded'), 'true');
+  assert.equal(el('filter-input').value, 'mod-0');
+  assert.equal(el('list').querySelectorAll('.row').length, 1);
+  assert.equal(el('list').querySelector('.row-check').checked, true);
+  assert.ok(el('list').querySelector('.diff-panel'));
+  assert.match(el('list').querySelector('.diff-panel').textContent, /kept\(\)/);
+  assert.equal(env.posted.filter((m) => m.params?.name === 'get_git_diff').length, diffCallsBeforeReplay);
+
+  // Receiving a genuinely different item set resets stale filter, checks, and diffs cleanly.
+  emitToolResult(env, {
+    title: '新文件列表',
+    sourceMode: 'git',
+    git: { root: 'D:\\repo', scope: 'D:\\repo' },
+    maxVisible: 5,
+    items: [
+      { name: 'fresh-a.js', path: 'D:\\repo\\fresh-a.js', exists: true, size: 50, ext: '.js', status: { key: 'added', label: '新增' }, git: { added: 5, deleted: 0, binary: false } },
+      { name: 'fresh-b.js', path: 'D:\\repo\\fresh-b.js', exists: true, size: 60, ext: '.js', status: { key: 'modified', label: '修改' }, git: { added: 1, deleted: 1, binary: false } },
+    ],
+  });
+  assert.equal(el('filter-input').value, '');
+  assert.equal(el('list').querySelectorAll('.row').length, 2);
+  assert.equal(el('list').querySelectorAll('.row').some((r) => r.querySelector('.row-check').checked), false);
+  assert.equal(el('list').querySelector('.diff-panel'), null);
+  assert.equal(el('count-pill').textContent, '共 2 个');
+});
+
+test('inline card auto-resets stale statusFilter to all after refresh removes that status', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  const addedItem = {
+    name: 'new.js',
+    path: 'D:\\repo\\new.js',
+    exists: true,
+    size: 40,
+    ext: '.js',
+    status: { key: 'added', label: '新增' },
+    git: { added: 4, deleted: 0, binary: false },
+  };
+  const modItemA = {
+    name: 'mod-a.js',
+    path: 'D:\\repo\\mod-a.js',
+    exists: true,
+    size: 80,
+    ext: '.js',
+    status: { key: 'modified', label: '修改' },
+    git: { added: 2, deleted: 1, binary: false },
+  };
+  const modItemB = {
+    name: 'mod-b.js',
+    path: 'D:\\repo\\mod-b.js',
+    exists: true,
+    size: 90,
+    ext: '.js',
+    status: { key: 'modified', label: '修改' },
+    git: { added: 1, deleted: 1, binary: false },
+  };
+  const delItem = {
+    name: 'old.js',
+    path: 'D:\\repo\\old.js',
+    exists: false,
+    size: 0,
+    ext: '.js',
+    status: { key: 'deleted', label: '删除' },
+    git: { added: 0, deleted: 5, binary: false },
+  };
+
+  emitToolResult(env, {
+    title: '状态筛选自动复位',
+    sourceMode: 'git',
+    git: { root: 'D:\\repo', scope: 'D:\\repo' },
+    maxVisible: 10,
+    items: [addedItem, modItemA, modItemB],
+  });
+
+  const el = (id) => env.elements.get(id);
+  // Case 1: filter to "新增", then refresh returns only "修改" items (chip strip hides completely).
+  const addedChip1 = el('status-filters').querySelectorAll('button').find((b) => b.textContent.includes('新增'));
+  assert.ok(addedChip1);
+  addedChip1.click();
+  assert.equal(el('list').querySelectorAll('.row').length, 1);
+
+  el('btn-refresh').click();
+  const req1 = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
+  reply(env, req1.id, { structuredContent: { mode: 'git', items: [modItemA, modItemB] } });
+  await flush();
+
+  assert.equal(el('status-filters').style.display, 'none');
+  assert.equal(el('list').querySelectorAll('.row').length, 2, 'must show all modified rows instead of dead empty list');
+  assert.equal(el('count-pill').textContent, '共 2 个');
+
+  // Case 2: multi-status strip stays visible after refresh, but selected "新增" status drops to 0.
+  emitToolResult(env, {
+    title: '状态筛选多态复位',
+    sourceMode: 'git',
+    git: { root: 'D:\\repo', scope: 'D:\\repo' },
+    maxVisible: 10,
+    items: [addedItem, modItemA, delItem],
+  });
+  const addedChip2 = el('status-filters').querySelectorAll('button').find((b) => b.textContent.includes('新增'));
+  addedChip2.click();
+  assert.equal(el('list').querySelectorAll('.row').length, 1);
+
+  el('btn-refresh').click();
+  const req2 = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
+  reply(env, req2.id, { structuredContent: { mode: 'git', items: [modItemA, delItem] } });
+  await flush();
+
+  assert.equal(el('status-filters').style.display, 'flex');
+  const allChip = el('status-filters').querySelectorAll('button')[0];
+  assert.equal(allChip.getAttribute('aria-pressed'), 'true');
+  assert.equal(el('list').querySelectorAll('.row').length, 2);
+});
+
+test('inline card does not let hidden open diffs swallow Escape or trigger redundant get_git_diff on refresh', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  const items = [
+    {
+      name: 'alpha.js',
+      path: 'D:\\repo\\alpha.js',
+      exists: true,
+      size: 100,
+      ext: '.js',
+      status: { key: 'modified', label: '修改' },
+      git: { added: 2, deleted: 0, binary: false },
+    },
+    {
+      name: 'beta.js',
+      path: 'D:\\repo\\beta.js',
+      exists: true,
+      size: 120,
+      ext: '.js',
+      status: { key: 'modified', label: '修改' },
+      git: { added: 1, deleted: 1, binary: false },
+    },
+  ];
+  emitToolResult(env, {
+    title: '隐藏 Diff 回归',
+    sourceMode: 'git',
+    git: { root: 'D:\\repo', scope: 'D:\\repo' },
+    maxVisible: 10,
+    items,
+  });
+
+  const el = (id) => env.elements.get(id);
+  const sampleDiff = {
+    structuredContent: {
+      sections: [{
+        label: '未暂存',
+        added: 1,
+        deleted: 0,
+        binary: false,
+        hunks: [{ header: '@@ -1 +1 @@', lines: [{ t: '+', o: null, n: 1, s: 'ok' }] }],
+      }],
+    },
+  };
+
+  // Open diff on alpha.js, then filter to "beta" so alpha.js and its diff are hidden.
+  el('list').querySelectorAll('.row')[0].querySelector('.mini-btn.diff').click();
+  const reqAlpha = env.posted.filter((m) => m.params?.name === 'get_git_diff').at(-1);
+  reply(env, reqAlpha.id, sampleDiff);
+  await flush();
+  assert.equal(el('list').querySelectorAll('.diff-panel').length, 1);
+
+  env.emitWindowEvent('keydown', { key: 'f', ctrlKey: true, target: el('list') });
+  el('filter-input').value = 'beta';
+  el('filter-input').dispatch('input');
+  assert.equal(el('list').querySelectorAll('.row').length, 1);
+  assert.equal(el('list').querySelector('.diff-panel'), null);
+
+  // (a) Pressing Escape on list must clear active filter instead of silently swallowing the key to close hidden diff.
+  env.emitWindowEvent('keydown', { key: 'Escape', target: el('list'), preventDefault() {} });
+  assert.equal(el('filter-input').value, '');
+  assert.equal(el('list').querySelectorAll('.row').length, 2);
+  assert.equal(el('list').querySelectorAll('.diff-panel').length, 1, 'hidden diff must still be open after Escape cleared filter');
+
+  // (b) Re-filter to "beta" (hiding alpha.js's open diff) and also open beta.js's visible diff;
+  // refreshing must reload ONLY visible beta.js and must NOT request get_git_diff for hidden alpha.js.
+  el('filter-input').value = 'beta';
+  el('filter-input').dispatch('input');
+  el('list').querySelector('.row .mini-btn.diff').click();
+  const reqBeta = env.posted.filter((m) => m.params?.name === 'get_git_diff').at(-1);
+  assert.equal(reqBeta.params.arguments.path, 'D:\\repo\\beta.js');
+  reply(env, reqBeta.id, sampleDiff);
+  await flush();
+
+  const diffCountBeforeRefresh = env.posted.filter((m) => m.params?.name === 'get_git_diff').length;
+  el('btn-refresh').click();
+  const refreshReq = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
+  reply(env, refreshReq.id, { structuredContent: { mode: 'git', items } });
+  await flush();
+
+  const diffReqsAfterRefresh = env.posted
+    .filter((m) => m.params?.name === 'get_git_diff')
+    .slice(diffCountBeforeRefresh);
+  assert.deepEqual(
+    diffReqsAfterRefresh.map((m) => m.params.arguments.path),
+    ['D:\\repo\\beta.js'],
+    'refresh must reload only visible open diffs and skip hidden filtered-out diffs'
+  );
 });

@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import zlib from 'node:zlib';
 import {
   SYSTEM_TAR_EXE,
+  decodeTarText,
   escapeBsdtarPattern,
   listArchiveFile,
   normalizeEntryPath,
@@ -13,7 +15,7 @@ import {
   readArchiveEntryFile,
   validateEntryPathForExtract,
 } from '../server/archive-inspect.mjs';
-import { resetRemoteProbeState } from '../server/paths.mjs';
+import { PLUGIN_ROOT, resetRemoteProbeState } from '../server/paths.mjs';
 import { TOOLS } from '../server/tools/index.mjs';
 import { makeTempDir, ONE_PX_PNG, useTempDir } from './helpers/fixtures.mjs';
 import { createToolHarness, SAMPLE_DRIVES } from './helpers/tool-harness.mjs';
@@ -104,7 +106,7 @@ function buildZip(entries) {
 // TAR (ustar) builder with PAX long-path support.
 // ---------------------------------------------------------------------------
 
-function tarHeader({ name, size, isDirectory = false, typeFlag = null }) {
+function tarHeader({ name, size, isDirectory = false, typeFlag = null, linkName = '' }) {
   const buf = Buffer.alloc(512);
   const writeStr = (str, offset, length) => {
     const b = Buffer.from(String(str), 'utf8');
@@ -119,6 +121,7 @@ function tarHeader({ name, size, isDirectory = false, typeFlag = null }) {
   writeStr('00000000000\0', 136, 12);
   writeStr('        ', 148, 8); // checksum placeholder
   buf[156] = typeFlag ? typeFlag.charCodeAt(0) : (isDirectory ? 0x35 /* '5' */ : 0x30 /* '0' */);
+  if (linkName) writeStr(linkName, 157, 100);
   writeStr('ustar\0', 257, 6);
   writeStr('00', 263, 2);
   let sum = 0;
@@ -132,25 +135,43 @@ function pad512(buf) {
   return rem === 0 ? buf : Buffer.concat([buf, Buffer.alloc(512 - rem)]);
 }
 
-// entries: [{ name, data: Buffer|string, isDirectory?: boolean, paxPath?: string }]
+// entries: [{ name, data: Buffer|string, isDirectory?: boolean, paxPath?: string,
+//             typeFlag?: string, linkName?: string, paxLinkPath?: string }]
 function buildTar(entries) {
   const chunks = [];
   for (const entry of entries) {
     const isDir = Boolean(entry.isDirectory);
-    const data = isDir ? Buffer.alloc(0) : Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data || '', 'utf8');
+    const isLink = entry.typeFlag === '1' || entry.typeFlag === '2';
+    const data = isDir || isLink ? Buffer.alloc(0) : Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data || '', 'utf8');
 
-    // PAX extended header 'x' carrying a >100-byte path.
-    if (entry.paxPath) {
-      const record = ` path=${entry.paxPath}\n`;
-      const recordBytes = Buffer.byteLength(record, 'utf8');
-      let len = String(recordBytes).length + recordBytes;
-      if (String(len).length + recordBytes !== len) len = String(len).length + recordBytes;
-      const paxBody = Buffer.from(`${len}${record}`, 'utf8');
+    // PAX extended header 'x' carrying >100-byte path or linkpath.
+    if (entry.paxPath || entry.paxLinkPath) {
+      const paxRecords = [];
+      const addPax = (key, val) => {
+        const record = ` ${key}=${val}\n`;
+        const recordBytes = Buffer.byteLength(record, 'utf8');
+        let len = String(recordBytes).length + recordBytes;
+        if (String(len).length + recordBytes !== len) len = String(len).length + recordBytes;
+        paxRecords.push(`${len}${record}`);
+      };
+      if (entry.paxPath) addPax('path', entry.paxPath);
+      if (entry.paxLinkPath) addPax('linkpath', entry.paxLinkPath);
+      const paxBody = Buffer.from(paxRecords.join(''), 'utf8');
       chunks.push(tarHeader({ name: 'PaxHeader', size: paxBody.length, typeFlag: 'x' }), pad512(paxBody));
     }
 
     const headerName = entry.paxPath ? entry.paxPath.slice(0, 100) : entry.name;
-    chunks.push(tarHeader({ name: headerName, size: data.length, isDirectory: isDir }), pad512(data));
+    const headerLinkName = entry.paxLinkPath ? entry.paxLinkPath.slice(0, 100) : (entry.linkName || '');
+    chunks.push(
+      tarHeader({
+        name: headerName,
+        size: data.length,
+        isDirectory: isDir,
+        typeFlag: entry.typeFlag || null,
+        linkName: headerLinkName,
+      }),
+      pad512(data)
+    );
   }
   // Two zero blocks end-of-archive.
   chunks.push(Buffer.alloc(1024));
@@ -973,4 +994,138 @@ test('real Windows tar.exe escapes bracket wildcards, strips ./ on -C . archives
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('decodeTarText preserves valid UTF-8 and restores CP936/GB18030 Chinese filenames without mojibake', () => {
+  const utf8Text = 'docs/中文报告_2026.txt\nassets/🚀图标.png';
+  assert.equal(decodeTarText(Buffer.from(utf8Text, 'utf8')), utf8Text);
+
+  // CP936 / GB18030 bytes for "测试/中文.txt" + 4-byte GB18030 U+20000 (0x95 0x32 0x82 0x36).
+  const cp936Bytes = Buffer.from([
+    0xb2, 0xe2, 0xca, 0xd4, 0x2f, // "测试/"
+    0xd6, 0xd0, 0xce, 0xc4,       // "中文"
+    0x95, 0x32, 0x82, 0x36,       // U+20000 "𠀀"
+    0x2e, 0x74, 0x78, 0x74,       // ".txt"
+  ]);
+  const decoded = decodeTarText(cp936Bytes);
+  assert.equal(decoded, '测试/中文\u{20000}.txt');
+  assert.equal(decoded.includes('\uFFFD'), false);
+
+  assert.equal(decodeTarText(Buffer.alloc(0)), '');
+  assert.equal(decodeTarText('already-string'), 'already-string');
+});
+
+test('readArchiveEntryFile classifies known binary extensions with ASCII content and post-10KiB NUL payloads as binary', async (t) => {
+  const tmpDir = useTempDir(t, 'win-explorer-archive-bin-');
+  const lateNulPayload = Buffer.concat([
+    Buffer.alloc(10250, 0x41), // > 10 KiB pure ASCII 'A' (past legacy 8 KiB probe cap)
+    Buffer.from([0x00]),
+    Buffer.from('trailing-text', 'ascii'),
+  ]);
+
+  const zipPath = writeZip(tmpDir, 'classify.zip', [
+    { name: 'bin/fake.exe', data: 'pure ascii text inside exe extension\n', method: 0 },
+    { name: 'docs/spec.pdf', data: '%PDF-1.7\nplain ascii body\n', method: 8 },
+    { name: 'mod/app.wasm', data: 'ascii text disguised as wasm\n', method: 0 },
+    { name: 'raw/no_ext_late_nul', data: lateNulPayload, method: 8 },
+    { name: 'raw/no_ext_clean', data: Buffer.alloc(10260, 0x42), method: 8 },
+  ]);
+
+  for (const binExtEntry of ['bin/fake.exe', 'docs/spec.pdf', 'mod/app.wasm']) {
+    const res = await readArchiveEntryFile(zipPath, binExtEntry);
+    assert.equal(res.ok, true, binExtEntry);
+    assert.equal(res.kind, 'binary', `${binExtEntry} with ASCII content must still classify as binary`);
+    assert.match(String(res.reason), /二进制/);
+  }
+
+  const lateNulRes = await readArchiveEntryFile(zipPath, 'raw/no_ext_late_nul');
+  assert.equal(lateNulRes.ok, true);
+  assert.equal(lateNulRes.kind, 'binary', 'NUL byte at offset 10250 (> 8 KiB) must classify as binary');
+
+  const cleanRes = await readArchiveEntryFile(zipPath, 'raw/no_ext_clean');
+  assert.equal(cleanRes.ok, true);
+  assert.equal(cleanRes.kind, 'text');
+});
+
+test('pure-JS TAR parser lists and explains symlinks (typeFlag=2) and hardlinks (typeFlag=1) instead of empty text', async (t) => {
+  const tmpDir = useTempDir(t, 'win-explorer-tar-links-');
+  const tarBuf = buildTar([
+    { name: 'docs/target.txt', data: 'real target body\n' },
+    { name: 'links/sym.txt', typeFlag: '2', linkName: '../docs/target.txt' },
+    { name: 'links/hard.txt', typeFlag: '1', linkName: 'docs/target.txt' },
+    { name: 'links/bare-sym', typeFlag: '2', linkName: '' },
+  ]);
+  const tarPath = path.join(tmpDir, 'links.tar');
+  fs.writeFileSync(tarPath, tarBuf);
+
+  const listed = await listArchiveFile(tarPath);
+  assert.equal(listed.ok, true, JSON.stringify(listed));
+  const byPath = new Map(listed.entries.map((e) => [e.entryPath, e]));
+  assert.equal(byPath.get('links/sym.txt')?.linkType, 'symlink');
+  assert.equal(byPath.get('links/sym.txt')?.linkName, '../docs/target.txt');
+  assert.equal(byPath.get('links/hard.txt')?.linkType, 'hardlink');
+  assert.equal(byPath.get('links/hard.txt')?.linkName, 'docs/target.txt');
+
+  const symRead = await readArchiveEntryFile(tarPath, 'links/sym.txt');
+  assert.equal(symRead.ok, true, JSON.stringify(symRead));
+  assert.equal(symRead.kind, 'binary');
+  assert.equal(symRead.text, undefined);
+  assert.match(String(symRead.reason), /符号链接/);
+  assert.ok(String(symRead.reason).includes('../docs/target.txt'), `expected target path in reason: ${symRead.reason}`);
+
+  const hardRead = await readArchiveEntryFile(tarPath, 'links/hard.txt');
+  assert.equal(hardRead.ok, true, JSON.stringify(hardRead));
+  assert.equal(hardRead.kind, 'binary');
+  assert.equal(hardRead.text, undefined);
+  assert.match(String(hardRead.reason), /硬链接/);
+  assert.ok(String(hardRead.reason).includes('docs/target.txt'), `expected target path in reason: ${hardRead.reason}`);
+
+  const bareSymRead = await readArchiveEntryFile(tarPath, 'links/bare-sym');
+  assert.equal(bareSymRead.ok, true);
+  assert.equal(bareSymRead.kind, 'binary');
+  assert.match(String(bareSymRead.reason), /符号链接/);
+});
+
+test('frontend normalizeArchiveEntryPath and backend normalizeEntryPath align across boundary path vectors', () => {
+  const uiSrc = fs.readFileSync(path.join(PLUGIN_ROOT, 'ui', 'browser', 'archive-preview.js'), 'utf8');
+  const uiCtx = vm.createContext({});
+  vm.runInContext(uiSrc, uiCtx);
+  assert.equal(typeof uiCtx.normalizeArchiveEntryPath, 'function');
+
+  // Shared file path vectors where frontend and backend must produce identical normalized strings.
+  const exactVectors = [
+    ['./a//b/file.txt', 'a/b/file.txt'],
+    ['a\\b\\c', 'a/b/c'],
+    ['/leading/file.txt', 'leading/file.txt'],
+    ['///././nested//sub\\doc.md', 'nested/sub/doc.md'],
+    ['中文 路径/file.txt', '中文 路径/file.txt'],
+    ['../escape', '../escape'],
+    ['./', ''],
+    ['', ''],
+  ];
+  for (const [input, expected] of exactVectors) {
+    const back = normalizeEntryPath(input);
+    const front = uiCtx.normalizeArchiveEntryPath(input);
+    assert.equal(back, expected, `backend normalizeEntryPath(${JSON.stringify(input)})`);
+    assert.equal(front, expected, `frontend normalizeArchiveEntryPath(${JSON.stringify(input)})`);
+    assert.equal(front, back, `frontend/backend mismatch on ${JSON.stringify(input)}`);
+  }
+
+  // Directory vectors with trailing slash: backend keeps trailing '/' for directory detection while
+  // frontend strips it for folder keys, and both converge once trailing '/' is removed.
+  const dirVectors = [
+    ['./a//b/', 'a/b/', 'a/b'],
+    ['/leading/', 'leading/', 'leading'],
+    ['a\\b\\', 'a/b/', 'a/b'],
+  ];
+  for (const [input, expectedBack, expectedFront] of dirVectors) {
+    const back = normalizeEntryPath(input);
+    const front = uiCtx.normalizeArchiveEntryPath(input);
+    assert.equal(back, expectedBack, `backend dir vector ${JSON.stringify(input)}`);
+    assert.equal(front, expectedFront, `frontend dir vector ${JSON.stringify(input)}`);
+    assert.equal(back.replace(/\/+$/, ''), front, `dir vector alignment ${JSON.stringify(input)}`);
+  }
+
+  // Security guard still rejects traversal vectors after normalization.
+  assert.equal(validateEntryPathForExtract('../escape').ok, false);
 });

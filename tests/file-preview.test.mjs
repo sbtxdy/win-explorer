@@ -2,8 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { readQuickLookPreview } from '../server/file-preview.mjs';
+import {
+  readImagePreviewDataUrl,
+  readQuickLookPreview,
+  validateWindowsEntryName,
+} from '../server/file-preview.mjs';
+import { resetRemoteProbeState } from '../server/paths.mjs';
 import { useTempDir } from './helpers/fixtures.mjs';
+import { SAMPLE_DRIVES } from './helpers/tool-harness.mjs';
 
 test('readQuickLookPreview decodes UTF-16LE/BE BOM text while rejecting UTF-32LE and NUL-bearing binaries', async (t) => {
   const tmpDir = useTempDir(t);
@@ -349,4 +355,214 @@ test('readQuickLookPreview reconstructs a >1MiB TXT across multiple bounded requ
   assert.ok(chunks[chunks.length - 1].nextCursor === null || chunks[chunks.length - 1].nextCursor === undefined);
   assert.equal(prevBytes, totalBytes);
   assert.equal(chunks.map((c) => c.text).join(''), content);
+});
+
+test('validateWindowsEntryName covers empty, illegal chars, control chars, dots, reserved names, length cap, and valid names', () => {
+  // 1. Non-string, empty, and whitespace-only.
+  for (const bad of [null, undefined, 123, '', '   ', '\t\r\n']) {
+    assert.equal(validateWindowsEntryName(bad).ok, false, `must reject empty/non-string: ${JSON.stringify(bad)}`);
+  }
+
+  // 2. All Windows illegal filename characters: < > : " / \ | ? *
+  for (const ch of ['<', '>', ':', '"', '/', '\\', '|', '?', '*']) {
+    const res = validateWindowsEntryName(`file${ch}name.txt`);
+    assert.equal(res.ok, false, `must reject illegal char ${JSON.stringify(ch)}`);
+  }
+
+  // 3. All ASCII control characters 0x00..0x1F embedded in name.
+  for (let code = 0; code <= 0x1f; code += 1) {
+    const res = validateWindowsEntryName(`a${String.fromCharCode(code)}b.txt`);
+    assert.equal(res.ok, false, `must reject control char 0x${code.toString(16).padStart(2, '0')}`);
+  }
+
+  // 4. Dot navigation entries.
+  for (const bad of ['.', '..', ' . ', ' .. ']) {
+    assert.equal(validateWindowsEntryName(bad).ok, false, `must reject dot entry ${JSON.stringify(bad)}`);
+  }
+
+  // 5. Trailing dot rejected; leading/trailing spaces trimmed cleanly so Windows never gets a trailing-space name.
+  for (const bad of ['file.', 'file..', 'file. ', 'report.txt.']) {
+    assert.equal(validateWindowsEntryName(bad).ok, false, `must reject trailing dot ${JSON.stringify(bad)}`);
+  }
+  assert.deepEqual(validateWindowsEntryName('file '), { ok: true, name: 'file' });
+  assert.deepEqual(validateWindowsEntryName('  draft.md  '), { ok: true, name: 'draft.md' });
+
+  // 6. All Windows reserved device names: CON, PRN, AUX, NUL, COM1..9, LPT1..9 (case-insensitive & with extensions).
+  const reservedBases = [
+    'CON', 'PRN', 'AUX', 'NUL',
+    ...Array.from({ length: 9 }, (_, i) => `COM${i + 1}`),
+    ...Array.from({ length: 9 }, (_, i) => `LPT${i + 1}`),
+  ];
+  for (const base of reservedBases) {
+    for (const variant of [base, base.toLowerCase(), `${base.toLowerCase()}.txt`, `${base}.tar.gz`]) {
+      const res = validateWindowsEntryName(variant);
+      assert.equal(res.ok, false, `must reject reserved Windows device name: ${variant}`);
+    }
+  }
+  for (const allowed of ['COM0', 'LPT0', 'COM10', 'LPT10', 'CON2', 'mycon.txt', 'console.js']) {
+    assert.equal(validateWindowsEntryName(allowed).ok, true, `must allow non-reserved lookalike: ${allowed}`);
+  }
+
+  // 7. Length cap (> 200 rejected, including > 255).
+  assert.equal(validateWindowsEntryName('a'.repeat(200)).ok, true);
+  assert.equal(validateWindowsEntryName('a'.repeat(201)).ok, false);
+  assert.equal(validateWindowsEntryName('a'.repeat(256)).ok, false);
+
+  // 8. Valid Chinese, space, emoji, and bracket filenames.
+  for (const good of ['测试报告.docx', 'my draft file.txt', '🚀 release notes.md', '[draft] 报告 (1).md']) {
+    assert.deepEqual(validateWindowsEntryName(good), { ok: true, name: good });
+  }
+});
+
+test('readQuickLookPreview locks UTF-8 BOM + bad bytes across cursors and upgrades no-BOM ASCII -> GB18030 on continuation', async (t) => {
+  const tmpDir = useTempDir(t, 'win-explorer-preview-enc-');
+
+  // 1. UTF-8 BOM + corrupt byte 0xFF in both page 1 and continuation page stays utf-8-bom (never GB18030 mojibake).
+  const bomBadPath = path.join(tmpDir, 'bom-corrupt.txt');
+  const bomBadBuf = Buffer.concat([
+    Buffer.from([0xef, 0xbb, 0xbf]),
+    Buffer.from('首段中文', 'utf8'),
+    Buffer.from([0xff]),
+    Buffer.from('中间内容A', 'utf8'),
+    Buffer.from([0xff]),
+    Buffer.from('续页中文结束', 'utf8'),
+  ]);
+  fs.writeFileSync(bomBadPath, bomBadBuf);
+
+  const expectedLenient = new TextDecoder('utf-8', { fatal: false }).decode(bomBadBuf);
+  const bomPage1 = await readQuickLookPreview(bomBadPath, { maxBytes: 18 });
+  assert.equal(bomPage1.ok, true);
+  assert.equal(bomPage1.preview.kind, 'text');
+  assert.equal(bomPage1.preview.truncated, true);
+  assert.match(bomPage1.preview.nextCursor, /^\d+:utf-8-bom:/);
+  assert.ok(bomPage1.preview.text.includes('首段中文'));
+  assert.ok(bomPage1.preview.text.includes('\uFFFD'));
+
+  const bomChunks = await readAllTextChunks(bomBadPath, { maxBytes: 18 });
+  assert.ok(bomChunks.length >= 2);
+  for (let i = 0; i < bomChunks.length - 1; i += 1) {
+    assert.match(bomChunks[i].nextCursor, /^\d+:utf-8-bom:/, `chunk ${i} cursor must stay utf-8-bom`);
+  }
+  assert.equal(bomChunks.map((c) => c.text).join(''), expectedLenient);
+
+  // 2. No-BOM pure ASCII first page + continuation pages with GB18030 Chinese (incl. 4-byte U+20000).
+  const asciiThenGbPath = path.join(tmpDir, 'ascii-then-gb18030.txt');
+  const asciiHead = Buffer.from('ASCII-HEADER-LINE-01\r\n', 'ascii');
+  const gbTail = Buffer.from([
+    0xd6, 0xd0, 0xce, 0xc4, // "中文"
+    0x95, 0x32, 0x82, 0x36, // U+20000 "𠀀" (4-byte GB18030)
+    0xb2, 0xe2, 0xca, 0xd4, // "测试"
+    0xbd, 0xe1, 0xca, 0xf8, // "结束"
+  ]);
+  fs.writeFileSync(asciiThenGbPath, Buffer.concat([asciiHead, gbTail]));
+
+  const gbFirst = await readQuickLookPreview(asciiThenGbPath, { maxBytes: asciiHead.length });
+  assert.equal(gbFirst.ok, true);
+  assert.equal(gbFirst.preview.kind, 'text');
+  assert.equal(gbFirst.preview.text, 'ASCII-HEADER-LINE-01\r\n');
+  assert.equal(gbFirst.preview.truncated, true);
+  assert.match(gbFirst.preview.nextCursor, /^\d+:utf-8:/);
+
+  const gbSecond = await readQuickLookPreview(asciiThenGbPath, { maxBytes: 10, cursor: gbFirst.preview.nextCursor });
+  assert.equal(gbSecond.ok, true);
+  assert.equal(gbSecond.preview.kind, 'text');
+  assert.equal(gbSecond.preview.truncated, true);
+  assert.match(gbSecond.preview.nextCursor, /^\d+:gb18030:/, 'continuation must auto-upgrade cursor to gb18030');
+
+  const gbThird = await readQuickLookPreview(asciiThenGbPath, { maxBytes: 10, cursor: gbSecond.preview.nextCursor });
+  assert.equal(gbThird.ok, true);
+  assert.equal(gbThird.preview.kind, 'text');
+  assert.equal(gbThird.preview.truncated, false);
+  assert.equal(gbFirst.preview.text + gbSecond.preview.text + gbThird.preview.text, 'ASCII-HEADER-LINE-01\r\n中文\u{20000}测试结束');
+});
+
+test('readImagePreviewDataUrl skips GDI+ thumbnail for local path resolving to remote UNC and reports realpath timeout', async (t) => {
+  const tmpDir = useTempDir(t, 'win-explorer-img-remote-');
+  t.after(() => resetRemoteProbeState());
+  resetRemoteProbeState();
+
+  const imgPath = path.join(tmpDir, 'large-link.png');
+  const largeSize = 250 * 1024; // > 200 KiB MAX_DIRECT_THUMB_BYTES
+  fs.writeFileSync(imgPath, Buffer.alloc(largeSize, 0x41));
+
+  let gdiThumbCalls = 0;
+  const mockShell = {
+    makeImageThumb: async () => {
+      gdiThumbCalls += 1;
+      return { dataUrl: 'data:image/png;base64,AAAA', width: 10, height: 10 };
+    },
+  };
+
+  // 1. Local path resolving to remote UNC skips shell.makeImageThumb and returns remote skip hint.
+  const origRealpath = fs.promises.realpath;
+  const rpMock = t.mock.method(fs.promises, 'realpath', async (p, ...rest) => {
+    if (p === imgPath) return '\\\\nas\\share\\large-link.png';
+    return origRealpath.call(fs.promises, p, ...rest);
+  });
+
+  const remoteResolvedRes = await readImagePreviewDataUrl(imgPath, {
+    maxDim: 256,
+    shell: mockShell,
+    knownDrives: SAMPLE_DRIVES,
+    prefetchedMeta: {
+      exists: true,
+      isDirectory: false,
+      isBrokenLink: false,
+      size: largeSize,
+      path: imgPath,
+      name: 'large-link.png',
+      ext: '.png',
+    },
+  });
+  assert.equal(gdiThumbCalls, 0, 'GDI+ makeImageThumb must be skipped when realpath resolves to remote UNC');
+  assert.equal(remoteResolvedRes.ok, false);
+  assert.match(remoteResolvedRes.error, /网络路径图片较大，已跳过缩略图生成/);
+  rpMock.mock.restore();
+
+  // 2a. Remote path with hanging realpath returns Chinese timeout error.
+  resetRemoteProbeState();
+  const slowRemoteImg = 'Z:\\slow\\photo.png';
+  const origLstat = fs.promises.lstat;
+  const lstatMock = t.mock.method(fs.promises, 'lstat', async (p, ...rest) => {
+    if (p === slowRemoteImg) return { isSymbolicLink: () => false };
+    if (p === imgPath) return { isSymbolicLink: () => true };
+    return origLstat.call(fs.promises, p, ...rest);
+  });
+  const origReadlink = fs.promises.readlink;
+  const readlinkMock = t.mock.method(fs.promises, 'readlink', async (p, ...rest) => {
+    if (p === imgPath) return '\\\\offline-nas\\share\\photo.png';
+    return origReadlink.call(fs.promises, p, ...rest);
+  });
+  const slowRpMock = t.mock.method(fs.promises, 'realpath', async (p, ...rest) => {
+    if (p === slowRemoteImg || p === imgPath) {
+      await new Promise((r) => setTimeout(r, 200));
+      return '\\\\offline-nas\\share\\photo.png';
+    }
+    return origRealpath.call(fs.promises, p, ...rest);
+  });
+
+  const remoteTimeoutRes = await readImagePreviewDataUrl(slowRemoteImg, {
+    maxDim: 256,
+    shell: mockShell,
+    knownDrives: SAMPLE_DRIVES,
+    remoteTimeoutMs: 40,
+  });
+  assert.equal(remoteTimeoutRes.ok, false);
+  assert.match(remoteTimeoutRes.error, /超时/);
+
+  // 2b. Local symlink pointing to remote UNC with hanging realpath also returns Chinese timeout error.
+  resetRemoteProbeState();
+  const symlinkTimeoutRes = await readImagePreviewDataUrl(imgPath, {
+    maxDim: 256,
+    shell: mockShell,
+    knownDrives: SAMPLE_DRIVES,
+    remoteTimeoutMs: 40,
+  });
+  assert.equal(symlinkTimeoutRes.ok, false);
+  assert.match(symlinkTimeoutRes.error, /超时/);
+  assert.equal(gdiThumbCalls, 0);
+
+  slowRpMock.mock.restore();
+  readlinkMock.mock.restore();
+  lstatMock.mock.restore();
 });

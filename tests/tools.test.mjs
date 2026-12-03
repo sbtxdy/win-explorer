@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { execFileSync } from 'node:child_process';
 import { collectSchemaIssues } from '../scripts/doctor.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,6 +12,103 @@ import { inspectPastedImagesCache, normalizeDraftInput, validateAndNormalizeAnsw
 import { TOOLS, createToolHandler } from '../server/tools/index.mjs';
 import { ONE_PX_PNG, makeTempDir, useTempDir } from './helpers/fixtures.mjs';
 import { SAMPLE_DRIVES, createToolHarness } from './helpers/tool-harness.mjs';
+
+const HAS_GIT = (() => {
+  try {
+    execFileSync('git', ['--version'], { stdio: 'ignore', windowsHide: true });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+// Dynamic classification registry for every MCP tool in TOOLS.
+// Any newly registered tool missing from this table fails the contract tests immediately.
+const TOOL_PATH_POLICY = {
+  // Model/navigation tools that allow #L10 / #L10-L20 / :10 / :10:5 line-ref stripping when literal does not exist
+  open_explorer_browser: { pathMode: 'suffix-strip', remoteMode: 'direct' },
+  list_directory: { pathMode: 'suffix-strip', remoteMode: 'direct' },
+  show_files_inline: { pathMode: 'suffix-strip', remoteMode: 'direct' },
+  reveal_in_explorer: { pathMode: 'suffix-strip', remoteMode: 'direct' },
+  ask_card: { pathMode: 'suffix-strip', remoteMode: 'direct' },
+  get_question_state: { pathMode: 'suffix-strip', remoteMode: 'direct' },
+
+  // Mixed tool: `paths` is strictly literalOnly; `directory` & `git` modes allow suffix stripping
+  refresh_inline_files: { pathMode: 'mixed', remoteMode: 'direct' },
+
+  // Strictly literalOnly tools: never strip #L1 / #L1-L5 / :10 / :10:5 onto sibling files or directories
+  update_browser_prefs: { pathMode: 'literal-only', remoteMode: 'direct' },
+  create_directory: { pathMode: 'literal-only', remoteMode: 'direct' },
+  rename_entry: { pathMode: 'literal-only', remoteMode: 'direct' },
+  trash_entries: { pathMode: 'literal-only', remoteMode: 'direct' },
+  preview_file_content: { pathMode: 'literal-only', remoteMode: 'direct' },
+  inspect_pdf_file: { pathMode: 'literal-only', remoteMode: 'direct' },
+  render_pdf_page: { pathMode: 'literal-only', remoteMode: 'direct' },
+  inspect_sqlite_file: { pathMode: 'literal-only', remoteMode: 'direct' },
+  list_archive_entries: { pathMode: 'literal-only', remoteMode: 'direct' },
+  read_archive_entry: { pathMode: 'literal-only', remoteMode: 'direct' },
+  prepare_media_stream: { pathMode: 'literal-only', remoteMode: 'direct' },
+  get_git_diff: { pathMode: 'literal-only', remoteMode: 'direct' },
+  open_folder_in_explorer: { pathMode: 'literal-only', remoteMode: 'direct' },
+  open_in_system: { pathMode: 'literal-only', remoteMode: 'direct' },
+  open_terminal: { pathMode: 'literal-only', remoteMode: 'direct' },
+  copy_file_to_clipboard: { pathMode: 'literal-only', remoteMode: 'direct' },
+  submit_question_answer: { pathMode: 'literal-only', remoteMode: 'direct' },
+  save_question_draft: { pathMode: 'literal-only', remoteMode: 'direct' },
+  get_image_preview: { pathMode: 'literal-only', remoteMode: 'direct' },
+
+  // Indirect path sources (OS clipboard or OpenFileDialog rather than explicit path args)
+  read_clipboard_files: { pathMode: 'indirect-mixed', remoteMode: 'indirect' },
+  pick_local_files: { pathMode: 'indirect-literal-only', remoteMode: 'indirect' },
+
+  // Non-path tools (no filesystem path parameters)
+  get_recent_artifacts: { pathMode: 'no-path', remoteMode: 'none' },
+  revoke_media_stream: { pathMode: 'no-path', remoteMode: 'none' },
+  manage_pasted_cache: { pathMode: 'no-path', remoteMode: 'none' },
+  copy_text_to_clipboard: { pathMode: 'no-path', remoteMode: 'none' },
+};
+
+const PATH_LIKE_PROP_NAMES = new Set([
+  'path',
+  'paths',
+  'parentDir',
+  'directory',
+  'baseDir',
+  'pinPath',
+  'unpinPath',
+  'git',
+  'oldPath',
+  'files',
+  'extraFiles',
+]);
+
+function assertToolPolicyRegistryComplete() {
+  const registered = TOOLS.map((tool) => tool.name).sort();
+  const classified = Object.keys(TOOL_PATH_POLICY).sort();
+  assert.deepEqual(
+    classified,
+    registered,
+    'Every tool in TOOLS must be classified in TOOL_PATH_POLICY (add new tools to the registry and test cases)'
+  );
+  for (const tool of TOOLS) {
+    const policy = TOOL_PATH_POLICY[tool.name];
+    if (policy.pathMode === 'no-path') {
+      const props = Object.keys(tool.inputSchema?.properties || {});
+      const leakedPathProps = props.filter((prop) => PATH_LIKE_PROP_NAMES.has(prop));
+      assert.deepEqual(
+        leakedPathProps,
+        [],
+        `${tool.name} is classified as no-path but declares path-like properties: ${leakedPathProps.join(', ')}`
+      );
+    }
+  }
+}
+
+function flipAsciiCase(str) {
+  return String(str).replace(/[a-zA-Z]/g, (ch) =>
+    ch === ch.toLowerCase() ? ch.toUpperCase() : ch.toLowerCase()
+  );
+}
 
 test('show_files_inline warns in model text for unexpected missing paths and resolves baseDir', async (t) => {
   const tmpDir = useTempDir(t);
@@ -409,14 +507,31 @@ test('all MCP tool schemas pass recursive Gemini-compatible JSON Schema validati
   assert.match(inlineTool.description, /禁止空正文提前调用/);
 });
 
-test('CF_HDROP clipboard files and all path-probing tools stay async and bound offline UNC/network probes', async (t) => {
+test('CF_HDROP clipboard files and all TOOLS path-probing tools stay async and bound offline UNC/network probes', async (t) => {
+  assertToolPolicyRegistryComplete();
+  t.after(() => resetRemoteProbeState());
   const tmpDir = useTempDir(t);
-  const h = createToolHarness(tmpDir);
+  let mediaRegisterCalls = 0;
+  let pdfRenderCalls = 0;
+  const h = createToolHarness(tmpDir, {
+    mediaServer: {
+      registerFile: async () => {
+        mediaRegisterCalls += 1;
+        throw new Error('mediaServer.registerFile must not run on unreachable offline paths');
+      },
+      revokeToken: () => false,
+    },
+  });
+  h.shell.renderPdfPage = async () => {
+    pdfRenderCalls += 1;
+    throw new Error('shell.renderPdfPage must not run on unreachable offline paths');
+  };
   h.setDrivesMock([
     { letter: 'C', path: 'C:\\', driveType: 'fixed' },
     { letter: 'Z', path: 'Z:\\', driveType: 'network' },
   ], []);
 
+  const origExistsSync = fs.existsSync;
   const origStatSync = fs.statSync;
   const origLstatSync = fs.lstatSync;
   const origAsyncLstat = fs.promises.lstat;
@@ -427,6 +542,10 @@ test('CF_HDROP clipboard files and all path-probing tools stay async and bound o
     return s.startsWith('\\\\offline-nas') || s.toUpperCase().startsWith('Z:');
   };
 
+  t.mock.method(fs, 'existsSync', (target, ...rest) => {
+    if (isRemote(target)) remoteSyncHits.push(['existsSync', String(target)]);
+    return origExistsSync(target, ...rest);
+  });
   t.mock.method(fs, 'statSync', (target, ...rest) => {
     if (isRemote(target)) remoteSyncHits.push(['statSync', String(target)]);
     return origStatSync(target, ...rest);
@@ -448,6 +567,8 @@ test('CF_HDROP clipboard files and all path-probing tools stay async and bound o
     return origAsyncStat(target, ...rest);
   });
 
+  const coveredRemoteTools = new Set();
+
   // CF_HDROP paths containing offline UNC and offline mapped drive must not block sync or hang indefinitely.
   h.setClipboardMock({
     kind: 'files',
@@ -457,6 +578,7 @@ test('CF_HDROP clipboard files and all path-probing tools stay async and bound o
   });
   const started = Date.now();
   const clipRes = await h.handle('read_clipboard_files', {});
+  coveredRemoteTools.add('read_clipboard_files');
   assert.equal(clipRes.structuredContent.kind, 'files');
   assert.equal(clipRes.structuredContent.items.length, 2);
   assert.equal(clipRes.structuredContent.items[0].exists, false);
@@ -480,6 +602,7 @@ test('CF_HDROP clipboard files and all path-probing tools stay async and bound o
     baseDir: '\\\\offline-nas\\share',
     paths: ['\\\\offline-nas\\share\\x.txt', 'Z:\\offline\\y.ts#L10'],
   });
+  coveredRemoteTools.add('show_files_inline');
   assert.equal(inlineRes.structuredContent.items.length, 2);
   assert.equal(inlineRes.structuredContent.items[0].exists, false);
   assert.equal(inlineRes.structuredContent.items[1].exists, false);
@@ -495,6 +618,7 @@ test('CF_HDROP clipboard files and all path-probing tools stay async and bound o
   const refreshRes = await h.handle('refresh_inline_files', {
     paths: ['\\\\offline-nas\\share\\x.txt', 'Z:\\offline\\x.txt'],
   });
+  coveredRemoteTools.add('refresh_inline_files');
   assert.equal(refreshRes.structuredContent.items.length, 2);
   assert.equal(refreshRes.structuredContent.items[0].exists, false);
   assert.equal(refreshRes.structuredContent.items[1].exists, false);
@@ -506,6 +630,7 @@ test('CF_HDROP clipboard files and all path-probing tools stay async and bound o
     files: ['\\\\offline-nas\\share\\spec.md', 'Z:\\offline\\ref.md#L5'],
     questions: [{ id: 'q1', prompt: '说明', type: 'text' }],
   });
+  coveredRemoteTools.add('ask_card');
   assert.equal(askRes.isError, undefined);
   assert.equal(askRes.structuredContent.card.files.length, 2);
   assert.equal(askRes.structuredContent.card.files[0].exists, false);
@@ -524,6 +649,7 @@ test('CF_HDROP clipboard files and all path-probing tools stay async and bound o
     extraFiles: ['\\\\offline-nas\\share\\extra.txt', 'Z:\\offline\\b.docx'],
     phase: 'prepare',
   });
+  coveredRemoteTools.add('submit_question_answer');
   assert.equal(submitRes.isError, undefined);
   assert.equal(submitRes.structuredContent.submission.extraFiles.length, 2);
   assert.ok(
@@ -531,57 +657,267 @@ test('CF_HDROP clipboard files and all path-probing tools stay async and bound o
     'show_files_inline / refresh_inline_files / ask_card / submit_question_answer must bound hanging remote probes'
   );
 
-  // Keep hanging remote promises active across ALL remaining fallback & explicit action tools (run concurrently).
+  // Create an unsubmitted card so save_question_draft exercises real remote attachment probing.
+  const draftCardRes = await h.handle('ask_card', {
+    title: '离线草稿卡片',
+    questions: [{ id: 'q1', prompt: '说明', type: 'text' }],
+  });
+  const draftCardId = draftCardRes.structuredContent.card.cardId;
+
+  // Dynamic concurrent execution across ALL remaining path-probing tools in TOOLS (including v2.1.0 tools).
   const localFile = path.join(tmpDir, 'keep-local.txt');
   fs.writeFileSync(localFile, 'local', 'utf8');
-  const actionsStarted = Date.now();
-  const [
-    openBrowserRes,
-    mixedCopyRes,
-    remoteCopyRes,
-    pinRemoteRes,
-    revealRes,
-    openFolderRes,
-    openSysRes,
-    openTermRes,
-    listErr,
-    dirInlineErr,
-  ] = await Promise.all([
-    h.handle('open_explorer_browser', { path: 'Z:\\offline\\dir' }),
-    h.handle('copy_file_to_clipboard', {
-      paths: [localFile, 'Z:\\offline\\gone.txt', '\\\\offline-nas\\share\\gone.pdf'],
-    }),
-    h.handle('copy_file_to_clipboard', { path: '\\\\offline-nas\\share\\x.txt' }),
-    h.handle('update_browser_prefs', { pinPath: 'Z:\\offline\\dir' }),
-    h.handle('reveal_in_explorer', { path: '\\\\offline-nas\\share\\x.txt' }),
-    h.handle('open_folder_in_explorer', { path: 'Z:\\offline\\dir' }),
-    h.handle('open_in_system', { path: '\\\\offline-nas\\share\\x.txt' }),
-    h.handle('open_terminal', { path: 'Z:\\offline\\dir' }),
-    h.handle('list_directory', { path: 'Z:\\offline\\dir' }).catch((e) => e),
-    h.handle('show_files_inline', { directory: 'Z:\\offline\\dir' }).catch((e) => e),
-  ]);
+  h.setPickFilesMock({
+    cancelled: false,
+    paths: ['Z:\\offline\\picked.png', '\\\\offline-nas\\share\\picked.txt'],
+  });
+  resetRemoteProbeState();
 
-  assert.equal(openBrowserRes.isError, undefined);
-  assert.equal(openBrowserRes.structuredContent.missingRequestedPath, 'Z:\\offline\\dir');
-  assert.equal(mixedCopyRes.isError, undefined);
-  assert.equal(mixedCopyRes.structuredContent.count, 1);
-  assert.equal(mixedCopyRes.structuredContent.skipped, 2);
-  assert.deepEqual(mixedCopyRes.structuredContent.paths, [localFile]);
-  assert.equal(remoteCopyRes.isError, true);
-  assert.equal(pinRemoteRes.isError, true);
-  assert.match(pinRemoteRes.content[0].text, /无法收藏/);
-  assert.equal(h.stateStore.getState().pinnedPaths.length, 0);
-  assert.equal(revealRes.isError, true);
-  assert.equal(openFolderRes.isError, true);
-  assert.equal(openSysRes.isError, true);
-  assert.equal(openTermRes.isError, true);
-  assert.match(listErr instanceof Error ? listErr.message : '', /路径不存在/);
-  assert.match(dirInlineErr instanceof Error ? dirInlineErr.message : '', /路径不存在/);
+  const concurrentCases = [
+    {
+      tool: 'open_explorer_browser',
+      run: () => h.handle('open_explorer_browser', { path: 'Z:\\offline\\dir' }),
+      check: (res) => {
+        assert.equal(res.isError, undefined);
+        assert.equal(res.structuredContent.missingRequestedPath, 'Z:\\offline\\dir');
+      },
+    },
+    {
+      tool: 'list_directory',
+      run: () => h.handle('list_directory', { path: 'Z:\\offline\\dir' }).catch((e) => e),
+      check: (err) => assert.match(err instanceof Error ? err.message : '', /路径不存在/),
+    },
+    {
+      tool: 'update_browser_prefs',
+      run: () => h.handle('update_browser_prefs', { pinPath: 'Z:\\offline\\dir' }),
+      check: (res) => {
+        assert.equal(res.isError, true);
+        assert.match(res.content[0].text, /无法收藏/);
+        assert.equal(h.stateStore.getState().pinnedPaths.length, 0);
+      },
+    },
+    {
+      tool: 'create_directory',
+      run: () => h.handle('create_directory', { parentDir: 'Z:\\offline\\dir', name: 'sub' }),
+      check: (res) => {
+        assert.equal(res.isError, true);
+        assert.match(res.content[0].text, /父目录不存在/);
+      },
+    },
+    {
+      tool: 'rename_entry',
+      run: () => h.handle('rename_entry', { path: 'Z:\\offline\\old.txt', newName: 'new.txt' }),
+      check: (res) => {
+        assert.equal(res.isError, true);
+        assert.match(res.content[0].text, /文件或目录不存在/);
+      },
+    },
+    {
+      tool: 'trash_entries',
+      run: () => h.handle('trash_entries', { paths: ['Z:\\offline\\gone.txt'] }),
+      check: (res) => {
+        assert.equal(res.isError, true);
+        assert.match(res.content[0].text, /网络路径不支持安全移入回收站/);
+      },
+    },
+    {
+      tool: 'preview_file_content',
+      run: () => h.handle('preview_file_content', { path: 'Z:\\offline\\note.txt' }),
+      check: (res) => {
+        assert.equal(res.isError, true);
+        assert.match(res.content[0].text, /文件或目录不存在/);
+      },
+    },
+    {
+      tool: 'inspect_pdf_file',
+      run: () => h.handle('inspect_pdf_file', { path: 'Z:\\offline\\doc.pdf' }),
+      check: (res) => {
+        assert.equal(res.isError, true);
+        assert.match(res.content[0].text, /文件或目录不存在/);
+      },
+    },
+    {
+      tool: 'render_pdf_page',
+      run: () => h.handle('render_pdf_page', { path: 'Z:\\offline\\doc.pdf', pageIndex: 0, maxDim: 640 }),
+      check: (res) => {
+        assert.equal(res.isError, true);
+        assert.match(res.content[0].text, /文件或目录不存在|网络路径 PDF/);
+      },
+    },
+    {
+      tool: 'inspect_sqlite_file',
+      run: () => h.handle('inspect_sqlite_file', { path: 'Z:\\offline\\data.sqlite' }),
+      check: (res) => {
+        assert.equal(res.isError, true);
+        assert.match(res.content[0].text, /数据库文件不存在/);
+      },
+    },
+    {
+      tool: 'list_archive_entries',
+      run: () => h.handle('list_archive_entries', { path: 'Z:\\offline\\pack.zip' }),
+      check: (res) => {
+        assert.equal(res.isError, true);
+        assert.match(res.content[0].text, /文件或目录不存在/);
+      },
+    },
+    {
+      tool: 'read_archive_entry',
+      run: () => h.handle('read_archive_entry', { path: 'Z:\\offline\\pack.zip', entryPath: 'a.txt' }),
+      check: (res) => {
+        assert.equal(res.isError, true);
+        assert.match(res.content[0].text, /文件或目录不存在/);
+      },
+    },
+    {
+      tool: 'prepare_media_stream',
+      run: () => h.handle('prepare_media_stream', { path: 'Z:\\offline\\clip.mp4' }),
+      check: (res) => {
+        assert.equal(res.isError, true);
+        assert.match(res.content[0].text, /音视频文件不存在/);
+      },
+    },
+    {
+      tool: 'show_files_inline',
+      label: 'show_files_inline(directory)',
+      run: () => h.handle('show_files_inline', { directory: 'Z:\\offline\\dir' }).catch((e) => e),
+      check: (err) => assert.match(err instanceof Error ? err.message : '', /路径不存在/),
+    },
+    {
+      tool: 'show_files_inline',
+      label: 'show_files_inline(git)',
+      run: () => h.handle('show_files_inline', { git: 'Z:\\offline\\repo' }).catch((e) => e),
+      check: (err) => assert.match(err instanceof Error ? err.message : '', /路径不存在|网络路径访问超时/),
+    },
+    {
+      tool: 'refresh_inline_files',
+      label: 'refresh_inline_files(directory)',
+      run: () => h.handle('refresh_inline_files', { directory: 'Z:\\offline\\dir' }).catch((e) => e),
+      check: (err) => assert.match(err instanceof Error ? err.message : '', /路径不存在/),
+    },
+    {
+      tool: 'refresh_inline_files',
+      label: 'refresh_inline_files(git)',
+      run: () => h.handle('refresh_inline_files', { mode: 'git', git: 'Z:\\offline\\repo' }).catch((e) => e),
+      check: (err) => assert.match(err instanceof Error ? err.message : '', /路径不存在|网络路径访问超时/),
+    },
+    {
+      tool: 'get_git_diff',
+      run: () => h.handle('get_git_diff', { path: 'Z:\\offline\\repo\\a.txt' }),
+      check: (res) => {
+        assert.equal(res.isError, true);
+        assert.match(res.content[0].text, /网络路径访问超时|不在 git 仓库内/);
+      },
+    },
+    {
+      tool: 'reveal_in_explorer',
+      run: () => h.handle('reveal_in_explorer', { path: '\\\\offline-nas\\share\\x.txt' }),
+      check: (res) => assert.equal(res.isError, true),
+    },
+    {
+      tool: 'open_folder_in_explorer',
+      run: () => h.handle('open_folder_in_explorer', { path: 'Z:\\offline\\dir' }),
+      check: (res) => assert.equal(res.isError, true),
+    },
+    {
+      tool: 'open_in_system',
+      run: () => h.handle('open_in_system', { path: '\\\\offline-nas\\share\\x.txt' }),
+      check: (res) => assert.equal(res.isError, true),
+    },
+    {
+      tool: 'open_terminal',
+      run: () => h.handle('open_terminal', { path: 'Z:\\offline\\dir' }),
+      check: (res) => assert.equal(res.isError, true),
+    },
+    {
+      tool: 'copy_file_to_clipboard',
+      label: 'copy_file_to_clipboard(mixed)',
+      run: () => h.handle('copy_file_to_clipboard', {
+        paths: [localFile, 'Z:\\offline\\gone.txt', '\\\\offline-nas\\share\\gone.pdf'],
+      }),
+      check: (res) => {
+        assert.equal(res.isError, undefined);
+        assert.equal(res.structuredContent.count, 1);
+        assert.equal(res.structuredContent.skipped, 2);
+        assert.deepEqual(res.structuredContent.paths, [localFile]);
+      },
+    },
+    {
+      tool: 'copy_file_to_clipboard',
+      label: 'copy_file_to_clipboard(remote-only)',
+      run: () => h.handle('copy_file_to_clipboard', { path: '\\\\offline-nas\\share\\x.txt' }),
+      check: (res) => assert.equal(res.isError, true),
+    },
+    {
+      tool: 'get_question_state',
+      run: () => h.handle('get_question_state', {
+        cardInput: {
+          title: '离线重连卡片',
+          files: [{ path: 'Z:\\offline\\ref.md' }],
+          questions: [{ id: 'q1', prompt: '说明', type: 'text' }],
+        },
+      }),
+      check: (res) => {
+        assert.equal(res.isError, true);
+        assert.match(res.content[0].text, /未能确定对应的提问卡片/);
+      },
+    },
+    {
+      tool: 'save_question_draft',
+      run: () => h.handle('save_question_draft', {
+        cardId: draftCardId,
+        answers: { q1: { text: 'draft', files: ['Z:\\offline\\draft.txt'] } },
+        extraFiles: ['\\\\offline-nas\\share\\extra.txt'],
+      }),
+      check: (res) => {
+        assert.equal(res.isError, undefined);
+        assert.equal(res.structuredContent.saved, true);
+        const rec = h.questionStore.getRecord(draftCardId);
+        assert.equal(rec.draft.answers.q1.files[0].exists, false);
+        assert.equal(rec.draft.extraFiles[0].exists, false);
+      },
+    },
+    {
+      tool: 'get_image_preview',
+      run: () => h.handle('get_image_preview', { path: 'Z:\\offline\\shot.png', maxDim: 160 }),
+      check: (res) => {
+        assert.equal(res.isError, true);
+        assert.match(res.content[0].text, /图片文件不存在/);
+      },
+    },
+    {
+      tool: 'pick_local_files',
+      run: () => h.handle('pick_local_files', { multiple: true }),
+      check: (res) => {
+        assert.equal(res.isError, undefined);
+        assert.equal(res.structuredContent.cancelled, false);
+        assert.equal(res.structuredContent.items.length, 2);
+        assert.equal(res.structuredContent.items[0].exists, false);
+        assert.equal(res.structuredContent.items[1].exists, false);
+      },
+    },
+  ];
+
+  const actionsStarted = Date.now();
+  const results = await Promise.all(concurrentCases.map((c) => c.run()));
+  for (let i = 0; i < concurrentCases.length; i += 1) {
+    const c = concurrentCases[i];
+    coveredRemoteTools.add(c.tool);
+    c.check(results[i]);
+  }
   assert.ok(
     Date.now() - actionsStarted < 5500,
-    'all remaining browser/action/directory tools must bound hanging offline remote probes well below 15s RPC timeout'
+    'all path-probing tools in TOOLS must bound hanging offline remote probes well below 15s RPC timeout'
   );
-  assert.deepEqual(remoteSyncHits, []);
+
+  // Verify every path-bearing tool in TOOLS was exercised against offline remote paths.
+  const expectedRemoteTools = TOOLS
+    .map((tool) => tool.name)
+    .filter((name) => TOOL_PATH_POLICY[name].remoteMode !== 'none')
+    .sort();
+  assert.deepEqual([...coveredRemoteTools].sort(), expectedRemoteTools);
+  assert.equal(mediaRegisterCalls, 0);
+  assert.equal(pdfRenderCalls, 0);
+  assert.deepEqual(remoteSyncHits, [], 'zero fs.existsSync/statSync/lstatSync calls allowed on remote paths');
 });
 
 test('read_clipboard_files and pick_local_files report truncation metadata when exceeding attachment limit', async (t) => {
@@ -1168,38 +1504,11 @@ test('preview_file_content, get_image_preview, and pick_local_files reuse prefet
   assert.match(badExt.content[0].text, /不支持的图片格式/);
 });
 
-test('destructive app-only tools use literalOnly resolution and oversized local images skip STA GDI+ thumb', async (t) => {
+test('oversized local images skip STA GDI+ thumb and 64MP pixel cap refuses base64 fallback', async (t) => {
   const tmpDir = useTempDir(t);
   const h = createToolHarness(tmpDir, { drives: SAMPLE_DRIVES });
-  const siblingFile = path.join(tmpDir, 'spec');
-  const siblingDir = path.join(tmpDir, 'folder');
-  fs.writeFileSync(siblingFile, 'keep me', 'utf8');
-  fs.mkdirSync(siblingDir);
 
-  // 1) Missing #L1 paths must never fall back to stripping suffix onto existing siblings.
-  const createRes = await h.handle('create_directory', {
-    parentDir: `${siblingDir}#L1`,
-    name: 'should-not-create',
-  });
-  assert.equal(createRes.isError, true);
-  assert.equal(fs.existsSync(path.join(siblingDir, 'should-not-create')), false);
-
-  const renameRes = await h.handle('rename_entry', {
-    path: `${siblingFile}#L1`,
-    newName: 'hijacked',
-  });
-  assert.equal(renameRes.isError, true);
-  assert.equal(fs.existsSync(siblingFile), true);
-  assert.equal(fs.existsSync(path.join(tmpDir, 'hijacked')), false);
-
-  const trashRes = await h.handle('trash_entries', {
-    paths: [`${siblingFile}#L1`],
-  });
-  assert.equal(trashRes.isError, true);
-  assert.equal(h.calls.filter((c) => c[0] === 'move_to_recycle_bin').length, 0);
-  assert.equal(fs.existsSync(siblingFile), true);
-
-  // 2) Local image exceeding MAX_GDI_THUMB_BYTES (32MB) must skip STA makeImageThumb and return size error.
+  // 1) Local image exceeding MAX_GDI_THUMB_BYTES (32MB) must skip STA makeImageThumb and return size error.
   const giantPng = path.join(tmpDir, 'giant.png');
   fs.writeFileSync(giantPng, ONE_PX_PNG);
   const giantRes = await readImagePreviewDataUrl(giantPng, {
@@ -1216,7 +1525,7 @@ test('destructive app-only tools use literalOnly resolution and oversized local 
   assert.match(giantRes.error, /图片体积过大/);
   assert.equal(h.calls.filter((c) => c[0] === 'make_image_thumb').length, 0);
 
-  // 3) Highly compressed 200KB-2MB image exceeding 64MP pixel cap must NOT fall back to direct base64 read.
+  // 2) Highly compressed 200KB-2MB image exceeding 64MP pixel cap must NOT fall back to direct base64 read.
   const pixelLimitShell = {
     ...h.shell,
     makeImageThumb: async () => {
@@ -1301,29 +1610,329 @@ test('list_directory saveSort merges state lock and degrades gracefully alongsid
   assert.ok(warnings.some((w) => w.includes('Failed to persist card')));
 });
 
-test('non-destructive app-only tools and question attachments enforce literalOnly resolution', async (t) => {
+test('all TOOLS enforce their classified literalOnly vs suffix-stripping path contract', async (t) => {
+  assertToolPolicyRegistryComplete();
   const tmpDir = useTempDir(t);
-  const h = createToolHarness(tmpDir, { drives: SAMPLE_DRIVES });
-  const siblingFile = path.join(tmpDir, 'note');
+  let mediaRegisterCalls = 0;
+  let pdfRenderCalls = 0;
+  const h = createToolHarness(tmpDir, {
+    drives: SAMPLE_DRIVES,
+    mediaServer: {
+      registerFile: async () => {
+        mediaRegisterCalls += 1;
+        return { kind: 'video', url: 'http://127.0.0.1:1/x', token: 'tok', mime: 'video/mp4' };
+      },
+      revokeToken: () => false,
+    },
+  });
+  h.shell.renderPdfPage = async () => {
+    pdfRenderCalls += 1;
+    return { dataUrl: 'data:image/png;base64,AAAA', width: 10, height: 10, pageCount: 1, pageIndex: 0 };
+  };
+
+  // Sibling targets WITHOUT #L / :line siblings on disk.
+  const siblingFile = path.join(tmpDir, 'note.txt');
   const siblingDir = path.join(tmpDir, 'sub');
   const siblingPng = path.join(tmpDir, 'shot.png');
-  fs.writeFileSync(siblingFile, 'hello', 'utf8');
+  const siblingPdf = path.join(tmpDir, 'doc.pdf');
+  const siblingDb = path.join(tmpDir, 'data.sqlite');
+  const siblingZip = path.join(tmpDir, 'pack.zip');
+  const siblingMp4 = path.join(tmpDir, 'clip.mp4');
+  fs.writeFileSync(siblingFile, 'hello sibling\nline 2', 'utf8');
   fs.mkdirSync(siblingDir);
   fs.writeFileSync(siblingPng, ONE_PX_PNG);
+  fs.writeFileSync(siblingPdf, '%PDF-1.4\n%%EOF\n', 'ascii');
+  fs.writeFileSync(siblingDb, 'SQLite format 3\0', 'ascii');
+  fs.writeFileSync(siblingZip, 'PK\x05\x06' + '\0'.repeat(18), 'latin1');
+  fs.writeFileSync(siblingMp4, Buffer.from('00000018667479706d703432', 'hex'));
 
-  for (const [toolName, args] of [
-    ['open_folder_in_explorer', { path: `${siblingDir}#L1` }],
-    ['open_in_system', { path: `${siblingFile}#L1` }],
-    ['open_terminal', { path: `${siblingDir}#L1` }],
-    ['copy_file_to_clipboard', { paths: [`${siblingFile}#L1`] }],
-    ['preview_file_content', { path: `${siblingFile}#L1` }],
-    ['update_browser_prefs', { pinPath: `${siblingDir}#L1` }],
-    ['get_image_preview', { path: `${siblingPng}#L1` }],
-  ]) {
-    const res = await h.handle(toolName, args);
-    assert.equal(res.isError, true, `${toolName} must reject missing #L1 path instead of matching sibling`);
+  // Real literal #L1 / #L1-L5 files alongside a base file (Windows permits '#' in filenames).
+  const realBase = path.join(tmpDir, 'real.txt');
+  const realLiteralL1 = path.join(tmpDir, 'real.txt#L1');
+  const realLiteralRange = path.join(tmpDir, 'real.txt#L1-L5');
+  fs.writeFileSync(realBase, 'base-content', 'utf8');
+  fs.writeFileSync(realLiteralL1, 'literal-hash-1', 'utf8');
+  fs.writeFileSync(realLiteralRange, 'literal-hash-range', 'utf8');
+
+  // Optional mini git repo so get_git_diff tests literalOnly against a real modified tracked file.
+  let gitTrackedFile = siblingFile;
+  if (HAS_GIT) {
+    const repoDir = path.join(tmpDir, 'mini-repo');
+    fs.mkdirSync(repoDir);
+    const runGitSync = (...args) => execFileSync('git', [
+      '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...args,
+    ], { cwd: repoDir, stdio: 'pipe', windowsHide: true });
+    runGitSync('init', '-q');
+    gitTrackedFile = path.join(repoDir, 'tracked.txt');
+    fs.writeFileSync(gitTrackedFile, 'v1\n', 'utf8');
+    runGitSync('add', '.');
+    runGitSync('commit', '-qm', 'init');
+    fs.writeFileSync(gitTrackedFile, 'v1\nv2\n', 'utf8');
+    const baselineDiff = await h.handle('get_git_diff', { path: gitTrackedFile });
+    assert.equal(baselineDiff.isError, undefined);
+    assert.equal(baselineDiff.structuredContent.clean, false);
+    assert.ok(baselineDiff.structuredContent.sections.length > 0);
   }
 
+  // Save a card for get_question_state(cardInput) suffix-stripping check and another for submit/draft literalOnly checks.
+  const reconnectCardArgs = {
+    title: '重连后缀剥离校验',
+    files: [{ path: siblingFile }],
+    questions: [{ id: 'q1', prompt: '说明', type: 'text' }],
+  };
+  const reconnectAsk = await h.handle('ask_card', reconnectCardArgs);
+  const reconnectCardId = reconnectAsk.structuredContent.card.cardId;
+
+  const literalCardAsk = await h.handle('ask_card', {
+    title: '附件字面路径校验',
+    questions: [{ id: 'q1', prompt: '说明', type: 'text' }],
+  });
+  const literalCardId = literalCardAsk.structuredContent.card.cardId;
+
+  const draftLiteralCardAsk = await h.handle('ask_card', {
+    title: '草稿字面路径校验',
+    questions: [{ id: 'q1', prompt: '说明', type: 'text' }],
+  });
+  const draftLiteralCardId = draftLiteralCardAsk.structuredContent.card.cardId;
+
+  const coveredSuffixTools = new Set();
+  const coveredLiteralTools = new Set();
+
+  // ---- A1. Suffix-stripping tools: strip #L10 / #L10-L20 / :10 / :10:5 onto existing siblings ----
+  const jumpSuffixCases = [
+    ['#L10', 'L10'],
+    ['#L10-L20', 'L10-L20'],
+    [':10', 'L10'],
+    [':10:5', 'L10:5'],
+  ];
+  for (const [suffix, expectedLoc] of jumpSuffixCases) {
+    const fileRef = `${siblingFile}${suffix}`;
+    const dirRef = `${siblingDir}${suffix}`;
+
+    const openRes = await h.handle('open_explorer_browser', { path: fileRef });
+    coveredSuffixTools.add('open_explorer_browser');
+    assert.equal(openRes.isError, undefined, `open_explorer_browser must strip ${suffix}`);
+    assert.equal(openRes.structuredContent.missingRequestedPath, null);
+    assert.equal(openRes.structuredContent.highlightPath.toLowerCase(), siblingFile.toLowerCase());
+
+    const listRes = await h.handle('list_directory', { path: fileRef });
+    coveredSuffixTools.add('list_directory');
+    assert.equal(listRes.isError, undefined, `list_directory must strip ${suffix}`);
+    assert.equal(listRes.structuredContent.highlightPath.toLowerCase(), siblingFile.toLowerCase());
+
+    const inlineRes = await h.handle('show_files_inline', { paths: [fileRef] });
+    coveredSuffixTools.add('show_files_inline');
+    assert.equal(inlineRes.isError, undefined, `show_files_inline must strip ${suffix}`);
+    assert.equal(inlineRes.structuredContent.items[0].exists, true);
+    assert.equal(inlineRes.structuredContent.items[0].path.toLowerCase(), siblingFile.toLowerCase());
+    assert.equal(inlineRes.structuredContent.items[0].location, expectedLoc);
+
+    const inlineDirRes = await h.handle('show_files_inline', { directory: dirRef });
+    assert.equal(inlineDirRes.isError, undefined, `show_files_inline(directory) must strip ${suffix}`);
+    assert.equal(inlineDirRes.structuredContent.sourceDir.toLowerCase(), siblingDir.toLowerCase());
+
+    const refreshDirRes = await h.handle('refresh_inline_files', { directory: dirRef });
+    coveredSuffixTools.add('refresh_inline_files');
+    assert.equal(refreshDirRes.isError, undefined, `refresh_inline_files(directory) must strip ${suffix}`);
+    assert.equal(refreshDirRes.structuredContent.sourceDir.toLowerCase(), siblingDir.toLowerCase());
+
+    const revealRes = await h.handle('reveal_in_explorer', { path: fileRef });
+    coveredSuffixTools.add('reveal_in_explorer');
+    assert.equal(revealRes.isError, undefined, `reveal_in_explorer must strip ${suffix}`);
+    assert.equal(revealRes.structuredContent.path.toLowerCase(), siblingFile.toLowerCase());
+
+    const askRes = await h.handle('ask_card', {
+      title: `参考文件剥离 ${suffix}`,
+      files: [{ path: fileRef }],
+      questions: [{ prompt: 'ok?', type: 'text' }],
+    });
+    coveredSuffixTools.add('ask_card');
+    assert.equal(askRes.isError, undefined, `ask_card must strip ${suffix}`);
+    assert.equal(askRes.structuredContent.card.files[0].exists, true);
+    assert.equal(askRes.structuredContent.card.files[0].path.toLowerCase(), siblingFile.toLowerCase());
+
+    const stateRes = await h.handle('get_question_state', {
+      cardInput: { ...reconnectCardArgs, files: [{ path: fileRef }] },
+    });
+    coveredSuffixTools.add('get_question_state');
+    assert.equal(stateRes.isError, undefined, `get_question_state(cardInput) must strip ${suffix}`);
+    assert.equal(stateRes.structuredContent.card.cardId, reconnectCardId);
+
+    h.setClipboardMock({ kind: 'text', paths: [], text: fileRef, truncated: false });
+    const clipTextRes = await h.handle('read_clipboard_files', { parseTextPaths: true });
+    coveredSuffixTools.add('read_clipboard_files');
+    assert.equal(clipTextRes.structuredContent.kind, 'text_paths', `read_clipboard_files(parseTextPaths) must strip ${suffix}`);
+    assert.equal(clipTextRes.structuredContent.items[0].path.toLowerCase(), siblingFile.toLowerCase());
+  }
+
+  // Literal-first precedence: when real.txt#L1 / real.txt#L1-L5 exist on disk, suffix-strip tools match them literally.
+  for (const literalPath of [realLiteralL1, realLiteralRange]) {
+    const inlineLit = await h.handle('show_files_inline', { paths: [literalPath] });
+    assert.equal(inlineLit.structuredContent.items[0].exists, true);
+    assert.equal(inlineLit.structuredContent.items[0].path.toLowerCase(), literalPath.toLowerCase());
+    assert.equal(inlineLit.structuredContent.items[0].location, null);
+
+    const openLit = await h.handle('open_explorer_browser', { path: literalPath });
+    assert.equal(openLit.structuredContent.highlightPath.toLowerCase(), literalPath.toLowerCase());
+
+    const revealLit = await h.handle('reveal_in_explorer', { path: literalPath });
+    assert.equal(revealLit.structuredContent.path.toLowerCase(), literalPath.toLowerCase());
+  }
+
+  // ---- A2. Strictly literalOnly tools: never strip #L1 / #L1-L5 / :10 / :10:5 onto existing siblings ----
+  const literalSuffixes = ['#L1', '#L1-L5', ':10', ':10:5'];
+  const expectErrorTools = [
+    ['update_browser_prefs', (s) => ({ pinPath: `${siblingDir}${s}` })],
+    ['create_directory', (s) => ({ parentDir: `${siblingDir}${s}`, name: 'should-not-create' })],
+    ['rename_entry', (s) => ({ path: `${siblingFile}${s}`, newName: 'hijacked.txt' })],
+    ['trash_entries', (s) => ({ paths: [`${siblingFile}${s}`] })],
+    ['preview_file_content', (s) => ({ path: `${siblingFile}${s}` })],
+    ['inspect_pdf_file', (s) => ({ path: `${siblingPdf}${s}` })],
+    ['render_pdf_page', (s) => ({ path: `${siblingPdf}${s}`, pageIndex: 0, maxDim: 640 })],
+    ['inspect_sqlite_file', (s) => ({ path: `${siblingDb}${s}` })],
+    ['list_archive_entries', (s) => ({ path: `${siblingZip}${s}` })],
+    ['read_archive_entry', (s) => ({ path: `${siblingZip}${s}`, entryPath: 'a.txt' })],
+    ['prepare_media_stream', (s) => ({ path: `${siblingMp4}${s}` })],
+    ['open_folder_in_explorer', (s) => ({ path: `${siblingDir}${s}` })],
+    ['open_in_system', (s) => ({ path: `${siblingFile}${s}` })],
+    ['open_terminal', (s) => ({ path: `${siblingDir}${s}` })],
+    ['copy_file_to_clipboard', (s) => ({ paths: [`${siblingFile}${s}`] })],
+    ['get_image_preview', (s) => ({ path: `${siblingPng}${s}`, maxDim: 160 })],
+  ];
+
+  let prevDeliveryId = null;
+  for (const suffix of literalSuffixes) {
+    for (const [toolName, buildArgs] of expectErrorTools) {
+      const res = await h.handle(toolName, buildArgs(suffix));
+      coveredLiteralTools.add(toolName);
+      assert.equal(
+        res.isError,
+        true,
+        `${toolName} must reject missing ${suffix} path instead of stripping onto sibling`
+      );
+    }
+
+    // get_git_diff treats path strictly literally (never strips suffix to match sibling tracked.txt).
+    const diffRes = await h.handle('get_git_diff', { path: `${gitTrackedFile}${suffix}` });
+    coveredLiteralTools.add('get_git_diff');
+    if (HAS_GIT) {
+      assert.ok(
+        diffRes.isError === true || (diffRes.structuredContent.clean === true && diffRes.structuredContent.sections.length === 0),
+        `get_git_diff must not strip ${suffix} onto modified sibling tracked.txt`
+      );
+    } else {
+      assert.equal(diffRes.isError, true);
+    }
+
+    // refresh_inline_files(paths) checks exact paths without suffix stripping.
+    const refPathsRes = await h.handle('refresh_inline_files', { paths: [`${siblingFile}${suffix}`] });
+    coveredLiteralTools.add('refresh_inline_files');
+    assert.equal(refPathsRes.structuredContent.items[0].exists, false);
+    assert.equal(refPathsRes.structuredContent.items[0].path.endsWith(suffix), true);
+
+    // read_clipboard_files (CF_HDROP) enforces literalOnly.
+    h.setClipboardMock({ kind: 'files', paths: [`${siblingFile}${suffix}`], text: '', truncated: false });
+    const dropClip = await h.handle('read_clipboard_files', {});
+    coveredLiteralTools.add('read_clipboard_files');
+    assert.equal(dropClip.structuredContent.items[0].exists, false);
+    assert.equal(dropClip.structuredContent.items[0].path.endsWith(suffix), true);
+
+    // pick_local_files enforces literalOnly.
+    h.setPickFilesMock({ cancelled: false, paths: [`${siblingFile}${suffix}`] });
+    const picked = await h.handle('pick_local_files', { multiple: true });
+    coveredLiteralTools.add('pick_local_files');
+    assert.equal(picked.structuredContent.items[0].exists, false);
+    assert.equal(picked.structuredContent.items[0].path.endsWith(suffix), true);
+
+    // save_question_draft & submit_question_answer enforce literalOnly on answer/extra attachments for every suffix.
+    const draftSaveRes = await h.handle('save_question_draft', {
+      cardId: draftLiteralCardId,
+      answers: { q1: { text: 'draft', files: [`${siblingFile}${suffix}`] } },
+      extraFiles: [`${siblingFile}${suffix}`],
+    });
+    coveredLiteralTools.add('save_question_draft');
+    assert.equal(draftSaveRes.isError, undefined);
+    assert.equal(draftSaveRes.structuredContent.saved, true);
+    const storedDraft = h.questionStore.getRecord(draftLiteralCardId).draft;
+    assert.equal(storedDraft.answers.q1.files[0].exists, false);
+    assert.equal(storedDraft.answers.q1.files[0].path.endsWith(suffix), true);
+    assert.equal(storedDraft.extraFiles[0].exists, false);
+    assert.equal(storedDraft.extraFiles[0].path.endsWith(suffix), true);
+
+    const submitRes = await h.handle('submit_question_answer', {
+      cardId: literalCardId,
+      phase: 'prepare',
+      ...(prevDeliveryId ? { allowOverwrite: true, previousDeliveryId: prevDeliveryId } : {}),
+      answers: { q1: { text: 'ok', files: [`${siblingFile}${suffix}`] } },
+      extraFiles: [`${siblingFile}${suffix}`],
+    });
+    coveredLiteralTools.add('submit_question_answer');
+    assert.equal(submitRes.isError, undefined);
+    assert.equal(submitRes.structuredContent.submission.answers.q1.files[0].exists, false);
+    assert.equal(submitRes.structuredContent.submission.answers.q1.files[0].path.endsWith(suffix), true);
+    assert.equal(submitRes.structuredContent.submission.extraFiles[0].exists, false);
+    assert.equal(submitRes.structuredContent.submission.extraFiles[0].path.endsWith(suffix), true);
+    prevDeliveryId = submitRes.structuredContent.submission.deliveryId;
+    await h.handle('submit_question_answer', {
+      cardId: literalCardId,
+      phase: 'commit',
+      deliveryId: prevDeliveryId,
+      deliveredVia: 'message',
+    });
+  }
+
+  // Confirm siblings were never mutated, deleted, registered, or rendered.
+  assert.equal(fs.existsSync(siblingFile), true);
+  assert.equal(fs.existsSync(path.join(siblingDir, 'should-not-create')), false);
+  assert.equal(fs.existsSync(path.join(tmpDir, 'hijacked.txt')), false);
+  assert.equal(h.calls.filter((c) => c[0] === 'move_to_recycle_bin').length, 0);
+  assert.equal(h.stateStore.getState().pinnedPaths.length, 0);
+  assert.equal(mediaRegisterCalls, 0);
+  assert.equal(pdfRenderCalls, 0);
+
+  // Real literal #L1 / #L1-L5 files on disk are operated on accurately by literalOnly tools without hitting real.txt.
+  const previewL1 = await h.handle('preview_file_content', { path: realLiteralL1 });
+  assert.equal(previewL1.isError, undefined);
+  assert.equal(previewL1.structuredContent.preview.text, 'literal-hash-1');
+
+  const previewRange = await h.handle('preview_file_content', { path: realLiteralRange });
+  assert.equal(previewRange.isError, undefined);
+  assert.equal(previewRange.structuredContent.preview.text, 'literal-hash-range');
+
+  const copyLit = await h.handle('copy_file_to_clipboard', { paths: [realLiteralL1] });
+  assert.equal(copyLit.isError, undefined);
+  assert.equal(copyLit.structuredContent.paths[0].toLowerCase(), realLiteralL1.toLowerCase());
+
+  const refreshLit = await h.handle('refresh_inline_files', { paths: [realLiteralL1, realLiteralRange] });
+  assert.deepEqual(refreshLit.structuredContent.items.map((it) => it.exists), [true, true]);
+
+  // Destructive literalOnly tools touch ONLY the real #L1 file and leave its sibling untouched.
+  const disposableBase = path.join(tmpDir, 'keep.txt');
+  const disposableLit = path.join(tmpDir, 'keep.txt#L1');
+  fs.writeFileSync(disposableBase, 'preserve', 'utf8');
+  fs.writeFileSync(disposableLit, 'disposable', 'utf8');
+  const renamedLit = await h.handle('rename_entry', { path: disposableLit, newName: 'keep.txt#L1-L5' });
+  assert.equal(renamedLit.isError, undefined);
+  assert.equal(fs.existsSync(disposableBase), true);
+  assert.equal(fs.existsSync(disposableLit), false);
+  const trashedLit = await h.handle('trash_entries', { paths: [renamedLit.structuredContent.newPath] });
+  assert.equal(trashedLit.isError, undefined);
+  assert.equal(fs.existsSync(disposableBase), true);
+  assert.equal(fs.readFileSync(disposableBase, 'utf8'), 'preserve');
+
+  // Verify every tool in TOOLS was covered according to its classification in TOOL_PATH_POLICY.
+  const expectedSuffixTools = TOOLS
+    .map((tool) => tool.name)
+    .filter((name) => ['suffix-strip', 'mixed', 'indirect-mixed'].includes(TOOL_PATH_POLICY[name].pathMode))
+    .sort();
+  const expectedLiteralTools = TOOLS
+    .map((tool) => tool.name)
+    .filter((name) => ['literal-only', 'mixed', 'indirect-mixed', 'indirect-literal-only'].includes(TOOL_PATH_POLICY[name].pathMode))
+    .sort();
+  assert.deepEqual([...coveredSuffixTools].sort(), expectedSuffixTools);
+  assert.deepEqual([...coveredLiteralTools].sort(), expectedLiteralTools);
+
+  // Direct unit checks on question attachment normalizers stay covered.
   const card = {
     cardId: 'card-literal',
     title: 'Literal Check',
@@ -1350,6 +1959,134 @@ test('non-destructive app-only tools and question attachments enforce literalOnl
   assert.equal(draftRes.draft.answers.q1.files[0].path.endsWith('#L3'), true);
   assert.equal(draftRes.draft.extraFiles[0].exists, false);
   assert.equal(draftRes.draft.extraFiles[0].path.endsWith('#L4'), true);
+});
+
+test('get_git_diff and refresh_inline_files (git mode) handle case-mismatched Windows paths', { skip: process.platform !== 'win32' || !HAS_GIT }, async (t) => {
+  const repoDir = useTempDir(t, 'win-explorer-git-case-');
+  const git = (...args) => execFileSync('git', [
+    '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...args,
+  ], { cwd: repoDir, stdio: 'pipe', windowsHide: true });
+
+  git('init', '-q');
+  const subDir = path.join(repoDir, 'Src', 'Sub');
+  fs.mkdirSync(subDir, { recursive: true });
+  const demoFile = path.join(subDir, 'DemoFile.txt');
+  const untrackedFile = path.join(subDir, 'NewNote.txt');
+  fs.writeFileSync(demoFile, 'line1\nline2\n', 'utf8');
+  git('add', '.');
+  git('commit', '-qm', 'init');
+
+  fs.writeFileSync(demoFile, 'line1\nline2-edited\nline3\n', 'utf8');
+  fs.writeFileSync(untrackedFile, 'hello-case\n', 'utf8');
+
+  const h = createToolHarness(repoDir, { drives: SAMPLE_DRIVES });
+  const flippedDemo = flipAsciiCase(demoFile);
+  const flippedUntracked = flipAsciiCase(untrackedFile);
+  const flippedSubDir = flipAsciiCase(subDir);
+  const flippedRepoDir = flipAsciiCase(repoDir);
+  assert.notEqual(flippedDemo, demoFile);
+
+  const diffMod = await h.handle('get_git_diff', { path: flippedDemo });
+  assert.equal(diffMod.isError, undefined, diffMod.content?.[0]?.text);
+  assert.equal(diffMod.structuredContent.clean, false);
+  assert.equal(diffMod.structuredContent.sections.length, 1);
+  assert.equal(diffMod.structuredContent.sections[0].added, 2);
+  assert.equal(diffMod.structuredContent.sections[0].deleted, 1);
+  assert.ok(diffMod.structuredContent.sections[0].hunks[0].lines.some((l) => l.t === '+' && l.s === 'line2-edited'));
+  assert.ok(diffMod.structuredContent.sections[0].hunks[0].lines.some((l) => l.t === '-' && l.s === 'line2'));
+
+  const diffUntracked = await h.handle('get_git_diff', { path: flippedUntracked });
+  assert.equal(diffUntracked.isError, undefined, diffUntracked.content?.[0]?.text);
+  assert.equal(diffUntracked.structuredContent.clean, false);
+  assert.equal(diffUntracked.structuredContent.sections[0].label, '未跟踪的新文件');
+  assert.ok(diffUntracked.structuredContent.sections[0].hunks[0].lines.some((l) => l.t === '+' && l.s === 'hello-case'));
+
+  const refreshSub = await h.handle('refresh_inline_files', { mode: 'git', git: flippedSubDir });
+  assert.equal(refreshSub.isError, undefined, refreshSub.content?.[0]?.text);
+  assert.equal(refreshSub.structuredContent.mode, 'git');
+  const subNames = refreshSub.structuredContent.items.map((it) => it.name).sort();
+  assert.deepEqual(subNames, ['DemoFile.txt', 'NewNote.txt']);
+  const modItem = refreshSub.structuredContent.items.find((it) => it.name === 'DemoFile.txt');
+  assert.equal(modItem.status.key, 'modified');
+  assert.equal(modItem.git.added, 2);
+  assert.equal(modItem.git.deleted, 1);
+
+  const refreshRoot = await h.handle('refresh_inline_files', { mode: 'git', git: flippedRepoDir });
+  assert.equal(refreshRoot.isError, undefined, refreshRoot.content?.[0]?.text);
+  assert.equal(refreshRoot.structuredContent.mode, 'git');
+  assert.deepEqual(
+    refreshRoot.structuredContent.items.map((it) => it.name).sort(),
+    ['DemoFile.txt', 'NewNote.txt']
+  );
+});
+
+test('render_pdf_page rejects local symlink resolving to remote UNC path without invoking local renderer', async (t) => {
+  t.after(() => resetRemoteProbeState());
+  const tmpDir = useTempDir(t);
+  const h = createToolHarness(tmpDir, { drives: SAMPLE_DRIVES });
+  let renderCalls = 0;
+  h.shell.renderPdfPage = async () => {
+    renderCalls += 1;
+    return { dataUrl: 'data:image/png;base64,AAAA', width: 320, height: 240, pageCount: 1, pageIndex: 0 };
+  };
+
+  const localPdf = path.join(tmpDir, 'linked.pdf');
+  const symlinkPdf = path.join(tmpDir, 'symlink-to-unc.pdf');
+  fs.writeFileSync(localPdf, '%PDF-1.4\n%%EOF\n', 'ascii');
+  fs.writeFileSync(symlinkPdf, '%PDF-1.4\n%%EOF\n', 'ascii');
+
+  const origRealpath = fs.promises.realpath;
+  const origLstat = fs.promises.lstat;
+  const origStat = fs.promises.stat;
+  const origReadlink = fs.promises.readlink;
+  const sameTarget = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+
+  t.mock.method(fs.promises, 'realpath', async (target, ...rest) => {
+    if (sameTarget(target, localPdf) || sameTarget(target, symlinkPdf)) {
+      return '\\\\nas\\share\\a.pdf';
+    }
+    return origRealpath(target, ...rest);
+  });
+  t.mock.method(fs.promises, 'lstat', async (target, ...rest) => {
+    if (sameTarget(target, symlinkPdf)) {
+      return {
+        isSymbolicLink: () => true,
+        isDirectory: () => false,
+        size: 1024,
+        mtimeMs: Date.now(),
+      };
+    }
+    return origLstat(target, ...rest);
+  });
+  t.mock.method(fs.promises, 'stat', async (target, ...rest) => {
+    if (sameTarget(target, symlinkPdf)) {
+      return {
+        isSymbolicLink: () => false,
+        isDirectory: () => false,
+        size: 1024,
+        mtimeMs: Date.now(),
+      };
+    }
+    return origStat(target, ...rest);
+  });
+  t.mock.method(fs.promises, 'readlink', async (target, ...rest) => {
+    if (sameTarget(target, symlinkPdf)) {
+      return '\\\\nas\\share\\a.pdf';
+    }
+    return origReadlink(target, ...rest);
+  });
+
+  // 1) Local path whose realpath resolves to UNC \\nas\share\a.pdf.
+  const res1 = await h.handle('render_pdf_page', { path: localPdf, pageIndex: 0, maxDim: 640 });
+  assert.equal(res1.isError, true);
+  assert.match(res1.content[0].text, /网络路径 PDF 暂不进行本地逐页渲染/);
+
+  // 2) Local symlink (lstat.isSymbolicLink() === true + readlink/realpath -> \\nas\share\a.pdf).
+  const res2 = await h.handle('render_pdf_page', { path: symlinkPdf, pageIndex: 0, maxDim: 640 });
+  assert.equal(res2.isError, true);
+  assert.match(res2.content[0].text, /网络路径 PDF 暂不进行本地逐页渲染/);
+
+  assert.equal(renderCalls, 0, 'shell.renderPdfPage must never run when resolved target is a remote UNC path');
 });
 
 test('inline paths retain line references and refresh exact paths after removal', async (t) => {

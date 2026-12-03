@@ -1,15 +1,27 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { TARGETS } from '../scripts/build-ui.mjs';
-import { assertGitRef, parseNumstat, parsePorcelainV2, parseUnifiedDiff } from '../server/git.mjs';
+import {
+  GitError,
+  annotateItemsWithGit,
+  assertGitRef,
+  listGitChanges,
+  parseNumstat,
+  parsePorcelainV2,
+  parseUnifiedDiff,
+  readGitDiff,
+} from '../server/git.mjs';
 import { buildInlineItems } from '../server/inline-card.mjs';
+import { resetRemoteProbeState } from '../server/paths.mjs';
 import { createToolHandler } from '../server/tools/index.mjs';
 import { createPageSandbox } from './helpers/dom-sandbox.mjs';
 import { emitToolResult, flush, reply } from './helpers/ui-host.mjs';
-import { makeTempDir } from './helpers/fixtures.mjs';
+import { makeTempDir, useTempDir } from './helpers/fixtures.mjs';
+import { SAMPLE_DRIVES } from './helpers/tool-harness.mjs';
 
 const hasGit = (() => {
   try {
@@ -222,4 +234,267 @@ test('state store and buildInlineItems persist diffWrap preference and default l
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+function createTestRepo(dir) {
+  const git = (...args) => execFileSync(
+    'git',
+    ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...args],
+    { cwd: dir, stdio: 'pipe', windowsHide: true }
+  );
+  git('init', '-q');
+  return git;
+}
+
+test('git pathspecs match case-insensitively on Windows across listGitChanges, annotateItemsWithGit, and readGitDiff', {
+  skip: (!hasGit && 'git not installed') || (process.platform !== 'win32' && 'Windows case-insensitive pathspec test'),
+}, async (t) => {
+  const dir = useTempDir(t, 'win-explorer-git-icase-');
+  const git = createTestRepo(dir);
+
+  fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'README.md'), 'Title\nold line\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'src', 'App.js'), 'export const v = 1;\nconsole.log(v);\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'clean.txt'), 'unchanged\n', 'utf8');
+  git('add', '.');
+  git('commit', '-qm', 'initial');
+
+  fs.writeFileSync(path.join(dir, 'README.md'), 'Title\nnew line\nextra line\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'src', 'App.js'), 'export const v = 2;\nexport const w = 3;\nconsole.log(v, w);\n', 'utf8');
+
+  // 1. listGitChanges with lowercase 'src', uppercase 'SRC', and lowercase 'readme.md'.
+  for (const dirVariant of ['src', 'SRC']) {
+    const res = await listGitChanges(path.join(dir, dirVariant));
+    assert.equal(res.items.length, 1, `expected 1 change under ${dirVariant}`);
+    assert.equal(res.items[0].git.rel, 'src/App.js');
+    assert.ok(res.items[0].git.added > 0, `${dirVariant} must report non-zero added`);
+    assert.ok(res.items[0].git.deleted > 0, `${dirVariant} must report non-zero deleted`);
+  }
+
+  const readmeList = await listGitChanges(path.join(dir, 'readme.md'));
+  assert.equal(readmeList.items.length, 1);
+  assert.equal(readmeList.items[0].git.rel, 'README.md');
+  assert.ok(readmeList.items[0].git.added > 0);
+  assert.ok(readmeList.items[0].git.deleted > 0);
+
+  // 2. annotateItemsWithGit with mismatched-case paths still annotates status and added/deleted.
+  const annotated = await annotateItemsWithGit([
+    { path: path.join(dir, 'readme.md') },
+    { path: path.join(dir, 'SRC', 'app.js') },
+    { path: path.join(dir, 'CLEAN.TXT') },
+  ]);
+  assert.ok(annotated[0].git, 'readme.md must be annotated');
+  assert.equal(annotated[0].git.badge.key, 'modified');
+  assert.ok(annotated[0].git.added > 0 && annotated[0].git.deleted > 0);
+  assert.ok(annotated[1].git, 'SRC/app.js must be annotated');
+  assert.equal(annotated[1].git.badge.key, 'modified');
+  assert.ok(annotated[1].git.added > 0 && annotated[1].git.deleted > 0);
+  assert.equal(annotated[2].git, null);
+
+  // 3. readGitDiff with mismatched-case file paths returns non-empty sections.
+  const appDiff = await readGitDiff({ path: path.join(dir, 'SRC', 'app.js') });
+  assert.equal(appDiff.clean, false);
+  assert.ok(appDiff.sections.length > 0);
+  assert.ok(appDiff.sections[0].hunks.length > 0);
+
+  const readmeDiff = await readGitDiff({ path: path.join(dir, 'readme.md') });
+  assert.equal(readmeDiff.clean, false);
+  assert.ok(readmeDiff.sections.length > 0);
+
+  // 4. readGitDiff with base: 'HEAD' on an unmodified file returns clean: true and empty sections.
+  const cleanBaseDiff = await readGitDiff({ path: path.join(dir, 'clean.txt'), base: 'HEAD' });
+  assert.equal(cleanBaseDiff.clean, true);
+  assert.equal(cleanBaseDiff.sections.length, 0);
+});
+
+test('listGitChanges and readGitDiff throw GitError ETIMEDOUT on slow remote stat/lstat instead of hanging', async (t) => {
+  t.after(() => resetRemoteProbeState());
+  resetRemoteProbeState();
+
+  const origStat = fsPromises.stat;
+  const origLstat = fsPromises.lstat;
+
+  // 1. Slow stat on remote mapped drive -> listGitChanges throws ETIMEDOUT.
+  const slowStatPath = 'Z:\\offline-git-stat\\repo';
+  const statMock1 = t.mock.method(fsPromises, 'stat', async (p, ...rest) => {
+    if (String(p).toLowerCase() === slowStatPath.toLowerCase()) {
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return origStat.call(fsPromises, p, ...rest);
+  });
+
+  const t0 = Date.now();
+  await assert.rejects(
+    () => listGitChanges(slowStatPath, { knownDrives: SAMPLE_DRIVES, remoteTimeoutMs: 40 }),
+    (err) => err instanceof GitError && err.code === 'ETIMEDOUT'
+  );
+  assert.ok(Date.now() - t0 < 1500, 'listGitChanges slow stat must time out promptly');
+  statMock1.mock.restore();
+
+  // 2. Fast stat (directory) + slow .git lstat -> listGitChanges throws ETIMEDOUT.
+  resetRemoteProbeState();
+  const slowLstatRepo = 'Z:\\offline-git-lstat\\repo';
+  const slowGitMarker = path.win32.join(slowLstatRepo, '.git').toLowerCase();
+  const statMock2 = t.mock.method(fsPromises, 'stat', async (p, ...rest) => {
+    if (String(p).toLowerCase() === slowLstatRepo.toLowerCase()) {
+      return { isDirectory: () => true };
+    }
+    return origStat.call(fsPromises, p, ...rest);
+  });
+  const lstatMock2 = t.mock.method(fsPromises, 'lstat', async (p, ...rest) => {
+    if (String(p).toLowerCase() === slowGitMarker) {
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return origLstat.call(fsPromises, p, ...rest);
+  });
+
+  await assert.rejects(
+    () => listGitChanges(slowLstatRepo, { knownDrives: SAMPLE_DRIVES, remoteTimeoutMs: 40 }),
+    (err) => err instanceof GitError && err.code === 'ETIMEDOUT'
+  );
+  statMock2.mock.restore();
+  lstatMock2.mock.restore();
+
+  // 3. Slow stat on remote UNC path -> readGitDiff throws ETIMEDOUT.
+  resetRemoteProbeState();
+  const slowUncFile = '\\\\offline-git-nas\\share\\app.js';
+  const statMock3 = t.mock.method(fsPromises, 'stat', async (p, ...rest) => {
+    if (String(p).toLowerCase() === slowUncFile.toLowerCase()) {
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return origStat.call(fsPromises, p, ...rest);
+  });
+
+  await assert.rejects(
+    () => readGitDiff({ path: slowUncFile, knownDrives: SAMPLE_DRIVES, remoteTimeoutMs: 40 }),
+    (err) => err instanceof GitError && err.code === 'ETIMEDOUT'
+  );
+  statMock3.mock.restore();
+});
+
+test('git handles real merge conflicts (@@@ combined diff), Chinese/bracket filenames, and dual staged+unstaged large diff budgets', {
+  skip: !hasGit && 'git not installed',
+}, async (t) => {
+  // 1. Real merge conflict -> listGitChanges marks conflict & readGitDiff parses @@@ combined diff.
+  const conflictDir = useTempDir(t, 'win-explorer-git-conflict-');
+  const gitC = createTestRepo(conflictDir);
+  const conflictFile = path.join(conflictDir, 'conflict.txt');
+  fs.writeFileSync(conflictFile, 'base-line\n', 'utf8');
+  gitC('add', '.');
+  gitC('commit', '-qm', 'base');
+
+  gitC('checkout', '-qb', 'feature');
+  fs.writeFileSync(conflictFile, 'feature-change\n', 'utf8');
+  gitC('commit', '-aqm', 'feature');
+
+  gitC('checkout', '-q', '-');
+  fs.writeFileSync(conflictFile, 'main-change\n', 'utf8');
+  gitC('commit', '-aqm', 'main');
+
+  let mergeFailed = false;
+  try {
+    gitC('merge', 'feature');
+  } catch {
+    mergeFailed = true;
+  }
+  assert.equal(mergeFailed, true, 'merge must produce a real conflict');
+
+  const conflictList = await listGitChanges(conflictDir);
+  const conflictItem = conflictList.items.find((it) => it.git.rel === 'conflict.txt');
+  assert.ok(conflictItem, 'conflict.txt must appear in listGitChanges');
+  assert.equal(conflictItem.status.key, 'conflict');
+  assert.equal(conflictItem.git.stage, 'conflict');
+
+  const conflictDiff = await readGitDiff({ path: conflictFile });
+  assert.equal(conflictDiff.clean, false);
+  assert.equal(conflictDiff.sections.length, 1);
+  assert.equal(conflictDiff.sections[0].label, '冲突');
+  assert.ok(conflictDiff.sections[0].hunks.length >= 1);
+  assert.ok(
+    conflictDiff.sections[0].hunks[0].header.startsWith('@@@'),
+    `expected combined diff @@@ header, got: ${conflictDiff.sections[0].hunks[0].header}`
+  );
+  const conflictTexts = conflictDiff.sections[0].hunks[0].lines.map((l) => l.s);
+  assert.ok(conflictTexts.some((s) => s.includes('main-change')), 'combined diff must include ours side');
+  assert.ok(conflictTexts.some((s) => s.includes('feature-change')), 'combined diff must include theirs side');
+
+  // 2. Chinese + brackets + spaces filename: [draft] 报告 (1).md.
+  const specialDir = useTempDir(t, 'win-explorer-git-special-');
+  const gitS = createTestRepo(specialDir);
+  const specialName = '[draft] 报告 (1).md';
+  const specialPath = path.join(specialDir, specialName);
+  fs.writeFileSync(specialPath, '标题\n旧内容\n', 'utf8');
+  gitS('add', '.');
+  gitS('commit', '-qm', 'add special');
+  fs.writeFileSync(specialPath, '标题\n新中文内容\n补充一行\n', 'utf8');
+
+  const specialList = await listGitChanges(specialPath);
+  assert.equal(specialList.items.length, 1);
+  assert.equal(specialList.items[0].name, specialName);
+  assert.equal(specialList.items[0].status.key, 'modified');
+  assert.equal(specialList.items[0].git.added, 2);
+  assert.equal(specialList.items[0].git.deleted, 1);
+
+  const specialAnnotated = await annotateItemsWithGit([{ path: specialPath }]);
+  assert.ok(specialAnnotated[0].git);
+  assert.equal(specialAnnotated[0].git.added, 2);
+  assert.equal(specialAnnotated[0].git.deleted, 1);
+
+  const specialDiff = await readGitDiff({ path: specialPath });
+  assert.equal(specialDiff.clean, false);
+  assert.equal(specialDiff.sections.length, 1);
+  assert.ok(specialDiff.sections[0].hunks[0].lines.some((l) => l.t === '-' && l.s === '旧内容'));
+  assert.ok(specialDiff.sections[0].hunks[0].lines.some((l) => l.t === '+' && l.s === '新中文内容'));
+
+  // 3. Dual staged + unstaged large diffs: stage === 'partial' and shared 2000-line budget allocation.
+  const budgetDir = useTempDir(t, 'win-explorer-git-budget-');
+  const gitB = createTestRepo(budgetDir);
+
+  // 3a. Staged uses ~1200 lines (< 2000), unstaged adds another ~1200 lines -> unstaged gets remaining budget & truncated: true.
+  const splitFile = path.join(budgetDir, 'split.txt');
+  fs.writeFileSync(splitFile, 'seed\n', 'utf8');
+  gitB('add', 'split.txt');
+  gitB('commit', '-qm', 'seed split');
+
+  const stagedLines = ['seed', ...Array.from({ length: 1200 }, (_, i) => `staged-${i}`)];
+  fs.writeFileSync(splitFile, `${stagedLines.join('\n')}\n`, 'utf8');
+  gitB('add', 'split.txt');
+  const bothLines = [...stagedLines, ...Array.from({ length: 1200 }, (_, i) => `unstaged-${i}`)];
+  fs.writeFileSync(splitFile, `${bothLines.join('\n')}\n`, 'utf8');
+
+  const partialList = await listGitChanges(splitFile);
+  assert.equal(partialList.items.length, 1);
+  assert.equal(partialList.items[0].git.stage, 'partial');
+  assert.equal(partialList.items[0].note, '部分暂存');
+
+  const splitDiff = await readGitDiff({ path: splitFile });
+  assert.equal(splitDiff.clean, false);
+  assert.equal(splitDiff.sections.length, 2);
+  assert.equal(splitDiff.sections[0].label, '已暂存');
+  assert.equal(splitDiff.sections[0].truncated, false);
+  assert.equal(splitDiff.sections[0].added, 1200);
+  assert.equal(splitDiff.sections[1].label, '未暂存');
+  assert.equal(splitDiff.sections[1].truncated, true);
+  assert.ok(splitDiff.sections[1].hunks.length >= 1, 'unstaged section should receive remaining line budget');
+  assert.ok(splitDiff.sections[1].added > 0 && splitDiff.sections[1].added < 1200);
+
+  // 3b. Staged alone exceeds 2000 lines -> staged truncated: true and unstaged truncated: true with empty hunks.
+  const overflowFile = path.join(budgetDir, 'overflow.txt');
+  fs.writeFileSync(overflowFile, 'seed\n', 'utf8');
+  gitB('add', 'overflow.txt');
+  gitB('commit', '-qm', 'seed overflow');
+
+  const hugeStaged = ['seed', ...Array.from({ length: 2200 }, (_, i) => `big-staged-${i}`)];
+  fs.writeFileSync(overflowFile, `${hugeStaged.join('\n')}\n`, 'utf8');
+  gitB('add', 'overflow.txt');
+  fs.writeFileSync(overflowFile, `${[...hugeStaged, 'extra-unstaged-1', 'extra-unstaged-2'].join('\n')}\n`, 'utf8');
+
+  const overflowDiff = await readGitDiff({ path: overflowFile });
+  assert.equal(overflowDiff.clean, false);
+  assert.equal(overflowDiff.sections.length, 2);
+  assert.equal(overflowDiff.sections[0].label, '已暂存');
+  assert.equal(overflowDiff.sections[0].truncated, true);
+  assert.equal(overflowDiff.sections[1].label, '未暂存');
+  assert.equal(overflowDiff.sections[1].truncated, true);
+  assert.deepEqual(overflowDiff.sections[1].hunks, []);
 });

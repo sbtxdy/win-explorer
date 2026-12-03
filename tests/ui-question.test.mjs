@@ -3049,3 +3049,227 @@ test('question card supports ArrowDown/ArrowUp option roving and lightbox zoom H
   assert.equal(lbBody.classList.contains('is-zoomed'), false);
   assert.equal(hud.getAttribute('aria-hidden'), 'true');
 });
+
+test('question paste text fallback preserves original selection range without stealing focus from another question', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  answerInitialize(env, { message: {}, updateModelContext: {} });
+  await flush();
+
+  emitToolResult(env, {
+    card: {
+      cardId: 'qcard_paste_focus_range',
+      title: '跨题粘贴光标保真',
+      questions: [
+        { id: 'q1', prompt: '第一题', type: 'text' },
+        { id: 'q2', prompt: '第二题', type: 'text' },
+      ],
+    },
+    submission: null,
+  });
+  const stateReq = env.posted.find((m) => m.params?.name === 'get_question_state');
+  reply(env, stateReq.id, { structuredContent: { submission: null } });
+  await flush();
+
+  const textareas = env.elements.get('q-body').querySelectorAll('.q-textarea');
+  assert.equal(textareas.length, 2);
+  const [ta1, ta2] = textareas;
+
+  // 1) User selects [2, 4] ("cd") in Q1, triggers Ctrl+V async clipboard read, then immediately moves focus to Q2.
+  ta1.value = 'abcdef';
+  ta1.dispatch('input');
+  ta1.focus();
+  ta1.setSelectionRange(2, 4);
+  ta1.dispatch('paste', {
+    clipboardData: { getData: () => '', files: [], types: [] },
+    preventDefault() {},
+  });
+  const clipReq1 = env.posted.filter((m) => m.params?.name === 'read_clipboard_files').at(-1);
+  assert.ok(clipReq1);
+  assert.equal(clipReq1.params.arguments.preferText, true);
+
+  ta2.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, ta2);
+
+  reply(env, clipReq1.id, { structuredContent: { kind: 'text', items: [], text: 'XY' } });
+  await flush();
+  assert.equal(ta1.value, 'abXYef', 'text fallback must replace Q1 snapshot range [2, 4]');
+  assert.strictEqual(
+    env.sandbox.document.activeElement,
+    ta2,
+    'focus must remain on Q2 and never be stolen back to Q1'
+  );
+
+  // 2) When user stays on Q1 during async paste, caret lands right after inserted text and focus remains on Q1.
+  ta1.focus();
+  ta1.value = 'hello world';
+  ta1.dispatch('input');
+  ta1.setSelectionRange(5, 6);
+  ta1.dispatch('paste', {
+    clipboardData: { getData: () => '', files: [], types: [] },
+    preventDefault() {},
+  });
+  const clipReq2 = env.posted.filter((m) => m.params?.name === 'read_clipboard_files').at(-1);
+  assert.ok(clipReq2 && clipReq2.id !== clipReq1.id);
+  reply(env, clipReq2.id, { structuredContent: { kind: 'text', items: [], text: '---' } });
+  await flush();
+  assert.equal(ta1.value, 'hello---world');
+  assert.equal(ta1.selectionStart, 8);
+  assert.equal(ta1.selectionEnd, 8);
+  assert.strictEqual(env.sandbox.document.activeElement, ta1);
+});
+
+test('question picking/pasting concurrency lock blocks late hydration overwrite and disables all chip remove buttons', async () => {
+  // 1) Late get_question_state hydration arriving during picking must not overwrite current draft.
+  const envPick = createPageSandbox(getTarget('question'));
+  answerInitialize(envPick, { message: {}, updateModelContext: {} });
+  await flush();
+
+  const seedFileQ = { name: 'q-note.txt', path: 'D:\\docs\\q-note.txt', exists: true, ext: '.txt' };
+  const seedFileG = { name: 'global.txt', path: 'D:\\docs\\global.txt', exists: true, ext: '.txt' };
+  emitToolResult(envPick, {
+    card: {
+      cardId: 'qcard_lock_pick',
+      title: '并发锁测试（选文件）',
+      questions: [{ id: 'q1', prompt: '说明', type: 'text' }],
+    },
+    draft: {
+      answers: { q1: { text: '初始草稿', files: [seedFileQ] } },
+      extraFiles: [seedFileG],
+    },
+    submission: null,
+  });
+  const hydratePickReq = envPick.posted.find((m) => m.params?.name === 'get_question_state');
+  assert.ok(hydratePickReq);
+
+  const qRemoveBtnsBefore = envPick.elements.get('q-body').querySelectorAll('.file-chip-btn.remove');
+  const gRemoveBtnsBefore = envPick.elements.get('extra-files-list').querySelectorAll('.file-chip-btn.remove');
+  assert.equal(qRemoveBtnsBefore.length, 1);
+  assert.equal(gRemoveBtnsBefore.length, 1);
+  assert.equal(qRemoveBtnsBefore[0].disabled, false);
+  assert.equal(gRemoveBtnsBefore[0].disabled, false);
+
+  // Start picking -> all per-question & global chip remove buttons must be disabled.
+  envPick.elements.get('btn-pick-global').click();
+  assert.equal(qRemoveBtnsBefore[0].disabled, true, 'per-question chip remove button must disable while picking');
+  assert.equal(gRemoveBtnsBefore[0].disabled, true, 'global chip remove button must disable while picking');
+
+  // Late hydration arrives while picking is in flight -> must be ignored instead of overwriting draft.
+  reply(envPick, hydratePickReq.id, {
+    structuredContent: {
+      submission: null,
+      draft: { answers: { q1: { text: '陈旧服务端草稿', files: [] } }, extraFiles: [] },
+    },
+  });
+  await flush();
+  assert.equal(envPick.elements.get('q-body').querySelector('.q-textarea').value, '初始草稿');
+  assert.equal(envPick.elements.get('q-body').querySelectorAll('.file-chip').length, 1);
+  assert.equal(envPick.elements.get('extra-files-list').querySelectorAll('.file-chip').length, 1);
+
+  const pickReq = envPick.posted.find((m) => m.params?.name === 'pick_local_files');
+  reply(envPick, pickReq.id, { structuredContent: { cancelled: true, items: [] } });
+  await flush();
+  assert.equal(envPick.elements.get('q-body').querySelector('.file-chip-btn.remove').disabled, false);
+  assert.equal(envPick.elements.get('extra-files-list').querySelector('.file-chip-btn.remove').disabled, false);
+
+  // 2) Late get_question_state hydration arriving during pasting must not overwrite current draft either.
+  const envPaste = createPageSandbox(getTarget('question'));
+  answerInitialize(envPaste, { message: {}, updateModelContext: {} });
+  await flush();
+  emitToolResult(envPaste, {
+    card: {
+      cardId: 'qcard_lock_paste',
+      title: '并发锁测试（粘贴）',
+      questions: [{ id: 'q1', prompt: '说明', type: 'text', recommended: '保留默认值' }],
+    },
+    submission: null,
+  });
+  const hydratePasteReq = envPaste.posted.find((m) => m.params?.name === 'get_question_state');
+  assert.ok(hydratePasteReq);
+
+  envPaste.elements.get('btn-paste-global').click();
+  reply(envPaste, hydratePasteReq.id, {
+    structuredContent: {
+      submission: null,
+      draft: { answers: { q1: { text: '迟到历史覆盖', files: [] } }, extraFiles: [] },
+    },
+  });
+  await flush();
+  assert.equal(envPaste.elements.get('q-body').querySelector('.q-textarea').value, '保留默认值');
+
+  const clipReq = envPaste.posted.find((m) => m.params?.name === 'read_clipboard_files');
+  reply(envPaste, clipReq.id, { structuredContent: { kind: 'empty', items: [] } });
+  await flush();
+  assert.equal(envPaste.elements.get('q-body').querySelector('.q-textarea').value, '保留默认值');
+});
+
+test('question surfaces explicit notice instead of silently dropping picked files when custom input hides mid-pick', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  answerInitialize(env, { message: {}, updateModelContext: {} });
+  await flush();
+
+  emitToolResult(env, {
+    card: {
+      cardId: 'qcard_pick_custom_hidden',
+      title: '选文件期间切回预设选项',
+      questions: [
+        {
+          id: 'q1',
+          prompt: '选择实现路径',
+          type: 'single',
+          allowCustom: true,
+          options: [
+            { value: 'a', label: '方案 A' },
+            { value: 'b', label: '方案 B' },
+          ],
+        },
+      ],
+    },
+    submission: null,
+  });
+  const stateReq = env.posted.find((m) => m.params?.name === 'get_question_state');
+  reply(env, stateReq.id, { structuredContent: { submission: null } });
+  await flush();
+
+  const bodyEl = env.elements.get('q-body');
+  const statusBar = env.elements.get('status-bar');
+  const customOpt = bodyEl.querySelectorAll('.q-opt').find((b) => b.dataset?.optKind === 'custom');
+  const presetOptA = bodyEl.querySelectorAll('.q-opt').find((b) => b.dataset?.opt === 'a');
+  assert.ok(customOpt && presetOptA);
+
+  // Open "其他" custom box and launch per-question file picker.
+  customOpt.click();
+  const perQPickBtn = bodyEl.querySelector('.q-pick-btn');
+  assert.ok(perQPickBtn);
+  perQPickBtn.click();
+  const pickReq = env.posted.filter((m) => m.params?.name === 'pick_local_files').at(-1);
+  assert.ok(pickReq);
+
+  // While picker dialog is open, user switches back to preset Option A (hiding the "其他" box).
+  presetOptA.click();
+  assert.equal(bodyEl.querySelector('.q-input-box'), null);
+
+  // Picker resolves with 2 selected files -> must keep visible Chinese notice instead of clearing status bar silently.
+  reply(env, pickReq.id, {
+    structuredContent: {
+      cancelled: false,
+      items: [
+        { name: 'spec.pdf', path: 'D:\\docs\\spec.pdf', exists: true, isDirectory: false, ext: '.pdf' },
+        { name: 'shot.png', path: 'D:\\docs\\shot.png', exists: true, isDirectory: false, ext: '.png' },
+      ],
+    },
+  });
+  await flush();
+
+  assert.equal(statusBar.classList.contains('show'), true, 'status bar must stay visible to warn about skipped files');
+  assert.equal(statusBar.classList.contains('error'), true);
+  assert.equal(statusBar.textContent, '原输入目标已切换，未附加所选的 2 个文件');
+  assert.equal(bodyEl.querySelector('.q-input-box'), null);
+  assert.equal(env.elements.get('btn-submit').disabled, false);
+
+  // Submitting confirms preset A is sent with zero leaked files.
+  env.elements.get('btn-submit').click();
+  const submitReq = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
+  assert.deepEqual(Array.from(submitReq.params.arguments.answers.q1.selected), ['a']);
+  assert.deepEqual(Array.from(submitReq.params.arguments.answers.q1.files), []);
+  assert.deepEqual(Array.from(submitReq.params.arguments.extraFiles), []);
+});

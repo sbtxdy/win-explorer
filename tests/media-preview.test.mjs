@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
@@ -655,6 +656,216 @@ test('local symlink realpath timeout does not poison local drive negative cache 
     assert.equal(res.body.toString('ascii'), 'fedc');
   } finally {
     resetRemoteProbeState();
+    srv.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('aborted HTTP stream request mid-open closes FileHandle immediately and avoids activeStreams leak', async (t) => {
+  const tmpDir = makeTempDir('win-explorer-media-abort-');
+  const abortedPath = path.join(tmpDir, 'aborted.mp4');
+  const healthyPath = path.join(tmpDir, 'healthy.mp4');
+  const payloadA = Buffer.from('ABORT-TEST-PAYLOAD-0123456789');
+  const payloadB = Buffer.from('HEALTHY-STREAM-PAYLOAD-ABCDEF');
+  fs.writeFileSync(abortedPath, payloadA);
+  fs.writeFileSync(healthyPath, payloadB);
+
+  const srv = createMediaServer({ idleTimeoutMs: 60 });
+  const origOpen = fs.promises.open;
+  let openStartedResolve;
+  const openStarted = new Promise((resolve) => { openStartedResolve = resolve; });
+  let releaseOpenResolve;
+  const releaseOpen = new Promise((resolve) => { releaseOpenResolve = resolve; });
+  let handleClosedResolve;
+  const handleClosed = new Promise((resolve) => { handleClosedResolve = resolve; });
+  let closeCalls = 0;
+
+  t.mock.method(fs.promises, 'open', async (p, ...rest) => {
+    if (p === abortedPath) {
+      const realHandle = await origOpen.call(fs.promises, p, ...rest);
+      const realClose = realHandle.close.bind(realHandle);
+      realHandle.close = async () => {
+        closeCalls += 1;
+        const res = await realClose();
+        handleClosedResolve();
+        return res;
+      };
+      openStartedResolve();
+      await releaseOpen;
+      return realHandle;
+    }
+    return origOpen.call(fs.promises, p, ...rest);
+  });
+
+  try {
+    const regA = await srv.registerFile(abortedPath);
+    const regB = await srv.registerFile(healthyPath);
+
+    // Start request, wait until server enters fs.promises.open, then abort client connection before open resolves.
+    const req = http.request(regA.url, { method: 'GET' });
+    req.on('error', () => {});
+    req.end();
+
+    await openStarted;
+    req.destroy();
+    await new Promise((r) => setTimeout(r, 40));
+
+    // Allow open to resolve after client already disconnected.
+    releaseOpenResolve();
+    await Promise.race([
+      handleClosed,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('FileHandle.close() was not called after abort')), 1500)),
+    ]);
+    assert.ok(closeCalls >= 1, 'FileHandle must be closed immediately when client aborts mid-open');
+
+    // File must not remain locked on Windows after abort.
+    assert.doesNotThrow(() => fs.unlinkSync(abortedPath));
+
+    // Subsequent 200 and 206 streaming requests still succeed cleanly.
+    const fullB = await httpRequest(regB.url);
+    assert.equal(fullB.status, 200);
+    assert.deepEqual(fullB.body, payloadB);
+
+    const rangeB = await httpRequest(regB.url, { headers: { Range: 'bytes=0-6' } });
+    assert.equal(rangeB.status, 206);
+    assert.equal(rangeB.body.toString('ascii'), 'HEALTHY');
+
+    // Revoking all tokens must trigger idle auto-close, proving activeStreams returned to 0.
+    srv.revokeToken(regA.token);
+    srv.revokeToken(regB.token);
+    const deadline = Date.now() + 1000;
+    while (srv.isListening() && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(srv.isListening(), false, 'idle close must fire after revoke, confirming activeStreams === 0');
+  } finally {
+    srv.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('local directory junction resolving to remote UNC is treated as remote without poisoning local drive negative cache', async (t) => {
+  const tmpDir = makeTempDir('win-explorer-media-junc-');
+  const localClip = path.join(tmpDir, 'clip.mp4');
+  const localSibling = path.join(tmpDir, 'sibling.mp4');
+  fs.writeFileSync(localClip, Buffer.from('0123456789abcdef'));
+  fs.writeFileSync(localSibling, Buffer.from('fedcba9876543210'));
+
+  const remoteUncTarget = '\\\\offline-media-nas\\share\\clip.mp4';
+  const origStat = fs.promises.stat;
+  const origOpen = fs.promises.open;
+  const srv = createMediaServer({
+    realpath: async (p) => (p === localClip ? remoteUncTarget : p),
+  });
+
+  t.mock.method(fs.promises, 'stat', async (p, ...rest) => {
+    if (p === remoteUncTarget) {
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return origStat.call(fs.promises, p, ...rest);
+  });
+  t.mock.method(fs.promises, 'open', async (p, ...rest) => {
+    if (p === remoteUncTarget) {
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return origOpen.call(fs.promises, p, ...rest);
+  });
+
+  try {
+    resetRemoteProbeState();
+
+    // 1. Register local path whose resolved realpath is remote UNC: HTTP stream applies remote timeout (504).
+    const reg = await srv.registerFile(localClip, {
+      knownDrives: SAMPLE_DRIVES,
+      isRemote: false,
+      remoteTimeoutMs: 40,
+    });
+    const res = await httpRequest(reg.url);
+    assert.equal(res.status, 504);
+
+    // Negative cache is populated for the remote UNC share, NOT for the local drive.
+    const uncBlocked = await runRemoteIo('\\\\offline-media-nas\\share\\other.mp4', 500, async () => 'should-not-run');
+    assert.equal(uncBlocked, TIMEOUT_SENTINEL, 'remote UNC root should enter negative cache after timeout');
+
+    const localHealthy = await runRemoteIo(localSibling, 500, async () => 'local-drive-ok');
+    assert.notEqual(localHealthy, TIMEOUT_SENTINEL, 'local drive negative cache must remain unpolluted');
+    assert.equal(localHealthy, 'local-drive-ok');
+
+    // 2. preferInline also respects remote timeout on UNC target without polluting local drive negative cache.
+    resetRemoteProbeState();
+    await assert.rejects(
+      () => srv.registerFile(localClip, {
+        preferInline: true,
+        knownDrives: SAMPLE_DRIVES,
+        isRemote: false,
+        remoteTimeoutMs: 40,
+      }),
+      /超时/
+    );
+    const localHealthyAfterInline = await runRemoteIo(localSibling, 500, async () => 'local-still-ok');
+    assert.equal(localHealthyAfterInline, 'local-still-ok');
+  } finally {
+    resetRemoteProbeState();
+    srv.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('idle restart enforces single-port CSP lock on registerFile and allows port rotation only on resolveMediaResourceCsp', async () => {
+  const tmpDir = makeTempDir('win-explorer-media-csp-lock-');
+  const videoPath = path.join(tmpDir, 'demo.mp4');
+  const payload = Buffer.from('CSP-SINGLE-PORT-MEDIA-BYTES');
+  fs.writeFileSync(videoPath, payload);
+
+  const srv = createMediaServer({ idleTimeoutMs: 40 });
+  let blocker = null;
+  try {
+    // 1. Lock initial port p1 via resolveMediaResourceCsp (panel open).
+    const csp1 = await resolveMediaResourceCsp(srv);
+    assert.ok(csp1 && Array.isArray(csp1.resourceDomains) && csp1.resourceDomains.length === 1);
+    const p1 = Number(new URL(csp1.resourceDomains[0]).port);
+    assert.ok(p1 > 0);
+    assert.equal(srv.isListening(), true);
+
+    // 2. Wait for idle auto-close to release p1.
+    const closeDeadline = Date.now() + 1500;
+    while (srv.isListening() && Date.now() < closeDeadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(srv.isListening(), false, 'server must close after idleTimeoutMs');
+
+    // 3. Occupy p1 with a temporary TCP server.
+    blocker = net.createServer();
+    await new Promise((resolve, reject) => {
+      blocker.once('error', reject);
+      blocker.listen(p1, '127.0.0.1', resolve);
+    });
+
+    // 4. Normal registerFile must fail with Chinese port-occupied error and NEVER silently change port.
+    await assert.rejects(
+      () => srv.registerFile(videoPath),
+      /本地流媒体端口已被占用.*重新打开/
+    );
+    assert.equal(srv.isListening(), false, 'registerFile must not silently bind a different port when CSP port is occupied');
+
+    // 5. Re-calling resolveMediaResourceCsp (reopening panel) allows rotating to a fresh port p2 !== p1.
+    const csp2 = await resolveMediaResourceCsp(srv);
+    assert.ok(csp2 && Array.isArray(csp2.resourceDomains) && csp2.resourceDomains.length === 1);
+    const p2 = Number(new URL(csp2.resourceDomains[0]).port);
+    assert.ok(p2 > 0);
+    assert.notEqual(p2, p1, 'resolveMediaResourceCsp must allocate a new port when locked p1 is busy');
+    assert.equal(srv.isListening(), true);
+
+    // 6. Subsequent registerFile binds cleanly to p2 and serves the file.
+    const reg = await srv.registerFile(videoPath);
+    assert.equal(reg.origin, csp2.resourceDomains[0]);
+    const res = await httpRequest(reg.url);
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body, payload);
+  } finally {
+    if (blocker) {
+      await new Promise((resolve) => blocker.close(() => resolve()));
+    }
     srv.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

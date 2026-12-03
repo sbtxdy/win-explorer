@@ -1,7 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createBrowserSandbox } from './helpers/dom-sandbox.mjs';
-import { answerInitialize, emitHostContext, emitToolResult, flush, reply, replyError } from './helpers/ui-host.mjs';
+import { createBrowserSandbox, createPageSandbox, validateToolCallAgainstSchema } from './helpers/dom-sandbox.mjs';
+import {
+  answerInitialize,
+  emitHostContext,
+  emitToolResult,
+  flush,
+  getTarget,
+  installManualRaf,
+  installManualTimers,
+  reply,
+  replyError,
+} from './helpers/ui-host.mjs';
 
 test('shared UI utilities, stateless context attach, and item-ui menu guards work cleanly', async () => {
   const env = createBrowserSandbox();
@@ -994,4 +1004,461 @@ test('createSizeReporter ignores downward FLIP scrollHeight inflation and re-syn
   resolveFlip();
   await flush();
   assert.deepEqual(sizeHeights(), [470, 400, 398]);
+});
+
+test('isInteractiveControlTarget covers full tag, descendant, and option matrix', () => {
+  const env = createBrowserSandbox();
+  env.loadScript('ui/shared/actions.js');
+  const { isInteractiveControlTarget } = env.sandbox.window.WinExplorerUtils;
+  const doc = env.sandbox.document;
+
+  const btn = doc.createElement('button');
+  const btnChild = doc.createElement('span');
+  btn.appendChild(btnChild);
+
+  const link = doc.createElement('a');
+  const linkChild = doc.createElement('span');
+  link.appendChild(linkChild);
+
+  const input = doc.createElement('input');
+  const textarea = doc.createElement('textarea');
+  const select = doc.createElement('select');
+  const editable = doc.createElement('div');
+  editable.setAttribute('contenteditable', 'true');
+  const roleBtn = doc.createElement('div');
+  roleBtn.setAttribute('role', 'button');
+  const plainDiv = doc.createElement('div');
+
+  assert.equal(isInteractiveControlTarget(null), false);
+  assert.equal(isInteractiveControlTarget(undefined), false);
+
+  // BUTTON and descendants inside BUTTON are always interactive regardless of options.
+  assert.equal(isInteractiveControlTarget(btn), true);
+  assert.equal(isInteractiveControlTarget(btn, { includeAnchors: false, includeInput: false }), true);
+  assert.equal(isInteractiveControlTarget(btnChild), true);
+  assert.equal(isInteractiveControlTarget(btnChild, { includeAnchors: false }), true);
+
+  // A and descendants inside A depend strictly on includeAnchors (default true).
+  assert.equal(isInteractiveControlTarget(link), true);
+  assert.equal(isInteractiveControlTarget(link, { includeAnchors: true }), true);
+  assert.equal(isInteractiveControlTarget(link, { includeAnchors: false }), false);
+  assert.equal(isInteractiveControlTarget(linkChild, { includeAnchors: true }), true);
+  assert.equal(isInteractiveControlTarget(linkChild, { includeAnchors: false }), false);
+
+  // INPUT depends strictly on includeInput (default false).
+  assert.equal(isInteractiveControlTarget(input), false);
+  assert.equal(isInteractiveControlTarget(input, { includeInput: false }), false);
+  assert.equal(isInteractiveControlTarget(input, { includeInput: true }), true);
+
+  // Non-button/anchor/input controls (handled separately by upstream isTextInput/isInput guards) return false.
+  assert.equal(isInteractiveControlTarget(textarea, { includeInput: true, includeAnchors: true }), false);
+  assert.equal(isInteractiveControlTarget(select, { includeInput: true, includeAnchors: true }), false);
+  assert.equal(isInteractiveControlTarget(editable, { includeInput: true, includeAnchors: true }), false);
+  assert.equal(isInteractiveControlTarget(roleBtn, { includeInput: true, includeAnchors: true }), false);
+  assert.equal(isInteractiveControlTarget(plainDiv, { includeInput: true, includeAnchors: true }), false);
+
+  // Detached target object without .closest() falls back cleanly without throwing.
+  assert.equal(isInteractiveControlTarget({ tagName: 'SPAN' }), false);
+  assert.equal(isInteractiveControlTarget({ tagName: 'A' }, { includeAnchors: true }), true);
+  assert.equal(isInteractiveControlTarget({ tagName: 'A' }, { includeAnchors: false }), false);
+});
+
+test('createDelayedSpinner handles cancel-before-delay, delayed activation, shouldActivate gating, and idempotent stop', () => {
+  const env = createBrowserSandbox();
+  const clock = installManualTimers(env);
+  env.loadScript('ui/shared/actions.js');
+  const { createDelayedSpinner } = env.sandbox.window.WinExplorerUtils;
+
+  const btn = env.sandbox.document.createElement('button');
+  let delayedStarts = 0;
+  let ends = 0;
+  const spinner = createDelayedSpinner(btn, {
+    delayMs: 160,
+    onDelayedStart: () => { delayedStarts += 1; },
+    onEnd: () => { ends += 1; },
+  });
+
+  // 1) Cancel before delayMs: never shows .is-spinning or invokes onDelayedStart; keeps is-spin-once unless clearOnce.
+  spinner.start();
+  assert.equal(btn.classList.contains('is-spin-once'), true);
+  assert.equal(btn.classList.contains('is-spinning'), false);
+  assert.equal(clock.active().length, 1);
+  assert.equal(clock.active()[0].ms, 160);
+  spinner.stop();
+  assert.equal(clock.active().length, 0);
+  assert.equal(delayedStarts, 0);
+  assert.equal(ends, 1);
+  assert.equal(btn.classList.contains('is-spinning'), false);
+  assert.equal(btn.classList.contains('is-spin-once'), true, 'fast finish preserves single-turn spin animation');
+
+  spinner.stop({ clearOnce: true });
+  assert.equal(btn.classList.contains('is-spin-once'), false);
+  assert.equal(ends, 2);
+
+  // 2) Delay elapses: switches from is-spin-once to is-spinning and fires onDelayedStart, then stop cleans up.
+  spinner.start();
+  clock.flushAll();
+  assert.equal(delayedStarts, 1);
+  assert.equal(btn.classList.contains('is-spin-once'), false);
+  assert.equal(btn.classList.contains('is-spinning'), true);
+  spinner.stop();
+  assert.equal(btn.classList.contains('is-spinning'), false);
+  assert.equal(ends, 3);
+
+  // 3) shouldActivate returning false suppresses delayed spinner; spinOnce: false skips single-turn class.
+  spinner.start({ spinOnce: false, shouldActivate: () => false });
+  assert.equal(btn.classList.contains('is-spin-once'), false);
+  clock.flushAll();
+  assert.equal(delayedStarts, 1);
+  assert.equal(btn.classList.contains('is-spinning'), false);
+
+  // 4) Back-to-back start() cancels prior timer (no double activation), and repeated stop() is safe.
+  spinner.start();
+  spinner.start();
+  assert.equal(clock.active().length, 1);
+  clock.flushAll();
+  assert.equal(delayedStarts, 2);
+  spinner.stop();
+  spinner.stop();
+  assert.equal(btn.classList.contains('is-spinning'), false);
+  assert.equal(clock.active().length, 0);
+});
+
+test('all three cards enforce ui/resource-teardown invariant: every ResizeObserver disconnected and timers/rAF cleared', async () => {
+  for (const cardName of ['inline', 'question', 'browser']) {
+    const target = getTarget(cardName);
+    const env = createPageSandbox(target, { loadScripts: false });
+    const clock = installManualTimers(env);
+    const raf = installManualRaf(env);
+
+    const observers = [];
+    env.sandbox.ResizeObserver = class {
+      constructor(cb) {
+        this.cb = cb;
+        this.observing = false;
+        this.everDisconnected = false;
+        observers.push(this);
+      }
+      observe() {
+        this.observing = true;
+      }
+      disconnect() {
+        this.observing = false;
+        this.everDisconnected = true;
+      }
+    };
+
+    for (const relPath of target.sharedScripts) env.loadScript(relPath);
+    env.loadScriptsTogether(target.pageScripts);
+    answerInitialize(env, { message: {}, updateModelContext: {} });
+    await flush();
+
+    if (cardName === 'inline') {
+      emitToolResult(env, {
+        title: '卸载巡检',
+        sourceMode: 'git',
+        git: { root: 'D:\\repo', scope: 'D:\\repo' },
+        maxVisible: 10,
+        items: [
+          { name: 'a.js', path: 'D:\\repo\\a.js', exists: true, size: 50, ext: '.js', status: { key: 'modified', label: '修改' }, git: { added: 1, deleted: 0 } },
+          { name: 'b.js', path: 'D:\\repo\\b.js', exists: true, size: 60, ext: '.js', status: { key: 'added', label: '新增' }, git: { added: 2, deleted: 0 } },
+        ],
+      });
+      // Open a diff (arms 15000ms RPC timer) without replying so teardown must cancel it.
+      env.elements.get('list').querySelector('.mini-btn.diff').click();
+    } else if (cardName === 'question') {
+      emitToolResult(env, {
+        card: {
+          cardId: 'qcard_teardown_inv',
+          title: '卸载巡检',
+          questions: [{ id: 'q1', prompt: '说明', type: 'text' }],
+        },
+        submission: null,
+      });
+      // Type in textarea (arms 500ms draftSaveTimer) and dispatch Ctrl+V (arms 35ms paste fallback timer).
+      const ta = env.elements.get('q-body').querySelector('.q-textarea');
+      ta.value = 'draft';
+      ta.dispatch('input');
+      ta.dispatch('keydown', { key: 'v', ctrlKey: true });
+    } else if (cardName === 'browser') {
+      emitToolResult(env, {
+        mode: 'directory',
+        listing: {
+          currentPath: 'D:\\repo',
+          parentPath: 'D:\\',
+          breadcrumbs: [{ name: 'D:', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+          entries: [
+            { name: 'a.txt', path: 'D:\\repo\\a.txt', exists: true, isDirectory: false, size: 10, ext: '.txt', mtimeMs: 100 },
+            { name: 'b.txt', path: 'D:\\repo\\b.txt', exists: true, isDirectory: false, size: 20, ext: '.txt', mtimeMs: 200 },
+          ],
+          totalCount: 2,
+          truncated: false,
+        },
+        roots: [{ label: 'repo', path: 'D:\\repo', category: 'pinned' }],
+        prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: ['D:\\repo'] },
+      });
+      // Arm search debounce timer, undo toast timer, and Quick Look RPC timer.
+      env.elements.get('search-input').value = 'a';
+      env.elements.get('search-input').dispatch('input');
+      const rows = env.elements.get('list-container').querySelectorAll('.file-row');
+      rows[0].dispatch('click');
+      rows[1].dispatch('click', { ctrlKey: true });
+      env.elements.get('btn-batch-clear').click();
+      rows[0].dispatch('click');
+      env.emitWindowEvent('keydown', { key: ' ', target: env.elements.get('list-container'), preventDefault() {} });
+    }
+
+    // Trigger sizeReporter ResizeObserver callback to arm a pending coalescing rAF as well.
+    observers[0].cb();
+    assert.ok(observers.length >= 2, `${cardName}: expected >= 2 ResizeObservers, got ${observers.length}`);
+    assert.equal(observers.every((o) => o.observing), true, `${cardName}: all observers should be active before teardown`);
+    assert.ok(clock.active().length > 0, `${cardName}: expected active timers before teardown`);
+    assert.ok(raf.active().length > 0, `${cardName}: expected active rAF before teardown`);
+
+    env.emitWindowMessage({ jsonrpc: '2.0', id: 909, method: 'ui/resource-teardown', params: {} });
+    await flush();
+
+    const ack = env.posted.find((m) => m.id === 909 && m.result);
+    assert.ok(ack, `${cardName}: must acknowledge ui/resource-teardown`);
+    const disconnectedCount = observers.filter((o) => !o.observing && o.everDisconnected).length;
+    assert.equal(
+      disconnectedCount,
+      observers.length,
+      `${cardName}: every ResizeObserver (${observers.length}) must disconnect on teardown`
+    );
+    assert.equal(clock.active().length, 0, `${cardName}: all timers must be cleared on teardown`);
+    assert.equal(raf.active().length, 0, `${cardName}: all rAF handles must be cancelled on teardown`);
+  }
+});
+
+test('validateToolCallAgainstSchema accepts valid MCP calls and blocks unknown tools, missing required, bad types, bad enums, and extra fields', async () => {
+  // Valid calls pass cleanly.
+  assert.deepEqual(validateToolCallAgainstSchema('open_in_system', { path: 'D:\\repo\\a.txt' }), { ok: true, errors: [] });
+  assert.deepEqual(
+    validateToolCallAgainstSchema('update_browser_prefs', { sortBy: 'mtime', sortDir: 'desc', diffWrap: false }),
+    { ok: true, errors: [] }
+  );
+  assert.deepEqual(
+    validateToolCallAgainstSchema('render_pdf_page', { path: 'D:\\repo\\doc.pdf', pageIndex: 0, maxDim: 1400 }),
+    { ok: true, errors: [] }
+  );
+
+  // (a) Unknown tool name (e.g. historic wrong name open_with_default_app).
+  const unknownTool = validateToolCallAgainstSchema('open_with_default_app', { path: 'D:\\repo\\a.txt' });
+  assert.equal(unknownTool.ok, false);
+  assert.match(unknownTool.errors.join('; '), /Unknown MCP tool/);
+
+  // (b) Missing required property.
+  const missingReq = validateToolCallAgainstSchema('open_in_system', {});
+  assert.equal(missingReq.ok, false);
+  assert.match(missingReq.errors.join('; '), /required property missing/);
+
+  // (c) Wrong field type (string vs number, integer vs float).
+  const wrongStr = validateToolCallAgainstSchema('open_in_system', { path: 123 });
+  assert.equal(wrongStr.ok, false);
+  assert.match(wrongStr.errors.join('; '), /expected string/);
+
+  const wrongInt = validateToolCallAgainstSchema('render_pdf_page', { path: 'D:\\repo\\doc.pdf', pageIndex: 1.5 });
+  assert.equal(wrongInt.ok, false);
+  assert.match(wrongInt.errors.join('; '), /expected integer/);
+
+  // (d) Invalid enum value.
+  const badEnum = validateToolCallAgainstSchema('update_browser_prefs', { sortBy: 'nonexistent' });
+  assert.equal(badEnum.ok, false);
+  assert.match(badEnum.errors.join('; '), /not in enum/);
+
+  const badCacheEnum = validateToolCallAgainstSchema('manage_pasted_cache', { action: 'wipe_all' });
+  assert.equal(badCacheEnum.ok, false);
+  assert.match(badCacheEnum.errors.join('; '), /not in enum/);
+
+  // (e) Unknown extra property not declared in schema.
+  const extraProp = validateToolCallAgainstSchema('open_in_system', { path: 'D:\\repo\\a.txt', unexpectedFlag: true });
+  assert.equal(extraProp.ok, false);
+  assert.match(extraProp.errors.join('; '), /unexpected property/);
+
+  // End-to-end sandbox guard rejects invalid outbound tools/call and records schema errors.
+  const env = createBrowserSandbox([], { validateToolCalls: true });
+  env.loadScript('ui/shared/rpc.js');
+  const bridge = env.sandbox.window.WinExplorerRpc.createBridge();
+  await assert.rejects(
+    bridge.callServerTool('open_with_default_app', { path: 'D:\\repo\\a.txt' }),
+    /Invalid outbound MCP tools\/call/
+  );
+  assert.equal(env.toolCallSchemaErrors.length, 1);
+  assert.equal(env.posted.some((m) => m.params?.name === 'open_with_default_app'), false);
+});
+
+test('motion helpers track concurrent downward FLIPs, redirect directional enter, and clean styles on mid-flight cancel', async () => {
+  const env = createBrowserSandbox();
+  const clock = installManualTimers(env);
+  const raf = installManualRaf(env);
+  env.sandbox.window.matchMedia = () => ({ matches: false });
+  env.sandbox.performance = { now: () => 1000 };
+  env.sandbox.WeakMap = WeakMap;
+  env.sandbox.WeakSet = WeakSet;
+  env.loadScript('ui/shared/motion.js');
+
+  const motion = env.sandbox.window.WinExplorerMotion;
+  const doc = env.sandbox.document;
+
+  const makeMockAnim = () => {
+    let resolveFn;
+    const anim = {
+      playState: 'running',
+      cancelled: false,
+      progress: 0.4,
+      effect: { getComputedTiming: () => ({ progress: anim.progress }) },
+      finished: new Promise((resolve) => { resolveFn = resolve; }),
+      finish() {
+        anim.playState = 'finished';
+        resolveFn();
+      },
+      cancel() {
+        anim.cancelled = true;
+        anim.playState = 'idle';
+        resolveFn();
+      },
+    };
+    return anim;
+  };
+
+  // 1) Multiple concurrent downward FLIPs wait until ALL settle before notifying onDownwardMotionSettled.
+  const container = doc.createElement('div');
+  const rowA = doc.createElement('div');
+  const rowB = doc.createElement('div');
+  container.appendChild(rowA);
+  container.appendChild(rowB);
+  doc.body.appendChild(container);
+
+  let topA = 200;
+  let topB = 260;
+  rowA.getBoundingClientRect = () => ({ left: 0, top: topA, width: 300, height: 30 });
+  rowB.getBoundingClientRect = () => ({ left: 0, top: topB, width: 300, height: 30 });
+  const flipAnimsA = [];
+  const flipAnimsB = [];
+  rowA.animate = () => { const a = makeMockAnim(); flipAnimsA.push(a); return a; };
+  rowB.animate = () => { const a = makeMockAnim(); flipAnimsB.push(a); return a; };
+
+  let settledCount = 0;
+  const offSettled = motion.onDownwardMotionSettled(() => { settledCount += 1; });
+
+  const prevRects = motion.captureRects([rowA, rowB]);
+  topA = 80;
+  topB = 140;
+  motion.playFlip(prevRects, [rowA, rowB]);
+  assert.equal(flipAnimsA.length, 1);
+  assert.equal(flipAnimsB.length, 1);
+  assert.equal(motion.hasActiveDownwardMotion(container), true);
+
+  flipAnimsA[0].finish();
+  await flush();
+  assert.equal(motion.hasActiveDownwardMotion(container), true, 'second downward FLIP is still running');
+  assert.equal(settledCount, 0, 'settled callback must not fire while another downward FLIP is still active');
+
+  flipAnimsB[0].finish();
+  await flush();
+  assert.equal(motion.hasActiveDownwardMotion(container), false);
+  assert.equal(settledCount, 1);
+  offSettled();
+
+  // Interrupting an active FLIP via captureRects cancels the in-flight animation cleanly.
+  topA = 200;
+  const prev2 = motion.captureRects([rowA]);
+  topA = 100;
+  motion.playFlip(prev2, [rowA]);
+  assert.equal(flipAnimsA[1].cancelled, false);
+  motion.captureRects([rowA]);
+  assert.equal(flipAnimsA[1].cancelled, true);
+  assert.equal(motion.hasActiveDownwardMotion(container), false);
+
+  // 2) animateDirectionalEnter tracks downward 'up' motion and redirects smoothly on mid-flight interruption.
+  const panel = doc.createElement('div');
+  doc.body.appendChild(panel);
+  const dirCalls = [];
+  panel.animate = (frames, opts) => {
+    const a = makeMockAnim();
+    dirCalls.push({ frames, opts, anim: a });
+    return a;
+  };
+  env.sandbox.window.getComputedStyle = () => ({
+    opacity: '0.8',
+    transform: 'matrix(1, 0, 0, 1, 4, 0)',
+  });
+
+  assert.equal(motion.animateDirectionalEnter(panel, 'none'), null);
+  motion.animateDirectionalEnter(panel, 'forward', { distance: 10 });
+  assert.equal(dirCalls[0].frames[0].transform, 'translate3d(10.00px, 0.00px, 0)');
+
+  // Mid-flight redirect to 'back' cancels previous anim and nudges from live matrix offset (4 - 5 = -1).
+  motion.animateDirectionalEnter(panel, 'back', { distance: 10 });
+  assert.equal(dirCalls[0].anim.cancelled, true);
+  assert.equal(dirCalls[1].frames[0].opacity, 0.8);
+  assert.equal(dirCalls[1].frames[0].transform, 'translate3d(-1.00px, 0.00px, 0)');
+  dirCalls[1].anim.finish();
+  await flush();
+
+  // Direction 'up' moves from positive Y to 0 -> tracked as downward motion until finished.
+  motion.animateDirectionalEnter(panel, 'up', { distance: 6 });
+  assert.equal(motion.hasActiveDownwardMotion(panel), true);
+  dirCalls[2].anim.finish();
+  await flush();
+  assert.equal(motion.hasActiveDownwardMotion(panel), false);
+
+  // 3) Mid-flight cancel cleans up exit ghosts, rubber-band inline transforms, and zoom-pan HUD/styles.
+  const ghostHost = doc.createElement('div');
+  ghostHost.getBoundingClientRect = () => ({ left: 0, top: 0, width: 300, height: 200 });
+  const ghostTarget = doc.createElement('div');
+  ghostTarget.getBoundingClientRect = () => ({ left: 0, top: 10, width: 200, height: 60 });
+  ghostTarget.animate = () => makeMockAnim();
+  let ghostAnim = null;
+  ghostTarget.cloneNode = () => {
+    const clone = doc.createElement('div');
+    clone.animate = () => {
+      ghostAnim = makeMockAnim();
+      ghostAnim.progress = 0.3;
+      return ghostAnim;
+    };
+    return clone;
+  };
+  ghostHost.appendChild(ghostTarget);
+  motion.spawnExitGhost(ghostTarget, { key: 'k-ghost', overlayHost: ghostHost, mode: 'clip-up' });
+  assert.equal(ghostHost.querySelectorAll('.motion-ghost-clip').length, 1);
+
+  const revealFrames = [];
+  ghostTarget.animate = (frames) => { revealFrames.push(frames); return makeMockAnim(); };
+  motion.animateClipReveal(ghostTarget, { key: 'k-ghost', radius: '8px' });
+  assert.equal(ghostAnim.cancelled, true);
+  assert.equal(ghostHost.querySelectorAll('.motion-ghost-clip').length, 0, 'interrupted ghost shell must be removed');
+  assert.match(revealFrames[0][0].clipPath, /30%/, 'reveal must resume from interrupted ghost progress');
+
+  // Horizontal rubber-band detach mid-overscroll resets child inline transform & cancels settle timer.
+  const strip = doc.createElement('div');
+  strip.scrollWidth = 500;
+  strip.clientWidth = 200;
+  strip.scrollLeft = 0;
+  const chip = doc.createElement('button');
+  strip.appendChild(chip);
+  const detachRb = motion.attachHorizontalRubberBand(strip);
+  strip.dispatch('wheel', { deltaX: -40, deltaY: 0 });
+  assert.match(chip.style.transform, /translate3d\(/);
+  assert.ok(clock.active().length > 0);
+  detachRb();
+  assert.equal(chip.style.transform, '', 'detaching rubber-band mid-overscroll must clear inline transform');
+  assert.equal(clock.active().length, 0);
+
+  // Zoom-pan destroy mid-animation cancels rAF, removes HUD, strips classes, and clears inline transform.
+  const vp = doc.createElement('div');
+  const img = doc.createElement('img');
+  vp.appendChild(img);
+  const zoomCtrl = motion.attachZoomPanSurface(vp, img, { showHud: true });
+  zoomCtrl.setZoom(2, { immediate: false });
+  assert.ok(raf.active().length > 0);
+  raf.flush(1016);
+  assert.ok(img.style.transform.includes('scale('));
+  assert.ok(vp.querySelector('.zoom-hud'));
+  zoomCtrl.destroy();
+  assert.equal(raf.active().length, 0, 'zoom-pan destroy must cancel active rAF');
+  assert.equal(img.style.transform, '', 'zoom-pan destroy must clear inline transform');
+  assert.equal(vp.querySelector('.zoom-hud'), null);
+  assert.equal(vp.classList.contains('is-zoomed'), false);
 });

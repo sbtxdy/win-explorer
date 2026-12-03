@@ -49,6 +49,29 @@ function makeSolid1BitPng(width, height) {
   ]);
 }
 
+function makeMinimalOnePagePdf() {
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >>',
+  ];
+  let out = '%PDF-1.4\n';
+  const offsets = [0];
+  for (let i = 0; i < objects.length; i += 1) {
+    const num = i + 1;
+    offsets[num] = Buffer.byteLength(out, 'ascii');
+    out += `${num} 0 obj\n${objects[i]}\nendobj\n`;
+  }
+  const xrefStart = Buffer.byteLength(out, 'ascii');
+  out += `xref\n0 ${objects.length + 1}\n`;
+  out += '0000000000 65535 f \n';
+  for (let num = 1; num <= objects.length; num += 1) {
+    out += `${String(offsets[num]).padStart(10, '0')} 00000 n \n`;
+  }
+  out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`;
+  return Buffer.from(out, 'ascii');
+}
+
 test('win-shell-helper.ps1 is strictly pure ASCII for Windows PowerShell 5.1 locale safety', () => {
   checkPowerShellHelper({ parseAst: false });
   const ps1 = fs.readFileSync(path.join(PLUGIN_ROOT, 'server', 'win-shell-helper.ps1'), 'utf8');
@@ -551,5 +574,195 @@ test('win-shell-helper.ps1 parses cleanly and responds to ping, get_drives, make
         await new Promise((r) => setTimeout(r, 80));
       }
     }
+  }
+});
+
+test('render_pdf_page renders live WinRT PNG without COM handle leak, supports long paths, and isolates corrupt PDFs', { skip: SKIP_PS_SPAWN }, async () => {
+  const worker = new WinShellWorker();
+  const tmpDir = fs.realpathSync.native(makeTempDir('win-explorer-pdf-live-'));
+  try {
+    const initPing = await worker.send('ping');
+    assert.equal(initPing.ok, true);
+    const workerPid = worker.proc?.pid;
+    assert.ok(Number.isInteger(workerPid) && workerPid > 0, 'worker PID should be active');
+
+    // 1) Minimal valid 1-page PDF renders via Windows.Data.Pdf.PdfDocument and releases all COM/file handles immediately.
+    const pdfPath = path.join(tmpDir, 'minimal-one-page.pdf');
+    fs.writeFileSync(pdfPath, makeMinimalOnePagePdf());
+    const rendered = await worker.send('render_pdf_page', { path: pdfPath, pageIndex: 0, maxDim: 160 }, 25000);
+    assert.equal(rendered.ok, true);
+    assert.equal(rendered.pageCount, 1);
+    assert.equal(rendered.pageIndex, 0);
+    assert.equal(rendered.isPasswordProtected, false);
+    assert.ok(
+      typeof rendered.dataUrl === 'string' && rendered.dataUrl.startsWith('data:image/png;base64,'),
+      'render_pdf_page must return a PNG data URL'
+    );
+    assert.ok(rendered.width > 0 && rendered.height > 0);
+
+    const renamedPdf = path.join(tmpDir, 'minimal-one-page-renamed.pdf');
+    fs.renameSync(pdfPath, renamedPdf);
+    fs.unlinkSync(renamedPdf);
+    assert.equal(fs.existsSync(pdfPath), false);
+    assert.equal(fs.existsSync(renamedPdf), false);
+
+    // 2) Long-path PDF (>=260 chars via \\?\ extended prefix) renders cleanly and releases its handle.
+    const seg = 'pdfseg_'.repeat(12);
+    const deepDir = path.join(tmpDir, seg, seg, seg);
+    const extDeepDir = `\\\\?\\${deepDir}`;
+    fs.mkdirSync(extDeepDir, { recursive: true });
+    const longPdf = path.join(deepDir, 'long-doc.pdf');
+    const extLongPdf = `\\\\?\\${longPdf}`;
+    const extLongRenamed = `\\\\?\\${path.join(deepDir, 'long-doc-renamed.pdf')}`;
+    assert.ok(longPdf.length >= 260, `expected >=260 char PDF path, got ${longPdf.length}`);
+    fs.writeFileSync(extLongPdf, makeMinimalOnePagePdf());
+
+    const longRendered = await worker.send('render_pdf_page', { path: extLongPdf, pageIndex: 0, maxDim: 160 }, 25000);
+    assert.equal(longRendered.ok, true);
+    assert.equal(longRendered.pageCount, 1);
+    assert.ok(longRendered.dataUrl.startsWith('data:image/png;base64,'));
+    fs.renameSync(extLongPdf, extLongRenamed);
+    fs.unlinkSync(extLongRenamed);
+
+    // 3) Corrupted PDF returns a clean error without leaking handles or crashing the persistent worker.
+    const corruptPdf = path.join(tmpDir, 'corrupt.pdf');
+    fs.writeFileSync(corruptPdf, Buffer.from('%PDF-1.4\n<<<CORRUPTED_PDF_STREAM>>>\x00\xff\xfe', 'latin1'));
+    await assert.rejects(
+      () => worker.send('render_pdf_page', { path: corruptPdf, pageIndex: 0, maxDim: 160 }, 25000),
+      (err) => err instanceof Error && err.fromHelper === true && err.message.length > 0
+    );
+    fs.unlinkSync(corruptPdf);
+
+    // Immediately verify the exact same worker process is alive and handles both ping and a valid render.
+    const pingAfter = await worker.send('ping');
+    assert.equal(pingAfter.ok, true);
+    assert.equal(worker.proc?.pid, workerPid, 'corrupted PDF must not kill or respawn the persistent PowerShell worker');
+
+    const recoveryPdf = path.join(tmpDir, 'recovery.pdf');
+    fs.writeFileSync(recoveryPdf, makeMinimalOnePagePdf());
+    const recovered = await worker.send('render_pdf_page', { path: recoveryPdf, pageIndex: 0, maxDim: 160 }, 25000);
+    assert.equal(recovered.ok, true);
+    assert.equal(recovered.pageCount, 1);
+    assert.ok(recovered.dataUrl.startsWith('data:image/png;base64,'));
+    fs.unlinkSync(recoveryPdf);
+  } finally {
+    worker.dispose();
+    fs.rmSync(`\\\\?\\${tmpDir}`, { recursive: true, force: true });
+  }
+});
+
+test('make_image_thumb and copy_file handle [bracket] wildcard-sensitive filenames literally on Windows', { skip: SKIP_PS_SPAWN }, async () => {
+  const worker = new WinShellWorker();
+  const tmpDir = fs.realpathSync.native(makeTempDir('win-explorer-bracket-'));
+  try {
+    const bracketPng = path.join(tmpDir, 'shot [1].png');
+    const decoyPng = path.join(tmpDir, 'shot 1.png');
+    fs.writeFileSync(bracketPng, ONE_PX_PNG);
+    // Decoy file with invalid PNG bytes proves [1] is never expanded as a PowerShell wildcard matching "shot 1.png".
+    fs.writeFileSync(decoyPng, Buffer.from('not-a-valid-png', 'utf8'));
+
+    const thumbRes = await worker.send('make_image_thumb', { path: bracketPng, maxDim: 128 });
+    assert.equal(thumbRes.ok, true);
+    assert.ok(thumbRes.dataUrl.startsWith('data:image/'));
+    assert.equal(thumbRes.origWidth, 1);
+    assert.equal(thumbRes.origHeight, 1);
+
+    const copyRes = await worker.send('copy_file', { paths: [bracketPng] });
+    assert.equal(copyRes.ok, true);
+    assert.equal(copyRes.count, 1);
+    assert.equal(copyRes.skipped, 0);
+    assert.equal(copyRes.paths.length, 1);
+    assert.equal(copyRes.paths[0].toLowerCase(), bracketPng.toLowerCase());
+
+    const clipRes = await worker.send('get_clipboard_files', { imageDir: '' });
+    assert.equal(clipRes.ok, true);
+    assert.equal(clipRes.kind, 'files');
+    assert.equal(clipRes.paths.length, 1);
+    assert.equal(clipRes.paths[0].toLowerCase(), bracketPng.toLowerCase());
+  } finally {
+    try {
+      await worker.send('copy_text', { text: '' }, 3000);
+    } catch {
+      // Ignore cleanup clipboard error.
+    }
+    worker.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('get_clipboard_files enforces CF_HDROP 100-item cap and case-insensitive dedup without mutating system clipboard', { skip: SKIP_PS_SPAWN }, async () => {
+  const ps1Path = path.join(PLUGIN_ROOT, 'server', 'win-shell-helper.ps1');
+  const ps1 = fs.readFileSync(ps1Path, 'utf8');
+  const readyMarker = 'Write-B64Response @{ ready = $true; pid = $PID }';
+  assert.equal(ps1.includes(readyMarker), true, 'win-shell-helper.ps1 must contain ready marker');
+  assert.equal(
+    ps1.includes('$snapshot = Read-ClipboardSnapshot $imageDir $preferText'),
+    true,
+    'get_clipboard_files must call Read-ClipboardSnapshot'
+  );
+
+  // Override only Read-ClipboardSnapshot in a temp copy so the real get_clipboard_files loop runs without touching the OS clipboard.
+  const stubOverride = [
+    'function Read-ClipboardSnapshot([string]$imageDir, [bool]$preferText = $false) {',
+    '    $arr = [System.IO.File]::ReadAllLines($imageDir, [System.Text.Encoding]::UTF8)',
+    '    return @{ kind = "files"; paths = $arr }',
+    '}',
+    '',
+  ].join('\n');
+
+  const tmpDir = makeTempDir('win-explorer-hdrop-cap-');
+  const stubScript = path.join(tmpDir, 'win-shell-helper-stub.ps1');
+  fs.writeFileSync(stubScript, ps1.replace(readyMarker, `${stubOverride}${readyMarker}`), 'utf8');
+
+  const worker = new WinShellWorker(stubScript);
+  const runCase = async (name, inputPaths) => {
+    const fixtureFile = path.join(tmpDir, `${name}.txt`);
+    fs.writeFileSync(fixtureFile, inputPaths.join('\n'), 'utf8');
+    return worker.send('get_clipboard_files', { imageDir: fixtureFile });
+  };
+
+  try {
+    const makeUnique = (n) =>
+      Array.from({ length: n }, (_, i) => `C:\\DropCapTest\\File_${String(i).padStart(3, '0')}.txt`);
+
+    // 1) 105 unique paths + case-differing duplicates + blank/relative entries => deduped and capped at 100 with truncated=true.
+    const unique105 = makeUnique(105);
+    const mixed105 = [
+      '',
+      '   ',
+      'relative\\ignored.txt',
+      ...unique105.slice(0, 5),
+      ...unique105.slice(0, 5).map((p) => p.toLowerCase()),
+      ...unique105.slice(5),
+    ];
+    const capRes = await runCase('cap-105', mixed105);
+    assert.equal(capRes.ok, true);
+    assert.equal(capRes.kind, 'files');
+    assert.equal(capRes.paths.length, 100);
+    assert.equal(capRes.truncated, true);
+    assert.equal(new Set(capRes.paths.map((p) => p.toLowerCase())).size, 100);
+    assert.deepEqual(
+      capRes.paths.map((p) => p.toLowerCase()),
+      unique105.slice(0, 100).map((p) => p.toLowerCase())
+    );
+
+    // 2) Exactly 100 unique paths + 10 case-differing duplicates (110 raw) => 100 paths with truncated=false.
+    const unique100 = makeUnique(100);
+    const dedup100 = [...unique100, ...unique100.slice(0, 10).map((p) => p.toUpperCase())];
+    const exactRes = await runCase('exact-100', dedup100);
+    assert.equal(exactRes.ok, true);
+    assert.equal(exactRes.kind, 'files');
+    assert.equal(exactRes.paths.length, 100);
+    assert.equal(exactRes.truncated, false);
+
+    // 3) 101 unique paths (exact cap + 1 boundary) => 100 paths with truncated=true.
+    const boundaryRes = await runCase('boundary-101', makeUnique(101));
+    assert.equal(boundaryRes.ok, true);
+    assert.equal(boundaryRes.kind, 'files');
+    assert.equal(boundaryRes.paths.length, 100);
+    assert.equal(boundaryRes.truncated, true);
+  } finally {
+    worker.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

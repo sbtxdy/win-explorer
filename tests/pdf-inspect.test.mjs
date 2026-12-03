@@ -516,3 +516,338 @@ test('inspectPdfFile skips image/xref/font FlateDecode streams, enforces total i
   assert.equal(res.pdf.text.includes('XREF_LEAK'), false);
   assert.equal(res.pdf.text.includes('ZZZZZZ'), false, 'total inflate budget must stop decoding excess streams');
 });
+
+function utf16beLiteral(str) {
+  const bytes = [0xfe, 0xff];
+  for (const ch of str) {
+    const code = ch.codePointAt(0);
+    if (code > 0xffff) {
+      const v = code - 0x10000;
+      const hi = 0xd800 + (v >> 10);
+      const lo = 0xdc00 + (v & 0x3ff);
+      bytes.push((hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff);
+    } else {
+      bytes.push((code >> 8) & 0xff, code & 0xff);
+    }
+  }
+  let out = '';
+  for (const b of bytes) {
+    if (b === 0x5c || b === 0x28 || b === 0x29) out += `\\${String.fromCharCode(b)}`;
+    else if (b === 0x0a) out += '\\n';
+    else if (b === 0x0d) out += '\\r';
+    else out += String.fromCharCode(b);
+  }
+  return `(${out})`;
+}
+
+test('looksLikeMojibake and inspectPdfFile handle whitespace-heavy tables, Japanese/Korean text, and low vs high FFFD ratios', async (t) => {
+  const dir = useTempDir(t, 'win-explorer-pdf-mojibake-');
+
+  // 1. Whitespace-heavy (> 50% spaces/newlines) CJK + English table text must NOT be misclassified.
+  const tableText = '项目            数值\n\n\nAlpha           100\n\n\nBeta            200\n';
+  const spaceCount = [...tableText].filter((ch) => /\s/.test(ch)).length;
+  assert.ok(spaceCount / tableText.length > 0.5, 'fixture must have > 50% whitespace');
+  assert.equal(looksLikeMojibake(tableText), false);
+
+  // 2. Japanese Kana and Korean Hangul must NOT be misclassified.
+  const jpText = 'こんにちは世界 カタカナテスト';
+  const krText = '안녕하세요 한국어 문서 테스트';
+  assert.equal(looksLikeMojibake(jpText), false);
+  assert.equal(looksLikeMojibake(krText), false);
+
+  // 3. Long normal text (>= 20 non-space) with 1 U+FFFD (< 5%) stays readable; high-ratio U+FFFD is flagged.
+  const oneFffdLong = 'Normal readable document body text with one \uFFFD glitch inside';
+  assert.equal(looksLikeMojibake(oneFffdLong), false);
+  assert.equal(looksLikeMojibake('short \uFFFD text'), true);
+  assert.equal(looksLikeMojibake('abcde\uFFFDfghij\uFFFDklmno\uFFFDpqrst\uFFFD'), true);
+
+  // End-to-end real PDF: whitespace-heavy ASCII table + Japanese/Korean via ToUnicode CMap + 1 isolated FFFD (< 5%).
+  const cmapPairs = [
+    ['0001', '3053'], // こ
+    ['0002', '3093'], // ん
+    ['0003', '30AB'], // カ
+    ['0004', '30BF'], // タ
+    ['0005', 'C548'], // 안
+    ['0006', 'B155'], // 녕
+    ['0007', 'FFFD'], // single isolated replacement char
+  ];
+  const cmapBody =
+    'begincmap\n' +
+    `${cmapPairs.length} beginbfchar\n` +
+    cmapPairs.map(([k, v]) => `<${k}> <${v}>`).join('\n') +
+    '\nendbfchar\nendcmap\n';
+  const content = [
+    'BT /F1 12 Tf 72 720 Td',
+    '(ColA                    100) Tj',
+    '0 -20 Td',
+    '(ColB                    200) Tj',
+    '0 -20 Td',
+    '<0001000200030004000500060007> Tj',
+    'ET',
+  ].join('\n');
+  const pdfPath = writePdf(
+    dir,
+    'cjk-jk-table.pdf',
+    assemblePdf([
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R >>',
+      `<< /Length ${cmapBody.length} >>\nstream\n${cmapBody}\nendstream`,
+      `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    ])
+  );
+  const okRes = await inspectPdfFile(pdfPath);
+  assert.equal(okRes.ok, true, JSON.stringify(okRes));
+  assert.equal(okRes.pdf.textUnreadable, false);
+  assert.equal(okRes.pdf.hasText, true);
+  assert.ok(okRes.pdf.text.includes('ColA'));
+  assert.ok(okRes.pdf.text.includes('こんカタ안녕\uFFFD'));
+
+  // End-to-end real PDF with high ratio of U+FFFD must be flagged textUnreadable: true.
+  const badCmap = 'begincmap\n1 beginbfchar\n<0001> <FFFD>\nendbfchar\nendcmap\n';
+  const badContent = 'BT /F1 12 Tf 72 720 Td <00010001000100010001> Tj ET\n';
+  const badPdfPath = writePdf(
+    dir,
+    'high-fffd.pdf',
+    assemblePdf([
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R >>',
+      `<< /Length ${badCmap.length} >>\nstream\n${badCmap}\nendstream`,
+      `<< /Length ${badContent.length} >>\nstream\n${badContent}\nendstream`,
+    ])
+  );
+  const badRes = await inspectPdfFile(badPdfPath);
+  assert.equal(badRes.ok, true);
+  assert.equal(badRes.pdf.textUnreadable, true);
+  assert.equal(badRes.pdf.hasText, false);
+  assert.equal(badRes.pdf.text, '');
+});
+
+test('extractInfoDict and inspectPdfFile decode literal UTF-16BE BOM and lowercase hex BOM metadata', async (t) => {
+  const dir = useTempDir(t, 'win-explorer-pdf-info-');
+  const literalTitle = utf16beLiteral('季度中文标题');
+  const lowerHexAuthor = `<${utf16beHex('测试作者').toLowerCase()}>`;
+  const dict = `<< /Title ${literalTitle} /Author ${lowerHexAuthor} >>`;
+
+  const parsed = extractInfoDict(dict);
+  assert.equal(parsed.Title, '季度中文标题');
+  assert.equal(parsed.Author, '测试作者');
+
+  const content = 'BT /F1 12 Tf 72 720 Td (Metadata OK) Tj ET\n';
+  const pdfPath = writePdf(
+    dir,
+    'info-bom.pdf',
+    assemblePdf(
+      [
+        '<< /Type /Catalog /Pages 2 0 R >>',
+        '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+        '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>',
+        `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+        dict,
+      ],
+      { rootNum: 1, infoNum: 5 }
+    )
+  );
+  const res = await inspectPdfFile(pdfPath);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.pdf.info.Title, '季度中文标题');
+  assert.equal(res.pdf.info.Author, '测试作者');
+});
+
+test('inspectPdfFile ignores /URI /Encrypt false positives and reaches body text past >16 font streams, >400 DCTDecode streams, and nested /DecodeParms', async (t) => {
+  const dir = useTempDir(t, 'win-explorer-pdf-streams-');
+
+  // 1. /URI (https://example.com/Encrypt) must NOT trigger encrypted: true.
+  const uriContent = 'BT /F1 12 Tf 72 720 Td (Public Link Document) Tj ET\n';
+  const uriPdf = writePdf(
+    dir,
+    'uri-encrypt.pdf',
+    assemblePdf([
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] /Contents 5 0 R >>',
+      '<< /Type /Annot /Subtype /Link /A << /S /URI /URI (https://example.com/Encrypt) >> >>',
+      `<< /Length ${uriContent.length} >>\nstream\n${uriContent}\nendstream`,
+    ])
+  );
+  const uriRes = await inspectPdfFile(uriPdf);
+  assert.equal(uriRes.ok, true, JSON.stringify(uriRes));
+  assert.equal(uriRes.pdf.encrypted, false, '/URI containing /Encrypt must not be flagged as encrypted');
+  assert.equal(uriRes.pdf.hasText, true);
+  assert.ok(uriRes.pdf.text.includes('Public Link Document'));
+
+  // 1b. Compact inline /Encrypt<<...>> without intervening whitespace MUST be detected as encrypted.
+  const compactEncPdf = writePdf(
+    dir,
+    'compact-inline-encrypt.pdf',
+    Buffer.from(
+      '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Size 4/Root 1 0 R/Encrypt<</Filter/Standard/V 2/R 3/Length 128/P -4>>>>\n%%EOF\n',
+      'latin1'
+    )
+  );
+  const compactEncRes = await inspectPdfFile(compactEncPdf);
+  assert.equal(compactEncRes.ok, true, JSON.stringify(compactEncRes));
+  assert.equal(compactEncRes.pdf.encrypted, true, 'compact inline /Encrypt<<...>> must be detected as encrypted');
+  assert.equal(compactEncRes.pdf.canRenderPages, false);
+
+  // 2. >16 font streams (/Length1 + /Subtype /Type1C) + >400 /DCTDecode image streams + nested /DecodeParms Flate stream.
+  const fakeFont = zlib.deflateSync(Buffer.from('BT (SKIPPED_FONT) Tj ET', 'latin1'));
+  const realBody = zlib.deflateSync(Buffer.from('BT /F1 12 Tf 72 720 Td (Body After 430 Skipped Streams) Tj ET\n', 'latin1'));
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '', // placeholder for Page object filled once we know final content obj num
+  ];
+  for (let i = 0; i < 10; i += 1) {
+    objects.push(`<< /Length1 256 /Filter /FlateDecode /Length ${fakeFont.length} >>\nstream\n${fakeFont.toString('latin1')}\nendstream`);
+  }
+  for (let i = 0; i < 10; i += 1) {
+    objects.push(`<< /Subtype /Type1C /Filter /FlateDecode /Length ${fakeFont.length} >>\nstream\n${fakeFont.toString('latin1')}\nendstream`);
+  }
+  for (let i = 0; i < 410; i += 1) {
+    objects.push('<< /Subtype /Image /Filter /DCTDecode /Length 8 >>\nstream\nFAKEJPEG\nendstream');
+  }
+  // Place /DecodeParms << /Predictor 12 >> AFTER /Filter /FlateDecode to exercise balanced outer-dict parsing.
+  objects.push(
+    `<< /Filter /FlateDecode /Length ${realBody.length} /DecodeParms << /Predictor 12 >> >>\nstream\n${realBody.toString('latin1')}\nendstream`
+  );
+  const contentObjNum = objects.length;
+  objects[2] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${contentObjNum} 0 R >>`;
+
+  const heavyPdf = writePdf(dir, 'heavy-skipped.pdf', assemblePdf(objects));
+  const heavyRes = await inspectPdfFile(heavyPdf);
+  assert.equal(heavyRes.ok, true, JSON.stringify(heavyRes));
+  assert.equal(heavyRes.pdf.hasText, true);
+  assert.ok(heavyRes.pdf.text.includes('Body After 430 Skipped Streams'), `got: ${JSON.stringify(heavyRes.pdf.text)}`);
+  assert.equal(heavyRes.pdf.text.includes('SKIPPED_FONT'), false);
+});
+
+test('inspectPdfFile handles 1-byte CMap, odd-length literal with 2-byte CMap, TJ strings with ], and TD/quote/Tm line breaks', async (t) => {
+  const dir = useTempDir(t, 'win-explorer-pdf-ops-');
+
+  // 1. 1-byte CMap (<01> -> '中', <02> -> '文').
+  const oneByteCmap = 'begincmap\n2 beginbfchar\n<01> <4E2D>\n<02> <6587>\nendbfchar\nendcmap\n';
+  const oneByteContent = 'BT /F1 12 Tf 72 720 Td <0102> Tj ET\n';
+  const oneBytePdf = writePdf(
+    dir,
+    'cmap-1byte.pdf',
+    assemblePdf([
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R >>',
+      `<< /Length ${oneByteCmap.length} >>\nstream\n${oneByteCmap}\nendstream`,
+      `<< /Length ${oneByteContent.length} >>\nstream\n${oneByteContent}\nendstream`,
+    ])
+  );
+  const oneByteRes = await inspectPdfFile(oneBytePdf);
+  assert.equal(oneByteRes.ok, true, JSON.stringify(oneByteRes));
+  assert.equal(oneByteRes.pdf.text, '中文');
+
+  // 2. Odd-length literal (ABC) alongside 2-byte CMap + TJ containing literal ']' + TD / ' / " / Tm newlines.
+  const twoByteCmap = 'begincmap\n1 beginbfchar\n<0001> <4E2D>\nendbfchar\nendcmap\n';
+  const opsContent = [
+    'BT',
+    '/F1 12 Tf',
+    '1 0 0 1 72 720 Tm',
+    '(ABC) Tj',
+    '0 -16 TD',
+    '[(a]b) -10 (c)] TJ',
+    "(LineQuote) '",
+    '1 2 (LineDblQuote) "',
+    '1 0 0 1 72 640 Tm',
+    '(LineTm) Tj',
+    'ET',
+  ].join('\n');
+  const opsPdf = writePdf(
+    dir,
+    'ops-edge.pdf',
+    assemblePdf([
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R >>',
+      `<< /Length ${twoByteCmap.length} >>\nstream\n${twoByteCmap}\nendstream`,
+      `<< /Length ${opsContent.length} >>\nstream\n${opsContent}\nendstream`,
+    ])
+  );
+  const opsRes = await inspectPdfFile(opsPdf);
+  assert.equal(opsRes.ok, true, JSON.stringify(opsRes));
+  assert.deepEqual(opsRes.pdf.text.split('\n'), [
+    'ABC',
+    'a]bc',
+    'LineQuote',
+    'LineDblQuote',
+    'LineTm',
+  ]);
+});
+
+test('inspectPdfFile disables WinRT rendering for local symlink resolving to remote UNC and reports realpath timeout', async (t) => {
+  const dir = useTempDir(t, 'win-explorer-pdf-remote-sym-');
+  t.after(() => resetRemoteProbeState());
+  resetRemoteProbeState();
+
+  const pdfBuf = buildMinimalOnePagePdf();
+  const localLinkPdf = writePdf(dir, 'link-to-remote.pdf', pdfBuf);
+  const remoteUncPdf = '\\\\nas\\share\\doc.pdf';
+
+  const origRealpath = fs.promises.realpath;
+  const origOpen = fs.promises.open;
+  const origLstat = fs.promises.lstat;
+  const origReadlink = fs.promises.readlink;
+
+  // 1. Local path resolving via realpath to remote UNC -> canRenderPages === false, remote === true.
+  const rpMock1 = t.mock.method(fs.promises, 'realpath', async (p, ...rest) => {
+    if (p === localLinkPdf) return remoteUncPdf;
+    return origRealpath.call(fs.promises, p, ...rest);
+  });
+  const openMock1 = t.mock.method(fs.promises, 'open', async (p, ...rest) => {
+    if (p === remoteUncPdf) return origOpen.call(fs.promises, localLinkPdf, ...rest);
+    return origOpen.call(fs.promises, p, ...rest);
+  });
+
+  const remoteSymRes = await inspectPdfFile(localLinkPdf, {
+    knownDrives: SAMPLE_DRIVES,
+    prefetchedMeta: {
+      exists: true,
+      isDirectory: false,
+      isBrokenLink: false,
+      size: pdfBuf.length,
+    },
+  });
+  assert.equal(remoteSymRes.ok, true, JSON.stringify(remoteSymRes));
+  assert.equal(remoteSymRes.pdf.remote, true);
+  assert.equal(remoteSymRes.pdf.canRenderPages, false);
+  assert.ok(remoteSymRes.pdf.text.includes('Hello WinRT PDF'));
+  rpMock1.mock.restore();
+  openMock1.mock.restore();
+
+  // 2. Local symlink pointing to remote UNC with hanging realpath -> { ok: false, timedOut: true }.
+  resetRemoteProbeState();
+  const lstatMock = t.mock.method(fs.promises, 'lstat', async (p, ...rest) => {
+    if (p === localLinkPdf) return { isSymbolicLink: () => true };
+    return origLstat.call(fs.promises, p, ...rest);
+  });
+  const readlinkMock = t.mock.method(fs.promises, 'readlink', async (p, ...rest) => {
+    if (p === localLinkPdf) return remoteUncPdf;
+    return origReadlink.call(fs.promises, p, ...rest);
+  });
+  const slowRpMock = t.mock.method(fs.promises, 'realpath', async (p, ...rest) => {
+    if (p === localLinkPdf) {
+      await new Promise((r) => setTimeout(r, 200));
+      return remoteUncPdf;
+    }
+    return origRealpath.call(fs.promises, p, ...rest);
+  });
+
+  const timedRes = await inspectPdfFile(localLinkPdf, {
+    knownDrives: SAMPLE_DRIVES,
+    remoteTimeoutMs: 40,
+  });
+  assert.equal(timedRes.ok, false);
+  assert.equal(timedRes.timedOut, true);
+  assert.match(timedRes.error, /超时/);
+
+  slowRpMock.mock.restore();
+  readlinkMock.mock.restore();
+  lstatMock.mock.restore();
+});

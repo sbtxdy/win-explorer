@@ -231,24 +231,147 @@ test('inspectSqliteFile skips remote/SMB paths, non-SQLite headers, oversized fi
     assert.equal(symRemoteRes.remoteSkipped, true);
     assert.equal(loaderCalled, false);
 
-    // 4. Header read timeout via runRemoteIo closes leaked handle cleanly.
+    // 4. Header read timeout via runRemoteIo aborts inspectSqliteFile cleanly and closes leaked handle.
     resetRemoteProbeState();
     let leakedClosed = false;
-    fs.promises.open = async (p, ...rest) => {
-      if (p === realHdr) {
-        await new Promise((r) => setTimeout(r, 120));
-        return { close: async () => { leakedClosed = true; } };
-      }
-      return origOpen.call(fs.promises, p, ...rest);
-    };
-    // Force timeoutMs > 0 by simulating local slow header probe via non-remote path? runRemoteIo only enforces timeout when timeoutMs > 0;
-    // verify non-SQLite / tool-harness integration directly below.
-    fs.promises.open = origOpen;
-    assert.equal(leakedClosed, false);
+    let unhandledErr = null;
+    const onUnhandled = (err) => { unhandledErr = err; };
+    process.on('unhandledRejection', onUnhandled);
+    const origLstat = fs.promises.lstat;
+    const slowRemoteDb = 'Z:\\shared\\slow-header.sqlite';
+    try {
+      fs.promises.lstat = async (p, ...rest) => {
+        if (p === slowRemoteDb) {
+          return { isSymbolicLink: () => false };
+        }
+        return origLstat.call(fs.promises, p, ...rest);
+      };
+      fs.promises.open = async (p, ...rest) => {
+        if (p === slowRemoteDb) {
+          await new Promise((r) => setTimeout(r, 120));
+          return { close: async () => { leakedClosed = true; } };
+        }
+        return origOpen.call(fs.promises, p, ...rest);
+      };
+      const t0 = Date.now();
+      const timedHdrRes = await inspectSqliteFile(slowRemoteDb, {
+        knownDrives: SAMPLE_DRIVES,
+        isRemote: false,
+        remoteTimeoutMs: 40,
+        realpath: async (p) => p,
+        prefetchedMeta: {
+          exists: true,
+          isDirectory: false,
+          isBrokenLink: false,
+          size: 4096,
+          path: slowRemoteDb,
+          name: 'slow-header.sqlite',
+          ext: '.sqlite',
+        },
+        sqliteLoader: trackingLoader,
+      });
+      const elapsed = Date.now() - t0;
+      assert.equal(timedHdrRes.ok, false);
+      assert.equal(timedHdrRes.timedOut, true);
+      assert.match(timedHdrRes.error, /超时/);
+      assert.equal(loaderCalled, false);
+      assert.ok(elapsed < 1000, `header read timeout should abort promptly, took ${elapsed}ms`);
+
+      await new Promise((r) => setTimeout(r, 160));
+      assert.equal(leakedClosed, true, 'late-resolving FileHandle must be closed after timeout');
+      assert.equal(unhandledErr, null, 'timeout cleanup must not leak unhandled rejections');
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      fs.promises.lstat = origLstat;
+      fs.promises.open = origOpen;
+    }
   } finally {
     fs.promises.open = origOpen;
     resetRemoteProbeState();
   }
+});
+
+test('inspectSqliteFile handles 64-bit BigInts beyond MAX_SAFE_INTEGER, Infinity REALs, BLOB/NULL, and GENERATED columns', { skip: !hasNodeSqlite }, async (t) => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const tmpDir = useTempDir(t, 'win-explorer-sqlite-types-');
+  const dbPath = path.join(tmpDir, 'types.sqlite');
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE metrics (
+        id INTEGER PRIMARY KEY,
+        big_val INTEGER,
+        real_val REAL,
+        raw_blob BLOB,
+        note TEXT
+      );
+      INSERT INTO metrics VALUES (1, 13384512000123456, 3.14, X'DEADBEEF', 'webkit-ts');
+      INSERT INTO metrics VALUES (2, 1890123456789012345, 1e999, NULL, 'snowflake');
+      INSERT INTO metrics VALUES (3, -9223372036854775807, -1e999, X'0102', 'neg-i64');
+      INSERT INTO metrics VALUES (4, 9007199254740991, 0.0, NULL, 'max-safe');
+      INSERT INTO metrics VALUES (5, -9007199254740991, -42.5, NULL, 'min-safe');
+      INSERT INTO metrics VALUES (6, 9007199254740992, NULL, NULL, 'unsafe-plus-1');
+
+      CREATE TABLE orders (
+        id INTEGER PRIMARY KEY,
+        item TEXT NOT NULL,
+        price INTEGER NOT NULL,
+        qty INTEGER NOT NULL,
+        total INTEGER GENERATED ALWAYS AS (price * qty) VIRTUAL,
+        summary TEXT GENERATED ALWAYS AS (item || ':' || (price * qty)) STORED
+      );
+      INSERT INTO orders (id, item, price, qty) VALUES (1, 'apple', 3, 4);
+      INSERT INTO orders (id, item, price, qty) VALUES (2, 'book', 25, 2);
+    `);
+  } finally {
+    db.close();
+  }
+
+  // 1. 64-bit integer precision + REAL Infinity + BLOB + NULL without ERR_OUT_OF_RANGE.
+  const metricsRes = await inspectSqliteFile(dbPath, { table: 'metrics', limit: 20, offset: 0 });
+  assert.equal(metricsRes.ok, true, JSON.stringify(metricsRes));
+  assert.equal(metricsRes.sqlite.queryError, null);
+  assert.equal(metricsRes.sqlite.rows.length, 6);
+
+  // Row 1: Chrome WebKit microsecond timestamp (> MAX_SAFE_INTEGER) -> exact string; BLOB -> formatted tag.
+  assert.strictEqual(metricsRes.sqlite.rows[0][0], 1);
+  assert.strictEqual(metricsRes.sqlite.rows[0][1], '13384512000123456');
+  assert.strictEqual(metricsRes.sqlite.rows[0][2], 3.14);
+  assert.strictEqual(metricsRes.sqlite.rows[0][3], '[BLOB 4 B]');
+  assert.strictEqual(metricsRes.sqlite.rows[0][4], 'webkit-ts');
+
+  // Row 2: Snowflake ID -> exact string; 1e999 -> 'Infinity'; NULL -> null.
+  assert.strictEqual(metricsRes.sqlite.rows[1][1], '1890123456789012345');
+  assert.strictEqual(metricsRes.sqlite.rows[1][2], 'Infinity');
+  assert.strictEqual(metricsRes.sqlite.rows[1][3], null);
+
+  // Row 3: Negative 64-bit int -> exact string; -1e999 -> '-Infinity'.
+  assert.strictEqual(metricsRes.sqlite.rows[2][1], '-9223372036854775807');
+  assert.strictEqual(metricsRes.sqlite.rows[2][2], '-Infinity');
+  assert.strictEqual(metricsRes.sqlite.rows[2][3], '[BLOB 2 B]');
+
+  // Rows 4-5: Exact safe integer boundaries stay JS numbers.
+  assert.strictEqual(typeof metricsRes.sqlite.rows[3][1], 'number');
+  assert.strictEqual(metricsRes.sqlite.rows[3][1], Number.MAX_SAFE_INTEGER);
+  assert.strictEqual(typeof metricsRes.sqlite.rows[4][1], 'number');
+  assert.strictEqual(metricsRes.sqlite.rows[4][1], Number.MIN_SAFE_INTEGER);
+
+  // Row 6: MAX_SAFE_INTEGER + 1 stays exact decimal string.
+  assert.strictEqual(metricsRes.sqlite.rows[5][1], '9007199254740992');
+  assert.strictEqual(metricsRes.sqlite.rows[5][2], null);
+
+  // 2. GENERATED ALWAYS AS (...) VIRTUAL & STORED columns appear in columns and rows.
+  const ordersRes = await inspectSqliteFile(dbPath, { table: 'orders', limit: 10, offset: 0 });
+  assert.equal(ordersRes.ok, true, JSON.stringify(ordersRes));
+  assert.equal(ordersRes.sqlite.queryError, null);
+  assert.deepEqual(
+    ordersRes.sqlite.columns.map((c) => c.name),
+    ['id', 'item', 'price', 'qty', 'total', 'summary']
+  );
+  assert.deepEqual(ordersRes.sqlite.rows, [
+    [1, 'apple', 3, 4, 12, 'apple:12'],
+    [2, 'book', 25, 2, 50, 'book:50'],
+  ]);
 });
 
 test('inspect_sqlite_file tool is app-only and handles real DBs and graceful fallbacks through tool harness', { skip: !hasNodeSqlite }, async (t) => {
