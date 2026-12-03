@@ -13,7 +13,8 @@ test('question delivery reserves once, records the actual channel, and rejects s
   const { card } = await normalizeQuestionCardInput(cardInput);
   questionStore.saveCard(card);
   const call = (args) => handleSubmitQuestionAnswer({ cardId: card.cardId, ...args }, { questionStore });
-  const draft = { answers: { q1: '代码' }, mode: 'send', phase: 'prepare' };
+  const draft = { answers: { q1: '代码' }, phase: 'prepare' };
+  assert.equal((await call({ answers: { q1: '代码' } })).isError, true, 'missing phase must be rejected');
   const prepared = (await call(draft)).structuredContent.submission;
   assert.equal(prepared.deliveredVia, 'pending');
   assert.ok(prepared.deliveryId);
@@ -34,7 +35,8 @@ test('recovery reuses a unique stored question and avoids choosing between repea
   questionStore.saveCard(card);
   const lookup = () => handleGetQuestionState({ cardInput }, { questionStore });
   assert.equal((await lookup()).structuredContent.card.cardId, card.cardId);
-  await handleSubmitQuestionAnswer({ cardId: card.cardId, answers: { q1: '旧回答' } }, { questionStore });
+  const oldSub = await handleSubmitQuestionAnswer({ cardId: card.cardId, phase: 'prepare', answers: { q1: '旧回答' } }, { questionStore });
+  await handleSubmitQuestionAnswer({ cardId: card.cardId, phase: 'commit', deliveryId: oldSub.structuredContent.submission.deliveryId, deliveredVia: 'message' }, { questionStore });
   assert.equal((await lookup()).isError, true, 'Input recovery must never load a previous conversation answer');
   questionStore.saveCard((await normalizeQuestionCardInput(cardInput)).card);
   assert.equal((await lookup()).isError, true);

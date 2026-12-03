@@ -358,42 +358,56 @@ test('ask_card warns on missing ref files, supports allowOverwrite resubmit, and
     statSpy.mock.restore();
     h.setDrivesMock([], []);
 
-    const attachRes = await h.handle('submit_question_answer', {
+    const missingPhaseRes = await h.handle('submit_question_answer', {
       cardId,
-      mode: 'attach',
       answers: { env: { selected: ['local'], files: [pastedFile] } },
     });
-    assert.equal(attachRes.isError, undefined);
-    assert.ok(attachRes.structuredContent.formattedText.includes('本地插件目录'));
+    assert.equal(missingPhaseRes.isError, true);
 
     const stateBeforeSend = await h.handle('get_question_state', { cardId });
     assert.equal(stateBeforeSend.structuredContent.submission, null);
 
-    const sendRes = await h.handle('submit_question_answer', {
+    const prepRes = await h.handle('submit_question_answer', {
       cardId,
-      mode: 'send',
+      phase: 'prepare',
       answers: { env: { selected: ['local'], files: [pastedFile] } },
     });
-    assert.equal(sendRes.structuredContent.alreadySubmitted, false);
+    assert.equal(prepRes.structuredContent.alreadySubmitted, false);
+    assert.ok(prepRes.structuredContent.formattedText.includes('本地插件目录'));
+    const firstDeliveryId = prepRes.structuredContent.submission.deliveryId;
+    const commitRes = await h.handle('submit_question_answer', {
+      cardId,
+      phase: 'commit',
+      deliveryId: firstDeliveryId,
+      deliveredVia: 'message',
+    });
+    assert.equal(commitRes.isError, undefined);
 
-    // Duplicate send without allowOverwrite returns alreadySubmitted=true with original receipt.
+    // Duplicate prepare without allowOverwrite returns alreadySubmitted=true with original receipt.
     const dupSend = await h.handle('submit_question_answer', {
       cardId,
-      mode: 'send',
+      phase: 'prepare',
       answers: { env: { selected: ['skip'] } },
     });
     assert.equal(dupSend.structuredContent.alreadySubmitted, true);
     assert.ok(dupSend.structuredContent.formattedText.includes('本地插件目录'));
 
-    // Explicit edit-resubmit with allowOverwrite=true updates persisted submission.
+    // Explicit edit-resubmit with allowOverwrite=true + previousDeliveryId updates persisted submission.
     const overwriteSend = await h.handle('submit_question_answer', {
       cardId,
-      mode: 'send',
+      phase: 'prepare',
       allowOverwrite: true,
+      previousDeliveryId: firstDeliveryId,
       answers: { env: { selected: ['skip'] } },
     });
     assert.equal(overwriteSend.structuredContent.alreadySubmitted, false);
     assert.ok(overwriteSend.structuredContent.formattedText.includes('暂不发布'));
+    await h.handle('submit_question_answer', {
+      cardId,
+      phase: 'commit',
+      deliveryId: overwriteSend.structuredContent.submission.deliveryId,
+      deliveredVia: 'message',
+    });
     const stateAfterEdit = await h.handle('get_question_state', { cardId });
     assert.ok(stateAfterEdit.structuredContent.submission.formattedText.includes('暂不发布'));
   } finally {
@@ -533,7 +547,7 @@ test('CF_HDROP clipboard files and all path-probing tools stay async and bound o
       cardId: askRes.structuredContent.card.cardId,
       answers: { q1: { text: 'ok', files: ['Z:\\offline\\ref.png', '\\\\offline-nas\\share\\clip.pdf#L2'] } },
       extraFiles: ['\\\\offline-nas\\share\\extra.txt', 'Z:\\offline\\b.docx'],
-      mode: 'attach',
+      phase: 'prepare',
     });
     assert.equal(submitRes.isError, undefined);
     assert.equal(submitRes.structuredContent.submission.extraFiles.length, 2);
@@ -867,11 +881,12 @@ test('question drafts persist until submit, protect referenced screenshots from 
     assert.ok(picked.structuredContent.items[0].thumbDataUrl.startsWith('data:image/png;base64,'));
 
     // Submitting clears draft.
-    await h.handle('submit_question_answer', {
+    const draftPrep = await h.handle('submit_question_answer', {
       cardId,
-      mode: 'send',
+      phase: 'prepare',
       answers: { q1: { selected: ['o1'] }, q2: { text: '最终提交' } },
     });
+    assert.equal(draftPrep.isError, undefined);
     const afterSub = await h.handle('get_question_state', { cardId });
     assert.equal(afterSub.structuredContent.draft, null);
     assert.ok(afterSub.structuredContent.submission);

@@ -15,12 +15,19 @@ import {
   REMOTE_PROBE_TIMEOUT_MS,
   errorResult,
   formatMissingNotice,
-  requireExistingPath,
+  requireExistingFile,
   resolveDrivesForPaths,
   resolveKnownDrives,
 } from './common.mjs';
 
 const EXPLICIT_LOCAL_PATH_RE = /^(?:["']?)(?:[a-zA-Z]:[\\/]|file:\/\/|\/[a-zA-Z](?:\/|$)|~[\\/])/i;
+
+function isParsedPathRemote(parsed, knownDrives) {
+  return (
+    isRemoteOrNetworkPath(parsed.literal, knownDrives) ||
+    Boolean(parsed.stripped && isRemoteOrNetworkPath(parsed.stripped, knownDrives))
+  );
+}
 
 function parseExplicitTextPaths(rawText, maxLen = MAX_CARD_ATTACHMENTS) {
   if (typeof rawText !== 'string' || !rawText.trim()) return [];
@@ -33,13 +40,7 @@ function parseExplicitTextPaths(rawText, maxLen = MAX_CARD_ATTACHMENTS) {
   for (const line of lines) {
     if (!EXPLICIT_LOCAL_PATH_RE.test(line)) return [];
     const parsed = parsePathReferenceLexical(line);
-    if (
-      !parsed.literal ||
-      isRemoteOrNetworkPath(parsed.literal) ||
-      (parsed.stripped && isRemoteOrNetworkPath(parsed.stripped))
-    ) {
-      return [];
-    }
+    if (!parsed.literal || isParsedPathRemote(parsed)) return [];
     candidates.push(parsed);
   }
   return candidates;
@@ -49,12 +50,7 @@ async function extractExistingTextPaths(candidates, knownDrives = []) {
   if (!candidates.length) return [];
   const targets = [];
   for (const parsed of candidates) {
-    if (
-      isRemoteOrNetworkPath(parsed.literal, knownDrives) ||
-      (parsed.stripped && isRemoteOrNetworkPath(parsed.stripped, knownDrives))
-    ) {
-      return [];
-    }
+    if (isParsedPathRemote(parsed, knownDrives)) return [];
     if (!parsed.stripped) {
       if (!(await pathExistsAsync(parsed.literal))) return [];
       targets.push(parsed.literal);
@@ -69,14 +65,18 @@ async function extractExistingTextPaths(candidates, knownDrives = []) {
   return targets;
 }
 
-async function handleAskCard(args, { shell, questionStore }) {
-  shell.warmUp();
-  const refCandidates = [args.baseDir, ...(Array.isArray(args.files) ? args.files : [])];
+async function normalizeCardWithDrives(cardArgs, shell) {
+  const refCandidates = [cardArgs.baseDir, ...(Array.isArray(cardArgs.files) ? cardArgs.files : [])];
   const knownDrives = await resolveDrivesForPaths(refCandidates, shell);
-  const parsed = await normalizeQuestionCardInput(args, {
+  return normalizeQuestionCardInput(cardArgs, {
     knownDrives,
     remoteTimeoutMs: REMOTE_PROBE_TIMEOUT_MS,
   });
+}
+
+async function handleAskCard(args, { shell, questionStore }) {
+  shell.warmUp();
+  const parsed = await normalizeCardWithDrives(args, shell);
   if (!parsed.ok) {
     return errorResult(`提问卡片参数校验失败：\n- ${parsed.issues.join('\n- ')}`);
   }
@@ -116,15 +116,7 @@ export async function handleGetQuestionState(args, { questionStore, shell } = {}
   let record = questionStore?.getRecord(args.cardId) || null;
   let parsed = null;
   if (args.cardInput && !args.cardId) {
-    const refCandidates = [
-      args.cardInput.baseDir,
-      ...(Array.isArray(args.cardInput.files) ? args.cardInput.files : []),
-    ];
-    const knownDrives = await resolveDrivesForPaths(refCandidates, shell);
-    parsed = await normalizeQuestionCardInput(args.cardInput, {
-      knownDrives,
-      remoteTimeoutMs: REMOTE_PROBE_TIMEOUT_MS,
-    });
+    parsed = await normalizeCardWithDrives(args.cardInput, shell);
     if (!parsed.ok) return errorResult(parsed.issues.join('\n'));
     record = questionStore?.findMatchingRecord(parsed.card);
   }
@@ -148,7 +140,7 @@ export async function handleGetQuestionState(args, { questionStore, shell } = {}
 const DELIVERY_CHANNELS = new Set(['message', 'context', 'clipboard', 'failed']);
 const DELIVERY_LEASE_MS = 90_000;
 
-function collectRawAttachmentPaths(answers, extraFiles) {
+function resolveAttachmentDrives(answers, extraFiles, shell) {
   const paths = [];
   if (answers && typeof answers === 'object') {
     for (const val of Object.values(answers)) {
@@ -157,10 +149,8 @@ function collectRawAttachmentPaths(answers, extraFiles) {
       }
     }
   }
-  if (Array.isArray(extraFiles)) {
-    paths.push(...extraFiles);
-  }
-  return paths;
+  if (Array.isArray(extraFiles)) paths.push(...extraFiles);
+  return resolveDrivesForPaths(paths, shell);
 }
 
 function submissionResult(submission, alreadySubmitted = false) {
@@ -198,39 +188,32 @@ export async function handleSubmitQuestionAnswer(args, { questionStore, shell } 
     return saved ? submissionResult(submission) : errorResult('卡片回执已更新，请重新读取');
   }
 
-  const mode = args.mode === 'attach' ? 'attach' : 'send';
-  const preparing = args.phase === 'prepare';
-  if (previous && (preparing || mode === 'send')) {
+  if (args.phase !== 'prepare') {
+    return errorResult('无效的提交阶段，仅支持 prepare 或 commit');
+  }
+  if (previous) {
     const busy = previous.deliveredVia === 'pending' && Date.now() - previous.submittedAt < DELIVERY_LEASE_MS;
-    const staleEdit = preparing && args.previousDeliveryId !== previous.deliveryId;
+    const staleEdit = args.previousDeliveryId !== previous.deliveryId;
     if (!args.allowOverwrite || busy || staleEdit) return submissionResult(previous, true);
   }
-  const rawAttachmentPaths = collectRawAttachmentPaths(args.answers, args.extraFiles);
-  const knownDrives = await resolveDrivesForPaths(rawAttachmentPaths, shell);
+  const knownDrives = await resolveAttachmentDrives(args.answers, args.extraFiles, shell);
   const validated = await validateAndNormalizeAnswers(card, args.answers, args.extraFiles, {
     knownDrives,
     remoteTimeoutMs: REMOTE_PROBE_TIMEOUT_MS,
   });
-  if (!validated.ok) {
-    return errorResult(validated.error);
-  }
+  if (!validated.ok) return errorResult(validated.error);
 
-  const formattedText = formatAnswerMessage(card, validated.answers, validated.extraFiles);
   const submission = {
     answers: validated.answers,
     extraFiles: validated.extraFiles,
-    formattedText,
-    ...(preparing ? { deliveryId: randomUUID() } : {}),
-    deliveredVia: preparing ? 'pending' : mode,
+    formattedText: formatAnswerMessage(card, validated.answers, validated.extraFiles),
+    deliveryId: randomUUID(),
+    deliveredVia: 'pending',
     submittedAt: Date.now(),
   };
-
-  // Older cards use mode alone. Their attach call still formats without saving.
-  if (preparing || mode === 'send') {
-    const saved = questionStore?.saveSubmission(args.cardId, card, submission, (current) =>
-      current?.deliveryId === previous?.deliveryId && current?.submittedAt === previous?.submittedAt);
-    if (!saved) return errorResult('回答记录已更新或存储不可用，请重新读取卡片');
-  }
+  const saved = questionStore?.saveSubmission(args.cardId, card, submission, (current) =>
+    current?.deliveryId === previous?.deliveryId && current?.submittedAt === previous?.submittedAt);
+  if (!saved) return errorResult('回答记录已更新或存储不可用，请重新读取卡片');
   return submissionResult(submission);
 }
 
@@ -246,47 +229,33 @@ async function attachImageThumb(item, options) {
 async function handleReadClipboardFiles(args, { shell, questionStore, pastedImagesDir }) {
   const preferText = Boolean(args && args.preferText);
   const raw = typeof shell.readFilesFromSystemClipboard === 'function'
-    ? (preferText
-      ? await shell.readFilesFromSystemClipboard(pastedImagesDir || '', { preferText: true })
-      : await shell.readFilesFromSystemClipboard(pastedImagesDir || ''))
+    ? await shell.readFilesFromSystemClipboard(pastedImagesDir || '', ...(preferText ? [{ preferText: true }] : []))
     : { kind: 'empty', paths: [], text: '', truncated: false };
   let kind = raw.kind || 'empty';
+  let resolved = { items: [], truncated: false, omittedCount: 0 };
   const rawPaths = Array.isArray(raw.paths) ? raw.paths : [];
-  let items = [];
-  let listTruncated = false;
-  let omittedCount = 0;
   if (rawPaths.length > 0) {
     const knownDrives = kind !== 'image' ? await resolveDrivesForPaths(rawPaths, shell) : [];
-    const resolved = await resolveFileListWithMeta(rawPaths, {
+    resolved = await resolveFileListWithMeta(rawPaths, {
       maxLen: MAX_CARD_ATTACHMENTS,
       knownDrives,
       remoteTimeoutMs: kind === 'image' ? 0 : REMOTE_PROBE_TIMEOUT_MS,
       literalOnly: true,
     });
-    items = resolved.items;
-    listTruncated = resolved.truncated;
-    omittedCount = resolved.omittedCount;
-  }
-
-  if (args && args.parseTextPaths && items.length === 0 && kind === 'text' && raw.text) {
+  } else if (args && args.parseTextPaths && kind === 'text' && raw.text) {
     const candidateTargets = parseExplicitTextPaths(raw.text, MAX_CARD_ATTACHMENTS);
     if (candidateTargets.length > 0) {
-      const knownDrives = await resolveKnownDrives(shell);
-      const textPaths = await extractExistingTextPaths(candidateTargets, knownDrives);
+      const textPaths = await extractExistingTextPaths(candidateTargets, await resolveKnownDrives(shell));
       if (textPaths.length > 0) {
-        const resolved = await resolveFileListWithMeta(textPaths, {
+        resolved = await resolveFileListWithMeta(textPaths, {
           maxLen: MAX_CARD_ATTACHMENTS,
           literalOnly: true,
         });
-        items = resolved.items;
-        listTruncated = resolved.truncated;
-        omittedCount = resolved.omittedCount;
-        if (items.length > 0) {
-          kind = 'text_paths';
-        }
+        if (resolved.items.length > 0) kind = 'text_paths';
       }
     }
   }
+  const { items, truncated: listTruncated, omittedCount } = resolved;
 
   if (kind === 'image' && items.length > 0 && items[0].exists) {
     await attachImageThumb(items[0], { shell });
@@ -330,15 +299,12 @@ async function handleSaveQuestionDraft(args, { questionStore, shell } = {}) {
   if (!card || card.cardId !== cardId) {
     return errorResult('未找到对应的提问卡片定义');
   }
-  const rawAttachmentPaths = collectRawAttachmentPaths(args.answers, args.extraFiles);
-  const knownDrives = await resolveDrivesForPaths(rawAttachmentPaths, shell);
+  const knownDrives = await resolveAttachmentDrives(args.answers, args.extraFiles, shell);
   const normalized = await normalizeDraftInput(card, args.answers, args.extraFiles, {
     knownDrives,
     remoteTimeoutMs: REMOTE_PROBE_TIMEOUT_MS,
   });
-  if (!normalized.ok) {
-    return errorResult(normalized.error);
-  }
+  if (!normalized.ok) return errorResult(normalized.error);
   const saved = questionStore?.saveDraft?.(cardId, card, normalized.draft);
   return {
     content: [{ type: 'text', text: saved ? '草稿已暂存' : '跳过草稿暂存' }],
@@ -351,20 +317,18 @@ async function handleSaveQuestionDraft(args, { questionStore, shell } = {}) {
 }
 
 async function handleGetImagePreview(args, { shell } = {}) {
-  const knownDrives = await resolveDrivesForPaths([args.path], shell);
-  const check = await requireExistingPath(args.path, '图片文件不存在', {
+  const check = await requireExistingFile(args.path, {
     shell,
-    knownDrives,
+    notFoundPrefix: '图片文件不存在',
     remoteTimeoutMs: REMOTE_PROBE_TIMEOUT_MS,
-    includeMeta: true,
-    literalOnly: true,
+    allowDirectory: true,
   });
   if (!check.ok) return check.error;
   const maxDim = Number.isFinite(args.maxDim) ? args.maxDim : 160;
   const preview = await readImagePreviewDataUrl(check.targetPath, {
     maxDim,
     shell,
-    knownDrives,
+    knownDrives: check.knownDrives,
     remoteTimeoutMs: REMOTE_PROBE_TIMEOUT_MS,
     prefetchedMeta: check.meta,
   });
@@ -510,7 +474,6 @@ export const QUESTION_TOOLS = [
           cardId: { type: 'string' },
           answers: { type: 'object' },
           extraFiles: { type: 'array', items: { type: 'string' } },
-          mode: { type: 'string', enum: ['send', 'attach'] },
           phase: { type: 'string', enum: ['prepare', 'commit'] },
           deliveryId: { type: 'string' },
           previousDeliveryId: { type: 'string' },
@@ -519,7 +482,7 @@ export const QUESTION_TOOLS = [
           allowOverwrite: { type: 'boolean' },
           cardSnapshot: { type: 'object' },
         },
-        required: ['cardId'],
+        required: ['cardId', 'phase'],
       },
       _meta: { ui: { visibility: ['app'] } },
     },

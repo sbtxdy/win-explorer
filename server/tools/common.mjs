@@ -101,6 +101,35 @@ export async function requireExistingPath(
   };
 }
 
+export async function requireExistingFile(
+  rawPath,
+  {
+    notFoundPrefix = '文件或目录不存在',
+    shell = null,
+    remoteTimeoutMs = REMOTE_ACTION_TIMEOUT_MS,
+    allowDirectory = false,
+    dirError = '目标是文件夹，无法作为文件读取',
+    brokenLinkError = '符号链接目标已失效',
+  } = {}
+) {
+  const knownDrives = await resolveDrivesForPaths([rawPath], shell);
+  const check = await requireExistingPath(rawPath, notFoundPrefix, {
+    shell,
+    knownDrives,
+    remoteTimeoutMs,
+    includeMeta: true,
+    literalOnly: true,
+  });
+  if (!check.ok) return check;
+  if (!allowDirectory && check.isDirectory) {
+    return { ok: false, error: errorResult(dirError) };
+  }
+  if (!allowDirectory && check.meta?.isBrokenLink) {
+    return { ok: false, error: errorResult(brokenLinkError) };
+  }
+  return { ...check, knownDrives };
+}
+
 export function collectRawInputPaths(args) {
   const rawList = [];
   if (Array.isArray(args?.paths)) {

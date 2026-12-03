@@ -6,6 +6,14 @@ import zlib from 'node:zlib';
 import { getImageMimeType } from './file-preview.mjs';
 import { REMOTE_ACTION_TIMEOUT_MS, getRemoteProbeTimeoutMs } from './fs-browse.mjs';
 import { IS_WIN, TIMEOUT_SENTINEL, inspectFilePathAsync, runRemoteIo } from './paths.mjs';
+import {
+  closeHandle,
+  decodeTextChunk,
+  detectUtf16Bom,
+  hasPrefetchedMeta,
+  openReadHandle as openReadHandleRaw,
+  readHandleAt,
+} from './preview-common.mjs';
 
 export const MAX_LIST_ENTRIES = 5000;
 export const MAX_CD_BYTES = 32 * 1024 * 1024;
@@ -19,12 +27,6 @@ export const TAR_TOOL_TIMEOUT_MS = 12000;
 export const SYSTEM_TAR_EXE = 'C:\\Windows\\System32\\tar.exe';
 export const REMOTE_ARCHIVE_TIMEOUT_REASON = '读取网络压缩包超时，请稍后重试或用系统默认程序打开';
 
-const ARCHIVE_EXTS = new Set([
-  '.zip', '.jar', '.war', '.apk', '.epub', '.cbz', '.xpi',
-  '.tar', '.gz', '.tgz', '.tar.gz', '.tar.bz2', '.tbz2', '.tar.xz', '.txz', '.tar.zst',
-  '.7z', '.rar', '.bz2', '.xz', '.zst',
-]);
-
 const BINARY_ENTRY_REASON = '二进制条目，请使用系统默认程序解压查看';
 
 const inflateRawAsync = promisify(zlib.inflateRaw);
@@ -35,15 +37,6 @@ class RemoteTimeoutError extends Error {
     this.name = 'RemoteTimeoutError';
     this.code = 'REMOTE_TIMEOUT';
   }
-}
-
-export function isArchivePath(filePath) {
-  const lower = String(filePath || '').toLowerCase();
-  if (!lower) return false;
-  for (const ext of ARCHIVE_EXTS) {
-    if (ext.indexOf('.', 1) !== -1 && lower.endsWith(ext)) return true;
-  }
-  return ARCHIVE_EXTS.has(path.extname(lower));
 }
 
 export function normalizeEntryPath(entryPath) {
@@ -65,50 +58,15 @@ function entryBaseName(entryPath) {
 // ---------------------------------------------------------------------------
 
 async function openReadHandle(filePath, timeoutMs) {
-  let openPromise = null;
-  const opened = await runRemoteIo(filePath, timeoutMs, () => {
-    openPromise = fs.promises.open(filePath, 'r');
-    return openPromise;
-  });
-  if (opened === TIMEOUT_SENTINEL) {
-    openPromise?.then((h) => h.close().catch(() => {})).catch(() => {});
-    throw new RemoteTimeoutError();
-  }
+  const opened = await openReadHandleRaw(filePath, timeoutMs);
+  if (opened === TIMEOUT_SENTINEL) throw new RemoteTimeoutError();
   return opened;
 }
 
 async function readAt(handle, filePath, timeoutMs, buf, offset, length, position) {
-  const res = await runRemoteIo(filePath, timeoutMs, () =>
-    handle.read(buf, offset, length, position)
-  );
-  if (res === TIMEOUT_SENTINEL) {
-    throw new RemoteTimeoutError();
-  }
+  const res = await readHandleAt(handle, filePath, timeoutMs, buf, offset, length, position);
+  if (res === TIMEOUT_SENTINEL) throw new RemoteTimeoutError();
   return res;
-}
-
-async function closeHandle(handle, timedOut) {
-  if (!handle) return;
-  if (timedOut) {
-    handle.close().catch(() => {});
-    return;
-  }
-  try {
-    await handle.close();
-  } catch {
-    // Ignore close errors.
-  }
-}
-
-function hasUsableMeta(meta) {
-  return Boolean(
-    meta &&
-      typeof meta === 'object' &&
-      typeof meta.exists === 'boolean' &&
-      typeof meta.isDirectory === 'boolean' &&
-      typeof meta.isBrokenLink === 'boolean' &&
-      typeof meta.size === 'number'
-  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1019,75 +977,6 @@ async function readViaSystemTar(filePath, entryPath, timeoutMs, maxOutBytes) {
 // Extracted-entry classification
 // ---------------------------------------------------------------------------
 
-function looksBinaryBuffer(buf) {
-  const len = Math.min(buf.length, 8192);
-  let suspicious = 0;
-  for (let i = 0; i < len; i += 1) {
-    const b = buf[i];
-    if (b === 0) return true;
-    if (b < 7 || (b > 14 && b < 32 && b !== 27)) suspicious += 1;
-  }
-  return len > 0 && suspicious / len > 0.1;
-}
-
-function decodeUtf16BomText(slice) {
-  if (slice.length < 2) return null;
-  const isLe =
-    slice[0] === 0xff &&
-    slice[1] === 0xfe &&
-    !(slice.length >= 4 && slice[2] === 0x00 && slice[3] === 0x00);
-  const isBe = slice[0] === 0xfe && slice[1] === 0xff;
-  if (!isLe && !isBe) return null;
-
-  const bodyLen = (slice.length - 2) & ~1;
-  const body = slice.subarray(2, 2 + bodyLen);
-  let suspicious = 0;
-  let units = 0;
-  for (let i = 0; i < bodyLen; i += 2) {
-    const code = isLe ? body.readUInt16LE(i) : body.readUInt16BE(i);
-    units += 1;
-    if (code === 0) return { isBinary: true, text: '' };
-    if (code < 7 || (code > 14 && code < 32 && code !== 27)) suspicious += 1;
-  }
-  if (units > 0 && suspicious / units > 0.1) {
-    return { isBinary: true, text: '' };
-  }
-  const text = isLe ? body.toString('utf16le') : Buffer.from(body).swap16().toString('utf16le');
-  return { isBinary: false, text };
-}
-
-const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
-
-function trimIncompleteTrailingUtf8(slice) {
-  const len = slice.length;
-  if (len === 0) return slice;
-  let i = len - 1;
-  const minLead = Math.max(0, len - 4);
-  while (i >= minLead && (slice[i] & 0xc0) === 0x80) i -= 1;
-  if (i < minLead) return slice;
-  const lead = slice[i];
-  let expected = 1;
-  if ((lead & 0xe0) === 0xc0) expected = 2;
-  else if ((lead & 0xf0) === 0xe0) expected = 3;
-  else if ((lead & 0xf8) === 0xf0) expected = 4;
-  else return slice;
-  return len - i < expected ? slice.subarray(0, i) : slice;
-}
-
-function decodeTextPreviewBuffer(slice, truncated) {
-  if (!slice.length) return '';
-  const utf8Slice = truncated ? trimIncompleteTrailingUtf8(slice) : slice;
-  try {
-    return UTF8_FATAL_DECODER.decode(utf8Slice);
-  } catch {
-    try {
-      return new TextDecoder('gb18030').decode(slice, { stream: Boolean(truncated) });
-    } catch {
-      return slice.toString('utf8');
-    }
-  }
-}
-
 export function classifyExtractedEntry(buf, entryPath) {
   const normalized = normalizeEntryPath(entryPath);
   const name = path.win32.basename(normalized.replace(/\//g, '\\')) || normalized;
@@ -1106,10 +995,13 @@ export function classifyExtractedEntry(buf, entryPath) {
   }
 
   const sample = buf.subarray(0, MAX_TEXT_PREVIEW_BYTES);
-  const utf16 = decodeUtf16BomText(sample);
-  if (!(utf16 ? utf16.isBinary : looksBinaryBuffer(sample))) {
-    const truncated = buf.length > MAX_TEXT_PREVIEW_BYTES;
-    const text = utf16 ? utf16.text : decodeTextPreviewBuffer(sample, truncated);
+  const truncated = buf.length > MAX_TEXT_PREVIEW_BYTES;
+  const chunk = decodeTextChunk(sample, detectUtf16Bom(sample), 0, truncated, {
+    trimCr: false,
+    maxBinaryCheckBytes: 8192,
+  });
+  if (chunk) {
+    const { text } = chunk;
     return {
       ok: true,
       kind: 'text',
@@ -1196,7 +1088,7 @@ function formatLabel(format) {
 
 async function prepareArchive(filePath, { knownDrives, remoteTimeoutMs, prefetchedMeta }) {
   const timeoutMs = getRemoteProbeTimeoutMs(filePath, knownDrives, remoteTimeoutMs);
-  const meta = hasUsableMeta(prefetchedMeta)
+  const meta = hasPrefetchedMeta(prefetchedMeta)
     ? prefetchedMeta
     : await inspectFilePathAsync(filePath, { timeoutMs });
   if (!meta.exists) {

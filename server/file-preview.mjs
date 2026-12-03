@@ -7,6 +7,14 @@ import {
   isRemoteOrNetworkPath,
 } from './fs-browse.mjs';
 import { TIMEOUT_SENTINEL, inspectFilePathAsync, runRemoteIo } from './paths.mjs';
+import {
+  closeHandle,
+  decodeTextChunk,
+  detectUtf16Bom,
+  hasPrefetchedMeta,
+  openReadHandle,
+  readHandleAt,
+} from './preview-common.mjs';
 
 const IMAGE_MIME_MAP = new Map([
   ['.png', 'image/png'],
@@ -78,21 +86,6 @@ export function validateWindowsEntryName(rawName) {
     return { ok: false, error: `名称 "${name}" 为 Windows 保留设备名` };
   }
   return { ok: true, name };
-}
-
-function hasPrefetchedMeta(meta, requireFull = false) {
-  if (
-    !meta ||
-    typeof meta !== 'object' ||
-    typeof meta.exists !== 'boolean' ||
-    typeof meta.isDirectory !== 'boolean' ||
-    typeof meta.isBrokenLink !== 'boolean' ||
-    typeof meta.size !== 'number'
-  ) {
-    return false;
-  }
-  if (!requireFull) return true;
-  return typeof meta.path === 'string' && typeof meta.name === 'string' && typeof meta.ext === 'string';
 }
 
 export async function readImagePreviewDataUrl(
@@ -174,107 +167,6 @@ export async function readImagePreviewDataUrl(
   }
 }
 
-function looksBinaryBuffer(buf) {
-  const len = buf.length;
-  let suspicious = 0;
-  for (let i = 0; i < len; i += 1) {
-    const b = buf[i];
-    if (b === 0) return true;
-    if (b < 7 || (b > 14 && b < 32 && b !== 27)) {
-      suspicious += 1;
-    }
-  }
-  return len > 0 && suspicious / len > 0.1;
-}
-
-function detectUtf16Bom(slice) {
-  if (slice[0] === 0xff && slice[1] === 0xfe && !(slice[2] === 0 && slice[3] === 0)) return 'utf-16le';
-  if (slice[0] === 0xfe && slice[1] === 0xff) return 'utf-16be';
-  return null;
-}
-
-function decodeUtf16Chunk(slice, encoding, offset, more) {
-  const start = offset === 0 ? 2 : 0;
-  let end = slice.length - (slice.length % 2);
-  const isLe = encoding === 'utf-16le';
-  const readUnit = (i) => isLe ? slice.readUInt16LE(i) : slice.readUInt16BE(i);
-  let suspicious = 0;
-  for (let i = start; i < end; i += 2) {
-    const code = readUnit(i);
-    if (!code) return null;
-    if (code < 7 || (code > 14 && code < 32 && code !== 27)) suspicious += 1;
-  }
-  if (suspicious > (end - start) / 20) return null;
-  if (more && end > start) {
-    const last = readUnit(end - 2);
-    if ((last >= 0xd800 && last <= 0xdbff) || last === 13) end -= 2;
-  }
-  const body = slice.subarray(start, end);
-  return {
-    encoding,
-    consumed: more ? end : slice.length,
-    text: isLe ? body.toString('utf16le') : Buffer.from(body).swap16().toString('utf16le'),
-  };
-}
-
-const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
-
-function trimIncompleteTrailingUtf8(slice) {
-  const len = slice.length;
-  if (len === 0) return slice;
-  let i = len - 1;
-  const minLead = Math.max(0, len - 4);
-  while (i >= minLead && (slice[i] & 0xc0) === 0x80) {
-    i -= 1;
-  }
-  if (i < minLead) return slice;
-  const lead = slice[i];
-  let expected = 1;
-  if ((lead & 0xe0) === 0xc0) expected = 2;
-  else if ((lead & 0xf0) === 0xe0) expected = 3;
-  else if ((lead & 0xf8) === 0xf0) expected = 4;
-  else return slice;
-  return len - i < expected ? slice.subarray(0, i) : slice;
-}
-
-function trimIncompleteTrailingGb18030(slice) {
-  const isDigit = (b) => b >= 0x30 && b <= 0x39;
-  const isLead = (b) => b >= 0x81 && b <= 0xfe;
-  for (let i = 0; i < slice.length;) {
-    if (!isLead(slice[i])) { i += 1; continue; }
-    if (i + 1 === slice.length) return slice.subarray(0, i);
-    const next = slice[i + 1];
-    if (isDigit(next)) {
-      if (i + 2 === slice.length || (isLead(slice[i + 2]) && i + 3 === slice.length)) {
-        return slice.subarray(0, i);
-      }
-      if (isLead(slice[i + 2]) && isDigit(slice[i + 3])) { i += 4; continue; }
-    }
-    i += next >= 0x40 && next <= 0xfe && next !== 0x7f ? 2 : 1;
-  }
-  return slice;
-}
-
-function decodeTextChunk(slice, encoding, offset, more) {
-  if (encoding === 'utf-16le' || encoding === 'utf-16be') {
-    return decodeUtf16Chunk(slice, encoding, offset, more);
-  }
-  if (looksBinaryBuffer(slice)) return null;
-  const trimCr = (bytes) => more && bytes.at(-1) === 13 ? bytes.subarray(0, -1) : bytes;
-  const decoderOpts = { ignoreBOM: offset !== 0 };
-  if (encoding !== 'gb18030') {
-    const bytes = trimCr(more ? trimIncompleteTrailingUtf8(slice) : slice);
-    try {
-      const decoder = offset === 0 ? UTF8_FATAL_DECODER : new TextDecoder('utf-8', { fatal: true, ...decoderOpts });
-      return { encoding: 'utf-8', consumed: bytes.length, text: decoder.decode(bytes) };
-    } catch {
-      // A file whose first segment is ASCII can still turn out to be GB18030.
-    }
-  }
-  const bytes = trimCr(more ? trimIncompleteTrailingGb18030(slice) : slice);
-  return { encoding: 'gb18030', consumed: bytes.length, text: new TextDecoder('gb18030', decoderOpts).decode(bytes) };
-}
-
 const previewCursorKey = randomBytes(32);
 const INVALID_CURSOR_REASON = '文件已更改或续读位置已失效，请关闭后重新打开预览';
 
@@ -321,7 +213,7 @@ export async function readQuickLookPreview(
 ) {
   const timeoutMs = getRemoteProbeTimeoutMs(targetPath, knownDrives, remoteTimeoutMs);
   const remote = isRemoteOrNetworkPath(targetPath, knownDrives);
-  const meta = hasPrefetchedMeta(prefetchedMeta, true)
+  const meta = hasPrefetchedMeta(prefetchedMeta, { requireExt: true })
     ? prefetchedMeta
     : await inspectFilePathAsync(targetPath, { timeoutMs });
   if (!meta.exists) {
@@ -384,16 +276,9 @@ export async function readQuickLookPreview(
   let handle;
   let timedOutIo = false;
   try {
-    let openPromise = null;
-    const opened = await runRemoteIo(meta.path, timeoutMs, () => {
-      openPromise = fs.promises.open(meta.path, 'r');
-      return openPromise;
-    });
+    const opened = await openReadHandle(meta.path, timeoutMs);
     if (opened === TIMEOUT_SENTINEL) {
       timedOutIo = true;
-      if (openPromise) {
-        openPromise.then((h) => h.close().catch(() => {})).catch(() => {});
-      }
       return binaryPreview(meta, REMOTE_READ_TIMEOUT_REASON);
     }
     handle = opened;
@@ -401,7 +286,7 @@ export async function readQuickLookPreview(
     const buf = Buffer.allocUnsafe(readLen);
     let bytesRead = 0;
     if (readLen > 0) {
-      const readRes = await runRemoteIo(meta.path, timeoutMs, () => handle.read(buf, 0, readLen, offset));
+      const readRes = await readHandleAt(handle, meta.path, timeoutMs, buf, 0, readLen, offset);
       if (readRes === TIMEOUT_SENTINEL) {
         timedOutIo = true;
         return binaryPreview(meta, REMOTE_READ_TIMEOUT_REASON);
@@ -432,16 +317,6 @@ export async function readQuickLookPreview(
   } catch (err) {
     return binaryPreview(meta, `无法读取内容：${err.code || err.message}`);
   } finally {
-    if (handle) {
-      if (timedOutIo) {
-        handle.close().catch(() => {});
-      } else {
-        try {
-          await handle.close();
-        } catch {
-          // Ignore close error.
-        }
-      }
-    }
+    await closeHandle(handle, timedOutIo);
   }
 }

@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import {
@@ -6,7 +5,14 @@ import {
   getRemoteProbeTimeoutMs,
   isRemoteOrNetworkPath,
 } from './fs-browse.mjs';
-import { TIMEOUT_SENTINEL, inspectFilePathAsync, runRemoteIo } from './paths.mjs';
+import { TIMEOUT_SENTINEL, inspectFilePathAsync } from './paths.mjs';
+import {
+  closeHandle,
+  hasPrefetchedMeta,
+  openReadHandle,
+  readHandleAt,
+  trimIncompleteTrailingUtf8,
+} from './preview-common.mjs';
 
 export const DEFAULT_MAX_READ_BYTES = 16 * 1024 * 1024;
 export const DEFAULT_MAX_TEXT_BYTES = 128 * 1024;
@@ -31,35 +37,26 @@ function normalizeHexToken(raw) {
   return String(raw || '').replace(/[^0-9A-Fa-f]/g, '');
 }
 
-function hexToUtf16BE(str) {
+function hexToUtf16(str, littleEndian = false) {
   const clean = normalizeHexToken(str);
   if (!clean) return '';
-  if (clean.length <= 2) {
+  if (!littleEndian && clean.length <= 2) {
     const code = parseInt(clean, 16);
     return Number.isFinite(code) && code !== 0 ? String.fromCharCode(code) : '';
   }
   const padded = clean.length % 2 === 1 ? `${clean}0` : clean;
   let out = '';
   for (let i = 0; i + 3 < padded.length; i += 4) {
-    const code = parseInt(padded.slice(i, i + 4), 16);
+    const code = littleEndian
+      ? (parseInt(padded.slice(i + 2, i + 4), 16) << 8) | parseInt(padded.slice(i, i + 2), 16)
+      : parseInt(padded.slice(i, i + 4), 16);
     if (Number.isFinite(code) && code !== 0) out += String.fromCharCode(code);
   }
   return out;
 }
 
-function hexToUtf16LE(str) {
-  const clean = normalizeHexToken(str);
-  if (!clean) return '';
-  const padded = clean.length % 2 === 1 ? `${clean}0` : clean;
-  let out = '';
-  for (let i = 0; i + 3 < padded.length; i += 4) {
-    const lo = parseInt(padded.slice(i, i + 2), 16);
-    const hi = parseInt(padded.slice(i + 2, i + 4), 16);
-    const code = (hi << 8) | lo;
-    if (Number.isFinite(code) && code !== 0) out += String.fromCharCode(code);
-  }
-  return out;
-}
+const hexToUtf16BE = (str) => hexToUtf16(str, false);
+const hexToUtf16LE = (str) => hexToUtf16(str, true);
 
 function hexToLatin1(str) {
   let out = '';
@@ -168,22 +165,6 @@ export function looksLikeMojibake(text) {
   if (replacement > 0) return true;
   if (privateUse / total > 0.05) return true;
   return meaningful / total < 0.5;
-}
-
-function trimIncompleteTrailingUtf8(slice) {
-  const len = slice.length;
-  if (len === 0) return slice;
-  let i = len - 1;
-  const minLead = Math.max(0, len - 4);
-  while (i >= minLead && (slice[i] & 0xc0) === 0x80) i -= 1;
-  if (i < minLead) return slice;
-  const lead = slice[i];
-  let expected = 1;
-  if ((lead & 0xe0) === 0xc0) expected = 2;
-  else if ((lead & 0xf0) === 0xe0) expected = 3;
-  else if ((lead & 0xf8) === 0xf0) expected = 4;
-  else return slice;
-  return len - i < expected ? slice.subarray(0, i) : slice;
 }
 
 function cleanText(raw) {
@@ -511,15 +492,7 @@ export async function inspectPdfFile(
   const timeoutMs = getRemoteProbeTimeoutMs(filePath, knownDrives, remoteTimeoutMs);
   const remote = isRemoteOrNetworkPath(filePath, knownDrives);
 
-  const validPrefetch =
-    prefetchedMeta &&
-    typeof prefetchedMeta === 'object' &&
-    typeof prefetchedMeta.exists === 'boolean' &&
-    typeof prefetchedMeta.isDirectory === 'boolean' &&
-    typeof prefetchedMeta.isBrokenLink === 'boolean' &&
-    typeof prefetchedMeta.size === 'number';
-
-  const meta = validPrefetch
+  const meta = hasPrefetchedMeta(prefetchedMeta)
     ? prefetchedMeta
     : await inspectFilePathAsync(filePath, { timeoutMs });
 
@@ -528,18 +501,11 @@ export async function inspectPdfFile(
   if (meta.isBrokenLink) return { ok: false, error: '符号链接目标已失效' };
 
   let handle = null;
-  let openPromise = null;
   let timedOut = false;
   try {
-    const opened = await runRemoteIo(filePath, timeoutMs, () => {
-      openPromise = fs.promises.open(filePath, 'r');
-      return openPromise;
-    });
+    const opened = await openReadHandle(filePath, timeoutMs);
     if (opened === TIMEOUT_SENTINEL) {
       timedOut = true;
-      if (openPromise) {
-        openPromise.then((h) => h.close().catch(() => {})).catch(() => {});
-      }
       return { ok: false, timedOut: true, error: REMOTE_PDF_TIMEOUT_REASON };
     }
     handle = opened;
@@ -548,7 +514,7 @@ export async function inspectPdfFile(
     const buf = Buffer.allocUnsafe(Math.max(0, readLen));
     let bytesRead = 0;
     if (readLen > 0) {
-      const readRes = await runRemoteIo(filePath, timeoutMs, () => handle.read(buf, 0, readLen, 0));
+      const readRes = await readHandleAt(handle, filePath, timeoutMs, buf, 0, readLen, 0);
       if (readRes === TIMEOUT_SENTINEL) {
         timedOut = true;
         return { ok: false, timedOut: true, error: REMOTE_PDF_TIMEOUT_REASON };
@@ -571,9 +537,7 @@ export async function inspectPdfFile(
       const tailLen = meta.size - tailStart;
       if (tailLen > 0) {
         const tailBuf = Buffer.allocUnsafe(tailLen);
-        const tailRes = await runRemoteIo(filePath, timeoutMs, () =>
-          handle.read(tailBuf, 0, tailLen, tailStart)
-        );
+        const tailRes = await readHandleAt(handle, filePath, timeoutMs, tailBuf, 0, tailLen, tailStart);
         if (tailRes === TIMEOUT_SENTINEL) {
           timedOut = true;
           return { ok: false, timedOut: true, error: REMOTE_PDF_TIMEOUT_REASON };
@@ -679,16 +643,6 @@ export async function inspectPdfFile(
   } catch (err) {
     return { ok: false, error: `读取 PDF 失败：${err.code || err.message}` };
   } finally {
-    if (handle) {
-      if (timedOut) {
-        handle.close().catch(() => {});
-      } else {
-        try {
-          await handle.close();
-        } catch {
-          // Ignore close errors.
-        }
-      }
-    }
+    await closeHandle(handle, timedOut);
   }
 }

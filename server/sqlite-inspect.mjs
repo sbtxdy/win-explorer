@@ -1,6 +1,4 @@
 import { spawn } from 'node:child_process';
-import fs from 'node:fs';
-import { win32 as path } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   REMOTE_ACTION_TIMEOUT_MS,
@@ -12,8 +10,14 @@ import {
   TIMEOUT_SENTINEL,
   inspectFilePathAsync,
   readEntryMetadata,
-  runRemoteIo,
 } from './paths.mjs';
+import {
+  closeHandle,
+  hasPrefetchedMeta,
+  openReadHandle,
+  readHandleAt,
+  resolveRealPathSafe as resolveRealPathBase,
+} from './preview-common.mjs';
 
 export const SQLITE_EXTS = new Set(['.sqlite', '.sqlite3', '.db', '.db3']);
 export const MAX_SQLITE_INSPECT_BYTES = 256 * 1024 * 1024;
@@ -64,51 +68,17 @@ async function loadDatabaseSync(sqliteLoader = defaultSqliteLoader) {
   }
 }
 
-/**
- * Resolve symlink targets so a local link pointing at a remote share cannot bypass the
- * remote-path guard. Remote roots are never probed (that is exactly what blocks the loop).
- */
-export async function resolveRealPathSafe(
+export function resolveRealPathSafe(
   targetPath,
-  { isRemote = false, timeoutMs = 0, realpath = null } = {}
+  { isRemote = false, timeoutMs = 0, realpath = null, knownDrives = [] } = {}
 ) {
-  const original = typeof targetPath === 'string' ? targetPath : '';
-  if (!original.trim()) return { realPath: original, isSymlink: false, timedOut: false };
-  const realpathImpl =
-    typeof realpath === 'function' ? realpath : (p) => fs.promises.realpath(p);
-
-  const localIoOpts = isRemote ? {} : { bypassRemoteCache: true, recordNegativeCache: false };
-  let isSymlink = false;
-  let linkTarget = null;
-  try {
-    const lstatRes = await runRemoteIo(original, timeoutMs, () => fs.promises.lstat(original), localIoOpts);
-    if (lstatRes === TIMEOUT_SENTINEL) return { realPath: original, isSymlink: false, timedOut: true };
-    isSymlink = Boolean(lstatRes?.isSymbolicLink?.());
-    if (isSymlink) {
-      try {
-        const rl = await runRemoteIo(original, timeoutMs, () => fs.promises.readlink(original), localIoOpts);
-        if (rl !== TIMEOUT_SENTINEL && typeof rl === 'string' && rl) {
-          linkTarget = path.resolve(path.dirname(original), rl);
-        }
-      } catch {
-        // Ignore readlink error; fall through to realpath.
-      }
-    }
-  } catch {
-    if (typeof realpath !== 'function') {
-      return { realPath: original, isSymlink: false, timedOut: false };
-    }
-  }
-
-  const probeTimeout = isRemote ? 0 : timeoutMs;
-  try {
-    const res = await runRemoteIo(original, probeTimeout, () => realpathImpl(original), localIoOpts);
-    if (res === TIMEOUT_SENTINEL) return { realPath: linkTarget || original, isSymlink, timedOut: true };
-    if (typeof res === 'string' && res) return { realPath: res, isSymlink, timedOut: false };
-  } catch {
-    // Fall back to readlink target or original path; caller still applies remote checks.
-  }
-  return { realPath: linkTarget || original, isSymlink, timedOut: false };
+  return resolveRealPathBase(targetPath, {
+    knownDrives,
+    isRemote,
+    timeoutMs,
+    remoteRealpathTimeoutMs: 0,
+    realpath,
+  });
 }
 
 /**
@@ -223,24 +193,11 @@ export function runInspectInWorker(
       // Ignore asynchronous EPIPE if child exited before consuming stdin.
     });
     try {
-      child.stdin?.end(JSON.stringify({ dbPath, table, offset, limit }));
+      child.stdin?.end(JSON.stringify({ dbPath, table, offset, limit, maxTables: MAX_SQLITE_TABLES }));
     } catch {
       // Ignore EPIPE if child exited early; close handler settles the promise.
     }
   });
-}
-
-function hasPrefetchedMeta(meta) {
-  return Boolean(
-    meta &&
-    typeof meta === 'object' &&
-    typeof meta.exists === 'boolean' &&
-    typeof meta.isDirectory === 'boolean' &&
-    typeof meta.isBrokenLink === 'boolean' &&
-    typeof meta.size === 'number' &&
-    typeof meta.path === 'string' &&
-    typeof meta.name === 'string'
-  );
 }
 
 /**
@@ -270,7 +227,7 @@ export async function inspectSqliteFile(
 ) {
   const remote = typeof isRemote === 'boolean' ? isRemote : isRemoteOrNetworkPath(filePath, knownDrives);
   const timeoutMs = getRemoteProbeTimeoutMs(filePath, knownDrives, remoteTimeoutMs);
-  const meta = hasPrefetchedMeta(prefetchedMeta)
+  const meta = hasPrefetchedMeta(prefetchedMeta, { requirePath: true })
     ? prefetchedMeta
     : await inspectFilePathAsync(filePath, { timeoutMs });
 
@@ -295,6 +252,7 @@ export async function inspectSqliteFile(
     isRemote: false,
     timeoutMs: realTimeoutMs,
     realpath,
+    knownDrives,
   });
   if (resolved.timedOut) {
     return {
@@ -351,19 +309,14 @@ export async function inspectSqliteFile(
   let handle = null;
   let timedOutIo = false;
   try {
-    let openPromise = null;
-    const opened = await runRemoteIo(openPath, timeoutMs, () => {
-      openPromise = fs.promises.open(openPath, 'r');
-      return openPromise;
-    });
+    const opened = await openReadHandle(openPath, timeoutMs);
     if (opened === TIMEOUT_SENTINEL) {
       timedOutIo = true;
-      if (openPromise) openPromise.then((h) => h.close().catch(() => {})).catch(() => {});
       return { ok: false, timedOut: true, meta, error: '读取数据库文件头超时，请稍后重试或使用默认程序打开' };
     }
     handle = opened;
     const hdr = Buffer.allocUnsafe(SQLITE3_MAGIC.length);
-    const readRes = await runRemoteIo(openPath, timeoutMs, () => handle.read(hdr, 0, SQLITE3_MAGIC.length, 0));
+    const readRes = await readHandleAt(handle, openPath, timeoutMs, hdr, 0, SQLITE3_MAGIC.length, 0);
     if (readRes === TIMEOUT_SENTINEL) {
       timedOutIo = true;
       return { ok: false, timedOut: true, meta, error: '读取数据库文件头超时，请稍后重试或使用默认程序打开' };
@@ -379,17 +332,7 @@ export async function inspectSqliteFile(
   } catch (err) {
     return { ok: false, meta, error: `读取数据库文件头失败：${err.message}` };
   } finally {
-    if (handle) {
-      if (timedOutIo) {
-        handle.close().catch(() => {});
-      } else {
-        try {
-          await handle.close();
-        } catch {
-          // Ignore close error.
-        }
-      }
-    }
+    await closeHandle(handle, timedOutIo);
   }
 
   const loaded = await loadDatabaseSync(sqliteLoader);

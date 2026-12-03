@@ -28,6 +28,7 @@ import {
   REMOTE_FALLBACK_TIMEOUT_MS,
   collectRawInputPaths,
   errorResult,
+  requireExistingFile,
   requireExistingPath,
   resolveBatchExistingPaths,
   resolveDrivesForPaths,
@@ -412,18 +413,11 @@ async function handleTrashEntries(args, { shell }) {
 }
 
 async function handlePreviewFileContent(args, { shell }) {
-  const knownDrives = await resolveDrivesForPaths([args.path], shell);
-  const check = await requireExistingPath(args.path, '文件或目录不存在', {
-    shell,
-    knownDrives,
-    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
-    includeMeta: true,
-    literalOnly: true,
-  });
+  const check = await requireExistingFile(args.path, { shell, allowDirectory: true });
   if (!check.ok) return check.error;
   const res = await readQuickLookPreview(check.targetPath, {
     shell,
-    knownDrives,
+    knownDrives: check.knownDrives,
     remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
     prefetchedMeta: check.meta,
     cursor: args.cursor,
@@ -436,23 +430,14 @@ async function handlePreviewFileContent(args, { shell }) {
 }
 
 async function handleInspectPdfFile(args, { shell }) {
-  const knownDrives = await resolveDrivesForPaths([args.path], shell);
-  const check = await requireExistingPath(args.path, '文件或目录不存在', {
+  const check = await requireExistingFile(args.path, {
     shell,
-    knownDrives,
-    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
-    includeMeta: true,
-    literalOnly: true,
+    dirError: '目标是文件夹，无法作为 PDF 文件读取',
+    brokenLinkError: '符号链接目标已失效，无法读取 PDF 文件',
   });
   if (!check.ok) return check.error;
-  if (check.isDirectory) {
-    return errorResult('目标是文件夹，无法作为 PDF 文件读取');
-  }
-  if (check.meta && check.meta.isBrokenLink) {
-    return errorResult('符号链接目标已失效，无法读取 PDF 文件');
-  }
   const res = await inspectPdfFile(check.targetPath, {
-    knownDrives,
+    knownDrives: check.knownDrives,
     remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
     prefetchedMeta: check.meta,
   });
@@ -465,23 +450,18 @@ async function handleInspectPdfFile(args, { shell }) {
 }
 
 async function handleInspectSqliteFile(args, { shell }) {
-  const knownDrives = await resolveDrivesForPaths([args.path], shell);
-  const check = await requireExistingPath(args.path, '数据库文件不存在', {
+  const check = await requireExistingFile(args.path, {
     shell,
-    knownDrives,
-    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
-    includeMeta: true,
-    literalOnly: true,
+    notFoundPrefix: '数据库文件不存在',
+    dirError: '目标不是有效的 SQLite 数据库文件',
+    brokenLinkError: '目标不是有效的 SQLite 数据库文件',
   });
   if (!check.ok) return check.error;
-  if (check.isDirectory || check.meta?.isBrokenLink) {
-    return errorResult('目标不是有效的 SQLite 数据库文件');
-  }
   const res = await inspectSqliteFile(check.targetPath, {
     table: typeof args.table === 'string' ? args.table : null,
     offset: args.offset,
     limit: args.limit,
-    knownDrives,
+    knownDrives: check.knownDrives,
     remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
     prefetchedMeta: check.meta,
   });
@@ -525,25 +505,16 @@ async function handleInspectSqliteFile(args, { shell }) {
 }
 
 async function handleRenderPdfPage(args, { shell }) {
-  const knownDrives = await resolveDrivesForPaths([args.path], shell);
-  const check = await requireExistingPath(args.path, '文件或目录不存在', {
+  const check = await requireExistingFile(args.path, {
     shell,
-    knownDrives,
-    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
-    includeMeta: true,
-    literalOnly: true,
+    dirError: '目标是文件夹，无法渲染 PDF 页面',
+    brokenLinkError: '符号链接目标已失效，无法渲染 PDF 页面',
   });
   if (!check.ok) return check.error;
-  if (check.isDirectory) {
-    return errorResult('目标是文件夹，无法渲染 PDF 页面');
-  }
-  if (check.meta && check.meta.isBrokenLink) {
-    return errorResult('符号链接目标已失效，无法渲染 PDF 页面');
-  }
   if (path.extname(check.targetPath).toLowerCase() !== '.pdf') {
     return errorResult('目标不是 PDF 文件');
   }
-  if (isRemoteOrNetworkPath(check.targetPath, knownDrives)) {
+  if (isRemoteOrNetworkPath(check.targetPath, check.knownDrives)) {
     return errorResult('网络路径 PDF 暂不进行本地逐页渲染，请查看提取文本或使用系统默认程序打开');
   }
   if (check.meta && check.meta.size > MAX_PDF_RENDER_BYTES) {
@@ -571,24 +542,15 @@ async function handleRenderPdfPage(args, { shell }) {
 }
 
 async function handleListArchiveEntries(args, { shell }) {
-  const knownDrives = await resolveDrivesForPaths([args.path], shell);
-  const check = await requireExistingPath(args.path, '文件或目录不存在', {
+  const check = await requireExistingFile(args.path, {
     shell,
-    knownDrives,
-    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
-    includeMeta: true,
-    literalOnly: true,
+    dirError: '目标是文件夹，无法作为压缩包打开',
+    brokenLinkError: '符号链接目标已失效，无法读取压缩包',
   });
   if (!check.ok) return check.error;
-  if (check.isDirectory) {
-    return errorResult('目标是文件夹，无法作为压缩包打开');
-  }
-  if (check.meta && check.meta.isBrokenLink) {
-    return errorResult('符号链接目标已失效，无法读取压缩包');
-  }
   const res = await listArchiveFile(check.targetPath, {
     maxEntries: args.maxEntries,
-    knownDrives,
+    knownDrives: check.knownDrives,
     remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
     prefetchedMeta: check.meta,
   });
@@ -604,23 +566,14 @@ async function handleListArchiveEntries(args, { shell }) {
 }
 
 async function handleReadArchiveEntry(args, { shell }) {
-  const knownDrives = await resolveDrivesForPaths([args.path], shell);
-  const check = await requireExistingPath(args.path, '文件或目录不存在', {
+  const check = await requireExistingFile(args.path, {
     shell,
-    knownDrives,
-    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
-    includeMeta: true,
-    literalOnly: true,
+    dirError: '目标是文件夹，无法作为压缩包打开',
+    brokenLinkError: '符号链接目标已失效，无法读取压缩包',
   });
   if (!check.ok) return check.error;
-  if (check.isDirectory) {
-    return errorResult('目标是文件夹，无法作为压缩包打开');
-  }
-  if (check.meta && check.meta.isBrokenLink) {
-    return errorResult('符号链接目标已失效，无法读取压缩包');
-  }
   const res = await readArchiveEntryFile(check.targetPath, args.entryPath, {
-    knownDrives,
+    knownDrives: check.knownDrives,
     remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
     prefetchedMeta: check.meta,
   });
@@ -633,18 +586,13 @@ async function handleReadArchiveEntry(args, { shell }) {
 }
 
 async function handlePrepareMediaStream(args, { shell, mediaServer }) {
-  const knownDrives = await resolveDrivesForPaths([args.path], shell);
-  const check = await requireExistingPath(args.path, '音视频文件不存在', {
+  const check = await requireExistingFile(args.path, {
     shell,
-    knownDrives,
-    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
-    includeMeta: true,
-    literalOnly: true,
+    notFoundPrefix: '音视频文件不存在',
+    dirError: '目标不是有效的音视频文件',
+    brokenLinkError: '目标不是有效的音视频文件',
   });
   if (!check.ok) return check.error;
-  if (check.isDirectory || check.meta?.isBrokenLink) {
-    return errorResult('目标不是有效的音视频文件');
-  }
   const ext = check.meta?.ext || path.extname(check.targetPath).toLowerCase();
   if (!isMediaExt(ext)) {
     return errorResult(`不支持的音视频格式：${ext || '未知扩展名'}`);
@@ -652,14 +600,14 @@ async function handlePrepareMediaStream(args, { shell, mediaServer }) {
   if (!mediaServer || typeof mediaServer.registerFile !== 'function') {
     return errorResult('当前环境不支持音视频流式预览');
   }
-  const isRemote = isRemoteOrNetworkPath(check.targetPath, knownDrives);
+  const isRemote = isRemoteOrNetworkPath(check.targetPath, check.knownDrives);
   let registered;
   try {
     registered = await mediaServer.registerFile(check.targetPath, {
       preferInline: args.preferInline === true,
       isRemote,
       remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
-      knownDrives,
+      knownDrives: check.knownDrives,
     });
   } catch (err) {
     return errorResult(`准备音视频流失败：${err instanceof Error ? err.message : String(err)}`);

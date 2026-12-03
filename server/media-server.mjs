@@ -2,8 +2,15 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import { win32 as path } from 'node:path';
-import { isRemoteOrNetworkPath } from './fs-browse.mjs';
 import { SYMLINK_TARGET_TIMEOUT_MS, TIMEOUT_SENTINEL, runRemoteIo } from './paths.mjs';
+import { openReadHandle, resolveRealPathSafe } from './preview-common.mjs';
+
+const SECURITY_HEADERS = {
+  'Cache-Control': 'private, no-store',
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'Cross-Origin-Resource-Policy': 'cross-origin',
+};
 
 export const VIDEO_MIME_MAP = new Map([
   ['.mp4', 'video/mp4'],
@@ -104,10 +111,7 @@ function sendStatus(req, res, statusCode, extraHeaders = {}, body = '') {
   const payload = body === undefined ? '' : String(body);
   const headers = {
     'Content-Type': 'text/plain; charset=utf-8',
-    'Cache-Control': 'private, no-store',
-    'X-Content-Type-Options': 'nosniff',
-    'Referrer-Policy': 'no-referrer',
-    'Cross-Origin-Resource-Policy': 'cross-origin',
+    ...SECURITY_HEADERS,
     ...extraHeaders,
   };
   if (statusCode !== 204) {
@@ -121,54 +125,17 @@ function sendStatus(req, res, statusCode, extraHeaders = {}, body = '') {
   res.end(payload);
 }
 
-async function resolveMediaTarget(
+function resolveMediaTarget(
   filePath,
   { knownDrives = [], isRemote = false, remoteTimeoutMs = 0, realpath = null } = {}
 ) {
-  const original = typeof filePath === 'string' ? filePath : '';
-  const realpathImpl = typeof realpath === 'function' ? realpath : (p) => fs.promises.realpath(p);
-  const originalIsRemote = Boolean(isRemote) || isRemoteOrNetworkPath(original, knownDrives);
-  const remoteProbeTimeout = remoteTimeoutMs > 0 ? remoteTimeoutMs : SYMLINK_TARGET_TIMEOUT_MS;
-  const probeTimeout = originalIsRemote ? remoteProbeTimeout : SYMLINK_TARGET_TIMEOUT_MS;
-  const localIoOpts = originalIsRemote ? {} : { bypassRemoteCache: true, recordNegativeCache: false };
-
-  let isSymlink = false;
-  let linkTarget = null;
-  try {
-    const lstatRes = await runRemoteIo(original, probeTimeout, () => fs.promises.lstat(original), localIoOpts);
-    if (lstatRes === TIMEOUT_SENTINEL) return { ok: false, timedOut: true };
-    isSymlink = Boolean(lstatRes?.isSymbolicLink?.());
-    if (isSymlink) {
-      try {
-        const rl = await runRemoteIo(original, probeTimeout, () => fs.promises.readlink(original), localIoOpts);
-        if (rl !== TIMEOUT_SENTINEL && typeof rl === 'string' && rl) {
-          linkTarget = path.resolve(path.dirname(original), rl);
-        }
-      } catch {
-        // Ignore readlink failure; fall through to realpath.
-      }
-    }
-  } catch {
-    if (typeof realpath !== 'function') {
-      return { ok: true, realPath: original, isRemote: originalIsRemote };
-    }
-  }
-
-  let resolved = linkTarget || original;
-  const linkTargetIsRemote = Boolean(linkTarget && isRemoteOrNetworkPath(linkTarget, knownDrives));
-  try {
-    const rp = linkTargetIsRemote
-      ? await runRemoteIo(linkTarget, remoteProbeTimeout, () => realpathImpl(original))
-      : await runRemoteIo(original, probeTimeout, () => realpathImpl(original), localIoOpts);
-    if (rp === TIMEOUT_SENTINEL) return { ok: false, timedOut: true };
-    if (typeof rp === 'string' && rp) resolved = rp;
-  } catch {
-    // Keep readlink target or original path when realpath fails.
-  }
-
-  const targetRemote = originalIsRemote || isRemoteOrNetworkPath(resolved, knownDrives);
-
-  return { ok: true, realPath: resolved, isRemote: targetRemote, isSymlink };
+  return resolveRealPathSafe(filePath, {
+    knownDrives,
+    isRemote,
+    timeoutMs: SYMLINK_TARGET_TIMEOUT_MS,
+    remoteTimeoutMs,
+    realpath,
+  });
 }
 
 export async function resolveMediaResourceCsp(mediaServer, onError = null) {
@@ -384,10 +351,7 @@ export function createMediaServer({
     const size = stat.size;
     const baseHeaders = {
       'Accept-Ranges': 'bytes',
-      'Cache-Control': 'private, no-store',
-      'X-Content-Type-Options': 'nosniff',
-      'Referrer-Policy': 'no-referrer',
-      'Cross-Origin-Resource-Policy': 'cross-origin',
+      ...SECURITY_HEADERS,
       'Content-Type': item.mime,
     };
 
@@ -446,24 +410,15 @@ export function createMediaServer({
 
     let handle = null;
     try {
-      let openPromise = null;
       let opened;
       try {
-        opened = timeoutMs > 0
-          ? await runRemoteIo(targetPath, timeoutMs, () => {
-              openPromise = fs.promises.open(targetPath, 'r');
-              return openPromise;
-            })
-          : await fs.promises.open(targetPath, 'r');
+        opened = await openReadHandle(targetPath, timeoutMs);
       } catch {
         release();
         sendStatus(req, res, 404, {}, 'File unavailable');
         return;
       }
       if (opened === TIMEOUT_SENTINEL) {
-        if (openPromise) {
-          openPromise.then((h) => h.close().catch(() => {})).catch(() => {});
-        }
         release();
         sendStatus(req, res, 504, {}, 'Gateway Timeout');
         return;

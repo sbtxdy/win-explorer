@@ -6,7 +6,7 @@ import fs from 'node:fs';
 
 const SQLITE_WORKER_BUSY_TIMEOUT_MS = 200;
 const MAX_CELL_STR_LEN = 2000;
-const MAX_SQLITE_TABLES = 200;
+const DEFAULT_MAX_SQLITE_TABLES = 200;
 const DEFAULT_PAGE_LIMIT = 50;
 const MAX_PAGE_LIMIT = 200;
 
@@ -34,7 +34,8 @@ function unsupported(err) {
   );
 }
 
-async function runInspect({ dbPath, table, offset, limit }) {
+async function runInspect({ dbPath, table, offset, limit, maxTables }) {
+  const maxTableLimit = Number.isInteger(maxTables) && maxTables > 0 ? maxTables : DEFAULT_MAX_SQLITE_TABLES;
   const { DatabaseSync } = await import('node:sqlite');
   if (typeof DatabaseSync !== 'function') {
     return { ok: false, unsupportedNodeVersion: true };
@@ -52,10 +53,10 @@ async function runInspect({ dbPath, table, offset, limit }) {
       .prepare(
         "SELECT name, type, sql FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END, name LIMIT ?"
       )
-      .all(MAX_SQLITE_TABLES + 1);
+      .all(maxTableLimit + 1);
 
-    const tablesTruncated = rawObjects.length > MAX_SQLITE_TABLES;
-    const tables = rawObjects.slice(0, MAX_SQLITE_TABLES).map((obj) => ({
+    const tablesTruncated = rawObjects.length > maxTableLimit;
+    const tables = rawObjects.slice(0, maxTableLimit).map((obj) => ({
       name: String(obj.name),
       type: String(obj.type),
       sql: typeof obj.sql === 'string' ? obj.sql : '',

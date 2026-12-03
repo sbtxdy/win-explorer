@@ -1,0 +1,245 @@
+import fs from 'node:fs';
+import { win32 as path } from 'node:path';
+import { isRemoteOrNetworkPath } from './fs-browse.mjs';
+import { SYMLINK_TARGET_TIMEOUT_MS, TIMEOUT_SENTINEL, runRemoteIo } from './paths.mjs';
+
+const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+
+export function hasPrefetchedMeta(meta, { requirePath = false, requireExt = false } = {}) {
+  if (
+    !meta ||
+    typeof meta !== 'object' ||
+    typeof meta.exists !== 'boolean' ||
+    typeof meta.isDirectory !== 'boolean' ||
+    typeof meta.isBrokenLink !== 'boolean' ||
+    typeof meta.size !== 'number'
+  ) {
+    return false;
+  }
+  if (requireExt) {
+    return typeof meta.path === 'string' && typeof meta.name === 'string' && typeof meta.ext === 'string';
+  }
+  if (requirePath) {
+    return typeof meta.path === 'string' && typeof meta.name === 'string';
+  }
+  return true;
+}
+
+export async function openReadHandle(filePath, timeoutMs = 0) {
+  if (!(timeoutMs > 0)) {
+    return fs.promises.open(filePath, 'r');
+  }
+  let openPromise = null;
+  const opened = await runRemoteIo(filePath, timeoutMs, () => {
+    openPromise = fs.promises.open(filePath, 'r');
+    return openPromise;
+  });
+  if (opened === TIMEOUT_SENTINEL) {
+    openPromise?.then((h) => h.close().catch(() => {})).catch(() => {});
+    return TIMEOUT_SENTINEL;
+  }
+  return opened;
+}
+
+export function readHandleAt(handle, filePath, timeoutMs, buf, offset, length, position) {
+  if (!(timeoutMs > 0)) {
+    return handle.read(buf, offset, length, position);
+  }
+  return runRemoteIo(filePath, timeoutMs, () => handle.read(buf, offset, length, position));
+}
+
+export async function closeHandle(handle, timedOut = false) {
+  if (!handle) return;
+  if (timedOut) {
+    handle.close().catch(() => {});
+    return;
+  }
+  try {
+    await handle.close();
+  } catch {
+    // Ignore close errors.
+  }
+}
+
+/**
+ * Resolve symlink targets safely without poisoning local drive negative caches:
+ * local lstat/readlink/realpath bypass the remote cache, while symlinks whose
+ * target points at a remote share route realpath through that remote key.
+ */
+export async function resolveRealPathSafe(
+  targetPath,
+  {
+    knownDrives = [],
+    isRemote = false,
+    timeoutMs = 0,
+    remoteTimeoutMs = 0,
+    remoteRealpathTimeoutMs = undefined,
+    realpath = null,
+  } = {}
+) {
+  const original = typeof targetPath === 'string' ? targetPath : '';
+  if (!original.trim()) {
+    return { ok: true, realPath: original, isRemote: Boolean(isRemote), isSymlink: false, timedOut: false };
+  }
+  const realpathImpl = typeof realpath === 'function' ? realpath : (p) => fs.promises.realpath(p);
+  const originalIsRemote = Boolean(isRemote) || (knownDrives.length > 0 && isRemoteOrNetworkPath(original, knownDrives));
+  const remoteProbeTimeout = remoteTimeoutMs > 0 ? remoteTimeoutMs : (timeoutMs > 0 ? timeoutMs : SYMLINK_TARGET_TIMEOUT_MS);
+  const probeTimeout = originalIsRemote ? remoteProbeTimeout : timeoutMs;
+  const localIoOpts = originalIsRemote ? {} : { bypassRemoteCache: true, recordNegativeCache: false };
+
+  let isSymlink = false;
+  let linkTarget = null;
+  try {
+    const lstatRes = await runRemoteIo(original, probeTimeout, () => fs.promises.lstat(original), localIoOpts);
+    if (lstatRes === TIMEOUT_SENTINEL) {
+      return { ok: false, realPath: original, isRemote: originalIsRemote, isSymlink: false, timedOut: true };
+    }
+    isSymlink = Boolean(lstatRes?.isSymbolicLink?.());
+    if (isSymlink) {
+      try {
+        const rl = await runRemoteIo(original, probeTimeout, () => fs.promises.readlink(original), localIoOpts);
+        if (rl !== TIMEOUT_SENTINEL && typeof rl === 'string' && rl) {
+          linkTarget = path.resolve(path.dirname(original), rl);
+        }
+      } catch {
+        // Ignore readlink error; fall through to realpath.
+      }
+    }
+  } catch {
+    if (typeof realpath !== 'function') {
+      return { ok: true, realPath: original, isRemote: originalIsRemote, isSymlink: false, timedOut: false };
+    }
+  }
+
+  let resolved = linkTarget || original;
+  const linkTargetIsRemote = Boolean(linkTarget && isRemoteOrNetworkPath(linkTarget, knownDrives));
+  const realpathTimeout = originalIsRemote
+    ? (remoteRealpathTimeoutMs !== undefined ? remoteRealpathTimeoutMs : probeTimeout)
+    : probeTimeout;
+  try {
+    const rp = linkTargetIsRemote
+      ? await runRemoteIo(linkTarget, remoteProbeTimeout, () => realpathImpl(original))
+      : await runRemoteIo(original, realpathTimeout, () => realpathImpl(original), localIoOpts);
+    if (rp === TIMEOUT_SENTINEL) {
+      return { ok: false, realPath: resolved, isRemote: originalIsRemote || linkTargetIsRemote, isSymlink, timedOut: true };
+    }
+    if (typeof rp === 'string' && rp) resolved = rp;
+  } catch {
+    // Keep readlink target or original path when realpath fails.
+  }
+
+  const targetRemote = originalIsRemote || isRemoteOrNetworkPath(resolved, knownDrives);
+  return { ok: true, realPath: resolved, isRemote: targetRemote, isSymlink, timedOut: false };
+}
+
+export function looksBinaryBuffer(buf, maxBytes = buf.length) {
+  const len = Math.min(buf.length, maxBytes);
+  let suspicious = 0;
+  for (let i = 0; i < len; i += 1) {
+    const b = buf[i];
+    if (b === 0) return true;
+    if (b < 7 || (b > 14 && b < 32 && b !== 27)) suspicious += 1;
+  }
+  return len > 0 && suspicious / len > 0.1;
+}
+
+export function detectUtf16Bom(slice) {
+  if (slice.length < 2) return null;
+  if (
+    slice[0] === 0xff &&
+    slice[1] === 0xfe &&
+    !(slice.length >= 4 && slice[2] === 0 && slice[3] === 0)
+  ) {
+    return 'utf-16le';
+  }
+  if (slice[0] === 0xfe && slice[1] === 0xff) return 'utf-16be';
+  return null;
+}
+
+export function decodeUtf16Chunk(slice, encoding, offset = 0, more = false) {
+  const start = offset === 0 ? 2 : 0;
+  let end = slice.length - (slice.length % 2);
+  const isLe = encoding === 'utf-16le';
+  const readUnit = (i) => (isLe ? slice.readUInt16LE(i) : slice.readUInt16BE(i));
+  let suspicious = 0;
+  for (let i = start; i < end; i += 2) {
+    const code = readUnit(i);
+    if (!code) return null;
+    if (code < 7 || (code > 14 && code < 32 && code !== 27)) suspicious += 1;
+  }
+  if (suspicious > (end - start) / 20) return null;
+  if (more && end > start) {
+    const last = readUnit(end - 2);
+    if ((last >= 0xd800 && last <= 0xdbff) || last === 13) end -= 2;
+  }
+  const body = slice.subarray(start, end);
+  return {
+    encoding,
+    consumed: more ? end : slice.length,
+    text: isLe ? body.toString('utf16le') : Buffer.from(body).swap16().toString('utf16le'),
+  };
+}
+
+export function trimIncompleteTrailingUtf8(slice) {
+  const len = slice.length;
+  if (len === 0) return slice;
+  let i = len - 1;
+  const minLead = Math.max(0, len - 4);
+  while (i >= minLead && (slice[i] & 0xc0) === 0x80) i -= 1;
+  if (i < minLead) return slice;
+  const lead = slice[i];
+  let expected = 1;
+  if ((lead & 0xe0) === 0xc0) expected = 2;
+  else if ((lead & 0xf0) === 0xe0) expected = 3;
+  else if ((lead & 0xf8) === 0xf0) expected = 4;
+  else return slice;
+  return len - i < expected ? slice.subarray(0, i) : slice;
+}
+
+function trimIncompleteTrailingGb18030(slice) {
+  const isDigit = (b) => b >= 0x30 && b <= 0x39;
+  const isLead = (b) => b >= 0x81 && b <= 0xfe;
+  for (let i = 0; i < slice.length;) {
+    if (!isLead(slice[i])) { i += 1; continue; }
+    if (i + 1 === slice.length) return slice.subarray(0, i);
+    const next = slice[i + 1];
+    if (isDigit(next)) {
+      if (i + 2 === slice.length || (isLead(slice[i + 2]) && i + 3 === slice.length)) {
+        return slice.subarray(0, i);
+      }
+      if (isLead(slice[i + 2]) && isDigit(slice[i + 3])) { i += 4; continue; }
+    }
+    i += next >= 0x40 && next <= 0xfe && next !== 0x7f ? 2 : 1;
+  }
+  return slice;
+}
+
+export function decodeTextChunk(
+  slice,
+  encoding,
+  offset = 0,
+  more = false,
+  { trimCr = true, maxBinaryCheckBytes = slice.length } = {}
+) {
+  if (encoding === 'utf-16le' || encoding === 'utf-16be') {
+    return decodeUtf16Chunk(slice, encoding, offset, more && trimCr);
+  }
+  if (looksBinaryBuffer(slice, maxBinaryCheckBytes)) return null;
+  const maybeTrimCr = (bytes) => (more && trimCr && bytes.at(-1) === 13 ? bytes.subarray(0, -1) : bytes);
+  const decoderOpts = { ignoreBOM: offset !== 0 };
+  if (encoding !== 'gb18030') {
+    const bytes = maybeTrimCr(more ? trimIncompleteTrailingUtf8(slice) : slice);
+    try {
+      const decoder = offset === 0 ? UTF8_FATAL_DECODER : new TextDecoder('utf-8', { fatal: true, ...decoderOpts });
+      return { encoding: 'utf-8', consumed: bytes.length, text: decoder.decode(bytes) };
+    } catch {
+      // A file whose first segment is ASCII can still turn out to be GB18030.
+    }
+  }
+  const bytes = maybeTrimCr(more ? trimIncompleteTrailingGb18030(slice) : slice);
+  try {
+    return { encoding: 'gb18030', consumed: bytes.length, text: new TextDecoder('gb18030', decoderOpts).decode(bytes) };
+  } catch {
+    return { encoding: 'utf-8', consumed: bytes.length, text: bytes.toString('utf8') };
+  }
+}
