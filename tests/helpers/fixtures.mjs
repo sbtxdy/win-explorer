@@ -10,3 +10,9 @@ export const ONE_PX_PNG = Buffer.from(
 export function makeTempDir(prefix = 'win-explorer-test-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
+
+export function useTempDir(t, prefix = 'win-explorer-test-') {
+  const dir = makeTempDir(prefix);
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}

@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { TARGETS, buildAll, getSyncedVersion } from '../scripts/build-ui.mjs';
-import { checkConfigAndRulesConsistency } from '../scripts/doctor.mjs';
 import { PLUGIN_ROOT, readPluginVersion } from '../server/paths.mjs';
 import { createPageSandbox } from './helpers/dom-sandbox.mjs';
 import { emitToolResult, flush, reply } from './helpers/ui-host.mjs';
@@ -68,11 +67,28 @@ test('all UI JS source files dynamically discovered under ui/ use top-level func
   }
 });
 
-test('mcp_config.json eager tools and rules/AGENTS.md tool references stay aligned with server TOOLS', () => {
-  const res = checkConfigAndRulesConsistency();
-  assert.deepEqual(res.issues, []);
-  assert.ok(res.eagerCount >= 2);
-  assert.ok(res.modelVisibleCount >= 4);
+test('dist/inline.html and dist/question.html keep browser-only Quick Look previewers isolated in dist/app.html', () => {
+  const browserOnlyMarkers = [
+    'list_archive_entries',
+    'read_archive_entry',
+    'ql-archive-view',
+    'inspect_pdf_file',
+    'render_pdf_page',
+    'ql-pdf-view',
+    'inspect_sqlite_file',
+    'prepare_media_stream',
+    'runQuickLookToolCall',
+  ];
+  const appHtml = fs.readFileSync(path.join(PLUGIN_ROOT, 'dist', 'app.html'), 'utf8');
+  for (const marker of browserOnlyMarkers) {
+    assert.ok(appHtml.includes(marker), `dist/app.html should include ${marker}`);
+  }
+  for (const bundle of ['inline.html', 'question.html']) {
+    const html = fs.readFileSync(path.join(PLUGIN_ROOT, 'dist', bundle), 'utf8');
+    for (const marker of browserOnlyMarkers) {
+      assert.equal(html.includes(marker), false, `dist/${bundle} must not bundle ${marker}`);
+    }
+  }
 });
 
 test('all 3 built dist/*.html artifacts smoke-boot and handle tool-result cleanly in strict DOM sandbox', async () => {

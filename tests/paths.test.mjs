@@ -17,7 +17,7 @@ import {
   resolvePathAsync,
   samePath,
 } from '../server/paths.mjs';
-import { makeTempDir } from './helpers/fixtures.mjs';
+import { makeTempDir, useTempDir } from './helpers/fixtures.mjs';
 
 test('normalizePathValue and samePath handle Windows casing and trailing slashes', () => {
   assert.equal(normalizePathValue('d:\\foo\\bar\\'), 'D:\\foo\\bar');
@@ -117,30 +117,26 @@ test('computeRelativePath computes clean relative paths inside baseDir and allow
   assert.equal(computeRelativePath('C:\\other\\file.txt', 'D:\\repo'), null);
 });
 
-test('inspectFilePathAsync probes file, directory, and missing path metadata cleanly', async () => {
-  const dir = makeTempDir('win-explorer-inspect-');
-  try {
-    const file = path.join(dir, 'demo.md');
-    fs.writeFileSync(file, '# hi', 'utf8');
+test('inspectFilePathAsync probes file, directory, and missing path metadata cleanly', async (t) => {
+  const dir = useTempDir(t, 'win-explorer-inspect-');
+  const file = path.join(dir, 'demo.md');
+  fs.writeFileSync(file, '# hi', 'utf8');
 
-    const fileMeta = await inspectFilePathAsync(file);
-    assert.equal(fileMeta.exists, true);
-    assert.equal(fileMeta.isDirectory, false);
-    assert.equal(fileMeta.ext, '.md');
-    assert.equal(fileMeta.parentExists, true);
-    assert.ok(fileMeta.fileUri?.startsWith('file:///'));
+  const fileMeta = await inspectFilePathAsync(file);
+  assert.equal(fileMeta.exists, true);
+  assert.equal(fileMeta.isDirectory, false);
+  assert.equal(fileMeta.ext, '.md');
+  assert.equal(fileMeta.parentExists, true);
+  assert.ok(fileMeta.fileUri?.startsWith('file:///'));
 
-    const dirMeta = await inspectFilePathAsync(dir);
-    assert.equal(dirMeta.exists, true);
-    assert.equal(dirMeta.isDirectory, true);
-    assert.equal(dirMeta.ext, '');
+  const dirMeta = await inspectFilePathAsync(dir);
+  assert.equal(dirMeta.exists, true);
+  assert.equal(dirMeta.isDirectory, true);
+  assert.equal(dirMeta.ext, '');
 
-    const missingMeta = await inspectFilePathAsync(path.join(dir, 'nope.txt'));
-    assert.equal(missingMeta.exists, false);
-    assert.equal(missingMeta.parentExists, true);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+  const missingMeta = await inspectFilePathAsync(path.join(dir, 'nope.txt'));
+  assert.equal(missingMeta.exists, false);
+  assert.equal(missingMeta.parentExists, true);
 });
 
 test('isHiddenName and isInternalArtifactFile filter hidden and resolved snapshots', () => {
@@ -365,31 +361,27 @@ test('readEntryMetadata bounds stalled symlink target stat and remote directory/
   resetRemoteProbeState();
 });
 
-test('resolvePathAsync literalOnly prevents stripping #L/:line suffixes onto sibling entries', async () => {
-  const tmpDir = makeTempDir('win-explorer-literal-only-');
-  try {
-    const sibling = path.join(tmpDir, 'spec');
-    fs.writeFileSync(sibling, 'real sibling', 'utf8');
-    const missingRef = `${sibling}#L1`;
+test('resolvePathAsync literalOnly prevents stripping #L/:line suffixes onto sibling entries', async (t) => {
+  const tmpDir = useTempDir(t, 'win-explorer-literal-only-');
+  const sibling = path.join(tmpDir, 'spec');
+  fs.writeFileSync(sibling, 'real sibling', 'utf8');
+  const missingRef = `${sibling}#L1`;
 
-    const strippedRes = await resolvePathAsync(missingRef);
-    assert.equal(strippedRes.exists, true);
-    assert.equal(samePath(strippedRes.path, sibling), true);
-    assert.equal(strippedRes.location, 'L1');
+  const strippedRes = await resolvePathAsync(missingRef);
+  assert.equal(strippedRes.exists, true);
+  assert.equal(samePath(strippedRes.path, sibling), true);
+  assert.equal(strippedRes.location, 'L1');
 
-    const literalRes = await resolvePathAsync(missingRef, null, { literalOnly: true });
-    assert.equal(literalRes.exists, false);
-    assert.equal(samePath(literalRes.path, missingRef), true);
-    assert.equal(literalRes.location, null);
+  const literalRes = await resolvePathAsync(missingRef, null, { literalOnly: true });
+  assert.equal(literalRes.exists, false);
+  assert.equal(samePath(literalRes.path, missingRef), true);
+  assert.equal(literalRes.location, null);
 
-    fs.writeFileSync(missingRef, 'literal file', 'utf8');
-    const existingLiteral = await resolvePathAsync(missingRef, null, { literalOnly: true });
-    assert.equal(existingLiteral.exists, true);
-    assert.equal(samePath(existingLiteral.path, missingRef), true);
-    assert.equal(existingLiteral.location, null);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
+  fs.writeFileSync(missingRef, 'literal file', 'utf8');
+  const existingLiteral = await resolvePathAsync(missingRef, null, { literalOnly: true });
+  assert.equal(existingLiteral.exists, true);
+  assert.equal(samePath(existingLiteral.path, missingRef), true);
+  assert.equal(existingLiteral.location, null);
 });
 
 test('normalizePathValue and resolvePathAsync handle Windows extended paths and unencoded percent in file URIs', async () => {

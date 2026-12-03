@@ -8,7 +8,7 @@ import { deployPlugin } from '../scripts/deploy.mjs';
 import { checkConfigAndRulesConsistency, runDoctor } from '../scripts/doctor.mjs';
 import { PLUGIN_ROOT } from '../server/paths.mjs';
 import { TOOLS } from '../server/tools/index.mjs';
-import { makeTempDir } from './helpers/fixtures.mjs';
+import { useTempDir } from './helpers/fixtures.mjs';
 
 test('doctor checkConfigAndRulesConsistency validates real repo and catches typos or missing model-visible tools', () => {
   const realRes = checkConfigAndRulesConsistency();
@@ -65,69 +65,61 @@ test('build-ui static contracts catch missing template DOM IDs and broken shared
   ]), /unavailable/);
 });
 
-test('deployPlugin and diffRuntimeSync install runtime entries cleanly into isolated directory', async () => {
-  const tmpDest = makeTempDir('win-explorer-deploy-');
+test('deployPlugin and diffRuntimeSync install runtime entries cleanly into isolated directory', async (t) => {
+  const tmpDest = useTempDir(t, 'win-explorer-deploy-');
+  fs.writeFileSync(path.join(tmpDest, 'plugin.json'), JSON.stringify({ name: 'win-explorer' }));
+  fs.writeFileSync(path.join(tmpDest, 'obsolete-entry.js'), '// old plugin file');
+  const before = diffRuntimeSync(PLUGIN_ROOT, path.join(tmpDest, 'not-installed'));
+  assert.equal(before.installed, false);
+  assert.equal(before.inSync, false);
+
+  const installed = await deployPlugin({
+    skipBuild: true,
+    runTests: false,
+    skipPs: process.env.WIN_EXPLORER_FAST === '1',
+    destDirOverride: tmpDest,
+  });
+  assert.equal(installed.destDir, tmpDest);
+
+  const after = diffRuntimeSync(PLUGIN_ROOT, tmpDest);
+  assert.equal(after.installed, true);
+  assert.equal(after.inSync, true);
+  assert.equal(fs.existsSync(path.join(tmpDest, 'obsolete-entry.js')), false);
+
+  // Mutate one installed file and verify drift detection catches it.
+  fs.appendFileSync(path.join(tmpDest, 'README.md'), '\ndrift\n', 'utf8');
+  const drifted = diffRuntimeSync(PLUGIN_ROOT, tmpDest);
+  assert.equal(drifted.inSync, false);
+  assert.ok(drifted.modified.includes('README.md'));
+
+  // Junction / symlink destination must be flagged as non-synced instead of silently passing.
+  const tmpLinkParent = useTempDir(t, 'win-explorer-junction-');
+  const junctionPath = path.join(tmpLinkParent, 'linked-plugin');
+  fs.symlinkSync(tmpDest, junctionPath, process.platform === 'win32' ? 'junction' : 'dir');
+  const linkedReport = diffRuntimeSync(PLUGIN_ROOT, junctionPath);
+  assert.equal(linkedReport.installed, true);
+  assert.equal(linkedReport.isSymlink, true);
+  assert.equal(linkedReport.inSync, false);
+
+  // P1-5: runDoctor reports symlink/junction explicitly instead of misleading "M=0, +=0, -=0" drift.
+  let doctorOut = '';
+  const origStdoutWrite = process.stdout.write;
+  const origStderrWrite = process.stderr.write;
+  process.stdout.write = (chunk) => {
+    doctorOut += String(chunk);
+    return true;
+  };
+  process.stderr.write = () => true;
+  let docRes;
   try {
-    fs.writeFileSync(path.join(tmpDest, 'plugin.json'), JSON.stringify({ name: 'win-explorer' }));
-    fs.writeFileSync(path.join(tmpDest, 'obsolete-entry.js'), '// old plugin file');
-    const before = diffRuntimeSync(PLUGIN_ROOT, path.join(tmpDest, 'not-installed'));
-    assert.equal(before.installed, false);
-    assert.equal(before.inSync, false);
-
-    const installed = await deployPlugin({
-      skipBuild: true,
-      runTests: false,
-      skipPs: process.env.WIN_EXPLORER_FAST === '1',
-      destDirOverride: tmpDest,
-    });
-    assert.equal(installed.destDir, tmpDest);
-
-    const after = diffRuntimeSync(PLUGIN_ROOT, tmpDest);
-    assert.equal(after.installed, true);
-    assert.equal(after.inSync, true);
-    assert.equal(fs.existsSync(path.join(tmpDest, 'obsolete-entry.js')), false);
-
-    // Mutate one installed file and verify drift detection catches it.
-    fs.appendFileSync(path.join(tmpDest, 'README.md'), '\ndrift\n', 'utf8');
-    const drifted = diffRuntimeSync(PLUGIN_ROOT, tmpDest);
-    assert.equal(drifted.inSync, false);
-    assert.ok(drifted.modified.includes('README.md'));
-
-    // Junction / symlink destination must be flagged as non-synced instead of silently passing.
-    const tmpLinkParent = makeTempDir('win-explorer-junction-');
-    try {
-      const junctionPath = path.join(tmpLinkParent, 'linked-plugin');
-      fs.symlinkSync(tmpDest, junctionPath, process.platform === 'win32' ? 'junction' : 'dir');
-      const linkedReport = diffRuntimeSync(PLUGIN_ROOT, junctionPath);
-      assert.equal(linkedReport.installed, true);
-      assert.equal(linkedReport.isSymlink, true);
-      assert.equal(linkedReport.inSync, false);
-
-      // P1-5: runDoctor reports symlink/junction explicitly instead of misleading "M=0, +=0, -=0" drift.
-      let doctorOut = '';
-      const origStdoutWrite = process.stdout.write;
-      const origStderrWrite = process.stderr.write;
-      process.stdout.write = (chunk) => {
-        doctorOut += String(chunk);
-        return true;
-      };
-      process.stderr.write = () => true;
-      let docRes;
-      try {
-        docRes = runDoctor({ strict: true, skipPs: true, destDirOverride: junctionPath });
-      } finally {
-        process.stdout.write = origStdoutWrite;
-        process.stderr.write = origStderrWrite;
-      }
-      assert.equal(docRes.ok, false);
-      assert.match(doctorOut, /symlink\/junction/i);
-      assert.equal(doctorOut.includes('M=0, +=0, -=0'), false);
-    } finally {
-      fs.rmSync(tmpLinkParent, { recursive: true, force: true });
-    }
+    docRes = runDoctor({ strict: true, skipPs: true, destDirOverride: junctionPath });
   } finally {
-    fs.rmSync(tmpDest, { recursive: true, force: true });
+    process.stdout.write = origStdoutWrite;
+    process.stderr.write = origStderrWrite;
   }
+  assert.equal(docRes.ok, false);
+  assert.match(doctorOut, /symlink\/junction/i);
+  assert.equal(doctorOut.includes('M=0, +=0, -=0'), false);
 });
 
 test('doctor rejects an eager app-only tool and invalid or union-only nested schemas', () => {
@@ -161,7 +153,7 @@ test('doctor rejects an eager app-only tool and invalid or union-only nested sch
 });
 
 test('failed installation switch restores the complete previous directory', async (t) => {
-  const parent = makeTempDir('win-explorer-rollback-');
+  const parent = useTempDir(t, 'win-explorer-rollback-');
   const dest = path.join(parent, 'plugin');
   fs.mkdirSync(dest);
   fs.writeFileSync(path.join(dest, 'plugin.json'), JSON.stringify({ name: 'win-explorer' }));
@@ -171,18 +163,14 @@ test('failed installation switch restores the complete previous directory', asyn
     if (path.basename(from) === 'new' && to === dest) throw new Error('simulated sharing violation');
     return rename(from, to);
   });
-  try {
-    await assert.rejects(deployPlugin({ destDirOverride: dest, skipBuild: true, skipPs: true }), /sharing violation/);
-    assert.deepEqual(fs.readdirSync(dest).sort(), ['original.txt', 'plugin.json']);
-    assert.equal(fs.readFileSync(path.join(dest, 'original.txt'), 'utf8'), 'intact');
-    assert.deepEqual(fs.readdirSync(parent), ['plugin']);
-  } finally {
-    fs.rmSync(parent, { recursive: true, force: true });
-  }
+  await assert.rejects(deployPlugin({ destDirOverride: dest, skipBuild: true, skipPs: true }), /sharing violation/);
+  assert.deepEqual(fs.readdirSync(dest).sort(), ['original.txt', 'plugin.json']);
+  assert.equal(fs.readFileSync(path.join(dest, 'original.txt'), 'utf8'), 'intact');
+  assert.deepEqual(fs.readdirSync(parent), ['plugin']);
 });
 
 test('deployment handles a locked installation root and rolls back a locked child', async (t) => {
-  const parent = makeTempDir('win-explorer-locked-');
+  const parent = useTempDir(t, 'win-explorer-locked-');
   const dest = path.join(parent, 'plugin');
   fs.mkdirSync(dest);
   fs.mkdirSync(path.join(dest, 'server'));
@@ -197,17 +185,13 @@ test('deployment handles a locked installation root and rolls back a locked chil
     }
     return rename(from, to);
   });
-  try {
-    const install = () => deployPlugin({ destDirOverride: dest, skipBuild: true, skipPs: true });
-    await assert.rejects(install(), /sharing violation/);
-    assert.deepEqual(fs.readdirSync(dest).sort(), ['legacy.js', 'plugin.json', 'server']);
-    assert.equal(fs.readFileSync(path.join(dest, 'server', 'index.mjs'), 'utf8'), 'original server');
-    assert.equal(JSON.parse(fs.readFileSync(path.join(dest, 'plugin.json'))).version, 'old');
-    lockChild = false;
-    await install();
-    assert.equal(diffRuntimeSync(PLUGIN_ROOT, dest).inSync, true);
-    assert.equal(fs.existsSync(path.join(dest, 'legacy.js')), false);
-  } finally {
-    fs.rmSync(parent, { recursive: true, force: true });
-  }
+  const install = () => deployPlugin({ destDirOverride: dest, skipBuild: true, skipPs: true });
+  await assert.rejects(install(), /sharing violation/);
+  assert.deepEqual(fs.readdirSync(dest).sort(), ['legacy.js', 'plugin.json', 'server']);
+  assert.equal(fs.readFileSync(path.join(dest, 'server', 'index.mjs'), 'utf8'), 'original server');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dest, 'plugin.json'))).version, 'old');
+  lockChild = false;
+  await install();
+  assert.equal(diffRuntimeSync(PLUGIN_ROOT, dest).inSync, true);
+  assert.equal(fs.existsSync(path.join(dest, 'legacy.js')), false);
 });

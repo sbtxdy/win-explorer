@@ -15,7 +15,7 @@ import { TOOLS } from '../server/tools/index.mjs';
 import { createToolHarness, SAMPLE_DRIVES } from './helpers/tool-harness.mjs';
 import { createPageSandbox } from './helpers/dom-sandbox.mjs';
 import { answerInitialize, emitToolResult, flush, getTarget, reply } from './helpers/ui-host.mjs';
-import { makeTempDir } from './helpers/fixtures.mjs';
+import { makeTempDir, useTempDir } from './helpers/fixtures.mjs';
 
 // ---------- helpers: build a real in-memory PDF 1.7 ----------
 
@@ -140,88 +140,72 @@ test('looksLikeMojibake flags FFFD/high-latin1 mojibake but accepts Chinese and 
   assert.equal(looksLikeMojibake('\x80\x81\x82\x83\x84\x85\x86\x87\x88'), true);
 });
 
-test('inspectPdfFile parses Info, pages, Flate content and ToUnicode-decoded Chinese text', async () => {
-  const dir = makeTempDir();
-  try {
-    const pdfPath = writePdf(dir, 'rich.pdf', buildRichPdf());
-    const res = await inspectPdfFile(pdfPath);
-    assert.equal(res.ok, true, JSON.stringify(res));
-    assert.equal(res.pdf.version, '1.7');
-    assert.equal(res.pdf.pageCount, 2);
-    assert.equal(res.pdf.encrypted, false);
-    assert.equal(res.pdf.info.Title, '文档标题');
-    assert.equal(res.pdf.info.Author, 'Tester');
-    assert.equal(res.pdf.hasText, true);
-    const text = res.pdf.text;
-    assert.ok(text.includes('Hello PDF World'), `expected English text, got: ${JSON.stringify(text)}`);
-    assert.ok(text.includes('Ke rning'), `expected TJ kerning spacing, got: ${JSON.stringify(text)}`);
-    assert.ok(text.includes('中文'), `expected CMap-decoded Chinese, got: ${JSON.stringify(text)}`);
-    assert.equal(res.pdf.textUnreadable, false);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+test('inspectPdfFile parses Info, pages, Flate content and ToUnicode-decoded Chinese text', async (t) => {
+  const dir = useTempDir(t);
+  const pdfPath = writePdf(dir, 'rich.pdf', buildRichPdf());
+  const res = await inspectPdfFile(pdfPath);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.pdf.version, '1.7');
+  assert.equal(res.pdf.pageCount, 2);
+  assert.equal(res.pdf.encrypted, false);
+  assert.equal(res.pdf.info.Title, '文档标题');
+  assert.equal(res.pdf.info.Author, 'Tester');
+  assert.equal(res.pdf.hasText, true);
+  const text = res.pdf.text;
+  assert.ok(text.includes('Hello PDF World'), `expected English text, got: ${JSON.stringify(text)}`);
+  assert.ok(text.includes('Ke rning'), `expected TJ kerning spacing, got: ${JSON.stringify(text)}`);
+  assert.ok(text.includes('中文'), `expected CMap-decoded Chinese, got: ${JSON.stringify(text)}`);
+  assert.equal(res.pdf.textUnreadable, false);
 });
 
-test('inspectPdfFile reports encrypted PDFs without attempting stream decoding', async () => {
-  const dir = makeTempDir();
-  try {
-    const pdf = Buffer.from(
-      '%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R /Encrypt 9 0 R >>\n%%EOF\n',
-      'latin1'
-    );
-    const p = writePdf(dir, 'locked.pdf', pdf);
-    const res = await inspectPdfFile(p);
-    assert.equal(res.ok, true);
-    assert.equal(res.pdf.encrypted, true);
-    assert.equal(res.pdf.canRenderPages, false);
-    assert.equal(res.pdf.hasText, false);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+test('inspectPdfFile reports encrypted PDFs without attempting stream decoding', async (t) => {
+  const dir = useTempDir(t);
+  const pdf = Buffer.from(
+    '%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R /Encrypt 9 0 R >>\n%%EOF\n',
+    'latin1'
+  );
+  const p = writePdf(dir, 'locked.pdf', pdf);
+  const res = await inspectPdfFile(p);
+  assert.equal(res.ok, true);
+  assert.equal(res.pdf.encrypted, true);
+  assert.equal(res.pdf.canRenderPages, false);
+  assert.equal(res.pdf.hasText, false);
 });
 
-test('inspectPdfFile marks undecodable mojibake text as textUnreadable', async () => {
-  const dir = makeTempDir();
-  try {
-    const content = 'BT /F1 12 Tf 72 720 Td (\x80\x81\x82\x83\x84\x85\x86\x87\x88\x89\x8a\x8b) Tj ET\n';
-    const deflated = zlib.deflateSync(Buffer.from(content, 'latin1'));
-    const objects = [
-      '<< /Type /Catalog /Pages 2 0 R >>',
-      '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>',
-      `<< /Length ${deflated.length} /Filter /FlateDecode >>\nstream\n${deflated.toString('latin1')}\nendstream`,
-    ];
-    const p = writePdf(dir, 'mojibake.pdf', assemblePdf(objects));
-    const res = await inspectPdfFile(p);
-    assert.equal(res.ok, true);
-    assert.equal(res.pdf.textUnreadable, true);
-    assert.equal(res.pdf.hasText, false);
-    assert.equal(res.pdf.text, '');
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+test('inspectPdfFile marks undecodable mojibake text as textUnreadable', async (t) => {
+  const dir = useTempDir(t);
+  const content = 'BT /F1 12 Tf 72 720 Td (\x80\x81\x82\x83\x84\x85\x86\x87\x88\x89\x8a\x8b) Tj ET\n';
+  const deflated = zlib.deflateSync(Buffer.from(content, 'latin1'));
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>',
+    `<< /Length ${deflated.length} /Filter /FlateDecode >>\nstream\n${deflated.toString('latin1')}\nendstream`,
+  ];
+  const p = writePdf(dir, 'mojibake.pdf', assemblePdf(objects));
+  const res = await inspectPdfFile(p);
+  assert.equal(res.ok, true);
+  assert.equal(res.pdf.textUnreadable, true);
+  assert.equal(res.pdf.hasText, false);
+  assert.equal(res.pdf.text, '');
 });
 
-test('inspectPdfFile rejects invalid header, tiny/empty files, missing paths and directories', async () => {
-  const dir = makeTempDir();
-  try {
-    const badHeader = writePdf(dir, 'not-a-pdf.pdf', Buffer.from('hello world not a pdf', 'latin1'));
-    assert.equal((await inspectPdfFile(badHeader)).ok, false);
+test('inspectPdfFile rejects invalid header, tiny/empty files, missing paths and directories', async (t) => {
+  const dir = useTempDir(t);
+  const badHeader = writePdf(dir, 'not-a-pdf.pdf', Buffer.from('hello world not a pdf', 'latin1'));
+  assert.equal((await inspectPdfFile(badHeader)).ok, false);
 
-    const empty = writePdf(dir, 'empty.pdf', Buffer.alloc(0));
-    assert.equal((await inspectPdfFile(empty)).ok, false);
+  const empty = writePdf(dir, 'empty.pdf', Buffer.alloc(0));
+  assert.equal((await inspectPdfFile(empty)).ok, false);
 
-    const tiny = writePdf(dir, 'tiny.pdf', Buffer.from('%PD', 'latin1'));
-    assert.equal((await inspectPdfFile(tiny)).ok, false);
+  const tiny = writePdf(dir, 'tiny.pdf', Buffer.from('%PD', 'latin1'));
+  assert.equal((await inspectPdfFile(tiny)).ok, false);
 
-    const missing = await inspectPdfFile(path.join(dir, 'does-not-exist.pdf'));
-    assert.equal(missing.ok, false);
+  const missing = await inspectPdfFile(path.join(dir, 'does-not-exist.pdf'));
+  assert.equal(missing.ok, false);
 
-    const dirRes = await inspectPdfFile(dir);
-    assert.equal(dirRes.ok, false);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+  const dirRes = await inspectPdfFile(dir);
+  assert.equal(dirRes.ok, false);
 });
 
 // ---------- 2. runRemoteIo remote timeout protection ----------
@@ -259,52 +243,48 @@ test('TOOLS expose inspect_pdf_file and render_pdf_page as app-visible only', ()
   }
 });
 
-test('inspect_pdf_file and render_pdf_page round-trip through the tool handler on a local PDF', async () => {
-  const dir = makeTempDir();
-  try {
-    const pdfPath = writePdf(dir, 'local.pdf', buildRichPdf());
-    const harness = createToolHarness(dir, { drives: SAMPLE_DRIVES });
+test('inspect_pdf_file and render_pdf_page round-trip through the tool handler on a local PDF', async (t) => {
+  const dir = useTempDir(t);
+  const pdfPath = writePdf(dir, 'local.pdf', buildRichPdf());
+  const harness = createToolHarness(dir, { drives: SAMPLE_DRIVES });
 
-    const inspected = await harness.handle('inspect_pdf_file', { path: pdfPath });
-    assert.equal(inspected.isError, undefined);
-    const pdf = inspected.structuredContent?.pdf;
-    assert.ok(pdf, 'inspect_pdf_file must return structuredContent.pdf');
-    assert.equal(pdf.version, '1.7');
-    assert.equal(pdf.pageCount, 2);
-    assert.equal(pdf.encrypted, false);
-    assert.ok(pdf.text.includes('中文'));
+  const inspected = await harness.handle('inspect_pdf_file', { path: pdfPath });
+  assert.equal(inspected.isError, undefined);
+  const pdf = inspected.structuredContent?.pdf;
+  assert.ok(pdf, 'inspect_pdf_file must return structuredContent.pdf');
+  assert.equal(pdf.version, '1.7');
+  assert.equal(pdf.pageCount, 2);
+  assert.equal(pdf.encrypted, false);
+  assert.ok(pdf.text.includes('中文'));
 
-    // Attach mock renderPdfPage to shell and verify happy path + guards.
-    harness.shell.renderPdfPage = async (p, opts) => {
-      harness.calls.push(['renderPdfPage', p, opts]);
-      return { dataUrl: 'data:image/png;base64,AAAA', width: 640, height: 800, pageCount: 2, pageIndex: opts.pageIndex || 0 };
-    };
+  // Attach mock renderPdfPage to shell and verify happy path + guards.
+  harness.shell.renderPdfPage = async (p, opts) => {
+    harness.calls.push(['renderPdfPage', p, opts]);
+    return { dataUrl: 'data:image/png;base64,AAAA', width: 640, height: 800, pageCount: 2, pageIndex: opts.pageIndex || 0 };
+  };
 
-    const okPage = await harness.handle('render_pdf_page', { path: pdfPath, pageIndex: 1, maxDim: 900 });
-    assert.equal(okPage.isError, undefined);
-    assert.equal(okPage.structuredContent?.page?.pageIndex, 1);
-    assert.equal(okPage.structuredContent?.page?.dataUrl, 'data:image/png;base64,AAAA');
-    harness.calls.length = 0;
+  const okPage = await harness.handle('render_pdf_page', { path: pdfPath, pageIndex: 1, maxDim: 900 });
+  assert.equal(okPage.isError, undefined);
+  assert.equal(okPage.structuredContent?.page?.pageIndex, 1);
+  assert.equal(okPage.structuredContent?.page?.dataUrl, 'data:image/png;base64,AAAA');
+  harness.calls.length = 0;
 
-    const txtPath = path.join(dir, 'notes.txt');
-    fs.writeFileSync(txtPath, 'plain text');
-    const txtRes = await harness.handle('render_pdf_page', { path: txtPath });
-    assert.equal(txtRes.isError, true, 'render_pdf_page must reject non-.pdf files');
+  const txtPath = path.join(dir, 'notes.txt');
+  fs.writeFileSync(txtPath, 'plain text');
+  const txtRes = await harness.handle('render_pdf_page', { path: txtPath });
+  assert.equal(txtRes.isError, true, 'render_pdf_page must reject non-.pdf files');
 
-    const remoteRes = await harness.handle('render_pdf_page', { path: 'Z:\\remote.pdf' });
-    assert.equal(remoteRes.isError, true, 'render_pdf_page must reject remote paths');
-    assert.equal(harness.calls.some((c) => c[0] === 'renderPdfPage'), false, 'renderPdfPage must never be called for remote paths');
+  const remoteRes = await harness.handle('render_pdf_page', { path: 'Z:\\remote.pdf' });
+  assert.equal(remoteRes.isError, true, 'render_pdf_page must reject remote paths');
+  assert.equal(harness.calls.some((c) => c[0] === 'renderPdfPage'), false, 'renderPdfPage must never be called for remote paths');
 
-    // Oversized PDF: sparse file larger than MAX_PDF_RENDER_BYTES.
-    const bigPath = path.join(dir, 'huge.pdf');
-    fs.writeFileSync(bigPath, buildMinimalOnePagePdf());
-    fs.truncateSync(bigPath, MAX_PDF_RENDER_BYTES + 1);
-    const bigRes = await harness.handle('render_pdf_page', { path: bigPath });
-    assert.equal(bigRes.isError, true, 'render_pdf_page must reject PDFs larger than MAX_PDF_RENDER_BYTES');
-    assert.equal(harness.calls.some((c) => c[0] === 'renderPdfPage'), false, 'renderPdfPage must not run for oversized PDFs');
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+  // Oversized PDF: sparse file larger than MAX_PDF_RENDER_BYTES.
+  const bigPath = path.join(dir, 'huge.pdf');
+  fs.writeFileSync(bigPath, buildMinimalOnePagePdf());
+  fs.truncateSync(bigPath, MAX_PDF_RENDER_BYTES + 1);
+  const bigRes = await harness.handle('render_pdf_page', { path: bigPath });
+  assert.equal(bigRes.isError, true, 'render_pdf_page must reject PDFs larger than MAX_PDF_RENDER_BYTES');
+  assert.equal(harness.calls.some((c) => c[0] === 'renderPdfPage'), false, 'renderPdfPage must not run for oversized PDFs');
 });
 
 // ---------- 4. Live Windows WinRT renderPdfPage smoke test ----------
@@ -343,19 +323,7 @@ test(
   }
 );
 
-// ---------- 5. Bundle isolation & paginated PDF Quick Look UI ----------
-
-test('dist bundles keep PDF preview code out of inline/question artifacts', () => {
-  const root = process.cwd();
-  for (const rel of ['dist/inline.html', 'dist/question.html']) {
-    const p = path.join(root, rel);
-    if (!fs.existsSync(p)) continue; // bundle may be unbuilt in some checkouts
-    const html = fs.readFileSync(p, 'utf8');
-    assert.equal(html.includes('inspect_pdf_file'), false, `${rel} must not bundle inspect_pdf_file`);
-    assert.equal(html.includes('render_pdf_page'), false, `${rel} must not bundle render_pdf_page`);
-    assert.equal(html.includes('ql-pdf-view'), false, `${rel} must not bundle ql-pdf-view`);
-  }
-});
+// ---------- 5. Paginated PDF Quick Look UI ----------
 
 test('dist app.html Quick Look paginates PDF pages, caches pages, shows text tab, and ignores stale replies', async () => {
   const env = createPageSandbox(getTarget('browser'));
@@ -497,62 +465,54 @@ test('parseToUnicodeCMap honors maxEntries cap', () => {
   assert.equal(cmap.size, 10);
 });
 
-test('inspectPdfFile probes file tail for /Encrypt, /Info and /Count when file exceeds maxReadBytes', async () => {
-  const dir = makeTempDir();
-  try {
-    const head = '%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n';
-    const padding = ' '.repeat(8192);
-    const tail =
-      '\n2 0 obj\n<< /Type /Pages /Count 42 >>\nendobj\n' +
-      '3 0 obj\n<< /Title (Tail Title) /Author (Tail Author) >>\nendobj\n' +
-      'trailer\n<< /Root 1 0 R /Info 3 0 R /Encrypt 9 0 R >>\n%%EOF\n';
-    const p = writePdf(dir, 'large-tail-encrypted.pdf', Buffer.from(head + padding + tail, 'latin1'));
-    const res = await inspectPdfFile(p, { maxReadBytes: 1024 });
-    assert.equal(res.ok, true, JSON.stringify(res));
-    assert.equal(res.pdf.partialRead, true);
-    assert.equal(res.pdf.encrypted, true, 'tail /Encrypt must be detected');
-    assert.equal(res.pdf.canRenderPages, false);
-    assert.equal(res.pdf.info.Title, 'Tail Title');
-    assert.equal(res.pdf.info.Author, 'Tail Author');
-    assert.equal(res.pdf.pageCount, 42);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+test('inspectPdfFile probes file tail for /Encrypt, /Info and /Count when file exceeds maxReadBytes', async (t) => {
+  const dir = useTempDir(t);
+  const head = '%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n';
+  const padding = ' '.repeat(8192);
+  const tail =
+    '\n2 0 obj\n<< /Type /Pages /Count 42 >>\nendobj\n' +
+    '3 0 obj\n<< /Title (Tail Title) /Author (Tail Author) >>\nendobj\n' +
+    'trailer\n<< /Root 1 0 R /Info 3 0 R /Encrypt 9 0 R >>\n%%EOF\n';
+  const p = writePdf(dir, 'large-tail-encrypted.pdf', Buffer.from(head + padding + tail, 'latin1'));
+  const res = await inspectPdfFile(p, { maxReadBytes: 1024 });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.pdf.partialRead, true);
+  assert.equal(res.pdf.encrypted, true, 'tail /Encrypt must be detected');
+  assert.equal(res.pdf.canRenderPages, false);
+  assert.equal(res.pdf.info.Title, 'Tail Title');
+  assert.equal(res.pdf.info.Author, 'Tail Author');
+  assert.equal(res.pdf.pageCount, 42);
 });
 
-test('inspectPdfFile skips image/xref/font FlateDecode streams, enforces total inflate budget, and ignores quote-only binary streams', async () => {
-  const dir = makeTempDir();
-  try {
-    const fakeImage = zlib.deflateSync(Buffer.from('BT (IMAGE_LEAK) Tj ET', 'latin1'));
-    const fakeFont = zlib.deflateSync(Buffer.from('BT (FONT_LEAK) Tj ET', 'latin1'));
-    const fakeXref = zlib.deflateSync(Buffer.from('BT (XREF_LEAK) Tj ET', 'latin1'));
-    const noisyBinary = zlib.deflateSync(Buffer.from("\x80\x81\x82\x83'\x84\x85\x86\x87\"\x88\x89", 'latin1'));
-    const realContent = zlib.deflateSync(Buffer.from('BT /F1 12 Tf 72 720 Td (Clean Body Text) Tj ET\n', 'latin1'));
-    const secondContent = zlib.deflateSync(Buffer.from('BT /F1 12 Tf (' + 'Z'.repeat(500) + ') Tj ET\n', 'latin1'));
+test('inspectPdfFile skips image/xref/font FlateDecode streams, enforces total inflate budget, and ignores quote-only binary streams', async (t) => {
+  const dir = useTempDir(t);
+  const fakeImage = zlib.deflateSync(Buffer.from('BT (IMAGE_LEAK) Tj ET', 'latin1'));
+  const fakeFont = zlib.deflateSync(Buffer.from('BT (FONT_LEAK) Tj ET', 'latin1'));
+  const fakeXref = zlib.deflateSync(Buffer.from('BT (XREF_LEAK) Tj ET', 'latin1'));
+  const noisyBinary = zlib.deflateSync(Buffer.from("\x80\x81\x82\x83'\x84\x85\x86\x87\"\x88\x89", 'latin1'));
+  const realContent = zlib.deflateSync(Buffer.from('BT /F1 12 Tf 72 720 Td (Clean Body Text) Tj ET\n', 'latin1'));
+  const secondContent = zlib.deflateSync(Buffer.from('BT /F1 12 Tf (' + 'Z'.repeat(500) + ') Tj ET\n', 'latin1'));
 
-    const objects = [
-      '<< /Type /Catalog /Pages 2 0 R >>',
-      '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 8 0 R >>',
-      `<< /Subtype /Image /Filter /FlateDecode /Length ${fakeImage.length} >>\nstream\n${fakeImage.toString('latin1')}\nendstream`,
-      `<< /FontFile2 1 0 R /Filter /FlateDecode /Length ${fakeFont.length} >>\nstream\n${fakeFont.toString('latin1')}\nendstream`,
-      `<< /Type /XRef /Filter /FlateDecode /Length ${fakeXref.length} >>\nstream\n${fakeXref.toString('latin1')}\nendstream`,
-      `<< /Filter /FlateDecode /Length ${noisyBinary.length} >>\nstream\n${noisyBinary.toString('latin1')}\nendstream`,
-      `<< /Filter /FlateDecode /Length ${realContent.length} >>\nstream\n${realContent.toString('latin1')}\nendstream`,
-      `<< /Filter /FlateDecode /Length ${secondContent.length} >>\nstream\n${secondContent.toString('latin1')}\nendstream`,
-    ];
-    const p = writePdf(dir, 'filtered-streams.pdf', assemblePdf(objects));
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 8 0 R >>',
+    `<< /Subtype /Image /Filter /FlateDecode /Length ${fakeImage.length} >>\nstream\n${fakeImage.toString('latin1')}\nendstream`,
+    `<< /FontFile2 1 0 R /Filter /FlateDecode /Length ${fakeFont.length} >>\nstream\n${fakeFont.toString('latin1')}\nendstream`,
+    `<< /Type /XRef /Filter /FlateDecode /Length ${fakeXref.length} >>\nstream\n${fakeXref.toString('latin1')}\nendstream`,
+    `<< /Filter /FlateDecode /Length ${noisyBinary.length} >>\nstream\n${noisyBinary.toString('latin1')}\nendstream`,
+    `<< /Filter /FlateDecode /Length ${realContent.length} >>\nstream\n${realContent.toString('latin1')}\nendstream`,
+    `<< /Filter /FlateDecode /Length ${secondContent.length} >>\nstream\n${secondContent.toString('latin1')}\nendstream`,
+  ];
+  const p = writePdf(dir, 'filtered-streams.pdf', assemblePdf(objects));
 
-    // With a tight total inflate budget, realContent fits while secondContent is capped out.
-    const res = await inspectPdfFile(p, { maxTotalInflatedBytes: 128 });
-    assert.equal(res.ok, true, JSON.stringify(res));
-    assert.equal(res.pdf.textUnreadable, false, 'quote-only binary stream must not poison text as mojibake');
-    assert.ok(res.pdf.text.includes('Clean Body Text'), `expected clean text, got: ${res.pdf.text}`);
-    assert.equal(res.pdf.text.includes('IMAGE_LEAK'), false);
-    assert.equal(res.pdf.text.includes('FONT_LEAK'), false);
-    assert.equal(res.pdf.text.includes('XREF_LEAK'), false);
-    assert.equal(res.pdf.text.includes('ZZZZZZ'), false, 'total inflate budget must stop decoding excess streams');
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+  // With a tight total inflate budget, realContent fits while secondContent is capped out.
+  const res = await inspectPdfFile(p, { maxTotalInflatedBytes: 128 });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.pdf.textUnreadable, false, 'quote-only binary stream must not poison text as mojibake');
+  assert.ok(res.pdf.text.includes('Clean Body Text'), `expected clean text, got: ${res.pdf.text}`);
+  assert.equal(res.pdf.text.includes('IMAGE_LEAK'), false);
+  assert.equal(res.pdf.text.includes('FONT_LEAK'), false);
+  assert.equal(res.pdf.text.includes('XREF_LEAK'), false);
+  assert.equal(res.pdf.text.includes('ZZZZZZ'), false, 'total inflate budget must stop decoding excess streams');
 });

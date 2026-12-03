@@ -43,7 +43,26 @@ test('shared UI utilities, stateless context attach, and item-ui menu guards wor
     notify: (msg, isError = false) => notices.push({ msg, isError }),
   });
 
-  // Broken symlink must not expose preview, openDefault, or copyFile.
+  const collectMenuLabels = (entries) =>
+    entries
+      .flatMap((entry) => (entry.type === 'bar' && Array.isArray(entry.items) ? entry.items : [entry]))
+      .filter((entry) => entry && entry.label)
+      .map((entry) => entry.label);
+
+  // Positive baseline: healthy file exposes preview & open labels so the broken-link guard below cannot go stale.
+  const healthyMenu = buildItemContextMenu({
+    item: { name: 'ok.txt', path: 'C:\\Users\\me\\ok.txt', exists: true, isDirectory: false, fileUri: 'file:///C:/Users/me/ok.txt' },
+    mode: 'browser',
+    canPreview: true,
+    canAttach: false,
+    actions,
+  });
+  const healthyLabels = collectMenuLabels(healthyMenu);
+  assert.equal(healthyLabels.includes('预览'), true);
+  assert.equal(healthyLabels.includes('打开'), true);
+  assert.equal(healthyLabels.includes('复制文件'), true);
+
+  // Broken symlink must not expose preview, openDefault, or copyFile (in either quick bar or list items).
   const brokenMenu = buildItemContextMenu({
     item: { name: 'Application Data', path: 'C:\\Users\\me\\Application Data', isDirectory: false, isBrokenLink: true, fileUri: null },
     mode: 'browser',
@@ -51,9 +70,9 @@ test('shared UI utilities, stateless context attach, and item-ui menu guards wor
     canAttach: false,
     actions,
   });
-  const brokenLabels = brokenMenu.filter((e) => e.label).map((e) => e.label);
-  assert.equal(brokenLabels.includes('在反重力侧栏预览'), false);
-  assert.equal(brokenLabels.includes('用默认程序打开'), false);
+  const brokenLabels = collectMenuLabels(brokenMenu);
+  assert.equal(brokenLabels.includes('预览'), false);
+  assert.equal(brokenLabels.includes('打开'), false);
   assert.equal(brokenLabels.includes('复制文件'), false);
 
   // Deleted file with existing parent must offer parent folder and never have dangling separators.

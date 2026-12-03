@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPageSandbox } from './helpers/dom-sandbox.mjs';
-import { answerInitialize, emitHostContext, emitToolResult, emitToolResultParams, flush, getTarget, reply } from './helpers/ui-host.mjs';
+import { answerInitialize, createTimedPageSandbox, emitHostContext, emitToolResult, emitToolResultParams, flush, getTarget, reply } from './helpers/ui-host.mjs';
 
 test('inline card updates header labels, pushes stateless context, and preserves empty-filter UI invariants', async () => {
   const env = createPageSandbox(getTarget('inline'));
@@ -151,20 +151,7 @@ test('inline card renders tool-result isError and reports size instead of stayin
 });
 
 test('inline card preserves early tool-result isError across rpc.connect without triggering recovery', async () => {
-  const target = getTarget('inline');
-  const env = createPageSandbox(target, { loadScripts: false });
-  const scheduled = [];
-  env.sandbox.setTimeout = (fn, ms) => {
-    const id = scheduled.length + 1;
-    scheduled.push({ id, fn, ms, cleared: false });
-    return id;
-  };
-  env.sandbox.clearTimeout = (id) => {
-    const entry = scheduled.find((item) => item.id === id);
-    if (entry) entry.cleared = true;
-  };
-  for (const relPath of target.sharedScripts) env.loadScript(relPath);
-  env.loadScriptsTogether(target.pageScripts);
+  const { env, timers: scheduled } = createTimedPageSandbox('inline');
 
   const initMsg = env.posted.find((m) => m.method === 'ui/initialize');
   assert.ok(initMsg);
@@ -590,15 +577,7 @@ test('inline card keeps filter bar visible after refresh shrinks items to <=8 wi
 });
 
 test('inline card roves row action tabIndex only onto single selected row and clears status text on hide', async () => {
-  const target = getTarget('inline');
-  const env = createPageSandbox(target, { loadScripts: false });
-  const timers = [];
-  env.sandbox.setTimeout = (fn, ms) => {
-    timers.push({ fn, ms });
-    return timers.length;
-  };
-  for (const relPath of target.sharedScripts) env.loadScript(relPath);
-  env.loadScriptsTogether(target.pageScripts);
+  const { env, timers } = createTimedPageSandbox('inline');
 
   answerInitialize(env, { updateModelContext: {} });
   await flush();
@@ -850,19 +829,7 @@ test('inline card surfaces server truncation and omitted counts on initial paylo
 });
 
 test('inline card keeps bootstrap recovery when tool-result lacks structuredContent, guards CSS-hidden focus, badges broken symlinks, and formats UNC markdown links', async () => {
-  const target = getTarget('inline');
-  const env = createPageSandbox(target, { loadScripts: false });
-  const timers = [];
-  env.sandbox.setTimeout = (fn, ms) => {
-    const entry = { fn, ms, cleared: false };
-    timers.push(entry);
-    return timers.length;
-  };
-  env.sandbox.clearTimeout = (id) => {
-    if (timers[id - 1]) timers[id - 1].cleared = true;
-  };
-  for (const relPath of target.sharedScripts) env.loadScript(relPath);
-  env.loadScriptsTogether(target.pageScripts);
+  const { env, timers } = createTimedPageSandbox('inline');
 
   // P1-4: formatMarkdownLink fallback formats standard & extended UNC paths with two slashes (not four).
   const { formatMarkdownLink, focusIfAvailable } = env.sandbox.window.WinExplorerUtils;
@@ -982,19 +949,7 @@ test('inline card keeps bootstrap recovery when tool-result lacks structuredCont
 });
 
 test('inline UX polish: single-file label denoise, persistent filter-indicator & collapse-chevron nodes, Ctrl+F focus, empty reset, and slow-refresh aria-busy', async () => {
-  const target = getTarget('inline');
-  const env = createPageSandbox(target, { loadScripts: false });
-  const timers = [];
-  env.sandbox.setTimeout = (fn, ms) => {
-    const entry = { fn, ms, cleared: false };
-    timers.push(entry);
-    return timers.length;
-  };
-  env.sandbox.clearTimeout = (id) => {
-    if (timers[id - 1]) timers[id - 1].cleared = true;
-  };
-  for (const relPath of target.sharedScripts) env.loadScript(relPath);
-  env.loadScriptsTogether(target.pageScripts);
+  const { env, timers } = createTimedPageSandbox('inline');
 
   answerInitialize(env, { updateModelContext: {} });
   await flush();

@@ -15,7 +15,7 @@ import {
 } from '../server/archive-inspect.mjs';
 import { resetRemoteProbeState } from '../server/paths.mjs';
 import { TOOLS } from '../server/tools/index.mjs';
-import { makeTempDir, ONE_PX_PNG } from './helpers/fixtures.mjs';
+import { makeTempDir, ONE_PX_PNG, useTempDir } from './helpers/fixtures.mjs';
 import { createToolHarness, SAMPLE_DRIVES } from './helpers/tool-harness.mjs';
 import { createPageSandbox } from './helpers/dom-sandbox.mjs';
 import { answerInitialize, emitToolResult, flush, getTarget, reply } from './helpers/ui-host.mjs';
@@ -170,190 +170,174 @@ function writeZip(dir, name, entries) {
   return p;
 }
 
-test('listArchiveFile reports exact ZIP entry metadata for Stored/Deflate/nested/UTF-8/image/binary/encrypted', async () => {
-  const tmpDir = makeTempDir();
-  try {
-    const zipPath = writeZip(tmpDir, 'bundle.zip', [
-      { name: 'docs/readme.txt', data: UTF8_TEXT, method: 0 },
-      { name: 'docs/notes.txt', data: 'deflate payload 压缩', method: 8 },
-      { name: 'nested/deep/inner.txt', data: 'inner', method: 8 },
-      { name: 'assets/icon.png', data: ONE_PX_PNG, method: 0 },
-      { name: 'data/blob.bin', data: BINARY_DATA, method: 0 },
-      { name: 'secret.txt', data: 'locked', method: 0, encrypted: true },
-      { name: 'docs/', data: '', method: 0, isDirectory: true },
-    ]);
+test('listArchiveFile reports exact ZIP entry metadata for Stored/Deflate/nested/UTF-8/image/binary/encrypted', async (t) => {
+  const tmpDir = useTempDir(t);
+  const zipPath = writeZip(tmpDir, 'bundle.zip', [
+    { name: 'docs/readme.txt', data: UTF8_TEXT, method: 0 },
+    { name: 'docs/notes.txt', data: 'deflate payload 压缩', method: 8 },
+    { name: 'nested/deep/inner.txt', data: 'inner', method: 8 },
+    { name: 'assets/icon.png', data: ONE_PX_PNG, method: 0 },
+    { name: 'data/blob.bin', data: BINARY_DATA, method: 0 },
+    { name: 'secret.txt', data: 'locked', method: 0, encrypted: true },
+    { name: 'docs/', data: '', method: 0, isDirectory: true },
+  ]);
 
-    const res = await listArchiveFile(zipPath);
-    assert.equal(res.ok, true);
-    assert.equal(res.format, 'zip');
-    assert.equal(res.formatLabel, 'ZIP');
-    assert.equal(res.canExtract, true);
-    assert.equal(res.truncated, false);
-    assert.equal(res.totalEntries, 7);
-    assert.equal(res.entries.length, 7);
+  const res = await listArchiveFile(zipPath);
+  assert.equal(res.ok, true);
+  assert.equal(res.format, 'zip');
+  assert.equal(res.formatLabel, 'ZIP');
+  assert.equal(res.canExtract, true);
+  assert.equal(res.truncated, false);
+  assert.equal(res.totalEntries, 7);
+  assert.equal(res.entries.length, 7);
 
-    const byPath = new Map(res.entries.map((e) => [e.entryPath, e]));
-    for (const p of ['docs/readme.txt', 'docs/notes.txt', 'nested/deep/inner.txt', 'assets/icon.png', 'data/blob.bin', 'secret.txt', 'docs/']) {
-      assert.ok(byPath.has(p), `missing entry ${p}`);
-    }
-
-    const readme = byPath.get('docs/readme.txt');
-    assert.equal(readme.name, 'readme.txt');
-    assert.equal(readme.isDirectory, false);
-    assert.equal(readme.method, 0);
-    assert.equal(readme.encrypted, false);
-    assert.equal(readme.size, Buffer.byteLength(UTF8_TEXT));
-
-    const notes = byPath.get('docs/notes.txt');
-    assert.equal(notes.method, 8);
-    assert.equal(notes.size, Buffer.byteLength('deflate payload 压缩'));
-    assert.ok(notes.compressedSize > 0);
-
-    assert.equal(byPath.get('nested/deep/inner.txt').name, 'inner.txt');
-    assert.equal(byPath.get('assets/icon.png').size, ONE_PX_PNG.length);
-    assert.equal(byPath.get('data/blob.bin').size, BINARY_DATA.length);
-    assert.equal(byPath.get('secret.txt').encrypted, true);
-    assert.equal(byPath.get('docs/').isDirectory, true);
-    assert.ok(byPath.get('docs/').name.length > 0);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+  const byPath = new Map(res.entries.map((e) => [e.entryPath, e]));
+  for (const p of ['docs/readme.txt', 'docs/notes.txt', 'nested/deep/inner.txt', 'assets/icon.png', 'data/blob.bin', 'secret.txt', 'docs/']) {
+    assert.ok(byPath.has(p), `missing entry ${p}`);
   }
+
+  const readme = byPath.get('docs/readme.txt');
+  assert.equal(readme.name, 'readme.txt');
+  assert.equal(readme.isDirectory, false);
+  assert.equal(readme.method, 0);
+  assert.equal(readme.encrypted, false);
+  assert.equal(readme.size, Buffer.byteLength(UTF8_TEXT));
+
+  const notes = byPath.get('docs/notes.txt');
+  assert.equal(notes.method, 8);
+  assert.equal(notes.size, Buffer.byteLength('deflate payload 压缩'));
+  assert.ok(notes.compressedSize > 0);
+
+  assert.equal(byPath.get('nested/deep/inner.txt').name, 'inner.txt');
+  assert.equal(byPath.get('assets/icon.png').size, ONE_PX_PNG.length);
+  assert.equal(byPath.get('data/blob.bin').size, BINARY_DATA.length);
+  assert.equal(byPath.get('secret.txt').encrypted, true);
+  assert.equal(byPath.get('docs/').isDirectory, true);
+  assert.ok(byPath.get('docs/').name.length > 0);
 });
 
-test('readArchiveEntryFile extracts UTF-8 text (Stored + Deflate), PNG image, and detects binary entries', async () => {
-  const tmpDir = makeTempDir();
-  try {
-    const zipPath = writeZip(tmpDir, 'bundle.zip', [
-      { name: 'stored.txt', data: UTF8_TEXT, method: 0 },
-      { name: 'deflated.txt', data: UTF8_TEXT, method: 8 },
-      { name: 'assets/icon.png', data: ONE_PX_PNG, method: 0 },
-      { name: 'data/blob.bin', data: BINARY_DATA, method: 0 },
-    ]);
+test('readArchiveEntryFile extracts UTF-8 text (Stored + Deflate), PNG image, and detects binary entries', async (t) => {
+  const tmpDir = useTempDir(t);
+  const zipPath = writeZip(tmpDir, 'bundle.zip', [
+    { name: 'stored.txt', data: UTF8_TEXT, method: 0 },
+    { name: 'deflated.txt', data: UTF8_TEXT, method: 8 },
+    { name: 'assets/icon.png', data: ONE_PX_PNG, method: 0 },
+    { name: 'data/blob.bin', data: BINARY_DATA, method: 0 },
+  ]);
 
-    const stored = await readArchiveEntryFile(zipPath, 'stored.txt');
-    assert.equal(stored.ok, true);
-    assert.equal(stored.kind, 'text');
-    assert.equal(stored.text, UTF8_TEXT);
-    assert.equal(stored.lineCount, 3);
+  const stored = await readArchiveEntryFile(zipPath, 'stored.txt');
+  assert.equal(stored.ok, true);
+  assert.equal(stored.kind, 'text');
+  assert.equal(stored.text, UTF8_TEXT);
+  assert.equal(stored.lineCount, 3);
 
-    const deflated = await readArchiveEntryFile(zipPath, 'deflated.txt');
-    assert.equal(deflated.ok, true);
-    assert.equal(deflated.kind, 'text');
-    assert.equal(deflated.text, UTF8_TEXT);
-    assert.equal(deflated.lineCount, 3);
+  const deflated = await readArchiveEntryFile(zipPath, 'deflated.txt');
+  assert.equal(deflated.ok, true);
+  assert.equal(deflated.kind, 'text');
+  assert.equal(deflated.text, UTF8_TEXT);
+  assert.equal(deflated.lineCount, 3);
 
-    const image = await readArchiveEntryFile(zipPath, 'assets/icon.png');
-    assert.equal(image.ok, true);
-    assert.equal(image.kind, 'image');
-    assert.equal(image.dataUrl, `data:image/png;base64,${ONE_PX_PNG.toString('base64')}`);
+  const image = await readArchiveEntryFile(zipPath, 'assets/icon.png');
+  assert.equal(image.ok, true);
+  assert.equal(image.kind, 'image');
+  assert.equal(image.dataUrl, `data:image/png;base64,${ONE_PX_PNG.toString('base64')}`);
 
-    const bin = await readArchiveEntryFile(zipPath, 'data/blob.bin');
-    assert.equal(bin.ok, true);
-    assert.equal(bin.kind, 'binary');
-    assert.equal(typeof bin.reason, 'string');
-    assert.ok(bin.reason.length > 0);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
+  const bin = await readArchiveEntryFile(zipPath, 'data/blob.bin');
+  assert.equal(bin.ok, true);
+  assert.equal(bin.kind, 'binary');
+  assert.equal(typeof bin.reason, 'string');
+  assert.ok(bin.reason.length > 0);
 });
 
-test('readArchiveEntryFile rejects encrypted, oversized (including spoofed zip bomb), missing, and directory entries', async () => {
-  const tmpDir = makeTempDir();
-  try {
-    // Build a real zip bomb: highly compressible payload whose central-directory size is spoofed small.
-    const bombPayload = Buffer.alloc(3 * 1024 * 1024, 0x41); // 3 MiB of 'A' -> tiny when deflated
-    const zipPath = writeZip(tmpDir, 'bundle.zip', [
-      { name: 'secret.txt', data: 'locked', method: 0, encrypted: true },
-      { name: 'big-declared.txt', data: 'x'.repeat(64 * 1024), method: 0 },
-      { name: 'bomb.txt', data: bombPayload, method: 8, spoofedSize: 128 },
-      { name: 'folder/', data: '', method: 0, isDirectory: true },
-    ]);
+test('readArchiveEntryFile rejects encrypted, oversized (including spoofed zip bomb), missing, and directory entries', async (t) => {
+  const tmpDir = useTempDir(t);
+  // Build a real zip bomb: highly compressible payload whose central-directory size is spoofed small.
+  const bombPayload = Buffer.alloc(3 * 1024 * 1024, 0x41); // 3 MiB of 'A' -> tiny when deflated
+  const zipPath = writeZip(tmpDir, 'bundle.zip', [
+    { name: 'secret.txt', data: 'locked', method: 0, encrypted: true },
+    { name: 'big-declared.txt', data: 'x'.repeat(64 * 1024), method: 0 },
+    { name: 'bomb.txt', data: bombPayload, method: 8, spoofedSize: 128 },
+    { name: 'folder/', data: '', method: 0, isDirectory: true },
+  ]);
 
-    const enc = await readArchiveEntryFile(zipPath, 'secret.txt');
-    assert.equal(enc.ok, false);
-    assert.match(String(enc.error), /加密/);
+  const enc = await readArchiveEntryFile(zipPath, 'secret.txt');
+  assert.equal(enc.ok, false);
+  assert.match(String(enc.error), /加密/);
 
-    const big = await readArchiveEntryFile(zipPath, 'big-declared.txt', { maxOutBytes: 1024 });
-    assert.equal(big.ok, false);
-    assert.match(String(big.error), /过大/);
+  const big = await readArchiveEntryFile(zipPath, 'big-declared.txt', { maxOutBytes: 1024 });
+  assert.equal(big.ok, false);
+  assert.match(String(big.error), /过大/);
 
-    // Declared size 128 < maxOutBytes(64KiB) so declared-size guard passes, but inflated output exceeds it.
-    const bomb = await readArchiveEntryFile(zipPath, 'bomb.txt', { maxOutBytes: 64 * 1024 });
-    assert.equal(bomb.ok, false);
-    assert.match(String(bomb.error), /过大/);
+  // Declared size 128 < maxOutBytes(64KiB) so declared-size guard passes, but inflated output exceeds it.
+  const bomb = await readArchiveEntryFile(zipPath, 'bomb.txt', { maxOutBytes: 64 * 1024 });
+  assert.equal(bomb.ok, false);
+  assert.match(String(bomb.error), /过大/);
 
-    const missing = await readArchiveEntryFile(zipPath, 'nope/missing.txt');
-    assert.equal(missing.ok, false);
-    assert.ok(typeof missing.error === 'string' && missing.error.length > 0);
+  const missing = await readArchiveEntryFile(zipPath, 'nope/missing.txt');
+  assert.equal(missing.ok, false);
+  assert.ok(typeof missing.error === 'string' && missing.error.length > 0);
 
-    const dirEntry = await readArchiveEntryFile(zipPath, 'folder/');
-    assert.equal(dirEntry.ok, false);
-    assert.ok(typeof dirEntry.error === 'string' && dirEntry.error.length > 0);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
+  const dirEntry = await readArchiveEntryFile(zipPath, 'folder/');
+  assert.equal(dirEntry.ok, false);
+  assert.ok(typeof dirEntry.error === 'string' && dirEntry.error.length > 0);
 });
 
 // ---------------------------------------------------------------------------
 // 2) TAR & TAR.GZ streaming listing & extraction.
 // ---------------------------------------------------------------------------
 
-test('listArchiveFile/readArchiveEntryFile handle .tar and .tar.gz (incl. PAX long path, PNG) accurately', async () => {
-  const tmpDir = makeTempDir();
-  try {
-    const longPath = `very/deeply/nested/directory/structure/that/exceeds/one/hundred/characters/in/total/${'x'.repeat(
-      80
-    )}/long-name.txt`;
-    assert.ok(longPath.length > 100, 'PAX path must exceed 100 bytes');
+test('listArchiveFile/readArchiveEntryFile handle .tar and .tar.gz (incl. PAX long path, PNG) accurately', async (t) => {
+  const tmpDir = useTempDir(t);
+  const longPath = `very/deeply/nested/directory/structure/that/exceeds/one/hundred/characters/in/total/${'x'.repeat(
+    80
+  )}/long-name.txt`;
+  assert.ok(longPath.length > 100, 'PAX path must exceed 100 bytes');
 
-    const entries = [
-      { name: 'docs/readme.txt', data: UTF8_TEXT },
-      { name: 'assets/icon.png', data: ONE_PX_PNG },
-      { name: 'bin/blob.bin', data: BINARY_DATA },
-      { name: 'placeholder', data: 'pax-long-path-content\n', paxPath: longPath },
-    ];
+  const entries = [
+    { name: 'docs/readme.txt', data: UTF8_TEXT },
+    { name: 'assets/icon.png', data: ONE_PX_PNG },
+    { name: 'bin/blob.bin', data: BINARY_DATA },
+    { name: 'placeholder', data: 'pax-long-path-content\n', paxPath: longPath },
+  ];
 
-    const tarBuf = buildTar(entries);
-    const tarPath = path.join(tmpDir, 'bundle.tar');
-    fs.writeFileSync(tarPath, tarBuf);
-    const tarGzPath = path.join(tmpDir, 'bundle.tar.gz');
-    fs.writeFileSync(tarGzPath, zlib.gzipSync(tarBuf));
+  const tarBuf = buildTar(entries);
+  const tarPath = path.join(tmpDir, 'bundle.tar');
+  fs.writeFileSync(tarPath, tarBuf);
+  const tarGzPath = path.join(tmpDir, 'bundle.tar.gz');
+  fs.writeFileSync(tarGzPath, zlib.gzipSync(tarBuf));
 
-    const tarList = await listArchiveFile(tarPath);
-    assert.equal(tarList.ok, true);
-    assert.equal(tarList.format, 'tar');
-    assert.equal(tarList.formatLabel, 'TAR');
-    assert.equal(tarList.canExtract, true);
-    const tarPaths = tarList.entries.map((e) => e.entryPath);
-    assert.ok(tarPaths.includes('docs/readme.txt'));
-    assert.ok(tarPaths.includes('assets/icon.png'));
-    assert.ok(tarPaths.includes(longPath), 'PAX long path entry must be listed');
+  const tarList = await listArchiveFile(tarPath);
+  assert.equal(tarList.ok, true);
+  assert.equal(tarList.format, 'tar');
+  assert.equal(tarList.formatLabel, 'TAR');
+  assert.equal(tarList.canExtract, true);
+  const tarPaths = tarList.entries.map((e) => e.entryPath);
+  assert.ok(tarPaths.includes('docs/readme.txt'));
+  assert.ok(tarPaths.includes('assets/icon.png'));
+  assert.ok(tarPaths.includes(longPath), 'PAX long path entry must be listed');
 
-    const gzList = await listArchiveFile(tarGzPath);
-    assert.equal(gzList.ok, true);
-    assert.equal(gzList.format, 'tar.gz', '.tar.gz must NOT be reported as gzip');
-    assert.equal(gzList.formatLabel, 'TAR.GZ');
-    assert.equal(gzList.canExtract, true);
+  const gzList = await listArchiveFile(tarGzPath);
+  assert.equal(gzList.ok, true);
+  assert.equal(gzList.format, 'tar.gz', '.tar.gz must NOT be reported as gzip');
+  assert.equal(gzList.formatLabel, 'TAR.GZ');
+  assert.equal(gzList.canExtract, true);
 
-    for (const p of [tarPath, tarGzPath]) {
-      const readme = await readArchiveEntryFile(p, 'docs/readme.txt');
-      assert.equal(readme.ok, true, `${p} readme`);
-      assert.equal(readme.kind, 'text');
-      assert.equal(readme.text, UTF8_TEXT);
-      assert.equal(readme.lineCount, 3);
+  for (const p of [tarPath, tarGzPath]) {
+    const readme = await readArchiveEntryFile(p, 'docs/readme.txt');
+    assert.equal(readme.ok, true, `${p} readme`);
+    assert.equal(readme.kind, 'text');
+    assert.equal(readme.text, UTF8_TEXT);
+    assert.equal(readme.lineCount, 3);
 
-      const icon = await readArchiveEntryFile(p, 'assets/icon.png');
-      assert.equal(icon.ok, true, `${p} icon`);
-      assert.equal(icon.kind, 'image');
-      assert.equal(icon.dataUrl, `data:image/png;base64,${ONE_PX_PNG.toString('base64')}`);
+    const icon = await readArchiveEntryFile(p, 'assets/icon.png');
+    assert.equal(icon.ok, true, `${p} icon`);
+    assert.equal(icon.kind, 'image');
+    assert.equal(icon.dataUrl, `data:image/png;base64,${ONE_PX_PNG.toString('base64')}`);
 
-      const long = await readArchiveEntryFile(p, longPath);
-      assert.equal(long.ok, true, `${p} long path`);
-      assert.equal(long.kind, 'text');
-      assert.equal(long.text, 'pax-long-path-content\n');
-    }
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    const long = await readArchiveEntryFile(p, longPath);
+    assert.equal(long.ok, true, `${p} long path`);
+    assert.equal(long.kind, 'text');
+    assert.equal(long.text, 'pax-long-path-content\n');
   }
 });
 
@@ -361,44 +345,40 @@ test('listArchiveFile/readArchiveEntryFile handle .tar and .tar.gz (incl. PAX lo
 // 3) Unknown format & input validation.
 // ---------------------------------------------------------------------------
 
-test('unknown .bin content, missing paths, directories, empty/dangerous entryPaths are rejected cleanly', async () => {
-  const tmpDir = makeTempDir();
-  try {
-    const binPath = path.join(tmpDir, 'mystery.bin');
-    fs.writeFileSync(binPath, Buffer.from('this is definitely not a zip or tar archive'));
-    const zipPath = writeZip(tmpDir, 'bundle.zip', [{ name: 'a.txt', data: 'a', method: 0 }]);
+test('unknown .bin content, missing paths, directories, empty/dangerous entryPaths are rejected cleanly', async (t) => {
+  const tmpDir = useTempDir(t);
+  const binPath = path.join(tmpDir, 'mystery.bin');
+  fs.writeFileSync(binPath, Buffer.from('this is definitely not a zip or tar archive'));
+  const zipPath = writeZip(tmpDir, 'bundle.zip', [{ name: 'a.txt', data: 'a', method: 0 }]);
 
-    const unknown = await listArchiveFile(binPath);
-    assert.equal(unknown.ok, true);
-    assert.equal(unknown.format, 'unknown');
-    assert.equal(unknown.unsupported, true);
-    assert.equal(unknown.canExtract, false);
+  const unknown = await listArchiveFile(binPath);
+  assert.equal(unknown.ok, true);
+  assert.equal(unknown.format, 'unknown');
+  assert.equal(unknown.unsupported, true);
+  assert.equal(unknown.canExtract, false);
 
-    const unknownRead = await readArchiveEntryFile(binPath, 'a.txt');
-    assert.equal(unknownRead.ok, false);
+  const unknownRead = await readArchiveEntryFile(binPath, 'a.txt');
+  assert.equal(unknownRead.ok, false);
 
-    // Missing file.
-    const missing = await listArchiveFile(path.join(tmpDir, 'does-not-exist.zip'));
-    assert.equal(missing.ok, false);
+  // Missing file.
+  const missing = await listArchiveFile(path.join(tmpDir, 'does-not-exist.zip'));
+  assert.equal(missing.ok, false);
 
-    // Directory path.
-    const dirRes = await listArchiveFile(tmpDir);
-    assert.equal(dirRes.ok, false);
+  // Directory path.
+  const dirRes = await listArchiveFile(tmpDir);
+  assert.equal(dirRes.ok, false);
 
-    // Empty / whitespace entryPath.
-    for (const bad of ['', '   ']) {
-      const r = await readArchiveEntryFile(zipPath, bad);
-      assert.equal(r.ok, false, `empty entryPath ${JSON.stringify(bad)} must fail`);
-    }
+  // Empty / whitespace entryPath.
+  for (const bad of ['', '   ']) {
+    const r = await readArchiveEntryFile(zipPath, bad);
+    assert.equal(r.ok, false, `empty entryPath ${JSON.stringify(bad)} must fail`);
+  }
 
-    // Dangerous entryPaths must be rejected without touching the filesystem outside the archive.
-    for (const bad of ['-rf', '../evil', 'a\0b']) {
-      const r = await readArchiveEntryFile(zipPath, bad);
-      assert.equal(r.ok, false, `dangerous entryPath ${JSON.stringify(bad)} must fail`);
-      assert.ok(typeof r.error === 'string');
-    }
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+  // Dangerous entryPaths must be rejected without touching the filesystem outside the archive.
+  for (const bad of ['-rf', '../evil', 'a\0b']) {
+    const r = await readArchiveEntryFile(zipPath, bad);
+    assert.equal(r.ok, false, `dangerous entryPath ${JSON.stringify(bad)} must fail`);
+    assert.ok(typeof r.error === 'string');
   }
 });
 
@@ -470,66 +450,40 @@ test('TOOLS exposes list_archive_entries and read_archive_entry with app-only UI
   }
 });
 
-test('tool harness round-trips list_archive_entries and read_archive_entry over a real temp ZIP', async () => {
-  const tmpDir = makeTempDir();
-  try {
-    const zipPath = writeZip(tmpDir, 'sample.zip', [
-      { name: 'docs/readme.txt', data: UTF8_TEXT, method: 8 },
-      { name: 'assets/icon.png', data: ONE_PX_PNG, method: 0 },
-    ]);
-    const harness = createToolHarness(tmpDir, { drives: SAMPLE_DRIVES });
+test('tool harness round-trips list_archive_entries and read_archive_entry over a real temp ZIP', async (t) => {
+  const tmpDir = useTempDir(t);
+  const zipPath = writeZip(tmpDir, 'sample.zip', [
+    { name: 'docs/readme.txt', data: UTF8_TEXT, method: 8 },
+    { name: 'assets/icon.png', data: ONE_PX_PNG, method: 0 },
+  ]);
+  const harness = createToolHarness(tmpDir, { drives: SAMPLE_DRIVES });
 
-    const listOut = await harness.handle('list_archive_entries', { path: zipPath });
-    const listSc = listOut.structuredContent;
-    assert.ok(listSc, 'list_archive_entries must return structuredContent');
-    assert.equal(listSc.archive.ok, true);
-    assert.equal(listSc.archive.format, 'zip');
-    assert.equal(listSc.archive.canExtract, true);
-    const entryPaths = listSc.archive.entries.map((e) => e.entryPath);
-    assert.ok(entryPaths.includes('docs/readme.txt'));
-    assert.ok(entryPaths.includes('assets/icon.png'));
+  const listOut = await harness.handle('list_archive_entries', { path: zipPath });
+  const listSc = listOut.structuredContent;
+  assert.ok(listSc, 'list_archive_entries must return structuredContent');
+  assert.equal(listSc.archive.ok, true);
+  assert.equal(listSc.archive.format, 'zip');
+  assert.equal(listSc.archive.canExtract, true);
+  const entryPaths = listSc.archive.entries.map((e) => e.entryPath);
+  assert.ok(entryPaths.includes('docs/readme.txt'));
+  assert.ok(entryPaths.includes('assets/icon.png'));
 
-    const textOut = await harness.handle('read_archive_entry', { path: zipPath, entryPath: 'docs/readme.txt' });
-    const textSc = textOut.structuredContent;
-    assert.ok(textSc, 'read_archive_entry must return structuredContent');
-    const textEntry = textSc.entry || textSc;
-    assert.equal(textEntry.kind, 'text');
-    assert.equal(textEntry.text, UTF8_TEXT);
+  const textOut = await harness.handle('read_archive_entry', { path: zipPath, entryPath: 'docs/readme.txt' });
+  const textSc = textOut.structuredContent;
+  assert.ok(textSc, 'read_archive_entry must return structuredContent');
+  const textEntry = textSc.entry || textSc;
+  assert.equal(textEntry.kind, 'text');
+  assert.equal(textEntry.text, UTF8_TEXT);
 
-    const imgOut = await harness.handle('read_archive_entry', { path: zipPath, entryPath: 'assets/icon.png' });
-    const imgEntry = imgOut.structuredContent.entry || imgOut.structuredContent;
-    assert.equal(imgEntry.kind, 'image');
-    assert.equal(imgEntry.dataUrl, `data:image/png;base64,${ONE_PX_PNG.toString('base64')}`);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
+  const imgOut = await harness.handle('read_archive_entry', { path: zipPath, entryPath: 'assets/icon.png' });
+  const imgEntry = imgOut.structuredContent.entry || imgOut.structuredContent;
+  assert.equal(imgEntry.kind, 'image');
+  assert.equal(imgEntry.dataUrl, `data:image/png;base64,${ONE_PX_PNG.toString('base64')}`);
 });
 
 // ---------------------------------------------------------------------------
-// 6) Browser Quick Look archive browsing + bundle isolation.
+// 6) Browser Quick Look archive browsing.
 // ---------------------------------------------------------------------------
-
-const ARCHIVE_MARKERS = ['list_archive_entries', 'read_archive_entry', 'ql-archive-view'];
-
-function bundleText(relPath) {
-  const abs = path.join(process.cwd(), 'dist', relPath);
-  return fs.readFileSync(abs, 'utf8');
-}
-
-test('dist/inline.html and dist/question.html bundles do not include archive-preview glue', () => {
-  for (const bundle of ['inline.html', 'question.html']) {
-    let text;
-    try {
-      text = bundleText(bundle);
-    } catch {
-      // Bundle not built in this checkout: nothing to isolate, skip gracefully.
-      continue;
-    }
-    for (const marker of ARCHIVE_MARKERS) {
-      assert.equal(text.includes(marker), false, `${bundle} must not contain ${marker}`);
-    }
-  }
-});
 
 test('browser Quick Look browses archive folders and reads entries via tools/call, then resets on close', async () => {
   const env = createPageSandbox(getTarget('browser'));
@@ -781,37 +735,33 @@ test('.tar.gz upstream fileStream error is caught cleanly without uncaughtExcept
   }
 });
 
-test('TAR parser rejects negative sizes, oversized metadata blocks, and enforces .tar.gz total decompressed byte cap', async () => {
-  const tmpDir = makeTempDir('win-explorer-tar-guards-');
-  try {
-    // 1. Negative base-256 size in TAR header.
-    const negHeader = tarHeader({ name: 'neg.txt', size: 0 });
-    negHeader[124] = 0xc0; // 0x80 (base-256) | 0x40 (negative)
-    negHeader[135] = 0x01; // -1
-    const negPath = path.join(tmpDir, 'neg.tar');
-    fs.writeFileSync(negPath, Buffer.concat([negHeader, Buffer.alloc(1024)]));
-    const negRes = await listArchiveFile(negPath);
-    assert.equal(negRes.ok, false);
-    assert.match(String(negRes.error), /非法文件大小/);
+test('TAR parser rejects negative sizes, oversized metadata blocks, and enforces .tar.gz total decompressed byte cap', async (t) => {
+  const tmpDir = useTempDir(t, 'win-explorer-tar-guards-');
+  // 1. Negative base-256 size in TAR header.
+  const negHeader = tarHeader({ name: 'neg.txt', size: 0 });
+  negHeader[124] = 0xc0; // 0x80 (base-256) | 0x40 (negative)
+  negHeader[135] = 0x01; // -1
+  const negPath = path.join(tmpDir, 'neg.tar');
+  fs.writeFileSync(negPath, Buffer.concat([negHeader, Buffer.alloc(1024)]));
+  const negRes = await listArchiveFile(negPath);
+  assert.equal(negRes.ok, false);
+  assert.match(String(negRes.error), /非法文件大小/);
 
-    // 2. Oversized GNU LongName ('L') metadata block (> 1 MiB).
-    const bigMetaHeader = tarHeader({ name: '././@LongLink', size: 2 * 1024 * 1024, typeFlag: 'L' });
-    const bigMetaPath = path.join(tmpDir, 'big-meta.tar');
-    fs.writeFileSync(bigMetaPath, Buffer.concat([bigMetaHeader, Buffer.alloc(1024)]));
-    const bigMetaRes = await listArchiveFile(bigMetaPath);
-    assert.equal(bigMetaRes.ok, false);
-    assert.match(String(bigMetaRes.error), /安全上限/);
+  // 2. Oversized GNU LongName ('L') metadata block (> 1 MiB).
+  const bigMetaHeader = tarHeader({ name: '././@LongLink', size: 2 * 1024 * 1024, typeFlag: 'L' });
+  const bigMetaPath = path.join(tmpDir, 'big-meta.tar');
+  fs.writeFileSync(bigMetaPath, Buffer.concat([bigMetaHeader, Buffer.alloc(1024)]));
+  const bigMetaRes = await listArchiveFile(bigMetaPath);
+  assert.equal(bigMetaRes.ok, false);
+  assert.match(String(bigMetaRes.error), /安全上限/);
 
-    // 3. .tar.gz total decompressed byte circuit breaker.
-    const bombTar = buildTar([{ name: 'huge.txt', data: Buffer.alloc(64 * 1024, 0x41) }]);
-    const bombGzPath = path.join(tmpDir, 'bomb.tar.gz');
-    fs.writeFileSync(bombGzPath, zlib.gzipSync(bombTar));
-    const bombRes = await listArchiveFile(bombGzPath, { maxTarGzTotalBytes: 8 * 1024 });
-    assert.equal(bombRes.ok, false);
-    assert.match(String(bombRes.error), /安全上限/);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
+  // 3. .tar.gz total decompressed byte circuit breaker.
+  const bombTar = buildTar([{ name: 'huge.txt', data: Buffer.alloc(64 * 1024, 0x41) }]);
+  const bombGzPath = path.join(tmpDir, 'bomb.tar.gz');
+  fs.writeFileSync(bombGzPath, zlib.gzipSync(bombTar));
+  const bombRes = await listArchiveFile(bombGzPath, { maxTarGzTotalBytes: 8 * 1024 });
+  assert.equal(bombRes.ok, false);
+  assert.match(String(bombRes.error), /安全上限/);
 });
 
 test('parseTarListOutput handles spaced owner/group names, hard-link suffixes, and escapeBsdtarPattern escapes wildcards', () => {
@@ -838,95 +788,91 @@ test('parseTarListOutput handles spaced owner/group names, hard-link suffixes, a
   assert.equal(normalizeEntryPath('././docs//sub//file.txt'), 'docs/sub/file.txt');
 });
 
-test('readTarEntry rejects truncated TAR payloads and normalizes // paths consistently with frontend', async () => {
-  const tmpDir = makeTempDir('win-explorer-tar-trunc-');
-  try {
-    // 1. Truncated TAR: header claims 200 bytes, file only has 30 bytes of payload.
-    const hdr = tarHeader({ name: 'cut.txt', size: 200 });
-    const truncPath = path.join(tmpDir, 'truncated.tar');
-    fs.writeFileSync(truncPath, Buffer.concat([hdr, Buffer.alloc(30, 0x61)]));
-    const truncRes = await readArchiveEntryFile(truncPath, 'cut.txt');
-    assert.equal(truncRes.ok, false);
-    assert.match(String(truncRes.error), /截断|损坏/);
+test('readTarEntry rejects truncated TAR payloads and normalizes // paths consistently with frontend', async (t) => {
+  const tmpDir = useTempDir(t, 'win-explorer-tar-trunc-');
+  // 1. Truncated TAR: header claims 200 bytes, file only has 30 bytes of payload.
+  const hdr = tarHeader({ name: 'cut.txt', size: 200 });
+  const truncPath = path.join(tmpDir, 'truncated.tar');
+  fs.writeFileSync(truncPath, Buffer.concat([hdr, Buffer.alloc(30, 0x61)]));
+  const truncRes = await readArchiveEntryFile(truncPath, 'cut.txt');
+  assert.equal(truncRes.ok, false);
+  assert.match(String(truncRes.error), /截断|损坏/);
 
-    // 2. Entry with leading ./ and repeated // is readable via normalized path.
-    const normTar = buildTar([{ name: './docs//nested//note.txt', data: 'normalized-ok' }]);
-    const normPath = path.join(tmpDir, 'norm.tar');
-    fs.writeFileSync(normPath, normTar);
-    const readRes = await readArchiveEntryFile(normPath, 'docs/nested/note.txt');
-    assert.equal(readRes.ok, true, JSON.stringify(readRes));
-    assert.equal(readRes.text, 'normalized-ok');
+  // 2. Entry with leading ./ and repeated // is readable via normalized path.
+  const normTar = buildTar([{ name: './docs//nested//note.txt', data: 'normalized-ok' }]);
+  const normPath = path.join(tmpDir, 'norm.tar');
+  fs.writeFileSync(normPath, normTar);
+  const readRes = await readArchiveEntryFile(normPath, 'docs/nested/note.txt');
+  assert.equal(readRes.ok, true, JSON.stringify(readRes));
+  assert.equal(readRes.text, 'normalized-ok');
 
-    // 3. Frontend archive Quick Look strips leading ./ and collapses // without creating a fake "." folder.
-    const env = createPageSandbox(getTarget('browser'));
-    answerInitialize(env, { message: {}, updateModelContext: {} });
-    await flush();
-    emitToolResult(env, {
-      mode: 'directory',
-      listing: {
-        currentPath: 'D:\\repo',
-        parentPath: 'D:\\',
-        breadcrumbs: [{ name: 'D:', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
-        entries: [
-          {
-            name: 'dot.tar',
-            path: 'D:\\repo\\dot.tar',
-            isDirectory: false,
-            size: 1024,
-            mtimeMs: 100,
-            ext: '.tar',
-            fileUri: 'file:///D:/repo/dot.tar',
-          },
-        ],
-        totalCount: 1,
-        truncated: false,
-      },
-      roots: [],
-      prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
-    });
-    await flush();
-    const fileRow = env.elements.get('list-container').querySelector('.file-row');
-    fileRow.dispatchEvent({ type: 'click', shiftKey: false, ctrlKey: false, metaKey: false });
-    env.emitWindowEvent('keydown', { key: ' ', target: env.sandbox.document.body });
-    await flush();
-    const listReq = env.posted.find((m) => m.method === 'tools/call' && m.params?.name === 'list_archive_entries');
-    assert.ok(listReq);
-    reply(env, listReq.id, {
-      structuredContent: {
-        ok: true,
-        meta: { name: 'dot.tar', path: 'D:\\repo\\dot.tar', ext: '.tar', size: 1024, mtimeMs: 100 },
-        archive: {
-          ok: true,
-          format: 'tar',
-          formatLabel: 'TAR',
-          canExtract: true,
-          totalEntries: 3,
-          truncated: false,
-          entries: [
-            { entryPath: './', isDirectory: true, size: 0 },
-            { entryPath: './docs/', isDirectory: true, size: 0 },
-            { entryPath: './docs//nested//note.txt', isDirectory: false, size: 13 },
-          ],
+  // 3. Frontend archive Quick Look strips leading ./ and collapses // without creating a fake "." folder.
+  const env = createPageSandbox(getTarget('browser'));
+  answerInitialize(env, { message: {}, updateModelContext: {} });
+  await flush();
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: [
+        {
+          name: 'dot.tar',
+          path: 'D:\\repo\\dot.tar',
+          isDirectory: false,
+          size: 1024,
+          mtimeMs: 100,
+          ext: '.tar',
+          fileUri: 'file:///D:/repo/dot.tar',
         },
+      ],
+      totalCount: 1,
+      truncated: false,
+    },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  await flush();
+  const fileRow = env.elements.get('list-container').querySelector('.file-row');
+  fileRow.dispatchEvent({ type: 'click', shiftKey: false, ctrlKey: false, metaKey: false });
+  env.emitWindowEvent('keydown', { key: ' ', target: env.sandbox.document.body });
+  await flush();
+  const listReq = env.posted.find((m) => m.method === 'tools/call' && m.params?.name === 'list_archive_entries');
+  assert.ok(listReq);
+  reply(env, listReq.id, {
+    structuredContent: {
+      ok: true,
+      meta: { name: 'dot.tar', path: 'D:\\repo\\dot.tar', ext: '.tar', size: 1024, mtimeMs: 100 },
+      archive: {
+        ok: true,
+        format: 'tar',
+        formatLabel: 'TAR',
+        canExtract: true,
+        totalEntries: 3,
+        truncated: false,
+        entries: [
+          { entryPath: './', isDirectory: true, size: 0 },
+          { entryPath: './docs/', isDirectory: true, size: 0 },
+          { entryPath: './docs//nested//note.txt', isDirectory: false, size: 13 },
+        ],
       },
-    });
-    await flush();
-    const qlBody = env.elements.get('ql-body');
-    const rootRows = qlBody.querySelectorAll('.ql-archive-row');
-    assert.equal(rootRows.length, 1, 'root must contain only docs folder, never a fake "." folder');
-    assert.equal(rootRows[0].dataset.entryPath, 'docs');
+    },
+  });
+  await flush();
+  const qlBody = env.elements.get('ql-body');
+  const rootRows = qlBody.querySelectorAll('.ql-archive-row');
+  assert.equal(rootRows.length, 1, 'root must contain only docs folder, never a fake "." folder');
+  assert.equal(rootRows[0].dataset.entryPath, 'docs');
 
-    // Drill down docs -> nested -> note.txt and verify normalized entryPath sent to read_archive_entry.
-    rootRows[0].dispatchEvent({ type: 'click' });
-    qlBody.querySelector('.ql-archive-row').dispatchEvent({ type: 'click' });
-    qlBody.querySelector('.ql-archive-row').dispatchEvent({ type: 'click' });
-    await flush();
-    const readReq = env.posted.find((m) => m.method === 'tools/call' && m.params?.name === 'read_archive_entry');
-    assert.ok(readReq);
-    assert.equal(readReq.params.arguments.entryPath, 'docs/nested/note.txt');
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
+  // Drill down docs -> nested -> note.txt and verify normalized entryPath sent to read_archive_entry.
+  rootRows[0].dispatchEvent({ type: 'click' });
+  qlBody.querySelector('.ql-archive-row').dispatchEvent({ type: 'click' });
+  qlBody.querySelector('.ql-archive-row').dispatchEvent({ type: 'click' });
+  await flush();
+  const readReq = env.posted.find((m) => m.method === 'tools/call' && m.params?.name === 'read_archive_entry');
+  assert.ok(readReq);
+  assert.equal(readReq.params.arguments.entryPath, 'docs/nested/note.txt');
 });
 
 test('real Windows tar.exe escapes bracket wildcards, strips ./ on -C . archives, and reports maxBuffer cleanly', {

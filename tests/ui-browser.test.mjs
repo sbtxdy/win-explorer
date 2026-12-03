@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPageSandbox } from './helpers/dom-sandbox.mjs';
-import { answerInitialize, emitHostContext, emitToolResult, emitToolResultParams, flush, getTarget, reply } from './helpers/ui-host.mjs';
+import { answerInitialize, createTimedPageSandbox, emitHostContext, emitToolResult, emitToolResultParams, flush, getTarget, installManualTimers, reply } from './helpers/ui-host.mjs';
 
 test('browser view reports inline height from list content, resets sort on new tool-result, and protects history index on error', async () => {
   const env = createPageSandbox(getTarget('browser'));
@@ -60,16 +60,7 @@ test('browser view reports inline height from list content, resets sort on new t
 
 test('browser restores breadcrumbs after invalid manual path, cancels stale search debounce on navigation, and toasts missingRequestedPath', async () => {
   const env = createPageSandbox(getTarget('browser'));
-  let nextTimerId = 10;
-  const timers = new Map();
-  env.sandbox.setTimeout = (fn, delay) => {
-    const id = nextTimerId++;
-    timers.set(id, { fn, delay });
-    return id;
-  };
-  env.sandbox.clearTimeout = (id) => {
-    timers.delete(id);
-  };
+  const { timers } = installManualTimers(env);
 
   answerInitialize(env, { message: {}, updateModelContext: {} });
   await flush();
@@ -120,12 +111,12 @@ test('browser restores breadcrumbs after invalid manual path, cancels stale sear
   const searchInput = env.elements.get('search-input');
   searchInput.value = 'needle';
   searchInput.dispatch('input');
-  const searchTimerEntry = [...timers.entries()].find(([, t]) => t.delay === 160);
+  const searchTimerEntry = timers.find((t) => t.ms === 160 && !t.cleared);
   assert.ok(searchTimerEntry, 'search input should schedule 160ms debounce timer');
 
   const rootBtn = env.elements.get('roots-bar').querySelector('.root-chip');
   rootBtn.click();
-  assert.equal(timers.has(searchTimerEntry[0]), false, 'directory navigation must cancel pending search debounce timer');
+  assert.equal(searchTimerEntry.cleared, true, 'directory navigation must cancel pending search debounce timer');
   const listCalls = env.posted.filter((m) => m.params?.name === 'list_directory');
   assert.equal(listCalls.at(-1).params.arguments.path, 'C:\\');
   assert.equal(listCalls.at(-1).params.arguments.query, '');
@@ -566,20 +557,7 @@ test('browser renders tool-result isError and lets Enter activate focused button
 });
 
 test('browser preserves early tool-result isError across rpc.connect without overwriting or scheduling recovery', async () => {
-  const target = getTarget('browser');
-  const env = createPageSandbox(target, { loadScripts: false });
-  const scheduled = [];
-  env.sandbox.setTimeout = (fn, ms) => {
-    const id = scheduled.length + 1;
-    scheduled.push({ id, fn, ms, cleared: false });
-    return id;
-  };
-  env.sandbox.clearTimeout = (id) => {
-    const entry = scheduled.find((item) => item.id === id);
-    if (entry) entry.cleared = true;
-  };
-  for (const relPath of target.sharedScripts) env.loadScript(relPath);
-  env.loadScriptsTogether(target.pageScripts);
+  const { env, timers: scheduled } = createTimedPageSandbox('browser');
 
   const initMsg = env.posted.find((m) => m.method === 'ui/initialize');
   assert.ok(initMsg);
@@ -920,11 +898,7 @@ test('browser pref persistence ignores stale out-of-order responses and isolates
 
 test('browser action dialog shows inline validation errors, Quick Look promotes popover toast + ariaNotify, and trash toast reflects count/skipped', async () => {
   const env = createPageSandbox(getTarget('browser'));
-  const timers = [];
-  env.sandbox.setTimeout = (fn) => {
-    timers.push(fn);
-    return timers.length;
-  };
+  const { timers } = installManualTimers(env);
 
   let popoverOpen = false;
   const popoverOps = [];
@@ -1025,7 +999,7 @@ test('browser action dialog shows inline validation errors, Quick Look promotes 
   assert.deepEqual(popoverOps, ['show', 'hide', 'show']);
 
   // Firing the toast dismissal timer hides the popover cleanly.
-  timers.at(-1)();
+  timers.at(-1).fn();
   assert.equal(popoverOpen, false);
   env.elements.get('btn-ql-close').click();
 
@@ -1887,11 +1861,7 @@ test('browser reports iframe size changes when batch-bar or wrap-wt-mode visibil
 
 test('browser preserves error toast class during exit, sets breadcrumb semantics, roves tab/row-action tabIndex, guards clean cache and missing conversationId', async () => {
   const env = createPageSandbox(getTarget('browser'));
-  const timers = [];
-  env.sandbox.setTimeout = (fn) => {
-    timers.push(fn);
-    return timers.length;
-  };
+  const { timers } = installManualTimers(env);
 
   const toastEl = env.elements.get('toast');
   let popoverOpen = false;
@@ -1985,7 +1955,7 @@ test('browser preserves error toast class during exit, sets breadcrumb semantics
   // Error toast keeps .error class while fading out so exit transition does not flash neutral background.
   assert.equal(toastEl.classList.contains('error'), true);
   assert.equal(toastEl.classList.contains('show'), true);
-  timers.at(-1)();
+  timers.at(-1).fn();
   assert.equal(popoverOpen, false);
   assert.equal(toastEl.classList.contains('show'), false);
   assert.equal(toastEl.classList.contains('error'), true);
@@ -2412,19 +2382,7 @@ test('browser rapid tab switch cancels in-flight tab request and restores focus 
 });
 
 test('browser guards bootstrap recovery, serializes pins, protects active prefs/inputs, accumulates rapid history back, and focuses list after new folder', async () => {
-  const target = getTarget('browser');
-  const env = createPageSandbox(target, { loadScripts: false });
-  const timers = [];
-  env.sandbox.setTimeout = (fn, ms) => {
-    const entry = { fn, ms, cleared: false };
-    timers.push(entry);
-    return timers.length;
-  };
-  env.sandbox.clearTimeout = (id) => {
-    if (timers[id - 1]) timers[id - 1].cleared = true;
-  };
-  for (const relPath of target.sharedScripts) env.loadScript(relPath);
-  env.loadScriptsTogether(target.pageScripts);
+  const { env, timers } = createTimedPageSandbox('browser');
 
   const initId = env.posted[0].id;
   // P0-4: tool-result missing structuredContent before ui/initialize resolves must not cancel recovery.
@@ -2602,19 +2560,7 @@ test('browser guards bootstrap recovery, serializes pins, protects active prefs/
 });
 
 test('browser UX polish: auto folder naming, breadcrumb click edit, Escape prefs, Ctrl+F search, Quick Look Space guards, slow-load aria-busy, and ctx-menu inert', async () => {
-  const target = getTarget('browser');
-  const env = createPageSandbox(target, { loadScripts: false });
-  const timers = [];
-  env.sandbox.setTimeout = (fn, ms) => {
-    const entry = { fn, ms, cleared: false };
-    timers.push(entry);
-    return timers.length;
-  };
-  env.sandbox.clearTimeout = (id) => {
-    if (timers[id - 1]) timers[id - 1].cleared = true;
-  };
-  for (const relPath of target.sharedScripts) env.loadScript(relPath);
-  env.loadScriptsTogether(target.pageScripts);
+  const { env, timers } = createTimedPageSandbox('browser');
 
   answerInitialize(env, { updateModelContext: {} });
   await flush();
@@ -2741,36 +2687,8 @@ test('browser UX polish: auto folder naming, breadcrumb click edit, Escape prefs
 });
 
 test('browser defers size sync across active prefs-bar/batch-bar transitions and invalidates in-flight list RPCs on new tool-result', async () => {
-  const target = getTarget('browser');
-  const env = createPageSandbox(target, { loadScripts: false });
-  const rafQueue = [];
-  let nextRafId = 1;
-  env.sandbox.requestAnimationFrame = (fn) => {
-    const id = nextRafId++;
-    rafQueue.push({ id, fn, cancelled: false });
-    return id;
-  };
-  env.sandbox.cancelAnimationFrame = (id) => {
-    const entry = rafQueue.find((r) => r.id === id);
-    if (entry) entry.cancelled = true;
-  };
-  const flushRaf = () => {
-    while (rafQueue.length > 0) {
-      const next = rafQueue.shift();
-      if (!next.cancelled) next.fn();
-    }
-  };
-  const timers = [];
-  env.sandbox.setTimeout = (fn, ms) => {
-    const entry = { fn, ms, cleared: false };
-    timers.push(entry);
-    return timers.length;
-  };
-  env.sandbox.clearTimeout = (id) => {
-    if (timers[id - 1]) timers[id - 1].cleared = true;
-  };
-  for (const relPath of target.sharedScripts) env.loadScript(relPath);
-  env.loadScriptsTogether(target.pageScripts);
+  const { env, timers, raf } = createTimedPageSandbox('browser', { withRaf: true });
+  const flushRaf = () => raf.flushAll();
 
   answerInitialize(env, { updateModelContext: {} });
   await flush();
@@ -2925,15 +2843,7 @@ test('browser defers size sync across active prefs-bar/batch-bar transitions and
 
 test('browser empty-state reload actions keep focus in list-container and canceled copy animation removes is-copied', async () => {
   const env = createPageSandbox(getTarget('browser'));
-  const timers = [];
-  env.sandbox.setTimeout = (fn, ms) => {
-    const entry = { fn, ms, cleared: false };
-    timers.push(entry);
-    return timers.length;
-  };
-  env.sandbox.clearTimeout = (id) => {
-    if (timers[id - 1]) timers[id - 1].cleared = true;
-  };
+  const { timers } = installManualTimers(env);
   answerInitialize(env, { updateModelContext: {} });
   await flush();
 
@@ -3040,15 +2950,7 @@ test('browser empty-state reload actions keep focus in list-container and cancel
 
 test('browser search, sort, refresh, and showHidden honor in-flight viewIntent instead of reverting to stale state', async () => {
   const env = createPageSandbox(getTarget('browser'));
-  const timers = [];
-  env.sandbox.setTimeout = (fn, ms) => {
-    const entry = { fn, ms, cleared: false };
-    timers.push(entry);
-    return timers.length;
-  };
-  env.sandbox.clearTimeout = (id) => {
-    if (timers[id - 1]) timers[id - 1].cleared = true;
-  };
+  const { timers } = installManualTimers(env);
   answerInitialize(env, { updateModelContext: {} });
   await flush();
 

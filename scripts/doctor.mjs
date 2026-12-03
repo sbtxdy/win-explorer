@@ -6,12 +6,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildAll, getSyncedVersion } from './build-ui.mjs';
 import { diffRuntimeSync, reportRuntimeSync } from './check-sync.mjs';
-import { IS_WIN, getAppDataDir } from '../server/paths.mjs';
+import { IS_WIN, PLUGIN_ROOT, getAppDataDir } from '../server/paths.mjs';
 import { TOOLS } from '../server/tools/index.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const ROOT = path.resolve(__dirname, '..');
 
 // Non-plugin snake_case tokens legitimately referenced in rules/AGENTS.md prose.
 const RULES_NON_TOOL_TOKENS = new Set([
@@ -52,7 +50,7 @@ export function collectSchemaIssues(schema, label, issues = []) {
 }
 
 export function checkConfigAndRulesConsistency({
-  rootDir = ROOT,
+  rootDir = PLUGIN_ROOT,
   mcpCfg = null,
   rulesText = null,
   tools = TOOLS,
@@ -103,7 +101,7 @@ export function checkConfigAndRulesConsistency({
   };
 }
 
-export function checkPowerShellHelper({ rootDir = ROOT, parseAst = IS_WIN } = {}) {
+export function checkPowerShellHelper({ rootDir = PLUGIN_ROOT, parseAst = IS_WIN } = {}) {
   const helperPath = path.join(rootDir, 'server', 'win-shell-helper.ps1');
   const buf = fs.readFileSync(helperPath);
   for (let i = 0; i < buf.length; i += 1) {
@@ -149,15 +147,17 @@ function inspectPluginDataDir() {
   return { dir: existing, pastedCount, pastedBytes };
 }
 
-export function runDoctor({ strict = false, skipPs = false, destDirOverride = null } = {}) {
+export function runDoctor({ strict = false, skipPs = false, skipBuildCheck = false, destDirOverride = null } = {}) {
   const errors = [];
 
-  try {
-    const version = getSyncedVersion();
-    const built = buildAll({ checkOnly: true });
-    process.stdout.write(`[OK] Version v${version} synced; ${built.length} dist/*.html artifacts & UI contracts valid\n`);
-  } catch (err) {
-    errors.push(err instanceof Error ? err.message : String(err));
+  if (!skipBuildCheck) {
+    try {
+      const version = getSyncedVersion();
+      const built = buildAll({ checkOnly: true });
+      process.stdout.write(`[OK] Version v${version} synced; ${built.length} dist/*.html artifacts & UI contracts valid\n`);
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+    }
   }
 
   try {
@@ -184,7 +184,7 @@ export function runDoctor({ strict = false, skipPs = false, destDirOverride = nu
     errors.push(err instanceof Error ? err.message : String(err));
   }
 
-  const syncProblem = reportRuntimeSync(diffRuntimeSync(ROOT, destDirOverride));
+  const syncProblem = reportRuntimeSync(diffRuntimeSync(PLUGIN_ROOT, destDirOverride));
   if (syncProblem && strict) errors.push(syncProblem);
 
   const dataStats = inspectPluginDataDir();

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { TARGETS, buildAll } from '../scripts/build-ui.mjs';
+import { TARGETS } from '../scripts/build-ui.mjs';
 import { PLUGIN_ROOT, TIMEOUT_SENTINEL, resetRemoteProbeState, runRemoteIo } from '../server/paths.mjs';
 import {
   inspectSqliteFile,
@@ -11,7 +11,7 @@ import {
 } from '../server/sqlite-inspect.mjs';
 import { TOOLS } from '../server/tools/index.mjs';
 import { createPageSandbox } from './helpers/dom-sandbox.mjs';
-import { makeTempDir } from './helpers/fixtures.mjs';
+import { useTempDir } from './helpers/fixtures.mjs';
 import { SAMPLE_DRIVES, createToolHarness } from './helpers/tool-harness.mjs';
 import { emitToolResult, flush, reply } from './helpers/ui-host.mjs';
 
@@ -53,7 +53,7 @@ async function createSampleDb(dbPath) {
   }
 }
 
-test('server/sqlite-inspect.mjs and sqlite-worker.mjs have no static top-level node:sqlite import and degrade gracefully on Node 20', async () => {
+test('server/sqlite-inspect.mjs and sqlite-worker.mjs have no static top-level node:sqlite import and degrade gracefully on Node 20', async (t) => {
   const src = fs.readFileSync(path.join(PLUGIN_ROOT, 'server', 'sqlite-inspect.mjs'), 'utf8');
   const workerSrc = fs.readFileSync(path.join(PLUGIN_ROOT, 'server', 'sqlite-worker.mjs'), 'utf8');
   assert.equal(/^\s*import\s+[^'"]*['"]node:sqlite['"]/m.test(src), false, 'sqlite-inspect must not statically import node:sqlite at top level');
@@ -69,80 +69,72 @@ test('server/sqlite-inspect.mjs and sqlite-worker.mjs have no static top-level n
   assert.equal(isSqlite3Header(Buffer.from('SQLite format 3\0extra')), true);
   assert.equal(isSqlite3Header(Buffer.from('Not SQLite header')), false);
 
-  const tmpDir = makeTempDir('win-explorer-sqlite-node20-');
+  const tmpDir = useTempDir(t, 'win-explorer-sqlite-node20-');
   const dbPath = path.join(tmpDir, 'demo.sqlite');
   fs.writeFileSync(dbPath, Buffer.concat([Buffer.from('SQLite format 3\0', 'ascii'), Buffer.alloc(64)]));
-  try {
-    const res = await inspectSqliteFile(dbPath, {
-      sqliteLoader: async () => {
-        const err = new Error('No such built-in module: node:sqlite');
-        err.code = 'ERR_UNKNOWN_BUILTIN_MODULE';
-        throw err;
-      },
-    });
-    assert.equal(res.ok, false);
-    assert.equal(res.unsupportedNodeVersion, true);
-    assert.match(res.error, /Node >= 22\.5/);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
+  const res = await inspectSqliteFile(dbPath, {
+    sqliteLoader: async () => {
+      const err = new Error('No such built-in module: node:sqlite');
+      err.code = 'ERR_UNKNOWN_BUILTIN_MODULE';
+      throw err;
+    },
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.unsupportedNodeVersion, true);
+  assert.match(res.error, /Node >= 22\.5/);
 });
 
-test('inspectSqliteFile lists tables/views and paginates via LIMIT+1 inside worker thread without blocking', { skip: !hasNodeSqlite }, async () => {
-  const tmpDir = makeTempDir('win-explorer-sqlite-real-');
+test('inspectSqliteFile lists tables/views and paginates via LIMIT+1 inside worker thread without blocking', { skip: !hasNodeSqlite }, async (t) => {
+  const tmpDir = useTempDir(t, 'win-explorer-sqlite-real-');
   const dbPath = path.join(tmpDir, 'app.sqlite3');
   await createSampleDb(dbPath);
 
-  try {
-    // Page 1 of default table ('logs' comes alphabetically before 'users', both before view 'user_names').
-    const page1 = await inspectSqliteFile(dbPath, {
-      limit: 2,
-      offset: 0,
-    });
-    assert.equal(page1.ok, true, JSON.stringify(page1));
-    assert.deepEqual(
-      page1.sqlite.tables.map((t) => `${t.type}:${t.name}`),
-      ['table:logs', 'table:users', 'view:user_names']
-    );
-    assert.equal(page1.sqlite.activeTable, 'logs');
-    assert.equal(page1.sqlite.rows.length, 2);
-    assert.equal(page1.sqlite.hasMore, true);
-    assert.equal(page1.sqlite.offset, 0);
-    assert.equal(page1.sqlite.limit, 2);
+  // Page 1 of default table ('logs' comes alphabetically before 'users', both before view 'user_names').
+  const page1 = await inspectSqliteFile(dbPath, {
+    limit: 2,
+    offset: 0,
+  });
+  assert.equal(page1.ok, true, JSON.stringify(page1));
+  assert.deepEqual(
+    page1.sqlite.tables.map((tb) => `${tb.type}:${tb.name}`),
+    ['table:logs', 'table:users', 'view:user_names']
+  );
+  assert.equal(page1.sqlite.activeTable, 'logs');
+  assert.equal(page1.sqlite.rows.length, 2);
+  assert.equal(page1.sqlite.hasMore, true);
+  assert.equal(page1.sqlite.offset, 0);
+  assert.equal(page1.sqlite.limit, 2);
 
-    // Last page of 'logs'.
-    const page3 = await inspectSqliteFile(dbPath, {
-      table: 'logs',
-      limit: 2,
-      offset: 4,
-    });
-    assert.equal(page3.ok, true, JSON.stringify(page3));
-    assert.equal(page3.sqlite.rows.length, 1);
-    assert.equal(page3.sqlite.hasMore, false);
+  // Last page of 'logs'.
+  const page3 = await inspectSqliteFile(dbPath, {
+    table: 'logs',
+    limit: 2,
+    offset: 4,
+  });
+  assert.equal(page3.ok, true, JSON.stringify(page3));
+  assert.equal(page3.sqlite.rows.length, 1);
+  assert.equal(page3.sqlite.hasMore, false);
 
-    // Switch to 'users' table: verify BLOB, NULL, and long text truncation.
-    const usersRes = await inspectSqliteFile(dbPath, {
-      table: 'users',
-      limit: 10,
-      offset: 0,
-    });
-    assert.equal(usersRes.ok, true, JSON.stringify(usersRes));
-    assert.equal(usersRes.sqlite.activeTable, 'users');
-    assert.equal(usersRes.sqlite.hasMore, false);
-    assert.match(usersRes.sqlite.schemaSql, /CREATE TABLE users/i);
-    assert.equal(usersRes.sqlite.columns[0].pk, true);
-    assert.deepEqual(usersRes.sqlite.rows[0], [1, 'Alice', 'hello', '[BLOB 4 B]']);
-    assert.deepEqual(usersRes.sqlite.rows[1], [2, 'Bob', null, null]);
-    assert.equal(usersRes.sqlite.rows[2][2].length, 2001);
-    assert.ok(usersRes.sqlite.rows[2][2].endsWith('…'));
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
+  // Switch to 'users' table: verify BLOB, NULL, and long text truncation.
+  const usersRes = await inspectSqliteFile(dbPath, {
+    table: 'users',
+    limit: 10,
+    offset: 0,
+  });
+  assert.equal(usersRes.ok, true, JSON.stringify(usersRes));
+  assert.equal(usersRes.sqlite.activeTable, 'users');
+  assert.equal(usersRes.sqlite.hasMore, false);
+  assert.match(usersRes.sqlite.schemaSql, /CREATE TABLE users/i);
+  assert.equal(usersRes.sqlite.columns[0].pk, true);
+  assert.deepEqual(usersRes.sqlite.rows[0], [1, 'Alice', 'hello', '[BLOB 4 B]']);
+  assert.deepEqual(usersRes.sqlite.rows[1], [2, 'Bob', null, null]);
+  assert.equal(usersRes.sqlite.rows[2][2].length, 2001);
+  assert.ok(usersRes.sqlite.rows[2][2].endsWith('…'));
 });
 
-test('inspectSqliteFile terminates runaway recursive CTE view on timeout, matches spaced table names exactly, and isolates broken views', { skip: !hasNodeSqlite }, async () => {
+test('inspectSqliteFile terminates runaway recursive CTE view on timeout, matches spaced table names exactly, and isolates broken views', { skip: !hasNodeSqlite }, async (t) => {
   const { DatabaseSync } = await import('node:sqlite');
-  const tmpDir = makeTempDir('win-explorer-sqlite-edge-');
+  const tmpDir = useTempDir(t, 'win-explorer-sqlite-edge-');
   const dbPath = path.join(tmpDir, 'edge.sqlite');
   const db = new DatabaseSync(dbPath);
   try {
@@ -162,34 +154,30 @@ test('inspectSqliteFile terminates runaway recursive CTE view on timeout, matche
     db.close();
   }
 
-  try {
-    // 1. Leading/trailing spaces in table names must match exactly without .trim() fallback.
-    const spaced = await inspectSqliteFile(dbPath, { table: ' spaced table ' });
-    assert.equal(spaced.ok, true, JSON.stringify(spaced));
-    assert.equal(spaced.sqlite.activeTable, ' spaced table ');
-    assert.deepEqual(spaced.sqlite.rows, [[99, 'exact-space-match']]);
+  // 1. Leading/trailing spaces in table names must match exactly without .trim() fallback.
+  const spaced = await inspectSqliteFile(dbPath, { table: ' spaced table ' });
+  assert.equal(spaced.ok, true, JSON.stringify(spaced));
+  assert.equal(spaced.sqlite.activeTable, ' spaced table ');
+  assert.deepEqual(spaced.sqlite.rows, [[99, 'exact-space-match']]);
 
-    // 2. Broken view keeps tables list intact and reports queryError so UI can still switch tables.
-    const broken = await inspectSqliteFile(dbPath, { table: 'broken_view' });
-    assert.equal(broken.ok, true, JSON.stringify(broken));
-    assert.equal(broken.sqlite.activeTable, 'broken_view');
-    assert.ok(broken.sqlite.tables.length >= 3);
-    assert.ok(broken.sqlite.queryError, 'broken view should report queryError');
+  // 2. Broken view keeps tables list intact and reports queryError so UI can still switch tables.
+  const broken = await inspectSqliteFile(dbPath, { table: 'broken_view' });
+  assert.equal(broken.ok, true, JSON.stringify(broken));
+  assert.equal(broken.sqlite.activeTable, 'broken_view');
+  assert.ok(broken.sqlite.tables.length >= 3);
+  assert.ok(broken.sqlite.queryError, 'broken view should report queryError');
 
-    // 3. Infinite recursive CTE is terminated by workerTimeoutMs without freezing main thread.
-    const t0 = Date.now();
-    const timed = await inspectSqliteFile(dbPath, { table: 'runaway_cte', workerTimeoutMs: 250 });
-    const elapsed = Date.now() - t0;
-    assert.equal(timed.ok, false);
-    assert.equal(timed.timedOut, true);
-    assert.ok(elapsed < 3000, `worker timeout should abort quickly, took ${elapsed}ms`);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
+  // 3. Infinite recursive CTE is terminated by workerTimeoutMs without freezing main thread.
+  const t0 = Date.now();
+  const timed = await inspectSqliteFile(dbPath, { table: 'runaway_cte', workerTimeoutMs: 250 });
+  const elapsed = Date.now() - t0;
+  assert.equal(timed.ok, false);
+  assert.equal(timed.timedOut, true);
+  assert.ok(elapsed < 3000, `worker timeout should abort quickly, took ${elapsed}ms`);
 });
 
-test('inspectSqliteFile skips remote/SMB paths, non-SQLite headers, oversized files, and bounds slow header reads', async () => {
-  const tmpDir = makeTempDir('win-explorer-sqlite-guards-');
+test('inspectSqliteFile skips remote/SMB paths, non-SQLite headers, oversized files, and bounds slow header reads', async (t) => {
+  const tmpDir = useTempDir(t, 'win-explorer-sqlite-guards-');
   const fakeDb = path.join(tmpDir, 'Thumbs.db');
   const realHdr = path.join(tmpDir, 'big.sqlite');
   fs.writeFileSync(fakeDb, Buffer.from('D0CF11E0A1B11AE1-not-sqlite'));
@@ -260,51 +248,40 @@ test('inspectSqliteFile skips remote/SMB paths, non-SQLite headers, oversized fi
   } finally {
     fs.promises.open = origOpen;
     resetRemoteProbeState();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test('inspect_sqlite_file tool is app-only and handles real DBs and graceful fallbacks through tool harness', { skip: !hasNodeSqlite }, async () => {
-  const toolDef = TOOLS.find((t) => t.name === 'inspect_sqlite_file');
+test('inspect_sqlite_file tool is app-only and handles real DBs and graceful fallbacks through tool harness', { skip: !hasNodeSqlite }, async (t) => {
+  const toolDef = TOOLS.find((tool) => tool.name === 'inspect_sqlite_file');
   assert.ok(toolDef, 'inspect_sqlite_file should be registered in TOOLS');
   assert.deepEqual(toolDef._meta?.ui?.visibility, ['app']);
 
-  const tmpDir = makeTempDir('win-explorer-sqlite-tool-');
+  const tmpDir = useTempDir(t, 'win-explorer-sqlite-tool-');
   const dbPath = path.join(tmpDir, 'data.sqlite');
   const fakeDb = path.join(tmpDir, 'Thumbs.db');
   await createSampleDb(dbPath);
   fs.writeFileSync(fakeDb, 'not a sqlite file at all');
 
   const harness = createToolHarness(tmpDir);
-  try {
-    const okRes = await harness.handle('inspect_sqlite_file', { path: dbPath, table: 'users', limit: 2, offset: 0 });
-    assert.equal(okRes.isError, undefined);
-    assert.equal(okRes.structuredContent.ok, true);
-    assert.equal(okRes.structuredContent.fallback, null);
-    assert.equal(okRes.structuredContent.sqlite.activeTable, 'users');
-    assert.equal(okRes.structuredContent.sqlite.rows.length, 2);
-    assert.equal(okRes.structuredContent.sqlite.hasMore, true);
+  const okRes = await harness.handle('inspect_sqlite_file', { path: dbPath, table: 'users', limit: 2, offset: 0 });
+  assert.equal(okRes.isError, undefined);
+  assert.equal(okRes.structuredContent.ok, true);
+  assert.equal(okRes.structuredContent.fallback, null);
+  assert.equal(okRes.structuredContent.sqlite.activeTable, 'users');
+  assert.equal(okRes.structuredContent.sqlite.rows.length, 2);
+  assert.equal(okRes.structuredContent.sqlite.hasMore, true);
 
-    const notSqliteRes = await harness.handle('inspect_sqlite_file', { path: fakeDb });
-    assert.equal(notSqliteRes.isError, undefined);
-    assert.equal(notSqliteRes.structuredContent.ok, true);
-    assert.equal(notSqliteRes.structuredContent.sqlite, null);
-    assert.equal(notSqliteRes.structuredContent.fallback.code, 'not_sqlite');
+  const notSqliteRes = await harness.handle('inspect_sqlite_file', { path: fakeDb });
+  assert.equal(notSqliteRes.isError, undefined);
+  assert.equal(notSqliteRes.structuredContent.ok, true);
+  assert.equal(notSqliteRes.structuredContent.sqlite, null);
+  assert.equal(notSqliteRes.structuredContent.fallback.code, 'not_sqlite');
 
-    const dirRes = await harness.handle('inspect_sqlite_file', { path: tmpDir });
-    assert.equal(dirRes.isError, true);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
+  const dirRes = await harness.handle('inspect_sqlite_file', { path: tmpDir });
+  assert.equal(dirRes.isError, true);
 });
 
-test('browser app.html Quick Look renders SQLite tables, switches tables, paginates, toggles schema SQL, and keeps inline/question untouched', async () => {
-  buildAll();
-  const inlineHtml = fs.readFileSync(path.join(PLUGIN_ROOT, 'dist', 'inline.html'), 'utf8');
-  const questionHtml = fs.readFileSync(path.join(PLUGIN_ROOT, 'dist', 'question.html'), 'utf8');
-  assert.equal(inlineHtml.includes('inspect_sqlite_file'), false);
-  assert.equal(questionHtml.includes('inspect_sqlite_file'), false);
-
+test('browser app.html Quick Look renders SQLite tables, switches tables, paginates, and toggles schema SQL', async () => {
   const browserTarget = TARGETS.find((t) => t.name === 'browser');
   const env = createPageSandbox(browserTarget, { loadScripts: false, strictIds: true });
   env.loadBuiltHtml(browserTarget.outPath);
@@ -453,32 +430,28 @@ test('browser app.html Quick Look renders SQLite tables, switches tables, pagina
   assert.match(fallbackEl.textContent, /Node >= 22\.5/);
 });
 
-test('local symlink realpath timeout does not poison the local drive negative cache', async () => {
-  const tmpDir = makeTempDir('win-explorer-sqlite-nocache-');
+test('local symlink realpath timeout does not poison the local drive negative cache', async (t) => {
+  const tmpDir = useTempDir(t, 'win-explorer-sqlite-nocache-');
   const dbPath = path.join(tmpDir, 'link.sqlite');
   const siblingPath = path.join(tmpDir, 'sibling.txt');
   fs.writeFileSync(dbPath, Buffer.from('SQLite format 3\0' + '\0'.repeat(96)));
   fs.writeFileSync(siblingPath, 'ok');
-  try {
-    resetRemoteProbeState();
-    const timedOut = await inspectSqliteFile(dbPath, {
-      knownDrives: SAMPLE_DRIVES,
-      isRemote: false,
-      realpathTimeoutMs: 40,
-      realpath: async () => {
-        await new Promise((r) => setTimeout(r, 150));
-        return '\\\\offline-server\\share\\target.sqlite';
-      },
-    });
-    assert.equal(timedOut.ok, false);
-    assert.equal(timedOut.timedOut, true);
+  t.after(() => resetRemoteProbeState());
+  resetRemoteProbeState();
+  const timedOut = await inspectSqliteFile(dbPath, {
+    knownDrives: SAMPLE_DRIVES,
+    isRemote: false,
+    realpathTimeoutMs: 40,
+    realpath: async () => {
+      await new Promise((r) => setTimeout(r, 150));
+      return '\\\\offline-server\\share\\target.sqlite';
+    },
+  });
+  assert.equal(timedOut.ok, false);
+  assert.equal(timedOut.timedOut, true);
 
-    // A subsequent normal IO on the exact same local drive must NOT fail immediately from drive negative cache.
-    const probe = await runRemoteIo(siblingPath, 1000, async () => 'local-drive-healthy');
-    assert.notEqual(probe, TIMEOUT_SENTINEL, 'Local drive must not be poisoned by symlink probe timeout');
-    assert.equal(probe, 'local-drive-healthy');
-  } finally {
-    resetRemoteProbeState();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
+  // A subsequent normal IO on the exact same local drive must NOT fail immediately from drive negative cache.
+  const probe = await runRemoteIo(siblingPath, 1000, async () => 'local-drive-healthy');
+  assert.notEqual(probe, TIMEOUT_SENTINEL, 'Local drive must not be poisoned by symlink probe timeout');
+  assert.equal(probe, 'local-drive-healthy');
 });

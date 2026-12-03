@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createPageSandbox } from './helpers/dom-sandbox.mjs';
-import { ONE_PX_PNG, makeTempDir } from './helpers/fixtures.mjs';
+import { ONE_PX_PNG, useTempDir } from './helpers/fixtures.mjs';
 import { SAMPLE_DRIVES, createToolHarness } from './helpers/tool-harness.mjs';
-import { answerInitialize, emitHostContext, emitToolResult, emitToolResultParams, flush, getTarget, reply, replyError } from './helpers/ui-host.mjs';
+import { answerInitialize, createTimedPageSandbox, emitHostContext, emitToolResult, emitToolResultParams, flush, getTarget, installManualTimers, reply, replyError } from './helpers/ui-host.mjs';
 
 async function acknowledgeCommit(env, answers, formattedText) {
   const req = env.posted.findLast((msg) => msg.params?.name === 'submit_question_answer' && msg.params.arguments.phase === 'commit');
@@ -1650,20 +1650,7 @@ test('question card hides empty q-header-actions container in active state and s
 });
 
 test('question card serializes and coalesces in-flight draft saves and cancels queued flushes on card switch', async () => {
-  const target = getTarget('question');
-  const env = createPageSandbox(target, { loadScripts: false });
-  const timers = [];
-  env.sandbox.setTimeout = (fn, ms) => {
-    const id = timers.length + 1;
-    timers.push({ id, fn, ms, cleared: false });
-    return id;
-  };
-  env.sandbox.clearTimeout = (id) => {
-    const t = timers.find((item) => item.id === id);
-    if (t) t.cleared = true;
-  };
-  for (const relPath of target.sharedScripts) env.loadScript(relPath);
-  env.loadScriptsTogether(target.pageScripts);
+  const { env, timers } = createTimedPageSandbox('question');
 
   answerInitialize(env, { message: {}, updateModelContext: {} });
   await flush();
@@ -1737,20 +1724,7 @@ test('question card serializes and coalesces in-flight draft saves and cancels q
 });
 
 test('question bootstrap recovery avoids duplicate get_question_state RPC and restores saved draft', async () => {
-  const target = getTarget('question');
-  const env = createPageSandbox(target, { loadScripts: false });
-  const timers = [];
-  env.sandbox.setTimeout = (fn, ms) => {
-    const id = timers.length + 1;
-    timers.push({ id, fn, ms, cleared: false });
-    return id;
-  };
-  env.sandbox.clearTimeout = (id) => {
-    const t = timers.find((item) => item.id === id);
-    if (t) t.cleared = true;
-  };
-  for (const relPath of target.sharedScripts) env.loadScript(relPath);
-  env.loadScriptsTogether(target.pageScripts);
+  const { env, timers } = createTimedPageSandbox('question');
 
   answerInitialize(env, { message: {}, updateModelContext: {} });
   await flush();
@@ -2165,19 +2139,7 @@ test('question card syncs is-hidden classes on dual file bars, guards IME Ctrl+E
 });
 
 test('question UX polish: multi-question progress, attachment undo submit guard, persistent restore-edit, retry label recovery, lightbox Space guards, and status hover/focus pause', async () => {
-  const target = getTarget('question');
-  const env = createPageSandbox(target, { loadScripts: false });
-  const timers = [];
-  env.sandbox.setTimeout = (fn, ms) => {
-    const entry = { fn, ms, cleared: false };
-    timers.push(entry);
-    return timers.length;
-  };
-  env.sandbox.clearTimeout = (id) => {
-    if (timers[id - 1]) timers[id - 1].cleared = true;
-  };
-  for (const relPath of target.sharedScripts) env.loadScript(relPath);
-  env.loadScriptsTogether(target.pageScripts);
+  const { env, timers } = createTimedPageSandbox('question');
 
   answerInitialize(env, { message: {}, updateModelContext: {} });
   await flush();
@@ -2320,15 +2282,7 @@ test('question UX polish: multi-question progress, attachment undo submit guard,
 
 test('question single-choice attachment undo preserves mutual exclusion and paste text fallback updates progress count', async () => {
   const env = createPageSandbox(getTarget('question'));
-  const timers = [];
-  env.sandbox.setTimeout = (fn, ms) => {
-    const entry = { fn, ms, cleared: false };
-    timers.push(entry);
-    return timers.length;
-  };
-  env.sandbox.clearTimeout = (id) => {
-    if (timers[id - 1]) timers[id - 1].cleared = true;
-  };
+  const { timers } = installManualTimers(env);
 
   answerInitialize(env, { message: {}, updateModelContext: {} });
   await flush();
@@ -2411,15 +2365,7 @@ test('question single-choice attachment undo preserves mutual exclusion and past
 
 test('question attachment undo restores keyboard focus and lightbox waits for exit animation before shrinking iframe', async () => {
   const env = createPageSandbox(getTarget('question'));
-  const timers = [];
-  env.sandbox.setTimeout = (fn, ms) => {
-    const entry = { fn, ms, cleared: false };
-    timers.push(entry);
-    return timers.length;
-  };
-  env.sandbox.clearTimeout = (id) => {
-    if (timers[id - 1]) timers[id - 1].cleared = true;
-  };
+  const { timers } = installManualTimers(env);
 
   answerInitialize(env, { message: {}, updateModelContext: {} }, { theme: 'dark' });
   await flush();
@@ -2555,15 +2501,7 @@ test('question attachment undo restores keyboard focus and lightbox waits for ex
 
 test('question card supports Ctrl+V keydown fallback, textarea context menu, rich-text paste pass-through, and multi-question button aria-labels', async () => {
   const env = createPageSandbox(getTarget('question'));
-  const timers = [];
-  env.sandbox.setTimeout = (fn, ms) => {
-    const entry = { fn, ms, cleared: false };
-    timers.push(entry);
-    return timers.length;
-  };
-  env.sandbox.clearTimeout = (id) => {
-    if (timers[id - 1]) timers[id - 1].cleared = true;
-  };
+  const { timers } = installManualTimers(env);
 
   answerInitialize(env, { message: {}, updateModelContext: {} });
   await flush();
@@ -2741,20 +2679,7 @@ test('question card supports Ctrl+V keydown fallback, textarea context menu, ric
 });
 
 test('question card restores and debounces drafts, opens the image lightbox, and attaches picked local files', async () => {
-  const target = getTarget('question');
-  const env = createPageSandbox(target, { loadScripts: false });
-  const timers = [];
-  env.sandbox.setTimeout = (fn, ms) => {
-    const id = timers.length + 1;
-    timers.push({ id, fn, ms, cleared: false });
-    return id;
-  };
-  env.sandbox.clearTimeout = (id) => {
-    const t = timers.find((item) => item.id === id);
-    if (t) t.cleared = true;
-  };
-  for (const relPath of target.sharedScripts) env.loadScript(relPath);
-  env.loadScriptsTogether(target.pageScripts);
+  const { env, timers } = createTimedPageSandbox('question');
 
   answerInitialize(env, { message: {}, updateModelContext: {} });
   await flush();
@@ -2812,83 +2737,79 @@ test('question card restores and debounces drafts, opens the image lightbox, and
   assert.equal(env.elements.get('extra-files-bar').style.display, 'flex');
 });
 
-test('question draft restore keeps single-select exclusive and never resurrects abandoned custom input', async () => {
-  const tmpDir = makeTempDir();
-  try {
-    const h = createToolHarness(tmpDir, { drives: SAMPLE_DRIVES });
-    const imgFile = path.join(h.pastedImagesDir, 'clipboard-20261127-130000-draft.png');
-    fs.writeFileSync(imgFile, ONE_PX_PNG);
+test('question draft restore keeps single-select exclusive and never resurrects abandoned custom input', async (t) => {
+  const tmpDir = useTempDir(t);
+  const h = createToolHarness(tmpDir, { drives: SAMPLE_DRIVES });
+  const imgFile = path.join(h.pastedImagesDir, 'clipboard-20261127-130000-draft.png');
+  fs.writeFileSync(imgFile, ONE_PX_PNG);
 
-    const ask = await h.handle('ask_card', {
-      title: '草稿互斥测试',
-      questions: [
-        { id: 'q1', prompt: '单选题', type: 'single', options: ['方案 A', '方案 B'] },
-        { id: 'q2', prompt: '多选题', type: 'multi', options: ['项 1', '项 2'] },
-        { id: 'q3', prompt: '历史兼容单选题', type: 'single', options: ['旧 A', '旧 B'] },
-      ],
-    });
-    const card = ask.structuredContent.card;
+  const ask = await h.handle('ask_card', {
+    title: '草稿互斥测试',
+    questions: [
+      { id: 'q1', prompt: '单选题', type: 'single', options: ['方案 A', '方案 B'] },
+      { id: 'q2', prompt: '多选题', type: 'multi', options: ['项 1', '项 2'] },
+      { id: 'q3', prompt: '历史兼容单选题', type: 'single', options: ['旧 A', '旧 B'] },
+    ],
+  });
+  const card = ask.structuredContent.card;
 
-    // Server normalizes stale custom content away when customOpen=false or single-select preset is selected.
-    await h.handle('save_question_draft', {
-      cardId: card.cardId,
-      answers: {
-        q1: { selected: ['o1'], customOpen: false, custom: '已放弃草稿', files: [imgFile] },
-        q2: { selected: ['o1'], customOpen: false, custom: '多选已取消的其他', files: [imgFile] },
-      },
-      extraFiles: [],
-    });
-    const savedState = await h.handle('get_question_state', { cardId: card.cardId });
-    assert.deepEqual(savedState.structuredContent.draft.answers.q1.selected, ['o1']);
-    assert.equal(savedState.structuredContent.draft.answers.q1.customOpen, false);
-    assert.equal(savedState.structuredContent.draft.answers.q1.custom, '');
-    assert.deepEqual(savedState.structuredContent.draft.answers.q1.files, []);
-    assert.equal(savedState.structuredContent.draft.answers.q2.customOpen, false);
-    assert.equal(savedState.structuredContent.draft.answers.q2.custom, '');
+  // Server normalizes stale custom content away when customOpen=false or single-select preset is selected.
+  await h.handle('save_question_draft', {
+    cardId: card.cardId,
+    answers: {
+      q1: { selected: ['o1'], customOpen: false, custom: '已放弃草稿', files: [imgFile] },
+      q2: { selected: ['o1'], customOpen: false, custom: '多选已取消的其他', files: [imgFile] },
+    },
+    extraFiles: [],
+  });
+  const savedState = await h.handle('get_question_state', { cardId: card.cardId });
+  assert.deepEqual(savedState.structuredContent.draft.answers.q1.selected, ['o1']);
+  assert.equal(savedState.structuredContent.draft.answers.q1.customOpen, false);
+  assert.equal(savedState.structuredContent.draft.answers.q1.custom, '');
+  assert.deepEqual(savedState.structuredContent.draft.answers.q1.files, []);
+  assert.equal(savedState.structuredContent.draft.answers.q2.customOpen, false);
+  assert.equal(savedState.structuredContent.draft.answers.q2.custom, '');
 
-    // UI side: even if an older persisted draft contains customOpen=false + stale custom/files, UI must respect customOpen=false and never submit stale custom.
-    const env = createPageSandbox(getTarget('question'));
-    answerInitialize(env, { message: {}, updateModelContext: {} });
-    await flush();
+  // UI side: even if an older persisted draft contains customOpen=false + stale custom/files, UI must respect customOpen=false and never submit stale custom.
+  const env = createPageSandbox(getTarget('question'));
+  answerInitialize(env, { message: {}, updateModelContext: {} });
+  await flush();
 
-    emitToolResult(env, { card, submission: null });
+  emitToolResult(env, { card, submission: null });
 
-    const stateReq = env.posted.find((m) => m.params?.name === 'get_question_state');
-    reply(env, stateReq.id, {
-      structuredContent: {
-        submission: null,
-        draft: {
-          answers: {
-            q1: { selected: ['o1'], customOpen: false, custom: '废弃草稿', files: [{ path: imgFile, name: 'draft.png', exists: true }] },
-            q2: { selected: ['o1'], customOpen: false, custom: '废弃多选', files: [] },
-            // Legacy draft without customOpen flag still restores custom input when no preset selected.
-            q3: { selected: [], custom: '历史旧草稿', files: [] },
-          },
-          extraFiles: [],
+  const stateReq = env.posted.find((m) => m.params?.name === 'get_question_state');
+  reply(env, stateReq.id, {
+    structuredContent: {
+      submission: null,
+      draft: {
+        answers: {
+          q1: { selected: ['o1'], customOpen: false, custom: '废弃草稿', files: [{ path: imgFile, name: 'draft.png', exists: true }] },
+          q2: { selected: ['o1'], customOpen: false, custom: '废弃多选', files: [] },
+          // Legacy draft without customOpen flag still restores custom input when no preset selected.
+          q3: { selected: [], custom: '历史旧草稿', files: [] },
         },
+        extraFiles: [],
       },
-    });
-    await flush();
+    },
+  });
+  await flush();
 
-    const blocks = env.elements.get('q-body').querySelectorAll('.q-item');
-    assert.equal(blocks[0].querySelectorAll('.q-opt.selected').length, 1, 'single-select must have exactly 1 selected option');
-    assert.equal(blocks[0].querySelector('.q-textarea'), null, 'abandoned Other box must stay closed');
-    assert.equal(blocks[1].querySelectorAll('.q-opt.selected').length, 1, 'multi-select must not re-open unchecked Other');
-    assert.equal(blocks[1].querySelector('.q-textarea'), null);
-    assert.equal(blocks[2].querySelector('.q-textarea')?.value, '历史旧草稿', 'legacy draft without customOpen still restores');
+  const blocks = env.elements.get('q-body').querySelectorAll('.q-item');
+  assert.equal(blocks[0].querySelectorAll('.q-opt.selected').length, 1, 'single-select must have exactly 1 selected option');
+  assert.equal(blocks[0].querySelector('.q-textarea'), null, 'abandoned Other box must stay closed');
+  assert.equal(blocks[1].querySelectorAll('.q-opt.selected').length, 1, 'multi-select must not re-open unchecked Other');
+  assert.equal(blocks[1].querySelector('.q-textarea'), null);
+  assert.equal(blocks[2].querySelector('.q-textarea')?.value, '历史旧草稿', 'legacy draft without customOpen still restores');
 
-    // Submitting must send preset o1 for q1 and empty custom (never overwriting o1 with abandoned draft).
-    env.elements.get('btn-submit').click();
-    const prepReq = env.posted.find((m) => m.params?.name === 'submit_question_answer');
-    assert.ok(prepReq);
-    assert.deepEqual(Array.from(prepReq.params.arguments.answers.q1.selected), ['o1']);
-    assert.equal(prepReq.params.arguments.answers.q1.custom, '');
-    assert.deepEqual(Array.from(prepReq.params.arguments.answers.q1.files), []);
-    assert.equal(prepReq.params.arguments.answers.q2.custom, '');
-    assert.equal(prepReq.params.arguments.answers.q3.custom, '历史旧草稿');
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
+  // Submitting must send preset o1 for q1 and empty custom (never overwriting o1 with abandoned draft).
+  env.elements.get('btn-submit').click();
+  const prepReq = env.posted.find((m) => m.params?.name === 'submit_question_answer');
+  assert.ok(prepReq);
+  assert.deepEqual(Array.from(prepReq.params.arguments.answers.q1.selected), ['o1']);
+  assert.equal(prepReq.params.arguments.answers.q1.custom, '');
+  assert.deepEqual(Array.from(prepReq.params.arguments.answers.q1.files), []);
+  assert.equal(prepReq.params.arguments.answers.q2.custom, '');
+  assert.equal(prepReq.params.arguments.answers.q3.custom, '历史旧草稿');
 });
 
 test('question option clicks keep reference chips and file picking disables per-question buttons until settled', async () => {

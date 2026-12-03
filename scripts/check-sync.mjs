@@ -4,11 +4,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PLUGIN_ROOT } from '../server/paths.mjs';
 import { buildAll, getSyncedVersion } from './build-ui.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const ROOT = path.resolve(__dirname, '..');
+
+export function readPluginMeta(rootDir = PLUGIN_ROOT) {
+  return JSON.parse(fs.readFileSync(path.join(rootDir, 'plugin.json'), 'utf8'));
+}
+
+export function getDefaultPluginDir(pluginName) {
+  return path.join(os.homedir(), '.gemini', 'config', 'plugins', pluginName);
+}
 
 export const RUNTIME_ENTRIES = [
   'plugin.json',
@@ -56,10 +63,10 @@ function collectFiles(rootDir, entries) {
   return map;
 }
 
-export function diffRuntimeSync(sourceRoot = ROOT, destDir = null) {
-  const pluginMeta = JSON.parse(fs.readFileSync(path.join(sourceRoot, 'plugin.json'), 'utf8'));
+export function diffRuntimeSync(sourceRoot = PLUGIN_ROOT, destDir = null) {
+  const pluginMeta = readPluginMeta(sourceRoot);
   const pluginName = pluginMeta.name || 'win-explorer';
-  const targetDir = destDir || path.join(os.homedir(), '.gemini', 'config', 'plugins', pluginName);
+  const targetDir = destDir || getDefaultPluginDir(pluginName);
 
   const srcFiles = collectFiles(sourceRoot, RUNTIME_ENTRIES);
   const targetStat = fs.lstatSync(targetDir, { throwIfNoEntry: false });
@@ -141,6 +148,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   const version = getSyncedVersion();
   buildAll({ checkOnly: true });
   process.stdout.write(`[OK] Version synced (v${version}) and dist/ matches ui/\n`);
-  const problem = reportRuntimeSync(diffRuntimeSync(ROOT), { listFiles: true });
+  const problem = reportRuntimeSync(diffRuntimeSync(PLUGIN_ROOT), { listFiles: true });
   if (problem && strict) process.exit(1);
 }

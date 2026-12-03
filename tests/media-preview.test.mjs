@@ -5,7 +5,7 @@ import http from 'node:http';
 import path from 'node:path';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
-import { TARGETS, buildAll } from '../scripts/build-ui.mjs';
+import { TARGETS } from '../scripts/build-ui.mjs';
 import {
   createMediaServer,
   getMediaKind,
@@ -460,13 +460,7 @@ test('prepare_media_stream and revoke_media_stream tools are app-only and serve 
   }
 });
 
-test('browser app.html Quick Look streams video/audio, toggles playback rate, cleans up on close, and keeps inline/question untouched', async () => {
-  buildAll();
-  const inlineHtml = fs.readFileSync(path.join(PLUGIN_ROOT, 'dist', 'inline.html'), 'utf8');
-  const questionHtml = fs.readFileSync(path.join(PLUGIN_ROOT, 'dist', 'question.html'), 'utf8');
-  assert.equal(inlineHtml.includes('prepare_media_stream'), false);
-  assert.equal(questionHtml.includes('prepare_media_stream'), false);
-
+test('browser app.html Quick Look streams video/audio, toggles playback rate, and cleans up on close', async () => {
   const browserTarget = TARGETS.find((t) => t.name === 'browser');
   const env = createPageSandbox(browserTarget, { loadScripts: false, strictIds: true });
   const revoked = [];

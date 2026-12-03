@@ -1,16 +1,14 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PLUGIN_ROOT } from '../server/paths.mjs';
 import { buildAll, getSyncedVersion } from './build-ui.mjs';
-import { RUNTIME_ENTRIES, diffRuntimeSync } from './check-sync.mjs';
+import { RUNTIME_ENTRIES, diffRuntimeSync, getDefaultPluginDir, readPluginMeta } from './check-sync.mjs';
 import { runDoctor } from './doctor.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const ROOT = path.resolve(__dirname, '..');
 
 function parseCliArgs(argv) {
   let skipBuild = false;
@@ -64,11 +62,11 @@ function activateStage(target, stage, previous, old, move) {
   if (stage) move(stage, target);
 }
 
-function installRuntime(destDir, pluginName, skipPs) {
+function installRuntime(destDir, pluginName, skipPs, skipBuildCheck = false) {
   const parent = path.dirname(destDir);
   fs.mkdirSync(parent, { recursive: true });
   const target = path.join(fs.realpathSync(parent), path.basename(destDir));
-  const source = fs.realpathSync(ROOT);
+  const source = fs.realpathSync(PLUGIN_ROOT);
   const within = (base, item) => {
     const rel = path.relative(base, item);
     return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
@@ -104,14 +102,14 @@ function installRuntime(destDir, pluginName, skipPs) {
   try {
     fs.mkdirSync(stage);
     for (const rel of RUNTIME_ENTRIES) {
-      fs.cpSync(path.join(ROOT, rel), path.join(stage, rel), { recursive: true });
+      fs.cpSync(path.join(PLUGIN_ROOT, rel), path.join(stage, rel), { recursive: true });
     }
     fs.accessSync(path.join(stage, 'server', 'index.mjs'));
-    const report = runDoctor({ strict: true, skipPs, destDirOverride: stage });
+    const report = runDoctor({ strict: true, skipPs, skipBuildCheck, destDirOverride: stage });
     if (!report.ok) throw new Error(`Staged plugin verification failed: ${report.errors.join('; ')}`);
 
     activateStage(target, stage, previous, old, move);
-    if (!diffRuntimeSync(ROOT, target).inSync) throw new Error('Installed plugin failed hash verification');
+    if (!diffRuntimeSync(PLUGIN_ROOT, target).inSync) throw new Error('Installed plugin failed hash verification');
   } catch (err) {
     const restoreErrors = [];
     for (const { from, to } of moves.reverse()) {
@@ -175,7 +173,7 @@ export async function deployPlugin({
   skipPs = null,
   destDirOverride = null,
 } = {}) {
-  const pluginMeta = JSON.parse(fs.readFileSync(path.join(ROOT, 'plugin.json'), 'utf8'));
+  const pluginMeta = readPluginMeta();
   const resolvedName = pluginMeta.name || 'win-explorer';
   const version = getSyncedVersion();
 
@@ -190,7 +188,7 @@ export async function deployPlugin({
   if (runTests) {
     process.stdout.write('[TEST] Running automated test suite ...\n');
     const res = spawnSync(process.execPath, ['scripts/run-tests.mjs'], {
-      cwd: ROOT,
+      cwd: PLUGIN_ROOT,
       stdio: 'inherit',
     });
     if (res.status !== 0) {
@@ -198,12 +196,11 @@ export async function deployPlugin({
     }
   }
 
-  const pluginsDir = path.join(os.homedir(), '.gemini', 'config', 'plugins');
   if (/[<>:"/\\|?*\x00-\x1f]|[. ]$/.test(resolvedName)) {
     throw new Error('Invalid plugin directory name');
   }
-  const destDir = path.resolve(destDirOverride || path.join(pluginsDir, resolvedName));
-  installRuntime(destDir, pluginMeta.name, typeof skipPs === 'boolean' ? skipPs : runTests);
+  const destDir = path.resolve(destDirOverride || getDefaultPluginDir(resolvedName));
+  installRuntime(destDir, pluginMeta.name, typeof skipPs === 'boolean' ? skipPs : runTests, !skipBuild || runTests);
 
   process.stdout.write(`[OK] Installed ${resolvedName} v${version} to ${destDir}\n`);
   if (!destDirOverride) {
