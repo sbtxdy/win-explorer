@@ -23,7 +23,11 @@ import {
   runRemoteIo,
   samePath,
 } from '../paths.mjs';
-import { inspectPastedImagesCache, prunePastedImages } from '../questions.mjs';
+import {
+  PASTED_IMAGE_RECENT_GRACE_MS,
+  inspectPastedImagesCache,
+  prunePastedImages,
+} from '../questions.mjs';
 import { MAX_PINNED_PATHS, VALID_SORT_BY, VALID_TERMINAL_APPS } from '../state.mjs';
 import {
   REMOTE_ACTION_TIMEOUT_MS,
@@ -659,18 +663,20 @@ async function handleRevokeMediaStream(args, { mediaServer }) {
 async function handleManagePastedCache(args, { questionStore, pastedImagesDir }) {
   const action = args.action === 'prune' ? 'prune' : 'stats';
   const keepPaths = questionStore?.getReferencedFilePaths?.() || [];
+  const minAgeMs = PASTED_IMAGE_RECENT_GRACE_MS;
   let removed = 0;
   let freedBytes = 0;
   if (action === 'prune' && pastedImagesDir) {
     const pruned = prunePastedImages(pastedImagesDir, {
       maxFiles: 0,
       maxAgeMs: 0,
+      minAgeMs,
       keepPaths,
     });
     removed = pruned.removed;
     freedBytes = pruned.freedBytes || 0;
   }
-  const stats = inspectPastedImagesCache(pastedImagesDir, { keepPaths });
+  const stats = inspectPastedImagesCache(pastedImagesDir, { keepPaths, minAgeMs });
   return {
     content: [
       {

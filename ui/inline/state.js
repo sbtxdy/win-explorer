@@ -57,6 +57,7 @@ const state = {
   receivedToolInput: false,
   lastToolInputArgs: null,
   git: null,
+  gitBase: null,
   diffs: new Map(),
   diffWrap: true,
   disposed: false,
@@ -187,6 +188,7 @@ function getInlinePayloadSignature(sc) {
     sc.git?.scope || '',
     sc.git?.root || '',
     sc.git?.base || '',
+    sc.gitBase || '',
     items,
   ]);
 }
@@ -210,6 +212,7 @@ function applyPayload(sc, signature = getInlinePayloadSignature(sc)) {
   state.sourceDirectory = sc.sourceDirectory || (state.sourceMode === 'directory' ? state.sourceDir : null);
   state.items = Array.isArray(sc.items) ? sc.items : [];
   state.git = sc.git && typeof sc.git === 'object' ? sc.git : null;
+  state.gitBase = typeof sc.gitBase === 'string' && sc.gitBase.trim() ? sc.gitBase.trim() : null;
   state.diffs.clear();
   state.diffWrap = sc.diffWrap !== false;
   state.truncated = Boolean(sc.truncated);
@@ -388,7 +391,7 @@ async function refreshFiles() {
   elList.setAttribute('aria-busy', 'true');
   refreshSpinner.start({ shouldActivate: () => generation === refreshGeneration });
   try {
-    const listGitBase = state.items.find((item) => item.git?.base)?.git.base;
+    const listGitBase = state.gitBase || state.items.find((item) => item.git?.base)?.git.base || '';
     const args = canRescanGit
       ? { mode: 'git', git: state.git.scope || state.git.root, ...(state.git.base ? { gitBase: state.git.base } : {}) }
       : canRescanDir
@@ -557,13 +560,15 @@ function toggleDiffWrap() {
   }
 }
 
-async function loadDiff(item) {
+function beginDiffLoadingEntry(item) {
   const key = diffKey(item);
   const token = ++diffToken;
-  const prevRects = captureInlineListRects();
-  state.diffs.set(key, { status: 'loading', token });
-  pendingDiffMotion = { prevRects, revealKey: key, isClosing: false };
-  render();
+  const entry = { status: 'loading', token };
+  state.diffs.set(key, entry);
+  return { key, token, entry };
+}
+
+async function fetchDiffForToken(item, key, token) {
   const isCurrent = () => state.diffs.get(key)?.token === token;
   try {
     const res = await rpc.callServerTool('get_git_diff', {
@@ -584,6 +589,14 @@ async function loadDiff(item) {
     pendingDiffMotion = { prevRects: errRects, revealKey: key, isClosing: false };
   }
   render();
+}
+
+async function loadDiff(item) {
+  const prevRects = captureInlineListRects();
+  const { key, token } = beginDiffLoadingEntry(item);
+  pendingDiffMotion = { prevRects, revealKey: key, isClosing: false };
+  render();
+  return fetchDiffForToken(item, key, token);
 }
 
 function toggleDiff(item) {
@@ -617,7 +630,7 @@ function toggleDiff(item) {
 function reloadOpenDiffs() {
   const { visibleItems } = computeViewState();
   const visibleByKey = new Map(visibleItems.map((it) => [diffKey(it), it]));
-  for (const key of [...state.diffs.keys()]) {
+  for (const [key, entry] of [...state.diffs.entries()]) {
     const item = state.items.find((it) => diffKey(it) === key);
     if (!canShowDiff(item)) {
       state.diffs.delete(key);
@@ -626,6 +639,9 @@ function reloadOpenDiffs() {
     const visibleItem = visibleByKey.get(key);
     if (visibleItem) {
       loadDiff(visibleItem);
+    } else {
+      // Bump token to cancel any pre-refresh in-flight diff load and defer refresh until visible again.
+      state.diffs.set(key, { ...entry, token: ++diffToken, stale: true });
     }
   }
 }

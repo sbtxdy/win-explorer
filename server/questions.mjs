@@ -14,6 +14,7 @@ const MAX_REF_FILES = 20;
 const MAX_STORED_CARDS = 200;
 const MAX_PASTED_IMAGES = 50;
 const MAX_PASTED_IMAGE_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+export const PASTED_IMAGE_RECENT_GRACE_MS = 10 * 60 * 1000;
 
 const QUESTION_TYPES = new Set(['single', 'multi', 'text']);
 const SAFE_ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,23}$/;
@@ -451,7 +452,7 @@ export function formatAnswerMessage(card, answers = {}, extraFiles = []) {
   return lines.join('\n');
 }
 
-function scanPastedImages(imageDir, keepPaths = []) {
+function scanPastedImages(imageDir, keepPaths = [], { minAgeMs = 0, nowMs = Date.now() } = {}) {
   if (!imageDir) return [];
   const keepKeys = new Set();
   for (const p of keepPaths || []) {
@@ -470,7 +471,8 @@ function scanPastedImages(imageDir, keepPaths = []) {
     try {
       const st = fs.statSync(full);
       const key = pathKey(full);
-      files.push({ full, key, isProtected: keepKeys.has(key), mtimeMs: st.mtimeMs, size: st.size });
+      const isRecent = minAgeMs > 0 && nowMs - st.mtimeMs < minAgeMs;
+      files.push({ full, key, isProtected: keepKeys.has(key) || isRecent, isRecent, mtimeMs: st.mtimeMs, size: st.size });
     } catch {
       // Ignore unreadable file.
     }
@@ -478,8 +480,8 @@ function scanPastedImages(imageDir, keepPaths = []) {
   return files;
 }
 
-export function inspectPastedImagesCache(imageDir, { keepPaths = [] } = {}) {
-  const files = scanPastedImages(imageDir, keepPaths);
+export function inspectPastedImagesCache(imageDir, { keepPaths = [], minAgeMs = 0, nowMs = Date.now() } = {}) {
+  const files = scanPastedImages(imageDir, keepPaths, { minAgeMs, nowMs });
   let totalBytes = 0;
   let unreferencedCount = 0;
   let unreferencedBytes = 0;
@@ -498,11 +500,12 @@ export function prunePastedImages(
   {
     maxFiles = MAX_PASTED_IMAGES,
     maxAgeMs = MAX_PASTED_IMAGE_AGE_MS,
+    minAgeMs = 0,
     keepPaths = [],
     nowMs = Date.now(),
   } = {}
 ) {
-  const files = scanPastedImages(imageDir, keepPaths);
+  const files = scanPastedImages(imageDir, keepPaths, { minAgeMs, nowMs });
   if (files.length === 0) return { removed: 0, kept: 0, freedBytes: 0 };
 
   // Newest first.
@@ -576,6 +579,9 @@ export function createQuestionStore(storeFile) {
     createDefault: () => ({ order: [], cards: {} }),
     sanitize: sanitizeQuestionStore,
   });
+  // Session-only map protecting attachments pasted during edit-resubmit / cancel-restore
+  // without polluting persisted submissions on disk.
+  const editReferencePaths = new Map();
 
   function upsertRecord(cardId, buildRecord) {
     let saved = null;
@@ -622,7 +628,7 @@ export function createQuestionStore(storeFile) {
 
   function saveSubmission(cardId, cardSnapshot, submission, accept = () => true) {
     if (!isStorableCardId(cardId)) return null;
-    return upsertRecord(cardId, (existing) => {
+    const saved = upsertRecord(cardId, (existing) => {
       const card = (existing && existing.card) || cardSnapshot;
       if (!card || !accept(existing?.submission)) return null;
       return {
@@ -632,6 +638,27 @@ export function createQuestionStore(storeFile) {
         updatedAt: Date.now(),
       };
     });
+    if (saved) editReferencePaths.delete(cardId);
+    return saved;
+  }
+
+  function setEditReferencePaths(cardId, paths = []) {
+    if (!isStorableCardId(cardId)) return false;
+    const cleaned = [];
+    const seen = new Set();
+    for (const p of paths || []) {
+      if (typeof p !== 'string' || !p.trim()) continue;
+      const key = pathKey(p);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      cleaned.push(p.trim());
+    }
+    if (cleaned.length > 0) {
+      editReferencePaths.set(cardId, cleaned);
+    } else {
+      editReferencePaths.delete(cardId);
+    }
+    return true;
   }
 
   function saveDraft(cardId, cardSnapshot, draftPayload) {
@@ -667,6 +694,11 @@ export function createQuestionStore(storeFile) {
       collectFromContainer(rec && rec.submission);
       collectFromContainer(rec && rec.draft);
     }
+    for (const list of editReferencePaths.values()) {
+      for (const p of list) {
+        if (p) paths.push(p);
+      }
+    }
     return paths;
   }
 
@@ -676,6 +708,7 @@ export function createQuestionStore(storeFile) {
     findMatchingRecord,
     saveSubmission,
     saveDraft,
+    setEditReferencePaths,
     getReferencedFilePaths,
   };
 }

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const TRANSIENT_FS_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const MAX_CORRUPT_BACKUPS = 5;
 const SLEEP_WAIT_ARRAY = typeof SharedArrayBuffer === 'function'
   ? new Int32Array(new SharedArrayBuffer(4))
   : null;
@@ -70,10 +71,12 @@ export function createJsonStore({
   clone = (v) => structuredClone(v),
   lockTimeoutMs = 1500,
   staleLockMs = 5000,
+  maxCorruptBackups = MAX_CORRUPT_BACKUPS,
 }) {
   let data = createDefault();
   let lastKnownStat = null;
   let version = 0;
+  let corruptOnDisk = false;
 
   function unlinkWithRetry(targetPath, maxAttempts = 5) {
     try {
@@ -89,16 +92,25 @@ export function createJsonStore({
     try {
       return withFsRetry(() => {
         const stat = statFileMeta(filePath);
-        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        const rawText = fs.readFileSync(filePath, 'utf8');
+        const cleanedText = rawText.charCodeAt(0) === 0xfeff ? rawText.slice(1) : rawText;
+        const parsed = JSON.parse(cleanedText);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          corruptOnDisk = true;
+          return { status: 'corrupt', error: new SyntaxError('Expected top-level JSON object') };
+        }
         const clean = sanitize(parsed);
         lastKnownStat = stat;
+        corruptOnDisk = false;
         return { status: 'ok', data: clean };
       });
     } catch (err) {
       if (err && err.code === 'ENOENT') {
+        corruptOnDisk = false;
         return { status: 'enoent' };
       }
       if (err instanceof SyntaxError) {
+        corruptOnDisk = true;
         return { status: 'corrupt', error: err };
       }
       if (throwOnIoError) {
@@ -106,6 +118,85 @@ export function createJsonStore({
       }
       return { status: 'error', error: err };
     }
+  }
+
+  function parseCorruptBackupTimestamp(fileName, prefix, fallbackMs) {
+    const rest = fileName.slice(prefix.length);
+    const match = /^(\d+)\./.exec(rest);
+    if (match) {
+      const parsed = Number(match[1]);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    return fallbackMs;
+  }
+
+  function pruneOldCorruptBackups(dir, baseName, keepPath = null) {
+    if (!Number.isInteger(maxCorruptBackups) || maxCorruptBackups <= 0) return;
+    const prefix = `${baseName}.corrupt.`;
+    const keepKey = keepPath ? path.resolve(keepPath).toLowerCase() : null;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    const backups = [];
+    for (const ent of entries) {
+      if (!ent.isFile() || !ent.name.startsWith(prefix)) continue;
+      const full = path.join(dir, ent.name);
+      try {
+        const st = fs.statSync(full);
+        backups.push({
+          full,
+          isKeep: Boolean(keepKey && path.resolve(full).toLowerCase() === keepKey),
+          orderTs: parseCorruptBackupTimestamp(ent.name, prefix, st.mtimeMs),
+          mtimeMs: st.mtimeMs,
+        });
+      } catch {
+        // Ignore racing removal.
+      }
+    }
+    if (backups.length <= maxCorruptBackups) return;
+    backups.sort((a, b) => {
+      if (a.isKeep !== b.isKeep) return a.isKeep ? -1 : 1;
+      return (b.orderTs - a.orderTs) || (b.mtimeMs - a.mtimeMs);
+    });
+    for (const stale of backups.slice(maxCorruptBackups)) {
+      if (stale.isKeep) continue;
+      unlinkWithRetry(stale.full, 3);
+    }
+  }
+
+  function backupCorruptFile() {
+    if (!filePath || !corruptOnDisk) return null;
+    const dir = path.dirname(filePath);
+    const baseName = path.basename(filePath);
+    const nowMs = Date.now();
+    const backupPath = path.join(
+      dir,
+      `${baseName}.corrupt.${nowMs}.${crypto.randomBytes(3).toString('hex')}`
+    );
+    try {
+      withFsRetry(() => fs.copyFileSync(filePath, backupPath), 5);
+      // Windows copyFileSync preserves source mtime; bump mtime to backup time so pruning never mistakes a fresh backup for oldest.
+      try {
+        const now = new Date(nowMs);
+        fs.utimesSync(backupPath, now, now);
+      } catch {
+        // Non-fatal; pruneOldCorruptBackups also sorts by embedded timestamp and protects backupPath.
+      }
+    } catch (err) {
+      if (err?.code === 'ENOENT') {
+        corruptOnDisk = false;
+        return null;
+      }
+      throw new Error(`[win-explorer:${logTag}] Failed to back up corrupt ${filePath}: ${err.message}`, {
+        cause: err,
+      });
+    }
+    process.stderr.write(`[win-explorer:${logTag}] Backed up corrupt ${filePath} to ${backupPath}\n`);
+    pruneOldCorruptBackups(dir, baseName, backupPath);
+    return backupPath;
   }
 
   function resetToDefaultIfLoaded() {
@@ -136,6 +227,7 @@ export function createJsonStore({
       });
     } catch (err) {
       if (err && err.code === 'ENOENT') {
+        corruptOnDisk = false;
         return resetToDefaultIfLoaded();
       }
       if (strict) {
@@ -322,7 +414,11 @@ export function createJsonStore({
       const changed = updater(draft);
       if (changed === false) return { changed: false, data };
       const next = sanitize(draft);
+      if (corruptOnDisk) {
+        backupCorruptFile();
+      }
       saveAtomic(next);
+      corruptOnDisk = false;
       data = next;
       version += 1;
       return { changed: true, data };

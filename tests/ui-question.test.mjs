@@ -3273,3 +3273,89 @@ test('question surfaces explicit notice instead of silently dropping picked file
   assert.deepEqual(Array.from(submitReq.params.arguments.answers.q1.files), []);
   assert.deepEqual(Array.from(submitReq.params.arguments.extraFiles), []);
 });
+
+test('question edit-resubmit syncs newly attached screenshots via editOnly without spamming on text edits and keeps protection across cancel-restore', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  answerInitialize(env, { message: {}, updateModelContext: {} });
+  await flush();
+
+  const oldShot = { name: 'clipboard-old.png', path: 'D:\\pasted\\clipboard-old.png', exists: true, isDirectory: false, ext: '.png' };
+  const newShot = { name: 'clipboard-new.png', path: 'D:\\pasted\\clipboard-new.png', exists: true, isDirectory: false, ext: '.png' };
+  const card = {
+    cardId: 'qcard_edit_ref_sync',
+    title: '修改态截图保护',
+    questions: [{ id: 'q1', prompt: '补充说明', type: 'text' }],
+  };
+  const submission = {
+    answers: { q1: { text: '初版回答', files: [oldShot] } },
+    extraFiles: [],
+    formattedText: '【回答 · 修改态截图保护】\n1. 补充说明\n   → 初版回答',
+    deliveredVia: 'message',
+    submittedAt: Date.now(),
+  };
+
+  emitToolResult(env, { card, submission });
+  await flush();
+
+  const draftReqs = () => env.posted.filter((m) => m.params?.name === 'save_question_draft');
+
+  // 1) Enter edit-resubmit mode and change only text -> ZERO save_question_draft RPCs.
+  env.elements.get('btn-edit-answer').click();
+  const ta = env.elements.get('q-body').querySelector('.q-textarea');
+  ta.value = '只改文字不加图';
+  ta.dispatch('input');
+  assert.equal(draftReqs().length, 0, 'text-only edit in resubmit mode must not send save_question_draft');
+
+  // 2) Paste a new screenshot during edit-resubmit -> immediately syncs editOnly attachment references.
+  env.elements.get('btn-paste-global').click();
+  const pasteReq = env.posted.filter((m) => m.params?.name === 'read_clipboard_files').at(-1);
+  reply(env, pasteReq.id, { structuredContent: { kind: 'image', items: [newShot] } });
+  await flush();
+
+  assert.equal(draftReqs().length, 1);
+  assert.equal(draftReqs()[0].params.arguments.editOnly, true);
+  assert.deepEqual(Array.from(draftReqs()[0].params.arguments.extraFiles), [oldShot.path, newShot.path]);
+  reply(env, draftReqs()[0].id, { structuredContent: { ok: true, saved: true, editOnly: true } });
+  await flush();
+
+  // 3) Cancel edit -> restorableEditDraft still holds newShot, so protection stays active without clearing.
+  env.elements.get('btn-cancel-edit').click();
+  assert.equal(draftReqs().length, 1, 'cancel with restorable edit draft must keep edit references protected');
+
+  // 3b) Clicking "修改回答" directly (discarding restorableEditDraft instead of clicking "恢复修改") must sync away abandoned newShot.
+  env.elements.get('btn-edit-answer').click();
+  assert.equal(draftReqs().length, 2, 're-entering fresh edit mode after abandoning restorable edit must sync cleared attachments');
+  assert.equal(draftReqs()[1].params.arguments.editOnly, true);
+  assert.deepEqual(Array.from(draftReqs()[1].params.arguments.extraFiles), [oldShot.path]);
+  reply(env, draftReqs()[1].id, { structuredContent: { ok: true, saved: true, editOnly: true } });
+  await flush();
+
+  // Re-attach newShot, cancel, then use "恢复修改" to verify restore -> remove -> cancel path cleanly clears refs.
+  env.elements.get('btn-paste-global').click();
+  const pasteReq2 = env.posted.filter((m) => m.params?.name === 'read_clipboard_files').at(-1);
+  reply(env, pasteReq2.id, { structuredContent: { kind: 'image', items: [newShot] } });
+  await flush();
+  assert.equal(draftReqs().length, 3);
+  reply(env, draftReqs()[2].id, { structuredContent: { ok: true, saved: true, editOnly: true } });
+  await flush();
+  env.elements.get('btn-cancel-edit').click();
+
+  // 4) Restore edit, remove newShot, and cancel again -> now no changes remain, so edit references clear.
+  env.elements.get('btn-restore-edit').click();
+  const removeBtn = env.elements.get('extra-files-list').querySelector('.file-chip-btn.remove');
+  assert.ok(removeBtn);
+  removeBtn.click();
+  assert.equal(draftReqs().length, 4);
+  assert.deepEqual(Array.from(draftReqs()[3].params.arguments.extraFiles), [oldShot.path]);
+  reply(env, draftReqs()[3].id, { structuredContent: { ok: true, saved: true, editOnly: true } });
+  await flush();
+
+  // Revert text back to baseline so cancelling drops restorableEditDraft and clears edit references.
+  const ta2 = env.elements.get('q-body').querySelector('.q-textarea');
+  ta2.value = '初版回答';
+  ta2.dispatch('input');
+  env.elements.get('btn-cancel-edit').click();
+  assert.equal(draftReqs().length, 5);
+  assert.equal(draftReqs()[4].params.arguments.editOnly, true);
+  assert.deepEqual(Array.from(draftReqs()[4].params.arguments.extraFiles), []);
+});

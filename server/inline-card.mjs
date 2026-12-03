@@ -51,8 +51,11 @@ function applyGitDefaults(items) {
 
 async function buildGitInlineItems(args, explicitBaseDir, { knownDrives, directoryTimeoutMs, maxVisible, diffWrap }) {
   const rawTarget = args.git.trim();
-  const target = explicitBaseDir && !path.isAbsolute(rawTarget) ? path.join(explicitBaseDir, rawTarget) : rawTarget;
-  const { dirPath } = await resolveExplicitPath(target, { knownDrives, remoteTimeoutMs: directoryTimeoutMs });
+  const { dirPath } = await resolveExplicitPath(rawTarget, {
+    baseDir: explicitBaseDir,
+    knownDrives,
+    remoteTimeoutMs: directoryTimeoutMs,
+  });
   const base = typeof args.gitBase === 'string' ? args.gitBase.trim() : '';
   const result = await listGitChanges(dirPath, {
     base,
@@ -164,8 +167,9 @@ export async function buildInlineItems(
         note: resolvedEntry.entry.note,
       }),
     });
+    const gitBase = typeof args.gitBase === 'string' ? args.gitBase.trim() : '';
     await annotateItemsWithGit(items, {
-      base: typeof args.gitBase === 'string' ? args.gitBase.trim() : '',
+      base: gitBase,
       knownDrives,
     });
     applyGitDefaults(items);
@@ -181,6 +185,7 @@ export async function buildInlineItems(
       maxVisible,
       diffWrap,
       items,
+      ...(gitBase ? { gitBase } : {}),
       ...(truncated ? { truncated: true } : {}),
       ...(omittedCount > 0 ? { omittedCount } : {}),
     };
@@ -188,6 +193,7 @@ export async function buildInlineItems(
 
   if (hasDirectory) {
     const { dirPath: targetDir } = await resolveExplicitPath(args.directory, {
+      baseDir: explicitBaseDir,
       knownDrives,
       remoteTimeoutMs: directoryTimeoutMs,
     });

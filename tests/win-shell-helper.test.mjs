@@ -269,6 +269,74 @@ public static class ArgvProbe {
   );
 });
 
+test('Format-WtArgs keeps spaces, drive roots, semicolons, CJK, and UNC paths intact under Win32 CommandLineToArgvW', { skip: SKIP_PS_SPAWN }, () => {
+  const ps1 = fs.readFileSync(path.join(PLUGIN_ROOT, 'server', 'win-shell-helper.ps1'), 'utf8');
+  const fnMatch = ps1.match(/function Format-WtArgs\([\s\S]*?\n\}/);
+  assert.ok(fnMatch, 'Format-WtArgs definition must exist in win-shell-helper.ps1');
+
+  const cases = [
+    { dir: 'C:\\Program Files\\My Project\\Sub Dir', expected: 'C:\\Program Files\\My Project\\Sub Dir' },
+    { dir: 'C:\\Program Files\\My Project\\Sub Dir\\', expected: 'C:\\Program Files\\My Project\\Sub Dir' },
+    { dir: 'C:\\', expected: 'C:\\' },
+    { dir: 'C:', expected: 'C:\\' },
+    { dir: 'C:\\\\', expected: 'C:\\' },
+    { dir: 'D:\\repo;v2\\中文目录\\', expected: 'D:\\repo\\;v2\\中文目录' },
+    { dir: '\\\\server\\share\\dir with;semi\\', expected: '\\\\server\\share\\dir with\\;semi' },
+  ];
+  const encodedCases = Buffer.from(JSON.stringify(cases.map((c) => c.dir)), 'utf8').toString('base64');
+
+  const probeScript = [
+    "$ErrorActionPreference = 'Stop'",
+    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    fnMatch[0],
+    `Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class WtArgvProbe {
+    [DllImport("shell32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr CommandLineToArgvW(string lpCmdLine, out int pNumArgs);
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr LocalFree(IntPtr hMem);
+    public static string[] Split(string cmdLine) {
+        int argc;
+        IntPtr argv = CommandLineToArgvW(cmdLine, out argc);
+        if (argv == IntPtr.Zero) throw new Exception("CommandLineToArgvW failed");
+        try {
+            string[] res = new string[argc];
+            for (int i = 0; i < argc; i++) {
+                res[i] = Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, i * IntPtr.Size));
+            }
+            return res;
+        } finally {
+            LocalFree(argv);
+        }
+    }
+}
+'@`,
+    `$inputs = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encodedCases}')) | ConvertFrom-Json`,
+    '$results = foreach ($mode in @("new_window", "new_tab")) {',
+    '  foreach ($d in $inputs) {',
+    '    $arg = Format-WtArgs $d $mode',
+    '    @{ mode = $mode; dir = $d; arg = $arg; argv = @([WtArgvProbe]::Split("wt.exe " + $arg)) }',
+    '  }',
+    '}',
+    '$results | ConvertTo-Json -Compress -Depth 4',
+  ].join('\n');
+
+  const res = spawnSync(
+    'powershell.exe',
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', probeScript],
+    { encoding: 'utf8', windowsHide: true, timeout: 15000 }
+  );
+  assert.equal(res.status, 0, res.stderr || res.stdout);
+  const parsed = JSON.parse(res.stdout.trim());
+  const expectedArgvs = [
+    ...cases.map((c) => ['wt.exe', '-d', c.expected]),
+    ...cases.map((c) => ['wt.exe', '-w', '0', 'nt', '-d', c.expected]),
+  ];
+  assert.deepEqual(parsed.map((item) => item.argv), expectedArgvs);
+});
+
 test('win-shell-helper.ps1 parses cleanly and responds to ping, get_drives, make_image_thumb & guards on Windows', { skip: SKIP_PS_SPAWN }, async () => {
   checkPowerShellHelper({ parseAst: true });
 

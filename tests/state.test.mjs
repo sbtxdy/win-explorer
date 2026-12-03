@@ -332,3 +332,141 @@ test('json-store fails closed on live lock timeout, reclaims dead-PID lock promp
   failAllBusy = false;
   assert.equal(JSON.parse(origReadFileSync(filePath, 'utf8')).count, 5, 'disk state must not be clobbered on read error');
 });
+
+test('json-store backs up malformed/non-object JSON before overwrite, tolerates UTF-8 BOM, and caps backup retention', (t) => {
+  const corruptCases = [
+    { name: 'truncated-json', raw: '{"showHidden": true, "pinnedPaths": ["D:\\\\a"' },
+    { name: 'empty-file', raw: '' },
+    { name: 'json-array', raw: '["unexpected", "array"]' },
+    { name: 'json-null', raw: 'null' },
+    { name: 'json-primitive', raw: '42' },
+  ];
+
+  for (const tc of corruptCases) {
+    const dir = useTempDir(t);
+    const stateFile = path.join(dir, 'state.json');
+    fs.writeFileSync(stateFile, tc.raw, 'utf8');
+
+    const store = createStateStore(stateFile);
+    assert.equal(store.getState().showHidden, false, `${tc.name}: read falls back to default`);
+    assert.deepEqual(
+      fs.readdirSync(dir).filter((f) => f.includes('.corrupt.')),
+      [],
+      `${tc.name}: read-only access must not create backup files`
+    );
+
+    // No-op mutate must leave original corrupt file untouched without creating stray backups.
+    store.mutate(() => false);
+    assert.equal(fs.readFileSync(stateFile, 'utf8'), tc.raw, `${tc.name}: no-op mutate must not overwrite disk`);
+    assert.deepEqual(
+      fs.readdirSync(dir).filter((f) => f.includes('.corrupt.')),
+      [],
+      `${tc.name}: no-op mutate must not create backups`
+    );
+
+    // First real write preserves exact corrupt bytes into a .corrupt backup before overwriting.
+    store.mutate((draft) => {
+      draft.showHidden = true;
+      return true;
+    });
+    const backupsAfterFirstWrite = fs.readdirSync(dir).filter((f) => f.startsWith('state.json.corrupt.'));
+    assert.equal(backupsAfterFirstWrite.length, 1, `${tc.name}: expected 1 corrupt backup`);
+    assert.equal(
+      fs.readFileSync(path.join(dir, backupsAfterFirstWrite[0]), 'utf8'),
+      tc.raw,
+      `${tc.name}: backup must match exact original corrupt bytes`
+    );
+    assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).showHidden, true);
+
+    // Subsequent valid write must not produce another backup.
+    store.mutate((draft) => {
+      draft.showHidden = false;
+      return true;
+    });
+    assert.equal(
+      fs.readdirSync(dir).filter((f) => f.startsWith('state.json.corrupt.')).length,
+      1,
+      `${tc.name}: subsequent valid writes must not create extra backups`
+    );
+  }
+
+  // Mid-session external corruption preserves in-memory state AND backs up corrupt disk bytes.
+  const midDir = useTempDir(t);
+  const pinnedSub = path.join(midDir, 'fav');
+  fs.mkdirSync(pinnedSub);
+  const midFile = path.join(midDir, 'state.json');
+  const midStore = createStateStore(midFile);
+  midStore.mutate((draft) => {
+    draft.pinnedPaths = [pinnedSub];
+    return true;
+  });
+  const brokenHandEdit = '{"pinnedPaths": ["D:\\\\fav",]}';
+  fs.writeFileSync(midFile, brokenHandEdit, 'utf8');
+  const future = new Date(Date.now() + 3000);
+  fs.utimesSync(midFile, future, future);
+
+  midStore.mutate((draft) => {
+    draft.showHidden = true;
+    return true;
+  });
+  const midBackups = fs.readdirSync(midDir).filter((f) => f.startsWith('state.json.corrupt.'));
+  assert.equal(midBackups.length, 1);
+  assert.equal(fs.readFileSync(path.join(midDir, midBackups[0]), 'utf8'), brokenHandEdit);
+  assert.equal(midStore.getState().pinnedPaths.length, 1, 'valid in-memory state must survive mid-session disk corruption');
+  assert.equal(midStore.getState().showHidden, true);
+
+  // Valid UTF-8 BOM JSON (e.g., Windows Notepad / PowerShell 5.1 Set-Content -Encoding UTF8) loads cleanly.
+  const bomDir = useTempDir(t);
+  const bomFile = path.join(bomDir, 'state.json');
+  fs.writeFileSync(bomFile, '\ufeff' + JSON.stringify({ showHidden: true, diffWrap: false }), 'utf8');
+  const bomStore = createStateStore(bomFile);
+  assert.equal(bomStore.getState().showHidden, true);
+  assert.equal(bomStore.getState().diffWrap, false);
+  bomStore.mutate((draft) => {
+    draft.diffWrap = true;
+    return true;
+  });
+  assert.deepEqual(
+    fs.readdirSync(bomDir).filter((f) => f.includes('.corrupt.')),
+    [],
+    'valid UTF-8 BOM JSON must not trigger corrupt backup'
+  );
+
+  // Backup retention cap prunes oldest backups when repeated corruption happens.
+  const capDir = useTempDir(t);
+  const capFile = path.join(capDir, 'cap.json');
+  const capStore = createJsonStore({
+    filePath: capFile,
+    logTag: 'cap-test',
+    createDefault: () => ({ n: 0 }),
+    sanitize: (d) => ({ n: Number(d?.n) || 0 }),
+    maxCorruptBackups: 3,
+  });
+  for (let i = 1; i <= 5; i += 1) {
+    fs.writeFileSync(capFile, `{broken-${i}`, 'utf8');
+    const ts = new Date(Date.now() + i * 5000);
+    fs.utimesSync(capFile, ts, ts);
+    capStore.mutate((draft) => {
+      draft.n = i;
+      return true;
+    });
+  }
+  const retained = fs.readdirSync(capDir).filter((f) => f.startsWith('cap.json.corrupt.'));
+  assert.equal(retained.length, 3, 'corrupt backups must be capped at maxCorruptBackups');
+
+  // Fresh backup of a corrupt file carrying an older source mtime must never be immediately pruned away.
+  const ancientPayload = '{ancient-corrupt-payload';
+  fs.writeFileSync(capFile, ancientPayload, 'utf8');
+  const ancientTime = new Date(Date.now() - 24 * 3600 * 1000);
+  fs.utimesSync(capFile, ancientTime, ancientTime);
+  capStore.mutate((draft) => {
+    draft.n = 99;
+    return true;
+  });
+  const retainedAfterAncient = fs.readdirSync(capDir).filter((f) => f.startsWith('cap.json.corrupt.'));
+  assert.equal(retainedAfterAncient.length, 3);
+  assert.ok(
+    retainedAfterAncient.some((f) => fs.readFileSync(path.join(capDir, f), 'utf8') === ancientPayload),
+    'latest corrupt backup must survive pruning even when source file carried an older mtime'
+  );
+});

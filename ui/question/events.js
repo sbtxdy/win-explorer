@@ -34,6 +34,7 @@ function showReceipt(submission) {
   state.savedSubmission = null;
   state.editBaselineSnapshot = null;
   state.restorableEditDraft = null;
+  lastSyncedEditRefKey = '';
   state.invalidQuestionIds.clear();
   state.submission = submission;
   render();
@@ -391,10 +392,15 @@ function enterEditResubmitMode(prepareDrafts, statusText) {
 }
 
 elBtnEditAnswer.addEventListener('click', () => {
+  const prevSyncedKey = lastSyncedEditRefKey;
   enterEditResubmitMode(() => {
     restoreDraftsFromSubmission(state.card, state.submission);
     return serializeDraftSnapshot();
   }, '已恢复上次填答内容，修改后可重新提交');
+  seedEditAttachmentBaseline();
+  if (prevSyncedKey && prevSyncedKey !== lastSyncedEditRefKey) {
+    syncEditAttachmentRefs({ force: true });
+  }
 });
 
 if (elBtnRestoreEdit) {
@@ -438,6 +444,7 @@ elBtnCancelEdit.addEventListener('click', () => {
         extraFiles: abandonedDraft.extraFiles,
       }
     : null;
+  syncEditAttachmentRefs({ force: !state.restorableEditDraft && Boolean(lastSyncedEditRefKey) });
   state.invalidQuestionIds.clear();
   render();
   const returnTarget = !elBtnEditAnswer.disabled ? elBtnEditAnswer : elBtnCopyAnswer;

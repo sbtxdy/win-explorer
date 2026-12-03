@@ -629,6 +629,7 @@ function render() {
 
   const frag = document.createDocumentFragment();
   let revealPanelEl = null;
+  const staleVisibleDiffItems = [];
   visibleItems.forEach((item, idx) => {
     const row = createInlineRow(item);
     if (revealFrom >= 0 && idx >= revealFrom && idx - revealFrom < 16) {
@@ -636,8 +637,14 @@ function render() {
     }
     frag.appendChild(row);
     const key = normalizeUiPath(item.path);
-    const diffEntry = state.diffs.get(key);
+    let diffEntry = state.diffs.get(key);
     if (diffEntry && canShowDiff(item)) {
+      if (diffEntry.stale) {
+        // Transition to loading inline before building DOM so revealing stale diffs never re-enters render() synchronously.
+        const started = beginDiffLoadingEntry(item);
+        diffEntry = started.entry;
+        staleVisibleDiffItems.push({ item, key: started.key, token: started.token });
+      }
       row.classList.add('diff-open');
       const panelEl = createDiffPanel(item, diffEntry);
       if (diffMotion && diffMotion.revealKey === key) {
@@ -690,4 +697,7 @@ function render() {
     getActionCandidates: getRowActionFocusCandidates,
   });
   reportSize();
+  for (const pending of staleVisibleDiffItems) {
+    fetchDiffForToken(pending.item, pending.key, pending.token);
+  }
 }

@@ -989,18 +989,23 @@ function Find-GitBashExe {
     return $null
 }
 
-function Start-WtInDir([string]$dirPath, [string]$wtMode) {
-    $wt = Get-Command 'wt.exe' -CommandType Application -ErrorAction SilentlyContinue
-    if ($null -eq $wt) { return $false }
-    $wtDir = $dirPath
-    if ($wtDir.Length -gt 3) {
-        $wtDir = $wtDir.TrimEnd('\')
-    } elseif ($wtDir.EndsWith('\')) {
-        $wtDir = $wtDir + '\'
+function Format-WtArgs([string]$dirPath, [string]$wtMode) {
+    $wtDir = $dirPath.TrimEnd('\')
+    if ($wtDir.EndsWith(':')) {
+        $wtDir = $wtDir + '\\'
     }
     # Escape semicolons because wt.exe parses ';' as a subcommand delimiter even inside quotes.
     $wtDirEscaped = $wtDir.Replace(';', '\;')
-    $argStr = if ($wtMode -eq 'new_tab') { '-w 0 nt -d "' + $wtDirEscaped + '"' } else { '-d "' + $wtDirEscaped + '"' }
+    if ($wtMode -eq 'new_tab') {
+        return '-w 0 nt -d "' + $wtDirEscaped + '"'
+    }
+    return '-d "' + $wtDirEscaped + '"'
+}
+
+function Start-WtInDir([string]$dirPath, [string]$wtMode) {
+    $wt = Get-Command 'wt.exe' -CommandType Application -ErrorAction SilentlyContinue
+    if ($null -eq $wt) { return $false }
+    $argStr = Format-WtArgs $dirPath $wtMode
     $rc = Invoke-ShellOpen $wt.Source $argStr $dirPath
     return ($rc -gt 32)
 }

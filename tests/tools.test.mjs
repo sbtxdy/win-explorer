@@ -8,7 +8,12 @@ import { readImagePreviewDataUrl, readQuickLookPreview, validateWindowsEntryName
 import { readDirectoryEntries } from '../server/fs-browse.mjs';
 import { buildInlineItems } from '../server/inline-card.mjs';
 import { resetRemoteProbeState } from '../server/paths.mjs';
-import { inspectPastedImagesCache, normalizeDraftInput, validateAndNormalizeAnswers } from '../server/questions.mjs';
+import {
+  PASTED_IMAGE_RECENT_GRACE_MS,
+  inspectPastedImagesCache,
+  normalizeDraftInput,
+  validateAndNormalizeAnswers,
+} from '../server/questions.mjs';
 import { TOOLS, createToolHandler } from '../server/tools/index.mjs';
 import { ONE_PX_PNG, makeTempDir, useTempDir } from './helpers/fixtures.mjs';
 import { SAMPLE_DRIVES, createToolHarness } from './helpers/tool-harness.mjs';
@@ -147,6 +152,84 @@ test('show_files_inline warns in model text for unexpected missing paths and res
   const emptyExplicit = await handle('show_files_inline', { paths: [] });
   assert.equal(emptyExplicit.isError, undefined);
   assert.equal(emptyExplicit.structuredContent.items.length, 0);
+});
+
+test('show_files_inline resolves baseDir consistently across directory/git/paths and non-drive absolute forms, and persists list gitBase', async (t) => {
+  const rootDir = useTempDir(t);
+  const projA = path.join(rootDir, 'projA');
+  const subA = path.join(projA, 'src');
+  const projB = path.join(rootDir, 'projB');
+  fs.mkdirSync(subA, { recursive: true });
+  fs.mkdirSync(projB, { recursive: true });
+  fs.writeFileSync(path.join(subA, 'a.js'), 'export const a = 1;\n', 'utf8');
+  fs.writeFileSync(path.join(projB, 'b.js'), 'export const b = 2;\n', 'utf8');
+
+  const { handle } = createToolHarness(rootDir);
+
+  // 1) Relative directory ("src" and ".") must resolve against baseDir, not process.cwd().
+  const relDir = await handle('show_files_inline', { baseDir: projA, directory: 'src' });
+  assert.equal(relDir.isError, undefined);
+  assert.equal(relDir.structuredContent.sourceDir.toLowerCase(), subA.toLowerCase());
+  assert.deepEqual(relDir.structuredContent.items.map((it) => it.name), ['a.js']);
+
+  const dotDir = await handle('show_files_inline', { baseDir: subA, directory: '.' });
+  assert.equal(dotDir.isError, undefined);
+  assert.equal(dotDir.structuredContent.sourceDir.toLowerCase(), subA.toLowerCase());
+  assert.deepEqual(dotDir.structuredContent.items.map((it) => it.name), ['a.js']);
+
+  // 2) Non-drive absolute formats (file:// URI, Git Bash /d/..., quoted path) ignore unrelated baseDir.
+  const toFileUrl = (p) => `file:///${p.replace(/\\/g, '/')}`;
+  const toGitBashPath = (p) => {
+    const m = /^([A-Za-z]):[\\/](.*)$/.exec(p);
+    return m ? `/${m[1].toLowerCase()}/${m[2].replace(/\\/g, '/')}` : p;
+  };
+  for (const rawDir of [toFileUrl(projB), toGitBashPath(projB), `"${projB}"`]) {
+    const res = await handle('show_files_inline', { baseDir: projA, directory: rawDir });
+    assert.equal(res.isError, undefined, `directory=${rawDir} should resolve cleanly`);
+    assert.equal(res.structuredContent.sourceDir.toLowerCase(), projB.toLowerCase());
+    assert.deepEqual(res.structuredContent.items.map((it) => it.name), ['b.js']);
+  }
+
+  if (HAS_GIT) {
+    const gitExec = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
+    gitExec(projB, ['init']);
+    gitExec(projB, ['config', 'user.email', 'test@example.com']);
+    gitExec(projB, ['config', 'user.name', 'Test User']);
+    const repoSub = path.join(projB, 'nested');
+    fs.mkdirSync(repoSub);
+    const trackedFile = path.join(repoSub, 'tracked.js');
+    fs.writeFileSync(trackedFile, 'v1\n', 'utf8');
+    gitExec(projB, ['add', '.']);
+    gitExec(projB, ['commit', '-m', 'init']);
+    fs.writeFileSync(path.join(projB, 'b.js'), 'export const b = 22;\n', 'utf8');
+    gitExec(projB, ['add', 'b.js']);
+    gitExec(projB, ['commit', '-m', 'second']);
+    fs.writeFileSync(trackedFile, 'v2\n', 'utf8');
+
+    // 3) git mode resolves relative subdir against baseDir AND handles file://, /d/..., quoted paths even with another baseDir.
+    const gitRel = await handle('show_files_inline', { baseDir: projB, git: 'nested' });
+    assert.equal(gitRel.isError, undefined);
+    assert.equal(gitRel.structuredContent.sourceMode, 'git');
+    assert.deepEqual(gitRel.structuredContent.items.map((it) => it.name), ['tracked.js']);
+
+    for (const rawGit of [toFileUrl(projB), toGitBashPath(projB), `"${projB}"`]) {
+      const gitRes = await handle('show_files_inline', { baseDir: projA, git: rawGit });
+      assert.equal(gitRes.isError, undefined, `git=${rawGit} should resolve cleanly`);
+      assert.equal(gitRes.structuredContent.sourceDir.toLowerCase(), projB.toLowerCase());
+      assert.deepEqual(gitRes.structuredContent.items.map((it) => it.name), ['tracked.js']);
+    }
+
+    // 4) list mode persists explicit gitBase even when the listed files currently have zero diff against gitBase.
+    const cleanList = await handle('show_files_inline', {
+      baseDir: projB,
+      paths: ['b.js'],
+      gitBase: 'HEAD',
+    });
+    assert.equal(cleanList.isError, undefined);
+    assert.equal(cleanList.structuredContent.sourceMode, 'list');
+    assert.equal(cleanList.structuredContent.gitBase, 'HEAD');
+    assert.equal(cleanList.structuredContent.items[0].git ?? null, null);
+  }
 });
 
 test('show_files_inline surfaces truncation and omittedCount when exceeding 200 unique items', async (t) => {
@@ -1119,8 +1202,13 @@ test('question drafts persist until submit, protect referenced screenshots from 
   const h = createToolHarness(tmpDir, { drives: SAMPLE_DRIVES });
   const imgFile = path.join(h.pastedImagesDir, 'clipboard-20261127-120000-abcdef.png');
   const orphanImg = path.join(h.pastedImagesDir, 'clipboard-20261127-110000-orphan.png');
+  const recentImg = path.join(h.pastedImagesDir, 'clipboard-20261127-125900-recent.png');
   fs.writeFileSync(imgFile, ONE_PX_PNG);
   fs.writeFileSync(orphanImg, ONE_PX_PNG);
+  fs.writeFileSync(recentImg, ONE_PX_PNG);
+  const pastGrace = new Date(Date.now() - PASTED_IMAGE_RECENT_GRACE_MS - 60_000);
+  fs.utimesSync(imgFile, pastGrace, pastGrace);
+  fs.utimesSync(orphanImg, pastGrace, pastGrace);
 
   const ask = await h.handle('ask_card', {
     title: '草稿测试',
@@ -1147,17 +1235,24 @@ test('question drafts persist until submit, protect referenced screenshots from 
   assert.equal(stateRes.structuredContent.draft.answers.q1.customOpen, true);
   assert.equal(stateRes.structuredContent.draft.answers.q2.text, '未完成草稿');
 
-  // Draft-referenced screenshot is protected from cache prune while orphan screenshot is pruned.
+  // Draft-referenced and within-grace screenshots are protected while aged orphan screenshot is pruned.
   const cacheBefore = inspectPastedImagesCache(h.pastedImagesDir, {
     keepPaths: h.questionStore.getReferencedFilePaths(),
+    minAgeMs: PASTED_IMAGE_RECENT_GRACE_MS,
   });
-  assert.equal(cacheBefore.totalCount, 2);
+  assert.equal(cacheBefore.totalCount, 3);
   assert.equal(cacheBefore.unreferencedCount, 1);
+
+  const statsBefore = await h.handle('manage_pasted_cache', { action: 'stats' });
+  assert.equal(statsBefore.structuredContent.totalCount, 3);
+  assert.equal(statsBefore.structuredContent.unreferencedCount, 1);
 
   const pruned = await h.handle('manage_pasted_cache', { action: 'prune' });
   assert.equal(pruned.structuredContent.removed, 1);
+  assert.equal(pruned.structuredContent.unreferencedCount, 0);
   assert.equal(fs.existsSync(imgFile), true, 'draft screenshot must be preserved');
-  assert.equal(fs.existsSync(orphanImg), false, 'orphan screenshot must be pruned');
+  assert.equal(fs.existsSync(recentImg), true, 'within-grace screenshot must be preserved');
+  assert.equal(fs.existsSync(orphanImg), false, 'aged orphan screenshot must be pruned');
 
   // Image preview returns data URL.
   const prev = await h.handle('get_image_preview', { path: imgFile, maxDim: 160 });
@@ -1181,6 +1276,126 @@ test('question drafts persist until submit, protect referenced screenshots from 
   const afterSub = await h.handle('get_question_state', { cardId });
   assert.equal(afterSub.structuredContent.draft, null);
   assert.ok(afterSub.structuredContent.submission);
+});
+
+test('manage_pasted_cache protects edit-resubmit screenshots beyond grace period and releases them after resubmit', async (t) => {
+  const tmpDir = useTempDir(t);
+  const h = createToolHarness(tmpDir, { drives: SAMPLE_DRIVES });
+  const pastGrace = new Date(Date.now() - PASTED_IMAGE_RECENT_GRACE_MS - 120_000);
+
+  const submittedImg = path.join(h.pastedImagesDir, 'clipboard-20261127-100001-sub.png');
+  const editOnlyImg = path.join(h.pastedImagesDir, 'clipboard-20261127-100002-edit.png');
+  const finalImg = path.join(h.pastedImagesDir, 'clipboard-20261127-100003-final.png');
+  const agedOrphan = path.join(h.pastedImagesDir, 'clipboard-20261127-100004-orphan.png');
+  const freshRecent = path.join(h.pastedImagesDir, 'clipboard-20261127-100005-fresh.png');
+  for (const f of [submittedImg, editOnlyImg, finalImg, agedOrphan, freshRecent]) {
+    fs.writeFileSync(f, ONE_PX_PNG);
+  }
+  for (const f of [submittedImg, editOnlyImg, finalImg, agedOrphan]) {
+    fs.utimesSync(f, pastGrace, pastGrace);
+  }
+
+  const ask = await h.handle('ask_card', {
+    title: '修改态截图保护生命周期',
+    questions: [{ id: 'q1', prompt: '说明', type: 'text' }],
+  });
+  const cardId = ask.structuredContent.card.cardId;
+
+  // 0) editOnly on an unsubmitted card must skip instead of overwriting normal draft.
+  await h.handle('save_question_draft', {
+    cardId,
+    answers: { q1: { text: '原有未提交草稿', files: [] } },
+    extraFiles: [],
+  });
+  const editOnlyBeforeSubmit = await h.handle('save_question_draft', {
+    cardId,
+    extraFiles: [editOnlyImg],
+    editOnly: true,
+  });
+  assert.equal(editOnlyBeforeSubmit.structuredContent.skipped, true);
+  assert.equal(editOnlyBeforeSubmit.structuredContent.editOnly, true);
+  const draftStillIntact = await h.handle('get_question_state', { cardId });
+  assert.equal(draftStillIntact.structuredContent.draft.answers.q1.text, '原有未提交草稿');
+  assert.deepEqual(draftStillIntact.structuredContent.draft.extraFiles, []);
+
+  // 1) Initial submit pins submittedImg.
+  const prep1 = await h.handle('submit_question_answer', {
+    cardId,
+    phase: 'prepare',
+    answers: { q1: { text: '初版', files: [submittedImg] } },
+  });
+  assert.equal(prep1.isError, undefined);
+  const deliveryId1 = prep1.structuredContent.submission.deliveryId;
+  const commit1 = await h.handle('submit_question_answer', {
+    cardId,
+    phase: 'commit',
+    deliveryId: deliveryId1,
+    deliveredVia: 'message',
+  });
+  assert.equal(commit1.isError, undefined);
+
+  // 2) Normal save_question_draft without editOnly still skips on submitted card.
+  const skipped = await h.handle('save_question_draft', {
+    cardId,
+    answers: { q1: { text: '被忽略的草稿', files: [editOnlyImg] } },
+  });
+  assert.equal(skipped.structuredContent.skipped, true);
+
+  // 3) editOnly sync protects editOnlyImg even past grace period without altering persisted submission/draft.
+  const synced = await h.handle('save_question_draft', {
+    cardId,
+    extraFiles: [editOnlyImg],
+    editOnly: true,
+  });
+  assert.equal(synced.structuredContent.saved, true);
+  assert.equal(synced.structuredContent.editOnly, true);
+
+  const stateDuringEdit = await h.handle('get_question_state', { cardId });
+  assert.equal(stateDuringEdit.structuredContent.draft, null);
+  assert.equal(stateDuringEdit.structuredContent.submission.answers.q1.text, '初版');
+
+  // stats & prune agree: only agedOrphan and finalImg (not yet referenced) are cleanable; submittedImg, editOnlyImg, freshRecent stay safe.
+  const stats1 = await h.handle('manage_pasted_cache', { action: 'stats' });
+  assert.equal(stats1.structuredContent.totalCount, 5);
+  assert.equal(stats1.structuredContent.unreferencedCount, 2);
+
+  // Also protect finalImg via editOnly, then prune -> ONLY agedOrphan is deleted.
+  await h.handle('save_question_draft', {
+    cardId,
+    extraFiles: [editOnlyImg, finalImg],
+    editOnly: true,
+  });
+  const prune1 = await h.handle('manage_pasted_cache', { action: 'prune' });
+  assert.equal(prune1.structuredContent.removed, 1);
+  assert.equal(prune1.structuredContent.unreferencedCount, 0);
+  assert.equal(fs.existsSync(agedOrphan), false);
+  assert.equal(fs.existsSync(submittedImg), true);
+  assert.equal(fs.existsSync(editOnlyImg), true);
+  assert.equal(fs.existsSync(finalImg), true);
+  assert.equal(fs.existsSync(freshRecent), true);
+
+  // 4) Resubmitting with finalImg clears editReferencePaths -> abandoned aged submittedImg & editOnlyImg become cleanable.
+  const prep2 = await h.handle('submit_question_answer', {
+    cardId,
+    phase: 'prepare',
+    allowOverwrite: true,
+    previousDeliveryId: deliveryId1,
+    answers: { q1: { text: '修订版', files: [finalImg] } },
+  });
+  assert.equal(prep2.isError, undefined);
+  const commit2 = await h.handle('submit_question_answer', {
+    cardId,
+    phase: 'commit',
+    deliveryId: prep2.structuredContent.submission.deliveryId,
+    deliveredVia: 'message',
+  });
+  assert.equal(commit2.isError, undefined);
+  const prune2 = await h.handle('manage_pasted_cache', { action: 'prune' });
+  assert.equal(prune2.structuredContent.removed, 2);
+  assert.equal(fs.existsSync(submittedImg), false);
+  assert.equal(fs.existsSync(editOnlyImg), false);
+  assert.equal(fs.existsSync(finalImg), true);
+  assert.equal(fs.existsSync(freshRecent), true);
 });
 
 test('tools expose drive labels, recursive search, persisted sort/terminal prefs, guarded file operations, Quick Look, and inline rescans', async (t) => {

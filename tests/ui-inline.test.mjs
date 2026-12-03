@@ -1829,4 +1829,168 @@ test('inline card does not let hidden open diffs swallow Escape or trigger redun
     ['D:\\repo\\beta.js'],
     'refresh must reload only visible open diffs and skip hidden filtered-out diffs'
   );
+
+  // (c) Once the filter is cleared and alpha.js becomes visible again, its stale diff must auto-reload
+  // and render fresh post-refresh hunks rather than stale pre-refresh content.
+  const diffCountBeforeReveal = env.posted.filter((m) => m.params?.name === 'get_git_diff').length;
+  el('filter-input').value = '';
+  el('filter-input').dispatch('input');
+  const diffReqsOnReveal = env.posted
+    .filter((m) => m.params?.name === 'get_git_diff')
+    .slice(diffCountBeforeReveal);
+  assert.deepEqual(
+    diffReqsOnReveal.map((m) => m.params.arguments.path),
+    ['D:\\repo\\alpha.js'],
+    'revealing a previously hidden diff after refresh must automatically fetch fresh diff'
+  );
+  reply(env, diffReqsOnReveal[0].id, {
+    structuredContent: {
+      sections: [{
+        label: '未暂存',
+        added: 1,
+        deleted: 0,
+        binary: false,
+        hunks: [{ header: '@@ -1 +1 @@', lines: [{ t: '+', o: null, n: 1, s: 'fresh-after-refresh' }] }],
+      }],
+    },
+  });
+  await flush();
+  const alphaPanel = Array.from(el('list').querySelectorAll('.diff-panel')).find(
+    (p) => p.dataset?.diffFor === 'D:\\repo\\alpha.js'
+  );
+  assert.ok(alphaPanel);
+  assert.match(alphaPanel.textContent, /fresh-after-refresh/);
+});
+
+test('inline card reloads stale diff on status-filter reveal, cancels pre-refresh in-flight hidden diff, and keeps list gitBase across clean refreshes', async () => {
+  // 1) Hidden diff under status filter: pre-refresh in-flight diff must be ignored, and switching back to All reloads fresh diff.
+  const env = createPageSandbox(getTarget('inline'));
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  const items = [
+    {
+      name: 'new-file.js',
+      path: 'D:\\repo\\new-file.js',
+      exists: true,
+      size: 100,
+      ext: '.js',
+      status: { key: 'added', label: '新增' },
+      git: { added: 5, deleted: 0, binary: false },
+    },
+    {
+      name: 'f3.js',
+      path: 'D:\\repo\\f3.js',
+      exists: true,
+      size: 100,
+      ext: '.js',
+      status: { key: 'modified', label: '修改' },
+      git: { added: 1, deleted: 0, binary: false },
+    },
+  ];
+  emitToolResult(env, {
+    title: '状态筛选隐藏 Diff 回归',
+    sourceMode: 'git',
+    git: { root: 'D:\\repo', scope: 'D:\\repo' },
+    maxVisible: 5,
+    items,
+  });
+
+  const el = (id) => env.elements.get(id);
+  // Open diff on f3.js (leave its request in-flight), switch status filter to '新增' so f3.js is hidden, then refresh.
+  el('list').querySelectorAll('.row')[1].querySelector('.mini-btn.diff').click();
+  const staleInFlightReq = env.posted.filter((m) => m.params?.name === 'get_git_diff').at(-1);
+  assert.equal(staleInFlightReq.params.arguments.path, 'D:\\repo\\f3.js');
+
+  const addedChip = Array.from(el('status-filters').querySelectorAll('.filter-chip')).find((b) => b.textContent.includes('新增'));
+  assert.ok(addedChip);
+  addedChip.click();
+  assert.equal(el('list').querySelectorAll('.row').length, 1);
+
+  el('btn-refresh').click();
+  const refreshReq = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
+  reply(env, refreshReq.id, { structuredContent: { mode: 'git', items } });
+  await flush();
+
+  // Late pre-refresh reply arrives while f3.js is still hidden -> must be ignored due to bumped token.
+  reply(env, staleInFlightReq.id, {
+    structuredContent: {
+      sections: [{
+        label: '未暂存',
+        added: 1,
+        deleted: 0,
+        binary: false,
+        hunks: [{ header: '@@ -1 +1 @@', lines: [{ t: '+', o: null, n: 1, s: 'stale-old-reply' }] }],
+      }],
+    },
+  });
+  await flush();
+
+  const countBeforeReveal = env.posted.filter((m) => m.params?.name === 'get_git_diff').length;
+  const allChip = Array.from(el('status-filters').querySelectorAll('.filter-chip')).find((b) => b.textContent.includes('全部'));
+  assert.ok(allChip);
+  allChip.click();
+  const reloadReqs = env.posted.filter((m) => m.params?.name === 'get_git_diff').slice(countBeforeReveal);
+  assert.deepEqual(reloadReqs.map((m) => m.params.arguments.path), ['D:\\repo\\f3.js']);
+  reply(env, reloadReqs[0].id, {
+    structuredContent: {
+      sections: [{
+        label: '未暂存',
+        added: 1,
+        deleted: 0,
+        binary: false,
+        hunks: [{ header: '@@ -1 +1 @@', lines: [{ t: '+', o: null, n: 1, s: 'fresh-after-reveal' }] }],
+      }],
+    },
+  });
+  await flush();
+  const f3Panel = Array.from(el('list').querySelectorAll('.diff-panel')).find(
+    (p) => p.dataset?.diffFor === 'D:\\repo\\f3.js'
+  );
+  assert.ok(f3Panel);
+  assert.match(f3Panel.textContent, /fresh-after-reveal/);
+  assert.equal(f3Panel.textContent.includes('stale-old-reply'), false);
+
+  // 2) list mode with gitBase retains gitBase even when items initially have no git diff and across clean -> dirty refreshes.
+  const listEnv = createPageSandbox(getTarget('inline'));
+  answerInitialize(listEnv, { updateModelContext: {} });
+  await flush();
+  emitToolResult(listEnv, {
+    title: '清单 gitBase 保持',
+    sourceMode: 'list',
+    gitBase: 'HEAD~3',
+    items: [{ name: 'clean.js', path: 'D:\\repo\\clean.js', exists: true, size: 50, ext: '.js' }],
+  });
+
+  listEnv.elements.get('btn-refresh').click();
+  const listRef1 = listEnv.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
+  assert.equal(listRef1.params.arguments.gitBase, 'HEAD~3');
+  reply(listEnv, listRef1.id, {
+    structuredContent: {
+      items: [{
+        name: 'clean.js',
+        path: 'D:\\repo\\clean.js',
+        exists: true,
+        size: 60,
+        ext: '.js',
+        git: { added: 2, deleted: 0, binary: false, base: 'HEAD~3', badge: { key: 'modified', label: '修改' } },
+      }],
+    },
+  });
+  await flush();
+
+  // Refresh back to clean (git: null), then refresh again -> gitBase must STILL be HEAD~3.
+  listEnv.elements.get('btn-refresh').click();
+  const listRef2 = listEnv.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
+  assert.equal(listRef2.params.arguments.gitBase, 'HEAD~3');
+  reply(listEnv, listRef2.id, {
+    structuredContent: {
+      items: [{ name: 'clean.js', path: 'D:\\repo\\clean.js', exists: true, size: 50, ext: '.js', git: null }],
+    },
+  });
+  await flush();
+
+  listEnv.elements.get('btn-refresh').click();
+  const listRef3 = listEnv.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
+  assert.equal(listRef3.params.arguments.gitBase, 'HEAD~3');
 });

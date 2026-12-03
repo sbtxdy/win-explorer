@@ -324,9 +324,10 @@ async function probePinStatusAsync(
 
 export async function resolveExplicitPath(
   requestedPath,
-  { knownDrives = [], remoteTimeoutMs = REMOTE_ACTION_TIMEOUT_MS, bypassRemoteCache = false } = {}
+  { baseDir = null, knownDrives = [], remoteTimeoutMs = REMOTE_ACTION_TIMEOUT_MS, bypassRemoteCache = false } = {}
 ) {
   const info = await resolvePathWithRemoteTimeout(requestedPath, {
+    baseDir,
     knownDrives,
     remoteTimeoutMs,
     bypassRemoteCache,
