@@ -21,26 +21,33 @@ html, body {
   border-bottom: none;
 }
 
-/* Apple Segmented Control: outer 10px, pad 2px -> inner thumb 8px */
-.tabs {
+/* Apple Segmented Controls (.tabs, .ql-pdf-mode-group, .ql-media-rates) */
+.tabs,
+.ql-pdf-mode-group,
+.ql-media-rates {
   position: relative;
   display: inline-flex;
   align-items: center;
   background: var(--bg-tertiary);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   padding: var(--space-0-5);
   gap: var(--space-0-5);
 }
 
-.tabs-indicator {
+.tabs {
+  border-radius: var(--radius-md);
+}
+
+.tabs-indicator,
+.ql-pdf-mode-indicator,
+.ql-media-rate-indicator {
   position: absolute;
   top: var(--space-0-5);
   bottom: var(--space-0-5);
   left: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-xs);
   background: var(--surface-elevated);
-  border: 1px solid var(--border-hairline);
-  box-shadow: var(--surface-highlight), var(--shadow-xs);
+  box-shadow: var(--shadow-xs);
   opacity: 0;
   pointer-events: none;
   transition:
@@ -48,24 +55,29 @@ html, body {
     opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
 }
 
-.tabs.has-indicator .tabs-indicator {
+.tabs-indicator {
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--surface-highlight), var(--shadow-xs);
+}
+
+.tabs.has-indicator .tabs-indicator,
+.ql-pdf-mode-group.has-indicator .ql-pdf-mode-indicator,
+.ql-media-rates.has-indicator .ql-media-rate-indicator {
   opacity: 1;
 }
 
-.tab-btn {
+.tab-btn,
+.ql-pdf-tab,
+.ql-media-rate {
   position: relative;
   z-index: 1;
-  min-block-size: max(26px, var(--target-min));
   border: none;
   background: transparent;
   color: var(--text-secondary);
-  padding: var(--space-1) var(--space-3);
   font-family: inherit;
-  font-size: var(--fs-sub);
   font-weight: var(--fw-medium);
-  letter-spacing: var(--ls-sub);
-  line-height: var(--lh-caption);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-xs);
   cursor: pointer;
   white-space: nowrap;
   transition:
@@ -75,18 +87,37 @@ html, body {
     transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
-.tab-btn:hover:not(.active) {
+.tab-btn {
+  min-block-size: max(26px, var(--target-min));
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--fs-sub);
+  letter-spacing: var(--ls-sub);
+  line-height: var(--lh-caption);
+  border-radius: var(--radius-sm);
+}
+
+.tab-btn:hover:not(.active),
+.ql-pdf-tab:hover,
+.ql-media-rate:hover:not(.active) {
   color: var(--text-primary);
 }
 
-.tab-btn.active {
+.tab-btn.active,
+.ql-pdf-tab.active,
+.ql-media-rate.active {
   background: var(--surface-elevated);
   color: var(--text-primary);
   font-weight: var(--fw-semibold);
+  box-shadow: var(--shadow-xs);
+}
+
+.tab-btn.active {
   box-shadow: var(--surface-highlight), var(--shadow-xs);
 }
 
-.tabs.has-indicator .tab-btn.active {
+.tabs.has-indicator .tab-btn.active,
+.ql-pdf-mode-group.has-indicator .ql-pdf-tab.active,
+.ql-media-rates.has-indicator .ql-media-rate.active {
   background: transparent;
   box-shadow: none;
 }
@@ -103,13 +134,15 @@ html, body {
 
 /* Unified Button Controls (min-block-size for zoom & coarse-pointer safe sizing) */
 .icon-btn,
-.pill-btn {
+.pill-btn,
+.ql-sqlite-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: var(--space-1-5);
   min-block-size: var(--ctrl-min-h);
   min-inline-size: var(--target-min);
+  border: 1px solid transparent;
   border-radius: var(--radius-btn);
   font-family: inherit;
   font-size: var(--fs-sub);
@@ -130,7 +163,6 @@ html, body {
 .icon-btn {
   inline-size: var(--ctrl-min-h);
   padding: 0;
-  border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
   flex-shrink: 0;
@@ -140,7 +172,6 @@ html, body {
 
 .pill-btn {
   padding: var(--space-1) var(--space-2-5);
-  border: 1px solid transparent;
   background: var(--pill-bg, var(--surface-pill));
   color: var(--pill-color, var(--text-primary));
   --icon-style-size: 13.5px;
@@ -163,7 +194,6 @@ html, body {
 .pill-btn.primary {
   background: var(--bg-info);
   color: var(--text-info);
-  border-color: transparent;
   font-weight: var(--fw-semibold);
 }
 
@@ -175,7 +205,6 @@ html, body {
 .pill-btn.danger-btn {
   background: var(--bg-danger);
   color: var(--text-danger);
-  border-color: transparent;
   font-weight: var(--fw-semibold);
 }
 
@@ -250,19 +279,6 @@ html, body {
   scrollbar-width: thin;
   --fade-size: 24px;
   scroll-padding-inline: calc(var(--fade-size) + var(--space-2));
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .roots-bar {
-    scrollbar-width: none;
-    mask:
-      linear-gradient(black, black) no-clip subtract,
-      linear-gradient(to right, black, transparent) 0 0 / var(--fade-start) 100% no-repeat no-clip,
-      linear-gradient(to right, transparent, black) 100% 0 / var(--fade-end) 100% no-repeat no-clip;
-    animation: reveal-fade-start linear both, hide-fade-end linear both;
-    animation-timeline: scroll(self inline);
-    animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
-  }
 }
 
 .root-chip {
@@ -482,20 +498,9 @@ html, body {
   background: var(--input-bg);
   scrollbar-width: thin;
   --fade-size: 20px;
+  --fade-inset-x: 2px;
+  --fade-inset-y: 1px;
   scroll-padding-inline: calc(var(--fade-size) + var(--space-2));
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .breadcrumbs {
-    scrollbar-width: none;
-    mask:
-      linear-gradient(black, black) no-clip subtract,
-      linear-gradient(to right, black, transparent) 2px 1px / var(--fade-start) calc(100% - 2px) no-repeat no-clip,
-      linear-gradient(to right, transparent, black) calc(100% - 2px) 1px / var(--fade-end) calc(100% - 2px) no-repeat no-clip;
-    animation: reveal-fade-start linear both, hide-fade-end linear both;
-    animation-timeline: scroll(self inline);
-    animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
-  }
 }
 
 .crumb-btn {
@@ -540,31 +545,37 @@ html, body {
   user-select: none;
 }
 
-.path-input {
-  flex: 1;
-  min-width: 0;
-  min-block-size: var(--ctrl-min-h);
-  padding: var(--space-1) var(--space-2-5);
+.path-input,
+.inline-rename-input {
   border-radius: var(--radius-btn);
   border: 1px solid var(--ring-primary);
   background: var(--input-bg);
   color: var(--text-primary);
-  font-size: var(--fs-sub);
-  font-family: var(--font-mono-ui);
   box-shadow: 0 0 0 3px var(--focus-ring-halo);
   transition:
     opacity var(--motion-dur-enter-fast) var(--motion-ease-out),
     box-shadow var(--motion-dur-enter-fast) var(--motion-ease-out);
 }
 
+.path-input {
+  flex: 1;
+  min-width: 0;
+  min-block-size: var(--ctrl-min-h);
+  padding: var(--space-1) var(--space-2-5);
+  font-size: var(--fs-sub);
+  font-family: var(--font-mono-ui);
+}
+
 @starting-style {
-  .path-input {
+  .path-input,
+  .inline-rename-input {
     opacity: 0;
     box-shadow: 0 0 0 0 transparent;
   }
 }
 
-.path-input:focus-visible {
+.path-input:focus-visible,
+.inline-rename-input:focus-visible {
   outline: none;
 }
 
@@ -579,7 +590,8 @@ html, body {
   min-width: 0;
 }
 
-.select-sort {
+.select-sort,
+.ql-sqlite-select {
   appearance: none;
   min-block-size: var(--ctrl-min-h);
   padding: var(--space-1) var(--space-6) var(--space-1) var(--space-2-5);
@@ -602,7 +614,8 @@ html, body {
     box-shadow var(--motion-dur-micro) var(--motion-ease-out);
 }
 
-.select-sort:hover {
+.select-sort:hover,
+.ql-sqlite-select:hover {
   border-color: var(--border-primary);
 }
 
@@ -651,73 +664,13 @@ html, body {
   --fade-size: 14px;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .list-container {
-    mask:
-      linear-gradient(black, black) no-clip subtract,
-      linear-gradient(to bottom, black, transparent) 0 0 / 100% var(--fade-start) no-repeat no-clip,
-      linear-gradient(to bottom, transparent, black) 0 100% / 100% var(--fade-end) no-repeat no-clip;
-    animation: reveal-fade-start linear both, hide-fade-end linear both;
-    animation-timeline: scroll(self block);
-    animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
-  }
-}
-
 .list-container:focus-visible {
   outline-offset: -2px;
   box-shadow: none;
 }
 
 .file-row {
-  position: relative;
-  --row-bg: var(--bg-primary);
-  display: flex;
-  align-items: center;
-  gap: var(--space-2-5);
-  min-block-size: max(40px, var(--target-min));
   padding: var(--space-1-5) var(--space-2-5);
-  border-radius: var(--radius-item);
-  cursor: default;
-  user-select: none;
-  transition: background-color var(--motion-dur-micro) var(--motion-ease-out);
-}
-
-.file-row + .file-row {
-  margin-top: var(--space-0-5);
-}
-
-.file-row:hover {
-  --row-bg: var(--row-bg-hover);
-  background: var(--row-bg);
-}
-
-.file-row.selected {
-  --row-bg: var(--row-bg-selected);
-  background: var(--row-bg);
-}
-
-.file-row[data-pressed="true"] {
-  --row-bg: var(--row-bg-active);
-  background: var(--row-bg);
-  transition-duration: var(--motion-dur-press);
-}
-
-.file-row.selected[data-pressed="true"] {
-  --row-bg: var(--row-bg-selected-active);
-  background: var(--row-bg);
-  transition-duration: var(--motion-dur-press);
-}
-
-.file-icon {
-  width: 18px;
-  height: 18px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  color: var(--text-secondary);
-  --icon-style-size: 15px;
-  transition: color var(--motion-dur-micro) var(--motion-ease-out);
 }
 
 .file-row.is-dir .file-icon {
@@ -743,21 +696,7 @@ html, body {
 }
 
 .file-name-line {
-  display: flex;
-  align-items: center;
   gap: var(--space-1-5);
-  min-width: 0;
-}
-
-.file-name {
-  font-size: var(--fs-body);
-  font-weight: var(--fw-medium);
-  letter-spacing: var(--ls-body);
-  line-height: 1.35;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .file-row.is-dir .file-name {
@@ -774,16 +713,6 @@ html, body {
   background: var(--surface-pill);
   color: var(--text-secondary);
   flex-shrink: 0;
-}
-
-.file-sub {
-  font-size: var(--fs-caption);
-  letter-spacing: var(--ls-caption);
-  line-height: var(--lh-caption);
-  color: var(--text-tertiary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .file-meta {
@@ -928,26 +857,8 @@ html, body {
   min-block-size: var(--ctrl-min-h-sm);
   padding: var(--space-0-5) var(--space-2);
   border-radius: var(--radius-xs);
-  border: 1px solid var(--ring-primary);
-  background: var(--input-bg);
-  color: var(--text-primary);
   font-family: inherit;
   font-size: var(--fs-body);
-  box-shadow: 0 0 0 3px var(--focus-ring-halo);
-  transition:
-    opacity var(--motion-dur-enter-fast) var(--motion-ease-out),
-    box-shadow var(--motion-dur-enter-fast) var(--motion-ease-out);
-}
-
-@starting-style {
-  .inline-rename-input {
-    opacity: 0;
-    box-shadow: 0 0 0 0 transparent;
-  }
-}
-
-.inline-rename-input:focus-visible {
-  outline: none;
 }
 
 .inline-rename-input:disabled {
@@ -964,8 +875,9 @@ html, body {
   margin: var(--space-1-5) var(--space-3) var(--space-2-5);
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-lg);
-  border: 1px solid var(--border-menu);
-  background: var(--bg-menu);
+  border: 1px solid var(--glass-border);
+  background: var(--glass-bg-elevated);
+  backdrop-filter: var(--glass-blur);
   box-shadow: var(--shadow-menu), var(--glass-highlight);
   flex-shrink: 0;
   --pill-bg: var(--surface-pill);
@@ -975,15 +887,6 @@ html, body {
   transition-duration: var(--motion-dur-exit-base);
   transition-timing-function: var(--motion-ease-exit);
   transition-behavior: allow-discrete;
-}
-
-@supports (backdrop-filter: blur(1px)) {
-  .batch-bar {
-    background: var(--glass-bg-elevated);
-    border-color: var(--glass-border);
-    backdrop-filter: var(--glass-blur);
-    -webkit-backdrop-filter: var(--glass-blur);
-  }
 }
 
 .batch-bar.is-open {
@@ -1174,14 +1077,11 @@ html, body {
   border-bottom: 1px solid var(--border-hairline);
 }
 
-@supports (backdrop-filter: blur(1px)) {
-  .ql-text-toolbar,
-  .ql-pdf-toolbar,
-  .ql-archive-entry-head {
-    background: var(--glass-bg);
-    backdrop-filter: var(--glass-blur-subtle);
-    -webkit-backdrop-filter: var(--glass-blur-subtle);
-  }
+.ql-text-toolbar,
+.ql-pdf-toolbar,
+.ql-archive-entry-head {
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur-subtle);
 }
 
 .ql-text-toolbar {
@@ -1248,71 +1148,12 @@ html, body {
   padding: var(--space-2) var(--space-3);
 }
 
-/* Concentric Segmented Mode Group: outer 8px, pad 2px -> inner 6px */
-.ql-pdf-mode-group {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-0-5);
-  padding: var(--space-0-5);
-  border-radius: var(--radius-sm);
-  background: var(--bg-tertiary);
-}
-
-.ql-pdf-mode-indicator {
-  position: absolute;
-  top: var(--space-0-5);
-  bottom: var(--space-0-5);
-  left: 0;
-  border-radius: var(--radius-xs);
-  background: var(--surface-elevated);
-  box-shadow: var(--shadow-xs);
-  opacity: 0;
-  pointer-events: none;
-  transition:
-    transform var(--motion-dur-enter-base) var(--motion-ease-spring-snappy),
-    opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
-}
-
-.ql-pdf-mode-group.has-indicator .ql-pdf-mode-indicator {
-  opacity: 1;
-}
-
 .ql-pdf-tab {
-  position: relative;
-  z-index: 1;
   appearance: none;
   min-block-size: var(--ctrl-min-h-sm);
-  border: 0;
-  background: transparent;
-  color: var(--text-secondary);
   font-size: var(--fs-caption);
-  font-weight: var(--fw-medium);
   letter-spacing: var(--ls-caption);
-  font-family: inherit;
   padding: var(--space-1) var(--space-2-5);
-  border-radius: var(--radius-xs);
-  cursor: pointer;
-  transition:
-    color var(--motion-dur-micro) var(--motion-ease-out),
-    background-color var(--motion-dur-micro) var(--motion-ease-out),
-    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
-}
-
-.ql-pdf-tab:hover {
-  color: var(--text-primary);
-}
-
-.ql-pdf-tab.active {
-  background: var(--surface-elevated);
-  color: var(--text-primary);
-  font-weight: var(--fw-semibold);
-  box-shadow: var(--shadow-xs);
-}
-
-.ql-pdf-mode-group.has-indicator .ql-pdf-tab.active {
-  background: transparent;
-  box-shadow: none;
 }
 
 .ql-pdf-pager {
@@ -1431,26 +1272,9 @@ html, body {
 }
 
 .ql-sqlite-select {
-  appearance: none;
   width: 100%;
   max-width: 280px;
-  min-block-size: var(--ctrl-min-h);
-  padding: var(--space-1) var(--space-6) var(--space-1) var(--space-2-5);
-  border-radius: var(--radius-btn);
-  border: 1px solid var(--border-hairline);
-  background-color: var(--input-bg);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='rgba(128,128,134,0.9)' stroke-width='1.55' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 6.4 8 9.8l3.5-3.4'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 7px center;
-  background-size: 12px 12px;
-  color: var(--text-primary);
-  font-size: var(--fs-sub);
   font-family: var(--font-mono-ui);
-  cursor: pointer;
-}
-
-.ql-sqlite-select:hover {
-  border-color: var(--border-primary);
 }
 
 .ql-sqlite-actions {
@@ -1461,25 +1285,13 @@ html, body {
 }
 
 .ql-sqlite-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   min-block-size: var(--ctrl-min-h-sm);
-  min-inline-size: var(--target-min);
   padding: var(--space-1) var(--space-2-5);
   border-radius: var(--radius-xs);
-  border: 1px solid transparent;
   background: var(--surface-pill);
   color: var(--text-primary);
-  font-family: inherit;
   font-size: var(--fs-caption);
-  font-weight: var(--fw-medium);
   letter-spacing: var(--ls-caption);
-  cursor: pointer;
-  transition:
-    background-color var(--motion-dur-micro) var(--motion-ease-out),
-    color var(--motion-dur-micro) var(--motion-ease-out),
-    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 .ql-sqlite-btn:hover:not(:disabled) {
@@ -1870,69 +1682,20 @@ html, body {
   background: var(--bg-secondary);
 }
 
-.ql-media-rates {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-0-5);
-  padding: var(--space-0-5);
-  border-radius: var(--radius-sm);
-  background: var(--bg-tertiary);
-}
-
-.ql-media-rate-indicator {
-  position: absolute;
-  top: var(--space-0-5);
-  bottom: var(--space-0-5);
-  left: 0;
-  border-radius: var(--radius-xs);
-  background: var(--surface-elevated);
-  box-shadow: var(--shadow-xs);
-  opacity: 0;
-  pointer-events: none;
-  transition:
-    transform var(--motion-dur-enter-base) var(--motion-ease-spring-snappy),
-    opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
-}
-
-.ql-media-rates.has-indicator .ql-media-rate-indicator {
-  opacity: 1;
-}
-
 .ql-media-rate {
-  position: relative;
-  z-index: 1;
   min-block-size: var(--ctrl-min-h-sm);
   min-inline-size: 46px;
   padding: var(--space-0-5) var(--space-1-5);
-  border-radius: var(--radius-xs);
   border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-secondary);
   font-size: var(--fs-caption);
-  font-weight: var(--fw-medium);
   font-family: var(--font-mono-ui);
   font-variant-numeric: tabular-nums;
   text-align: center;
-  cursor: pointer;
-  transition:
-    background-color var(--motion-dur-micro) var(--motion-ease-out),
-    color var(--motion-dur-micro) var(--motion-ease-out),
-    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
-}
-
-.ql-media-rate:hover:not(.active) {
-  color: var(--text-primary);
 }
 
 .ql-media-rate.active {
-  background: var(--surface-elevated);
   color: var(--text-info);
-  font-weight: var(--fw-semibold);
-}
-
-.ql-media-rates.has-indicator .ql-media-rate.active {
-  background: transparent;
+  box-shadow: none;
 }
 
 .ql-media-info {
@@ -2084,7 +1847,8 @@ html, body {
   letter-spacing: var(--ls-sub);
   line-height: var(--lh-caption);
   text-align: center;
-  background: var(--text-primary);
+  background: var(--glass-bg-toast);
+  backdrop-filter: var(--glass-blur-subtle);
   color: var(--bg-primary);
   box-shadow: var(--shadow-menu);
   opacity: 0;
@@ -2098,14 +1862,6 @@ html, body {
   white-space: normal;
   overflow-wrap: anywhere;
   z-index: 50;
-}
-
-@supports (backdrop-filter: blur(1px)) {
-  .toast {
-    background: var(--glass-bg-toast);
-    backdrop-filter: var(--glass-blur-subtle);
-    -webkit-backdrop-filter: var(--glass-blur-subtle);
-  }
 }
 
 .toast:is(:popover-open, .show) {
@@ -2142,32 +1898,6 @@ html, body {
   border-color: transparent;
 }
 
-@media (prefers-reduced-transparency: reduce) {
-  .batch-bar {
-    background: var(--bg-menu);
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-  }
-
-  .ql-text-toolbar,
-  .ql-pdf-toolbar,
-  .ql-archive-entry-head {
-    background: var(--bg-secondary);
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-  }
-
-  .toast {
-    background: var(--text-primary);
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-  }
-
-  .toast.error {
-    background: var(--bg-danger-solid);
-  }
-}
-
 @media (forced-colors: active) {
   select.select-sort,
   select.ql-sqlite-select {
@@ -2176,7 +1906,9 @@ html, body {
     padding-inline-end: var(--space-2);
   }
 
-  .tabs-indicator {
+  .tabs-indicator,
+  .ql-pdf-mode-indicator,
+  .ql-media-rate-indicator {
     display: none;
   }
 
@@ -2195,7 +1927,6 @@ html, body {
   .batch-bar {
     border-color: CanvasText;
     backdrop-filter: none;
-    -webkit-backdrop-filter: none;
   }
 
   .tab-btn.active,

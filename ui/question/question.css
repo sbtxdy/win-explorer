@@ -389,18 +389,6 @@
   opacity: 0.68;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .q-body {
-    mask:
-      linear-gradient(black, black) no-clip subtract,
-      linear-gradient(to bottom, black, transparent) 0 0 / 100% var(--fade-start) no-repeat no-clip,
-      linear-gradient(to bottom, transparent, black) 0 100% / 100% var(--fade-end) no-repeat no-clip;
-    animation: reveal-fade-start linear both, hide-fade-end linear both;
-    animation-timeline: scroll(self block);
-    animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
-  }
-}
-
 .q-item {
   display: flex;
   flex-direction: column;
@@ -488,8 +476,9 @@
   color: var(--text-secondary);
 }
 
-/* Apple Inset Grouped Option Panel (anti-fragmented-cards!) */
-.q-options {
+/* Apple Inset Grouped Panel (.q-options + .q-receipt-list) */
+.q-options,
+.q-receipt-list {
   display: flex;
   flex-direction: column;
   gap: 0;
@@ -498,6 +487,9 @@
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-xs);
   overflow: hidden;
+}
+
+.q-options {
   transition:
     border-color var(--motion-dur-enter-fast) var(--motion-ease-out),
     box-shadow var(--motion-dur-enter-fast) var(--motion-ease-out);
@@ -790,16 +782,9 @@
   gap: var(--space-2) var(--space-3);
   flex-wrap: wrap;
   padding: var(--space-2-5) var(--space-4);
-  background: var(--surface-grouped-card);
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur-subtle);
   border-top: 1px solid var(--border-hairline);
-}
-
-@supports (backdrop-filter: blur(1px)) {
-  .q-footer {
-    background: var(--glass-bg);
-    backdrop-filter: var(--glass-blur-subtle);
-    -webkit-backdrop-filter: var(--glass-blur-subtle);
-  }
 }
 
 .q-footer-left {
@@ -997,18 +982,7 @@
   }
 }
 
-/* Settled Receipt View — Unified Inset Grouped Panel (no per-row cards) */
-.q-receipt-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  background: var(--surface-grouped-card);
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-xs);
-  overflow: hidden;
-}
-
+/* Settled Receipt View (container shared with .q-options above) */
 .q-receipt-row {
   display: flex;
   flex-direction: column;
@@ -1173,14 +1147,6 @@
   gap: var(--space-1-5);
   flex-shrink: 0;
   margin-inline-start: auto;
-}
-
-@media (prefers-reduced-transparency: reduce) {
-  .q-footer {
-    background: var(--surface-grouped-card);
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-  }
 }
 
 @media (forced-colors: active) {

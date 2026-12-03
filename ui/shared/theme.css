@@ -72,16 +72,6 @@
     1.0235 68.8%, 1.0153 75%, 1.0087 81.3%, 1.0039 87.5%, 1.001 93.8%, 1
   );
 
-  /* Backward-compatible semantic duration & easing aliases */
-  --dur-instant: var(--motion-dur-micro);
-  --dur-fast: var(--motion-dur-enter-fast);
-  --dur-base: var(--motion-dur-enter-base);
-  --dur-slow: var(--motion-dur-enter-modal);
-  --ease-out: var(--motion-ease-out);
-  --ease-in-out: var(--motion-ease-in-out);
-  --ease-press: var(--motion-ease-press);
-  --ease-spring: var(--motion-ease-spring-snappy);
-
   /* 2. Surface hierarchy (Apple HIG neutral grays + host theme bridge) */
   --bg-primary: var(--color-background-primary, light-dark(#ffffff, #141416));
   --bg-secondary: var(--color-background-secondary, light-dark(#f5f5f7, #1c1c1e));
@@ -120,16 +110,15 @@
   --text-success: var(--color-text-success, light-dark(#1b7f4b, #30d158));
   --text-warning: var(--color-text-warning, light-dark(#ad5700, #ff9f0a));
   --ring-primary: var(--color-ring-primary, light-dark(#0071e3, #2997ff));
-  --bg-primary-solid: light-dark(#0071e3, #0071e3);
+  --bg-primary-solid: #0071e3;
   --bg-primary-solid-hover: light-dark(#0066cc, #147ce5);
   --bg-danger-solid: #d70015;
   --focus-ring-halo: color-mix(in oklab, var(--ring-primary) 22%, transparent);
 
   /* 6. Hairline dividers & borders */
   --border-primary: var(--color-border-primary, light-dark(rgba(0, 0, 0, 0.115), rgba(255, 255, 255, 0.13)));
-  --border-secondary: var(--color-border-secondary, light-dark(rgba(0, 0, 0, 0.068), rgba(255, 255, 255, 0.08)));
+  --border-hairline: var(--color-border-secondary, light-dark(rgba(0, 0, 0, 0.068), rgba(255, 255, 255, 0.08)));
   --border-menu: light-dark(rgba(0, 0, 0, 0.12), rgba(255, 255, 255, 0.15));
-  --border-hairline: var(--border-secondary);
 
   /* 7. Interactive fills & status dots */
   --surface-hover: color-mix(in oklab, var(--text-primary) 4.8%, transparent);
@@ -217,7 +206,6 @@
   --fw-regular: 400;
   --fw-medium: 500;
   --fw-semibold: 600;
-  --fw-bold: 700;
 
   /* 13. Interactive sizing & hit-target tokens */
   --target-min: 24px;
@@ -309,7 +297,6 @@ body {
   line-height: var(--lh-body);
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
 }
 
 html:not([data-host-ready]) {
@@ -482,6 +469,29 @@ html[data-host-ready] body {
   }
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  :where(.list, .list-container, .q-body) {
+    mask:
+      linear-gradient(black, black) no-clip subtract,
+      linear-gradient(to bottom, black, transparent) 0 0 / 100% var(--fade-start) no-repeat no-clip,
+      linear-gradient(to bottom, transparent, black) 0 100% / 100% var(--fade-end) no-repeat no-clip;
+    animation: reveal-fade-start linear both, hide-fade-end linear both;
+    animation-timeline: scroll(self block);
+    animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
+  }
+
+  :where(.roots-bar, .breadcrumbs) {
+    scrollbar-width: none;
+    mask:
+      linear-gradient(black, black) no-clip subtract,
+      linear-gradient(to right, black, transparent) var(--fade-inset-x, 0px) var(--fade-inset-y, 0px) / var(--fade-start) calc(100% - var(--fade-inset-y, 0px) * 2) no-repeat no-clip,
+      linear-gradient(to right, transparent, black) calc(100% - var(--fade-inset-x, 0px)) var(--fade-inset-y, 0px) / var(--fade-end) calc(100% - var(--fade-inset-y, 0px) * 2) no-repeat no-clip;
+    animation: reveal-fade-start linear both, hide-fade-end linear both;
+    animation-timeline: scroll(self inline);
+    animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
+  }
+}
+
 @keyframes flashOk {
   0% { background: color-mix(in oklab, var(--bg-success) 78%, transparent); }
   22% { background: var(--bg-success); }
@@ -601,24 +611,18 @@ html[data-host-ready] body {
   }
 }
 
-/* Unified compact action button primitive */
-.mini-btn {
+/* Unified compact action button primitives */
+.mini-btn,
+.hdr-btn,
+.status-bar-action {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-block-size: var(--ctrl-min-h-sm);
   min-inline-size: var(--target-min);
   border: 1px solid transparent;
-  background: var(--surface-pill);
-  color: var(--text-secondary);
-  border-radius: var(--radius-xs);
-  padding: var(--space-0-5) var(--space-2);
-  font-size: var(--fs-caption);
-  font-weight: var(--fw-medium);
-  letter-spacing: var(--ls-caption);
   line-height: var(--lh-caption);
-  font-variant-numeric: tabular-nums;
   font-family: inherit;
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
   white-space: nowrap;
   transition:
@@ -627,6 +631,17 @@ html[data-host-ready] body {
     background-color var(--motion-dur-micro) var(--motion-ease-out),
     box-shadow var(--motion-dur-micro) var(--motion-ease-out),
     transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
+}
+
+.mini-btn {
+  min-block-size: var(--ctrl-min-h-sm);
+  background: var(--surface-pill);
+  color: var(--text-secondary);
+  border-radius: var(--radius-xs);
+  padding: var(--space-0-5) var(--space-2);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+  letter-spacing: var(--ls-caption);
 }
 
 .mini-btn:hover:not(:disabled) {
@@ -638,7 +653,6 @@ html[data-host-ready] body {
 .mini-btn.explorer {
   background: var(--bg-info);
   color: var(--text-info);
-  border-color: transparent;
   font-weight: var(--fw-semibold);
 }
 
@@ -650,7 +664,6 @@ html[data-host-ready] body {
 .mini-btn.preview {
   background: var(--surface-pill);
   color: var(--text-primary);
-  border-color: transparent;
   font-weight: var(--fw-medium);
 }
 
@@ -686,31 +699,15 @@ html[data-host-ready] body {
 }
 
 .hdr-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   min-block-size: var(--ctrl-min-h);
-  min-inline-size: var(--target-min);
-  border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
   border-radius: var(--radius-btn);
   padding: var(--space-1) var(--space-2);
-  font-family: inherit;
   font-size: var(--fs-sub);
   font-weight: var(--fw-medium);
   letter-spacing: var(--ls-sub);
-  line-height: var(--lh-caption);
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-  white-space: nowrap;
   --icon-style-size: 1.08em;
-  transition:
-    color var(--motion-dur-micro) var(--motion-ease-out),
-    background-color var(--motion-dur-micro) var(--motion-ease-out),
-    border-color var(--motion-dur-micro) var(--motion-ease-out),
-    box-shadow var(--motion-dur-micro) var(--motion-ease-out),
-    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 .hdr-btn:hover:not(:disabled) {
@@ -720,7 +717,6 @@ html[data-host-ready] body {
 
 .hdr-btn.subtle-fill {
   background: var(--bg-info);
-  border-color: transparent;
   color: var(--text-info);
   font-weight: var(--fw-semibold);
 }
@@ -884,8 +880,9 @@ html[data-host-ready] body {
   overflow-y: auto;
   padding: var(--space-1-5);
   border-radius: var(--radius-menu);
-  background: var(--bg-menu);
-  border: 1px solid var(--border-menu);
+  background: var(--glass-bg-elevated);
+  border: 1px solid var(--glass-border);
+  backdrop-filter: var(--glass-blur);
   box-shadow: var(--shadow-menu), var(--glass-highlight);
   user-select: none;
   pointer-events: none;
@@ -894,15 +891,6 @@ html[data-host-ready] body {
   transition-duration: var(--motion-dur-exit-fast);
   transition-timing-function: var(--motion-ease-exit);
   transition-behavior: allow-discrete;
-}
-
-@supports (backdrop-filter: blur(1px)) {
-  .ctx-menu {
-    background: var(--glass-bg-elevated);
-    border-color: var(--glass-border);
-    backdrop-filter: var(--glass-blur);
-    -webkit-backdrop-filter: var(--glass-blur);
-  }
 }
 
 .ctx-menu:focus,
@@ -1195,7 +1183,6 @@ dialog.win-modal::backdrop {
 dialog.win-modal[open]::backdrop {
   background: var(--surface-backdrop);
   backdrop-filter: var(--backdrop-blur);
-  -webkit-backdrop-filter: var(--backdrop-blur);
   transition-duration: var(--motion-dur-enter-modal);
   transition-timing-function: var(--motion-ease-out);
 }
@@ -1204,7 +1191,6 @@ dialog.win-modal[open]::backdrop {
   dialog.win-modal[open]::backdrop {
     background: var(--surface-backdrop-clear);
     backdrop-filter: blur(0px);
-    -webkit-backdrop-filter: blur(0px);
   }
 }
 
@@ -1332,22 +1318,13 @@ dialog.win-modal[open]::backdrop {
 .status-bar-action {
   flex-shrink: 0;
   min-block-size: var(--ctrl-min-h-sm);
-  min-inline-size: var(--target-min);
-  border: 1px solid transparent;
   background: var(--bg-info);
   color: var(--text-info);
   border-radius: var(--radius-xs);
   padding: var(--space-0-5) var(--space-2-5);
-  font-family: inherit;
   font-size: var(--fs-caption);
   font-weight: var(--fw-semibold);
   letter-spacing: var(--ls-caption);
-  line-height: var(--lh-caption);
-  cursor: pointer;
-  white-space: nowrap;
-  transition:
-    background-color var(--motion-dur-micro) var(--motion-ease-out),
-    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 .status-bar-action:hover:not(:disabled) {
@@ -1366,6 +1343,96 @@ dialog.win-modal[open]::backdrop {
     transition-duration: var(--motion-dur-press);
     transition-timing-function: var(--motion-ease-press);
   }
+}
+
+/* Shared Borderless File List Row Primitives (inline .row + browser .file-row) */
+.row,
+.file-row {
+  position: relative;
+  --row-bg: var(--bg-primary);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  min-block-size: max(40px, var(--target-min));
+  border-radius: var(--radius-item);
+  cursor: default;
+  user-select: none;
+  transition: background-color var(--motion-dur-micro) var(--motion-ease-out);
+}
+
+.row + .row,
+.file-row + .file-row {
+  margin-top: var(--space-0-5);
+}
+
+.row:hover,
+.file-row:hover {
+  --row-bg: var(--row-bg-hover);
+  background: var(--row-bg);
+}
+
+.row.selected,
+.row.checked,
+.file-row.selected {
+  --row-bg: var(--row-bg-selected);
+  background: var(--row-bg);
+}
+
+.row[data-pressed="true"],
+.file-row[data-pressed="true"] {
+  --row-bg: var(--row-bg-active);
+  background: var(--row-bg);
+  transition-duration: var(--motion-dur-press);
+}
+
+.row:is(.selected, .checked)[data-pressed="true"],
+.file-row.selected[data-pressed="true"] {
+  --row-bg: var(--row-bg-selected-active);
+  background: var(--row-bg);
+  transition-duration: var(--motion-dur-press);
+}
+
+.icon,
+.file-icon {
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+  --icon-style-size: 15px;
+  transition: color var(--motion-dur-micro) var(--motion-ease-out);
+}
+
+.name-line,
+.file-name-line {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.name,
+.file-name {
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+  letter-spacing: var(--ls-body);
+  line-height: 1.35;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sub,
+.file-sub {
+  font-size: var(--fs-caption);
+  letter-spacing: var(--ls-caption);
+  line-height: var(--lh-caption);
+  color: var(--text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Shared Row Actions Overlay & Empty Actions (brisk exit prevents hover trail on fast list scan) */
@@ -1436,37 +1503,20 @@ dialog.win-modal[open]::backdrop {
     --glass-blur-subtle: none;
     --backdrop-blur: none;
   }
-
-  .ctx-menu {
-    background: var(--bg-menu);
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-  }
-
-  dialog.win-modal[open]::backdrop {
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-  }
 }
 
 /* Accessibility: Increased Contrast Fallback */
 @media (prefers-contrast: more) {
   :root {
     --border-primary: light-dark(rgba(0, 0, 0, 0.48), rgba(255, 255, 255, 0.42));
-    --border-secondary: light-dark(rgba(0, 0, 0, 0.30), rgba(255, 255, 255, 0.28));
+    --border-hairline: light-dark(rgba(0, 0, 0, 0.30), rgba(255, 255, 255, 0.28));
     --border-menu: light-dark(rgba(0, 0, 0, 0.54), rgba(255, 255, 255, 0.46));
+    --glass-border: var(--border-menu);
     --text-tertiary: light-dark(#3c3c43, #c4c4cc);
     --glass-bg: var(--bg-secondary);
     --glass-bg-elevated: var(--bg-menu);
     --glass-blur: none;
     --glass-blur-subtle: none;
-  }
-
-  .ctx-menu {
-    background: var(--bg-menu);
-    border-color: var(--border-menu);
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
   }
 
   .search-field-input {
@@ -1500,7 +1550,6 @@ dialog.win-modal[open]::backdrop {
   dialog.win-modal {
     border-color: CanvasText;
     backdrop-filter: none;
-    -webkit-backdrop-filter: none;
   }
 
   .ctx-sep {
