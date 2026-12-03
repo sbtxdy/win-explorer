@@ -433,18 +433,7 @@ function setScopedButtonLabel(btn, visibleLabel, scopeSuffix = '') {
 function render() {
   ctxMenu.close();
   const prevScrollTop = typeof elList.scrollTop === 'number' ? elList.scrollTop : 0;
-  const activeEl = document.activeElement;
-  let listFocusSnapshot = null;
-  if (activeEl && elList.contains(activeEl)) {
-    const activeRow = typeof activeEl.closest === 'function' ? activeEl.closest('.row') : null;
-    if (activeRow?.dataset?.path) {
-      if (activeEl.classList.contains('row-check')) {
-        listFocusSnapshot = { kind: 'check', path: activeRow.dataset.path };
-      } else if (activeEl.dataset?.rowAction) {
-        listFocusSnapshot = { kind: 'action', path: activeRow.dataset.path, action: activeEl.dataset.rowAction };
-      }
-    }
-  }
+  const listFocusSnapshot = captureListFocus(elList, '.row', { checkClass: 'row-check' });
 
   const { totalAll, limit, hasOverflow, filtered, showFilter, showStatusFilter, visibleItems } = computeViewState();
   const checkedItems = getCheckedItems();
@@ -496,24 +485,12 @@ function render() {
 
   const isSingleUnchecked = totalAll === 1 && checkedCount === 0 && !isFiltered;
   elBtnClearCheck.style.display = checkedCount > 0 ? 'inline-block' : 'none';
-  if (checkedCount > 0) {
-    setScopedButtonLabel(elBtnAttachAll, '引用', `已选 (${checkedCount})`);
-  } else {
-    setScopedButtonLabel(elBtnAttachAll, '引用', isSingleUnchecked ? '' : scopeLabel);
-  }
+  setScopedButtonLabel(elBtnAttachAll, '引用', checkedCount > 0 ? `已选 (${checkedCount})` : (isSingleUnchecked ? '' : scopeLabel));
   elBtnAttachAll.classList.toggle('subtle-fill', checkedCount > 0);
   elBtnAttachAll.style.display = Boolean(caps && caps.updateModelContext) && actionScope.length > 0 ? 'inline-block' : 'none';
-  if (checkedCount > 0) {
-    setScopedButtonLabel(elBtnCopyFiles, '复制文件', `（已选 ${existingScope.length}）`);
-  } else {
-    setScopedButtonLabel(elBtnCopyFiles, '复制文件', isSingleUnchecked ? '' : `（${scopeLabel}）`);
-  }
+  setScopedButtonLabel(elBtnCopyFiles, '复制文件', checkedCount > 0 ? `（已选 ${existingScope.length}）` : (isSingleUnchecked ? '' : `（${scopeLabel}）`));
   elBtnCopyFiles.style.display = existingScope.length > 0 ? 'inline-block' : 'none';
-  if (checkedCount > 0) {
-    setScopedButtonLabel(elBtnCopyAll, '复制路径', `（已选 ${checkedCount}）`);
-  } else {
-    setScopedButtonLabel(elBtnCopyAll, '复制路径', isSingleUnchecked ? '' : `（${scopeLabel}）`);
-  }
+  setScopedButtonLabel(elBtnCopyAll, '复制路径', checkedCount > 0 ? `（已选 ${checkedCount}）` : (isSingleUnchecked ? '' : `（${scopeLabel}）`));
   elBtnCopyAll.style.display = actionScope.length > 0 ? 'inline-block' : 'none';
   elBtnRefresh.style.display = totalAll || canRescanDir || canRescanArtifacts || canRescanGit ? 'inline-block' : 'none';
   elBtnRefresh.title = canRescanGit
@@ -623,22 +600,12 @@ function render() {
     }
   }
 
-  if (listFocusSnapshot) {
-    const targetRow = findRowByPath(elList, '.row', listFocusSnapshot.path);
-    const candidates = [];
-    if (targetRow) {
-      if (listFocusSnapshot.kind === 'check') {
-        candidates.push(targetRow.querySelector('.row-check'));
-      } else if (listFocusSnapshot.kind === 'action') {
-        candidates.push(
-          ...getRowActionFocusCandidates(targetRow, '.actions button', listFocusSnapshot.action),
-          targetRow.querySelector('.row-check')
-        );
-      }
-    }
-    if (!candidates.some((node) => focusIfAvailable(node)) && isFocusLost()) {
-      focusIfAvailable(elList);
-    }
-  }
+  restoreListFocus(elList, listFocusSnapshot, {
+    rowSelector: '.row',
+    actionSelector: '.actions button',
+    checkSelector: '.row-check',
+    findRow: findRowByPath,
+    getActionCandidates: getRowActionFocusCandidates,
+  });
   reportSize();
 }

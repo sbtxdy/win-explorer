@@ -80,7 +80,7 @@ window.addEventListener('keydown', (e) => {
     (tag === 'INPUT' && target.type !== 'checkbox');
 
   if (isTextInput) {
-    if (e.isComposing || e.keyCode === 229) return;
+    if (isImeComposing(e)) return;
     if (target === elFilterInput && e.key === 'Escape' && state.filterQuery) {
       e.preventDefault();
       clearFilterQuery();
@@ -182,28 +182,14 @@ window.addEventListener('keydown', (e) => {
   }
 
   if (e.key === 'Enter') {
-    if (
-      tag === 'BUTTON' ||
-      tag === 'A' ||
-      tag === 'INPUT' ||
-      (target && typeof target.closest === 'function' && (target.closest('button') || target.closest('a')))
-    ) {
-      return;
-    }
+    if (isInteractiveControlTarget(target, { includeAnchors: true })) return;
     e.preventDefault();
     openItemDefault(selectedItem, selectedRow, actions, { onUnreachable: () => showStatus('文件与所在目录均不存在', true) });
     return;
   }
 
   if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-    if (
-      tag === 'BUTTON' ||
-      tag === 'A' ||
-      tag === 'INPUT' ||
-      (target && typeof target.closest === 'function' && target.closest('button'))
-    ) {
-      return;
-    }
+    if (isInteractiveControlTarget(target)) return;
     e.preventDefault();
     toggleCheckedPath(selectedItem.path);
     render();
@@ -219,15 +205,10 @@ function announceInlineRowSelection(item, index, total) {
   announceAria(`${name}${statusText}${checkedText}，第 ${index + 1} / ${total} 项`);
 }
 
-if (elStatusFilters && typeof ResizeObserver !== 'undefined') {
-  const filterObserver = new ResizeObserver(() => syncFilterIndicator({ immediate: true }));
-  filterObserver.observe(elStatusFilters);
-  rpc.onTeardown(() => filterObserver.disconnect());
-}
+observeIndicatorResize(elStatusFilters, () => syncFilterIndicator({ immediate: true }), rpc);
 
 rpc.onTeardown(() => {
-  clearTimeout(refreshSpinTimer);
-  refreshSpinTimer = null;
+  refreshSpinner.stop();
 });
 
 async function init() {

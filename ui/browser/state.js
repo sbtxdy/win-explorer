@@ -14,6 +14,13 @@ const {
   replayAnimClass,
   pulseCount,
   triggerShake,
+  isImeComposing,
+  isInteractiveControlTarget,
+  scheduleRaf,
+  observeIndicatorResize,
+  createDelayedSpinner,
+  captureListFocus,
+  restoreListFocus,
   flashButtonCopied,
   setEmptyMessage,
   createAsyncQueue,
@@ -89,7 +96,6 @@ let cacheStatsPending = false;
 let cleanCachePending = false;
 let toastTimer = null;
 let searchTimer = null;
-let loadingBarTimer = null;
 let pendingNavDirection = 'none';
 let lastBatchCount = 0;
 let activeQuickLookZoomPan = null;
@@ -232,28 +238,31 @@ function hideToastPopover() {
   }
 }
 
-function beginListLoading({ spinRefresh = false } = {}) {
-  clearTimeout(loadingBarTimer);
-  if (el.listContainer) el.listContainer.setAttribute('aria-busy', 'true');
-  if (spinRefresh) {
-    replayAnimClass(el.btnRefresh, 'is-spin-once');
-  }
-  loadingBarTimer = setTimeout(() => {
-    loadingBarTimer = null;
+const listLoadingSpinner = createDelayedSpinner(el.btnRefresh, {
+  onDelayedStart: () => {
     if (el.loadingBar) el.loadingBar.classList.add('active');
-    if (el.btnRefresh) {
-      el.btnRefresh.classList.remove('is-spin-once');
-      el.btnRefresh.classList.add('is-spinning');
-    }
-  }, 160);
+  },
+  onEnd: () => {
+    if (el.listContainer) el.listContainer.removeAttribute('aria-busy');
+    if (el.loadingBar) el.loadingBar.classList.remove('active');
+  },
+});
+
+function beginListLoading({ spinRefresh = false } = {}) {
+  if (el.listContainer) el.listContainer.setAttribute('aria-busy', 'true');
+  listLoadingSpinner.start({ spinOnce: spinRefresh });
 }
 
 function endListLoading() {
-  clearTimeout(loadingBarTimer);
-  loadingBarTimer = null;
-  if (el.listContainer) el.listContainer.removeAttribute('aria-busy');
-  if (el.loadingBar) el.loadingBar.classList.remove('active');
-  if (el.btnRefresh) el.btnRefresh.classList.remove('is-spinning');
+  listLoadingSpinner.stop();
+}
+
+function focusPrefsFallback(primaryEl = null) {
+  const prefsOpen = el.prefsBar.classList.contains('open');
+  if (prefsOpen && ((primaryEl && focusIfAvailable(primaryEl)) || focusIfAvailable(el.btnCleanCache))) {
+    return;
+  }
+  focusIfAvailable(el.btnPrefs);
 }
 
 function cancelInFlightListLoad() {
@@ -1030,10 +1039,7 @@ async function cleanPastedCache() {
     cleanCachePending = false;
     el.btnCleanCache.disabled = false;
     if (wasFocused && isFocusLost()) {
-      const prefsOpen = el.prefsBar.classList.contains('open');
-      if (!(prefsOpen && focusIfAvailable(el.btnCleanCache))) {
-        focusIfAvailable(el.btnPrefs);
-      }
+      focusPrefsFallback();
     }
   }
 }
@@ -1045,9 +1051,7 @@ function openQuickLook(item, triggerEl = null) {
   cleanupQuickLookZoomPan();
   window.WinExplorerMotion?.clearExitGhost('sqlite-schema');
   state.quickLookItem = item;
-  el.qlTitle.textContent = item.name || item.path;
-  el.qlBadge.style.display = item.ext ? 'inline-block' : 'none';
-  el.qlBadge.textContent = item.ext || '';
+  setQuickLookHeader(item.name || item.path, item.ext || '');
   el.qlBody.replaceChildren();
   const loading = document.createElement('div');
   loading.className = 'ql-placeholder';
@@ -1072,20 +1076,17 @@ function openQuickLook(item, triggerEl = null) {
   resetPdfQuickLookState();
   resetArchiveQuickLookState();
   if (isPdfQuickLookItem(item)) {
-    rpc.callServerTool('inspect_pdf_file', { path: item.path })
-      .then((res) => {
-        if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
+    runQuickLookToolCall(item, seq, 'inspect_pdf_file', { path: item.path }, {
+      errorPrefix: '读取 PDF 预览失败',
+      onSuccess: (res) => {
         const pdf = res?.structuredContent?.pdf;
         if (!pdf) {
           setEmptyMessage(el.qlBody, res?.content?.[0]?.text || '无法读取 PDF 预览', 'ql-placeholder');
           return;
         }
         renderPdfQuickLook(item, pdf, res?.structuredContent?.meta || item);
-      })
-      .catch((err) => {
-        if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
-        setEmptyMessage(el.qlBody, `读取 PDF 预览失败：${err.message}`, 'ql-placeholder');
-      });
+      },
+    });
     return;
   }
 
@@ -1095,20 +1096,17 @@ function openQuickLook(item, triggerEl = null) {
   }
 
   if (isArchiveQuickLookItem(item)) {
-    rpc.callServerTool('list_archive_entries', { path: item.path })
-      .then((res) => {
-        if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
+    runQuickLookToolCall(item, seq, 'list_archive_entries', { path: item.path }, {
+      errorPrefix: '读取压缩包目录失败',
+      onSuccess: (res) => {
         const archive = res?.structuredContent?.archive;
         if (!archive) {
           setEmptyMessage(el.qlBody, res?.content?.[0]?.text || '无法读取压缩包目录', 'ql-placeholder');
           return;
         }
         renderArchiveQuickLook(item, archive, res?.structuredContent?.meta || item);
-      })
-      .catch((err) => {
-        if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
-        setEmptyMessage(el.qlBody, `读取压缩包目录失败：${err.message}`, 'ql-placeholder');
-      });
+      },
+    });
     return;
   }
 
@@ -1116,20 +1114,17 @@ function openQuickLook(item, triggerEl = null) {
     openMediaQuickLook(item, seq);
     return;
   }
-  rpc.callServerTool('preview_file_content', { path: item.path })
-    .then((res) => {
-      if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
+  runQuickLookToolCall(item, seq, 'preview_file_content', { path: item.path }, {
+    errorPrefix: '加载预览失败',
+    onSuccess: (res) => {
       const preview = res?.structuredContent?.preview;
       if (!preview) {
         setEmptyMessage(el.qlBody, '无法读取文件预览', 'ql-placeholder');
         return;
       }
       renderQuickLookBody(preview, item, seq);
-    })
-    .catch((err) => {
-      if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
-      setEmptyMessage(el.qlBody, `加载预览失败：${err.message}`, 'ql-placeholder');
-    });
+    },
+  });
 }
 
 function suggestNewFolderName() {

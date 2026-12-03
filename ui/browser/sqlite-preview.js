@@ -4,45 +4,9 @@
 const SQLITE_PREVIEW_EXTS = new Set(['.sqlite', '.sqlite3', '.db', '.db3']);
 const SQLITE_PAGE_SIZE = 50;
 
-function getSqliteItemExt(item) {
-  if (!item) return '';
-  if (typeof item.ext === 'string' && item.ext.trim()) {
-    const raw = item.ext.trim().toLowerCase();
-    return raw.startsWith('.') ? raw : `.${raw}`;
-  }
-  const p = typeof item.path === 'string' ? item.path : '';
-  const idx = p.lastIndexOf('.');
-  return idx > 0 ? p.slice(idx).toLowerCase() : '';
-}
-
 function isSqliteQuickLookItem(item) {
   if (!item || item.isDirectory || item.isBrokenLink) return false;
-  return SQLITE_PREVIEW_EXTS.has(getSqliteItemExt(item));
-}
-
-function renderSqliteMetaLine(meta, extraParts = []) {
-  const safeMeta = meta || {};
-  const parts = [...extraParts];
-  if (!safeMeta.isDirectory && typeof safeMeta.size === 'number') {
-    parts.push(`${formatSize(safeMeta.size)} (${safeMeta.size.toLocaleString()} B)`);
-  }
-  if (safeMeta.mtimeMs) parts.push(`修改于 ${formatFullTime(safeMeta.mtimeMs)}`);
-  if (safeMeta.isSymlink) parts.push(safeMeta.isBrokenLink ? '失效符号链接' : '符号链接');
-
-  const metaNodes = [];
-  if (safeMeta.path) {
-    const pathSpan = document.createElement('span');
-    pathSpan.className = 'ql-meta-path';
-    pathSpan.textContent = safeMeta.path;
-    metaNodes.push(pathSpan);
-  }
-  for (const part of parts) {
-    const seg = document.createElement('span');
-    seg.className = 'ql-meta-seg';
-    seg.textContent = metaNodes.length > 0 ? `· ${part}` : part;
-    metaNodes.push(seg);
-  }
-  el.qlMeta.replaceChildren(...metaNodes);
+  return SQLITE_PREVIEW_EXTS.has(getQuickLookItemExt(item));
 }
 
 function formatSqliteRowsAsTsv(columns, rows) {
@@ -58,9 +22,7 @@ function formatSqliteRowsAsTsv(columns, rows) {
 function renderSqliteQuickLook(item, payload, viewState) {
   const meta = payload.meta || item || {};
   const sqlite = payload.sqlite;
-  el.qlTitle.textContent = meta.name || meta.path || 'SQLite 预览';
-  el.qlBadge.textContent = meta.ext || 'SQLite';
-  el.qlBadge.style.display = 'inline-block';
+  setQuickLookHeader(meta.name || meta.path || 'SQLite 预览', meta.ext || 'SQLite');
 
   if (payload.fallback && payload.fallback.message) {
     const notice = document.createElement('div');
@@ -68,13 +30,13 @@ function renderSqliteQuickLook(item, payload, viewState) {
     notice.dataset.fallbackCode = payload.fallback.code || '';
     notice.textContent = payload.fallback.message;
     el.qlBody.replaceChildren(notice);
-    renderSqliteMetaLine(meta);
+    renderQuickLookMeta(meta);
     return;
   }
 
   if (!sqlite || !Array.isArray(sqlite.tables)) {
     setEmptyMessage(el.qlBody, '无法读取 SQLite 数据库预览', 'ql-placeholder');
-    renderSqliteMetaLine(meta);
+    renderQuickLookMeta(meta);
     return;
   }
 
@@ -88,7 +50,7 @@ function renderSqliteQuickLook(item, payload, viewState) {
     empty.textContent = '此 SQLite 数据库不包含用户表或视图';
     wrap.appendChild(empty);
     el.qlBody.replaceChildren(wrap);
-    renderSqliteMetaLine(meta, ['0 张表']);
+    renderQuickLookMeta(meta, ['0 张表']);
     return;
   }
 
@@ -297,7 +259,7 @@ function renderSqliteQuickLook(item, payload, viewState) {
   const tableCountLabel = sqlite.tablesTruncated
     ? `显示前 ${sqlite.tables.length} 张表/视图`
     : `${sqlite.tables.length} 张表/视图`;
-  renderSqliteMetaLine(meta, [tableCountLabel, `${sqlite.columns.length} 列`]);
+  renderQuickLookMeta(meta, [tableCountLabel, `${sqlite.columns.length} 列`]);
 }
 
 function showSqliteContentError(message, viewState = null) {
@@ -327,8 +289,7 @@ function showSqliteContentError(message, viewState = null) {
   if (nextBtn) nextBtn.disabled = true;
 }
 
-async function loadSqlitePage(item, viewState) {
-  const seq = ++quickLookReqSeq;
+async function loadSqlitePage(item, viewState, seq = ++quickLookReqSeq) {
   try {
     const res = await rpc.callServerTool('inspect_sqlite_file', {
       path: item.path,
@@ -359,32 +320,10 @@ async function loadSqlitePage(item, viewState) {
 }
 
 function openSqliteQuickLook(item, initialSeq) {
-  const viewState = {
+  loadSqlitePage(item, {
     table: null,
     offset: 0,
     limit: SQLITE_PAGE_SIZE,
     showSchema: false,
-  };
-  rpc.callServerTool('inspect_sqlite_file', {
-    path: item.path,
-    offset: 0,
-    limit: SQLITE_PAGE_SIZE,
-  })
-    .then((res) => {
-      if (initialSeq !== quickLookReqSeq || state.quickLookItem !== item) return;
-      const sc = res?.structuredContent;
-      if (!sc) {
-        setEmptyMessage(el.qlBody, '无法读取 SQLite 数据库预览', 'ql-placeholder');
-        return;
-      }
-      if (sc.sqlite && sc.sqlite.activeTable) {
-        viewState.table = sc.sqlite.activeTable;
-        viewState.offset = sc.sqlite.offset || 0;
-      }
-      renderSqliteQuickLook(item, sc, viewState);
-    })
-    .catch((err) => {
-      if (initialSeq !== quickLookReqSeq || state.quickLookItem !== item) return;
-      setEmptyMessage(el.qlBody, `加载 SQLite 预览失败：${err.message}`, 'ql-placeholder');
-    });
+  }, initialSeq);
 }

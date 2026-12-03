@@ -15,6 +15,12 @@ const {
   focusIfAvailable,
   setEmptyMessage,
   createStatusNotifier,
+  isImeComposing,
+  isInteractiveControlTarget,
+  observeIndicatorResize,
+  createDelayedSpinner,
+  captureListFocus,
+  restoreListFocus,
 } = window.WinExplorerUtils;
 const {
   openItemContextMenu,
@@ -71,7 +77,7 @@ const elCard = document.getElementById('card');
 const elCtxMenu = document.getElementById('ctx-menu');
 
 let refreshGeneration = 0;
-let refreshSpinTimer = null;
+const refreshSpinner = createDelayedSpinner(elBtnRefresh, 160);
 let lastCheckedCount = 0;
 let pendingExpandRevealFrom = -1;
 let pendingDiffMotion = null;
@@ -163,9 +169,7 @@ function applyPayload(sc) {
   if (!sc || typeof sc !== 'object') return;
   state.hasPayload = true;
   refreshGeneration += 1;
-  clearTimeout(refreshSpinTimer);
-  refreshSpinTimer = null;
-  elBtnRefresh.classList.remove('is-spinning', 'is-spin-once');
+  refreshSpinner.stop({ clearOnce: true });
   elBtnRefresh.disabled = false;
   elList.removeAttribute('aria-busy');
   lastCheckedCount = 0;
@@ -294,15 +298,7 @@ async function refreshFiles() {
   const hadFocus = document.activeElement === elBtnRefresh;
   elBtnRefresh.disabled = true;
   elList.setAttribute('aria-busy', 'true');
-  replayAnimClass(elBtnRefresh, 'is-spin-once');
-  clearTimeout(refreshSpinTimer);
-  refreshSpinTimer = setTimeout(() => {
-    refreshSpinTimer = null;
-    if (generation === refreshGeneration) {
-      elBtnRefresh.classList.remove('is-spin-once');
-      elBtnRefresh.classList.add('is-spinning');
-    }
-  }, 160);
+  refreshSpinner.start(() => generation === refreshGeneration);
   try {
     const listGitBase = state.items.find((item) => item.git?.base)?.git.base;
     const args = canRescanGit
@@ -370,9 +366,7 @@ async function refreshFiles() {
     if (generation === refreshGeneration) showStatus(`刷新失败：${err.message}`, true);
   } finally {
     if (generation === refreshGeneration) {
-      clearTimeout(refreshSpinTimer);
-      refreshSpinTimer = null;
-      elBtnRefresh.classList.remove('is-spinning');
+      refreshSpinner.stop();
       elBtnRefresh.disabled = false;
       elList.removeAttribute('aria-busy');
       if (hadFocus && isFocusLost()) {

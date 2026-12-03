@@ -174,9 +174,7 @@ function renderRoots({ restoreChipFocus = false } = {}) {
   el.btnClearInvalidPins.textContent = `清理失效收藏 (${invalidCount})`;
   el.btnClearInvalidPins.style.display = invalidCount ? 'inline-flex' : 'none';
   if (clearBtnWasFocused && !invalidCount) {
-    if (!(el.prefsBar.classList.contains('open') && focusIfAvailable(el.btnCleanCache))) {
-      focusIfAvailable(el.btnPrefs);
-    }
+    focusPrefsFallback();
   }
   for (const root of state.roots) {
     const isInvalid = root.category === 'pinned-invalid';
@@ -431,29 +429,19 @@ function renderQuickLookText(container, preview, item, seq) {
 
 function renderQuickLookBody(preview, item, seq) {
   const meta = preview.meta || {};
-  el.qlTitle.textContent = meta.name || meta.path || '快速预览';
-  el.qlBadge.textContent = preview.kind === 'directory' ? '文件夹' : (meta.ext || '文件');
-  el.qlBadge.style.display = 'inline-block';
+  setQuickLookHeader(
+    meta.name || meta.path || '快速预览',
+    preview.kind === 'directory' ? '文件夹' : (meta.ext || '文件')
+  );
 
   el.qlBody.replaceChildren();
   cleanupQuickLookZoomPan();
   if (preview.kind === 'image' && preview.dataUrl) {
-    const wrap = document.createElement('div');
-    wrap.className = 'ql-img-wrap ql-content-enter';
-    const img = document.createElement('img');
-    img.className = 'ql-img';
-    img.src = preview.dataUrl;
-    img.alt = meta.name || '图片预览';
-    wrap.appendChild(img);
-    el.qlBody.appendChild(wrap);
-    if (window.WinExplorerMotion) {
-      activeQuickLookZoomPan = window.WinExplorerMotion.attachZoomPanSurface(wrap, img, {
-        minScale: 1,
-        maxScale: 4,
-        toggleScale: 2.2,
-        allowClickToggle: true,
-      });
-    }
+    activeQuickLookZoomPan = mountZoomableImage(el.qlBody, {
+      src: preview.dataUrl,
+      alt: meta.name || '图片预览',
+      wrapClass: 'ql-img-wrap ql-content-enter',
+    }).controller;
   } else if (preview.kind === 'text') {
     renderQuickLookText(el.qlBody, preview, item, seq);
   } else {
@@ -465,28 +453,8 @@ function renderQuickLookBody(preview, item, seq) {
     el.qlBody.appendChild(info);
   }
 
-  const extraParts = [];
-  if (preview.width && preview.height) extraParts.push(`${preview.width}×${preview.height}`);
-  if (!meta.isDirectory && typeof meta.size === 'number') {
-    extraParts.push(`${formatSize(meta.size)} (${meta.size.toLocaleString()} B)`);
-  }
-  if (meta.mtimeMs) extraParts.push(`修改于 ${formatFullTime(meta.mtimeMs)}`);
-  if (meta.isSymlink) extraParts.push(meta.isBrokenLink ? '失效符号链接' : '符号链接');
-
-  const metaNodes = [];
-  if (meta.path) {
-    const pathSpan = document.createElement('span');
-    pathSpan.className = 'ql-meta-path';
-    pathSpan.textContent = meta.path;
-    metaNodes.push(pathSpan);
-  }
-  for (const part of extraParts) {
-    const seg = document.createElement('span');
-    seg.className = 'ql-meta-seg';
-    seg.textContent = metaNodes.length > 0 ? `· ${part}` : part;
-    metaNodes.push(seg);
-  }
-  el.qlMeta.replaceChildren(...metaNodes);
+  const extraParts = preview.width && preview.height ? [`${preview.width}×${preview.height}`] : [];
+  renderQuickLookMeta(meta, extraParts);
 }
 
 function openBrowserItemDefault(item, rowEl) {
@@ -543,7 +511,7 @@ function createBrowserRow(item, isDirMode) {
     input.addEventListener('click', (e) => e.stopPropagation());
     input.addEventListener('dblclick', (e) => e.stopPropagation());
     input.addEventListener('keydown', (e) => {
-      if (e.isComposing || e.keyCode === 229) return;
+      if (isImeComposing(e)) return;
       if (e.key === 'Enter') {
         e.preventDefault();
         e.stopPropagation();
@@ -652,16 +620,7 @@ function renderList() {
   ctxMenu.close();
   const container = el.listContainer;
   const prevScrollTop = typeof container.scrollTop === 'number' ? container.scrollTop : 0;
-  const activeEl = document.activeElement;
-  let listFocusSnapshot = null;
-  if (activeEl && container.contains(activeEl)) {
-    const activeRow = typeof activeEl.closest === 'function' ? activeEl.closest('.file-row') : null;
-    if (activeRow?.dataset?.path && activeEl.dataset?.rowAction) {
-      listFocusSnapshot = { kind: 'row', path: activeRow.dataset.path, action: activeEl.dataset.rowAction };
-    } else {
-      listFocusSnapshot = { kind: 'container' };
-    }
-  }
+  const listFocusSnapshot = captureListFocus(container, '.file-row');
 
   const isDirMode = state.mode === 'directory';
   const items = getCurrentItems();
@@ -741,15 +700,12 @@ function renderList() {
   container.scrollTop = prevScrollTop;
 
   if (listFocusSnapshot && !state.renamingPath && !isAnyModalOpen()) {
-    if (listFocusSnapshot.kind === 'row') {
-      const targetRow = findRowByPath(container, '.file-row', listFocusSnapshot.path);
-      const candidates = getRowActionFocusCandidates(targetRow, '.row-actions button', listFocusSnapshot.action);
-      if (!candidates.some((node) => focusIfAvailable(node)) && isFocusLost()) {
-        focusIfAvailable(container);
-      }
-    } else if (isFocusLost()) {
-      focusIfAvailable(container);
-    }
+    restoreListFocus(container, listFocusSnapshot, {
+      rowSelector: '.file-row',
+      actionSelector: '.row-actions button',
+      findRow: findRowByPath,
+      getActionCandidates: getRowActionFocusCandidates,
+    });
   }
 }
 

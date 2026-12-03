@@ -357,37 +357,38 @@ elLightbox.addEventListener('close', () => {
   }
 });
 
-elBtnEditAnswer.addEventListener('click', () => {
+function enterEditResubmitMode(prepareDrafts, statusText) {
   if (!state.card || !state.submission || state.submitting || state.unsavedReceipt) return;
+  const baseline = prepareDrafts();
+  if (baseline === false) return;
   cancelDraftSave();
-  state.restorableEditDraft = null;
   state.savedSubmission = state.submission;
-  restoreDraftsFromSubmission(state.card, state.submission);
   state.submission = null;
   state.isEditingResubmit = true;
-  state.editBaselineSnapshot = serializeDraftSnapshot();
+  state.editBaselineSnapshot = baseline;
+  state.restorableEditDraft = null;
+  state.invalidQuestionIds.clear();
   render();
   focusFirstQuestionControl();
-  showStatus('已恢复上次填答内容，修改后可重新提交');
+  showStatus(statusText);
+}
+
+elBtnEditAnswer.addEventListener('click', () => {
+  enterEditResubmitMode(() => {
+    restoreDraftsFromSubmission(state.card, state.submission);
+    return serializeDraftSnapshot();
+  }, '已恢复上次填答内容，修改后可重新提交');
 });
 
 if (elBtnRestoreEdit) {
   elBtnRestoreEdit.addEventListener('click', () => {
-    if (!state.card || !state.submission || state.submitting || state.unsavedReceipt) return;
-    const saved = state.restorableEditDraft;
-    if (!saved || saved.cardId !== state.card.cardId) return;
-    cancelDraftSave();
-    state.savedSubmission = state.submission;
-    state.drafts = saved.drafts;
-    state.extraFiles = saved.extraFiles;
-    state.submission = null;
-    state.isEditingResubmit = true;
-    state.editBaselineSnapshot = saved.baselineSnapshot;
-    state.restorableEditDraft = null;
-    state.invalidQuestionIds.clear();
-    render();
-    focusFirstQuestionControl();
-    showStatus('已恢复刚才取消的修改内容');
+    enterEditResubmitMode(() => {
+      const saved = state.restorableEditDraft;
+      if (!saved || saved.cardId !== state.card.cardId) return false;
+      state.drafts = saved.drafts;
+      state.extraFiles = saved.extraFiles;
+      return saved.baselineSnapshot;
+    }, '已恢复刚才取消的修改内容');
   });
 }
 
@@ -449,12 +450,7 @@ document.addEventListener('paste', (e) => {
   const cd = e && e.clipboardData;
   const plainText = cd && typeof cd.getData === 'function' ? cd.getData('text/plain') : '';
   if (!shouldInterceptPasteEvent(e) && !looksLikeLocalPathText(plainText)) return;
-  const busyNotice = getBusyAttachNotice();
-  if (busyNotice) {
-    e.preventDefault();
-    showStatus(busyNotice, false, { persist: Boolean(state.picking) });
-    return;
-  }
+  if (notifyIfAttachBusy(e)) return;
   e.preventDefault();
   pasteClipboardFiles({ questionId: null, parseTextPaths: true });
 });
@@ -485,7 +481,7 @@ window.addEventListener('keydown', (e) => {
       return;
     }
   }
-  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.isComposing && e.keyCode !== 229 && !state.submission && state.card) {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !isImeComposing(e) && !state.submission && state.card) {
     e.preventDefault();
     handleSubmit('send');
   }

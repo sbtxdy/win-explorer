@@ -14,6 +14,7 @@ const {
   flashButtonCopied,
   setEmptyMessage,
   createStatusNotifier,
+  isImeComposing,
 } = window.WinExplorerUtils;
 const { openItemContextMenu, createActionButton, openItemDefault } = window.WinExplorerItemUi;
 const { isContextMenuShortcut, closestShortcutTarget, openAnchoredMenu } = window.WinExplorerMenu;
@@ -789,6 +790,14 @@ function getBusyAttachNotice() {
   if (state.picking) return '正在等待系统文件选择窗口，完成后可继续粘贴文件';
   if (state.pasting) return '正在读取剪贴板，请稍候再试';
   return '';
+}
+
+function notifyIfAttachBusy(e) {
+  const busyNotice = getBusyAttachNotice();
+  if (!busyNotice) return false;
+  if (e && typeof e.preventDefault === 'function') e.preventDefault();
+  showStatus(busyNotice, false, { persist: Boolean(state.picking) });
+  return true;
 }
 
 function captureQuestionFocus() {

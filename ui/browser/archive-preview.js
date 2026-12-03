@@ -147,37 +147,23 @@ function renderArchiveQuickLook(item, archive, meta) {
   const metaInfo = meta || item || {};
   const archivePath = item?.path || metaInfo.path || '';
 
-  el.qlTitle.textContent = metaInfo.name || metaInfo.path || item?.name || '压缩包';
-  el.qlBadge.textContent = info.formatLabel || metaInfo.ext || '压缩包';
-  el.qlBadge.style.display = 'inline-block';
+  setQuickLookHeader(
+    metaInfo.name || metaInfo.path || item?.name || '压缩包',
+    info.formatLabel || metaInfo.ext || '压缩包'
+  );
 
   const entries = Array.isArray(info.entries) ? info.entries : [];
   const entryTotal = typeof info.totalEntries === 'number' ? info.totalEntries : entries.length;
-
-  const metaNodes = [];
-  if (metaInfo.path) {
-    const pathSpan = document.createElement('span');
-    pathSpan.className = 'ql-meta-path';
-    pathSpan.textContent = metaInfo.path;
-    metaNodes.push(pathSpan);
-  }
-  const pushSeg = (text) => {
-    const seg = document.createElement('span');
-    seg.className = 'ql-meta-seg';
-    seg.textContent = metaNodes.length > 0 ? `· ${text}` : text;
-    metaNodes.push(seg);
-  };
+  const metaExtras = [];
   if (typeof metaInfo.size === 'number') {
-    pushSeg(`${formatSize(metaInfo.size)} (${metaInfo.size.toLocaleString()} B)`);
+    metaExtras.push(`${formatSize(metaInfo.size)} (${metaInfo.size.toLocaleString()} B)`);
   }
-  if (metaInfo.mtimeMs) {
-    pushSeg(`修改于 ${formatFullTime(metaInfo.mtimeMs)}`);
-  }
+  if (metaInfo.mtimeMs) metaExtras.push(`修改于 ${formatFullTime(metaInfo.mtimeMs)}`);
   if (!info.unsupported) {
     const truncNote = info.truncated ? ` (仅展示前 ${entries.length} 项)` : '';
-    pushSeg(`共 ${entryTotal} 项${truncNote}`);
+    metaExtras.push(`共 ${entryTotal} 项${truncNote}`);
   }
-  el.qlMeta.replaceChildren(...metaNodes);
+  renderQuickLookMeta({ path: metaInfo.path }, metaExtras, { standardMeta: false });
 
   const view = document.createElement('div');
   view.className = 'ql-archive-view ql-content-enter';
@@ -487,38 +473,17 @@ function renderArchiveEntryPreview({ item, archivePath, entry, content, renderLi
       bodyWrap.replaceChildren();
 
       if (result.kind === 'image' && result.dataUrl) {
-        const wrap = document.createElement('div');
-        wrap.className = 'ql-img-wrap';
-        const img = document.createElement('img');
-        img.className = 'ql-img';
-        img.src = result.dataUrl;
-        img.alt = archiveEntryBaseName(entry.entryPath) || '图片预览';
-        wrap.appendChild(img);
-        bodyWrap.appendChild(wrap);
-        if (window.WinExplorerMotion) {
-          activeQuickLookZoomPan = window.WinExplorerMotion.attachZoomPanSurface(wrap, img, {
-            minScale: 1,
-            maxScale: 4,
-            toggleScale: 2.2,
-            allowClickToggle: true,
-          });
-        }
+        activeQuickLookZoomPan = mountZoomableImage(bodyWrap, {
+          src: result.dataUrl,
+          alt: archiveEntryBaseName(entry.entryPath) || '图片预览',
+        }).controller;
         return;
       }
 
       if (result.kind === 'text') {
-        if (result.truncated) {
-          const note = document.createElement('div');
-          note.className = 'ql-trunc-note';
-          note.textContent = `条目较大（${formatSize(entry.size)}），仅预览部分内容`;
-          bodyWrap.appendChild(note);
-        }
-        const pre = document.createElement('pre');
-        pre.className = 'ql-code';
-        const code = document.createElement('code');
-        code.textContent = result.text || '（空条目）';
-        pre.appendChild(code);
-        bodyWrap.appendChild(pre);
+        appendCodePreview(bodyWrap, result.text || '（空条目）', {
+          truncNote: result.truncated ? `条目较大（${formatSize(entry.size)}），仅预览部分内容` : '',
+        });
         copyBtn.dataset.text = result.text || '';
         copyBtn.style.display = 'inline-flex';
         return;

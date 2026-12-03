@@ -223,10 +223,7 @@ function bindToolbarEvents() {
     } finally {
       el.btnClearInvalidPins.disabled = false;
       if (wasFocused && isFocusLost()) {
-        const prefsOpen = el.prefsBar.classList.contains('open');
-        if (!(prefsOpen && (focusIfAvailable(el.btnClearInvalidPins) || focusIfAvailable(el.btnCleanCache)))) {
-          focusIfAvailable(el.btnPrefs);
-        }
+        focusPrefsFallback(el.btnClearInvalidPins);
       }
     }
   });
@@ -242,33 +239,6 @@ function bindToolbarEvents() {
     };
     barEl.addEventListener('transitionend', onLayoutTransitionDone);
     barEl.addEventListener('transitioncancel', onLayoutTransitionDone);
-  }
-
-  function setPrefsDrawerOpen(nextOpen) {
-    const isOpen = Boolean(nextOpen);
-    const applyState = () => {
-      el.prefsBar.classList.toggle('open', isOpen);
-      el.btnPrefs.classList.toggle('active', isOpen);
-      el.btnPrefs.setAttribute('aria-expanded', String(isOpen));
-      if (isOpen) refreshCacheStatsUi();
-    };
-    const motion = window.WinExplorerMotion;
-    if (motion && typeof motion.animateDrawerToggle === 'function') {
-      motion.animateDrawerToggle(
-        el.prefsBar,
-        isOpen,
-        [el.toolbar, el.hintStrip, el.listContainer],
-        {
-          key: 'browser-prefs',
-          overlayHost: el.app,
-          onMutate: applyState,
-          onDone: () => reportBrowserSizeForTransition(el.prefsBar),
-        }
-      );
-    } else {
-      applyState();
-      reportBrowserSizeForTransition(el.prefsBar);
-    }
   }
 
   el.btnPrefs.addEventListener('click', () => {
@@ -385,7 +355,7 @@ function bindToolbarEvents() {
   });
 
   el.pathInput.addEventListener('keydown', (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
+    if (isImeComposing(e)) return;
     if (e.key === 'Enter') {
       e.preventDefault();
       const val = el.pathInput.value.trim();
@@ -432,7 +402,7 @@ function bindToolbarEvents() {
   });
 
   el.searchInput.addEventListener('keydown', (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
+    if (isImeComposing(e)) return;
     if (e.key === 'Escape' && (state.query || el.searchInput.value)) {
       e.preventDefault();
       e.stopPropagation();
@@ -537,7 +507,7 @@ function bindToolbarEvents() {
     setActionDialogError('');
   });
   el.actionDialogInput.addEventListener('keydown', (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
+    if (isImeComposing(e)) return;
     if (e.key === 'Enter') {
       e.preventDefault();
       if (el.btnActionConfirm.disabled) return;
@@ -562,10 +532,33 @@ function bindToolbarEvents() {
     });
   }
 
-  if (el.tabs && typeof ResizeObserver !== 'undefined') {
-    const tabsObserver = new ResizeObserver(() => syncTabsIndicator({ immediate: true }));
-    tabsObserver.observe(el.tabs);
-    rpc.onTeardown(() => tabsObserver.disconnect());
+  observeIndicatorResize(el.tabs, () => syncTabsIndicator({ immediate: true }), rpc.onTeardown);
+}
+
+function setPrefsDrawerOpen(nextOpen) {
+  const isOpen = Boolean(nextOpen);
+  const applyState = () => {
+    el.prefsBar.classList.toggle('open', isOpen);
+    el.btnPrefs.classList.toggle('active', isOpen);
+    el.btnPrefs.setAttribute('aria-expanded', String(isOpen));
+    if (isOpen) refreshCacheStatsUi();
+  };
+  const motion = window.WinExplorerMotion;
+  if (motion && typeof motion.animateDrawerToggle === 'function') {
+    motion.animateDrawerToggle(
+      el.prefsBar,
+      isOpen,
+      [el.toolbar, el.hintStrip, el.listContainer],
+      {
+        key: 'browser-prefs',
+        overlayHost: el.app,
+        onMutate: applyState,
+        onDone: () => reportBrowserSizeForTransition(el.prefsBar),
+      }
+    );
+  } else {
+    applyState();
+    reportBrowserSizeForTransition(el.prefsBar);
   }
 }
 
@@ -607,28 +600,7 @@ function handleGlobalKeydown(e) {
   if (e.key === 'Escape' && el.prefsBar.classList.contains('open')) {
     if (!isInput || el.prefsBar.contains(e.target)) {
       e.preventDefault();
-      const motion = window.WinExplorerMotion;
-      const closePrefs = () => {
-        el.prefsBar.classList.remove('open');
-        el.btnPrefs.classList.remove('active');
-        el.btnPrefs.setAttribute('aria-expanded', 'false');
-      };
-      if (motion && typeof motion.animateDrawerToggle === 'function') {
-        motion.animateDrawerToggle(
-          el.prefsBar,
-          false,
-          [el.toolbar, el.hintStrip, el.listContainer],
-          {
-            key: 'browser-prefs',
-            overlayHost: el.app,
-            onMutate: closePrefs,
-            onDone: () => reportBrowserSizeForTransition(el.prefsBar),
-          }
-        );
-      } else {
-        closePrefs();
-        reportBrowserSizeForTransition(el.prefsBar);
-      }
+      setPrefsDrawerOpen(false);
       focusIfAvailable(el.btnPrefs);
       return;
     }
@@ -736,10 +708,7 @@ function handleGlobalKeydown(e) {
     findRowByPath(el.listContainer, '.file-row', selectedItem.path) ||
     el.listContainer.querySelector('.file-row.selected');
 
-  const onInteractiveControl =
-    tag === 'BUTTON' ||
-    tag === 'A' ||
-    (e.target && typeof e.target.closest === 'function' && (e.target.closest('button') || e.target.closest('a')));
+  const onInteractiveControl = isInteractiveControlTarget(e.target);
 
   if (e.key === 'Enter') {
     if (onInteractiveControl) return;

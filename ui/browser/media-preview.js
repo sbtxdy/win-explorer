@@ -7,20 +7,9 @@ const MEDIA_PLAYBACK_RATES = [0.75, 1, 1.25, 1.5, 2];
 
 let activeMediaPreview = null;
 
-function getMediaItemExt(item) {
-  if (!item) return '';
-  if (typeof item.ext === 'string' && item.ext.trim()) {
-    const raw = item.ext.trim().toLowerCase();
-    return raw.startsWith('.') ? raw : `.${raw}`;
-  }
-  const p = typeof item.path === 'string' ? item.path : '';
-  const idx = p.lastIndexOf('.');
-  return idx > 0 ? p.slice(idx).toLowerCase() : '';
-}
-
 function isMediaQuickLookItem(item) {
   if (!item || item.isDirectory || item.isBrokenLink) return false;
-  const ext = getMediaItemExt(item);
+  const ext = getQuickLookItemExt(item);
   return MEDIA_VIDEO_EXTS.has(ext) || MEDIA_AUDIO_EXTS.has(ext);
 }
 
@@ -64,38 +53,11 @@ function cleanupActiveMediaPreview() {
   }
 }
 
-function renderMediaMetaLine(meta, extraParts = []) {
-  const safeMeta = meta || {};
-  const parts = [...extraParts];
-  if (!safeMeta.isDirectory && typeof safeMeta.size === 'number') {
-    parts.push(`${formatSize(safeMeta.size)} (${safeMeta.size.toLocaleString()} B)`);
-  }
-  if (safeMeta.mtimeMs) parts.push(`修改于 ${formatFullTime(safeMeta.mtimeMs)}`);
-  if (safeMeta.isSymlink) parts.push(safeMeta.isBrokenLink ? '失效符号链接' : '符号链接');
-
-  const metaNodes = [];
-  if (safeMeta.path) {
-    const pathSpan = document.createElement('span');
-    pathSpan.className = 'ql-meta-path';
-    pathSpan.textContent = safeMeta.path;
-    metaNodes.push(pathSpan);
-  }
-  for (const part of parts) {
-    const seg = document.createElement('span');
-    seg.className = 'ql-meta-seg';
-    seg.textContent = metaNodes.length > 0 ? `· ${part}` : part;
-    metaNodes.push(seg);
-  }
-  el.qlMeta.replaceChildren(...metaNodes);
-}
-
 function renderMediaQuickLook(media) {
   cleanupActiveMediaPreview();
   const kind = media && media.kind === 'audio' ? 'audio' : 'video';
   const meta = (media && media.meta) || {};
-  el.qlTitle.textContent = meta.name || meta.path || '音视频预览';
-  el.qlBadge.textContent = meta.ext || (kind === 'audio' ? '音频' : '视频');
-  el.qlBadge.style.display = 'inline-block';
+  setQuickLookHeader(meta.name || meta.path || '音视频预览', meta.ext || (kind === 'audio' ? '音频' : '视频'));
 
   const wrap = document.createElement('div');
   wrap.className = `ql-media-wrap ql-media-kind-${kind} ql-content-enter`;
@@ -186,7 +148,7 @@ function renderMediaQuickLook(media) {
     const dur = formatMediaDuration(mediaNode.duration);
     if (dur) dynamicParts.push(dur);
     info.textContent = [...baseInfoParts, ...dynamicParts].join(' · ');
-    renderMediaMetaLine(meta, dynamicParts);
+    renderQuickLookMeta(meta, dynamicParts);
   };
 
   mediaNode.addEventListener('loadedmetadata', refreshMetadata);
@@ -208,33 +170,32 @@ function renderMediaQuickLook(media) {
   }
   activeMediaPreview = { node: mediaNode, objectUrl, token: media.token || null };
   el.qlBody.replaceChildren(wrap);
-  if (typeof requestAnimationFrame === 'function') {
-    requestAnimationFrame(() => syncRateIndicator(true));
-  } else {
-    syncRateIndicator(true);
-  }
-  renderMediaMetaLine(meta);
+  scheduleRaf(() => syncRateIndicator(true));
+  renderQuickLookMeta(meta);
   mediaNode.setAttribute('src', objectUrl || media.url);
 }
 
-async function openMediaQuickLook(item, seq) {
+function openMediaQuickLook(item, seq) {
   cleanupActiveMediaPreview();
-  try {
-    const res = await rpc.callServerTool('prepare_media_stream', { path: item.path, preferInline: true });
-    const media = res?.structuredContent?.media;
-    if (seq !== quickLookReqSeq || state.quickLookItem !== item) {
-      if (media && media.token) {
-        rpc.callServerTool('revoke_media_stream', { token: media.token }, { priority: 'low' }).catch(() => {});
-      }
-      return;
+  return runQuickLookToolCall(
+    item,
+    seq,
+    'prepare_media_stream',
+    { path: item.path, preferInline: true },
+    {
+      errorPrefix: '加载音视频预览失败',
+      onStale: (res) => {
+        const token = res?.structuredContent?.media?.token;
+        if (token) rpc.callServerTool('revoke_media_stream', { token }, { priority: 'low' }).catch(() => {});
+      },
+      onSuccess: (res) => {
+        const media = res?.structuredContent?.media;
+        if (!media || (!media.url && typeof media.dataBase64 !== 'string')) {
+          setEmptyMessage(el.qlBody, '无法准备音视频流式预览', 'ql-placeholder');
+          return;
+        }
+        renderMediaQuickLook(media);
+      },
     }
-    if (!media || (!media.url && typeof media.dataBase64 !== 'string')) {
-      setEmptyMessage(el.qlBody, '无法准备音视频流式预览', 'ql-placeholder');
-      return;
-    }
-    renderMediaQuickLook(media);
-  } catch (err) {
-    if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
-    setEmptyMessage(el.qlBody, `加载音视频预览失败：${err.message}`, 'ql-placeholder');
-  }
+  );
 }

@@ -165,27 +165,7 @@ function getIconName(item) {
 }
 
 function positionSlidingIndicator(hostEl, indicatorEl, activeEl, opts = {}) {
-  if (window.WinExplorerMotion && typeof window.WinExplorerMotion.moveSlidingIndicator === 'function') {
-    window.WinExplorerMotion.moveSlidingIndicator(hostEl, indicatorEl, activeEl, opts);
-    return;
-  }
-  const { followY = false } = opts;
-  const w = indicatorEl && activeEl && typeof activeEl.offsetWidth === 'number' ? activeEl.offsetWidth : 0;
-  if (w <= 0) {
-    hostEl.classList.remove('has-indicator');
-    return;
-  }
-  const x = typeof activeEl.offsetLeft === 'number' ? activeEl.offsetLeft : 0;
-  hostEl.classList.add('has-indicator');
-  indicatorEl.style.width = `${w}px`;
-  if (followY) {
-    const y = typeof activeEl.offsetTop === 'number' && typeof activeEl.offsetHeight === 'number'
-      ? activeEl.offsetTop + activeEl.offsetHeight - 2
-      : 0;
-    indicatorEl.style.transform = `translate3d(${x}px, ${y}px, 0)`;
-  } else {
-    indicatorEl.style.transform = `translate3d(${x}px, 0, 0)`;
-  }
+  window.WinExplorerMotion?.moveSlidingIndicator?.(hostEl, indicatorEl, activeEl, opts);
 }
 
 function flashRow(rowEl) {
@@ -230,22 +210,102 @@ function pulseCount(el, delta = 0) {
 
 function triggerShake(el) {
   if (!el) return;
-  if (window.WinExplorerMotion && typeof window.WinExplorerMotion.shake === 'function') {
-    window.WinExplorerMotion.shake(el);
-    return;
+  window.WinExplorerMotion?.shake?.(el);
+}
+
+function isImeComposing(e) {
+  return Boolean(e && (e.isComposing || e.keyCode === 229));
+}
+
+function isInteractiveControlTarget(target) {
+  if (!target) return false;
+  const tag = String(target.tagName || '').toUpperCase();
+  if (tag === 'BUTTON' || tag === 'A') return true;
+  return Boolean(typeof target.closest === 'function' && (target.closest('button') || target.closest('a')));
+}
+
+function scheduleRaf(fn) {
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(fn);
+  } else {
+    fn();
   }
-  if (prefersReducedMotion() || typeof el.animate !== 'function') return;
-  el.animate(
-    [
-      { transform: 'translate3d(0, 0, 0)' },
-      { transform: 'translate3d(-4.5px, 0, 0)', offset: 0.18 },
-      { transform: 'translate3d(3.8px, 0, 0)', offset: 0.42 },
-      { transform: 'translate3d(-2.2px, 0, 0)', offset: 0.66 },
-      { transform: 'translate3d(1px, 0, 0)', offset: 0.85 },
-      { transform: 'translate3d(0, 0, 0)' },
-    ],
-    { duration: 280, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
-  );
+}
+
+function observeIndicatorResize(hostEl, onResize, onTeardown) {
+  if (!hostEl || typeof ResizeObserver === 'undefined') return;
+  const observer = new ResizeObserver(onResize);
+  observer.observe(hostEl);
+  if (typeof onTeardown === 'function') {
+    onTeardown(() => observer.disconnect());
+  }
+}
+
+function createDelayedSpinner(btnEl, { delayMs = 160, onDelayedStart = null, onEnd = null } = {}) {
+  let timer = null;
+  return {
+    start({ spinOnce = true } = {}) {
+      clearTimeout(timer);
+      if (spinOnce && btnEl) replayAnimClass(btnEl, 'is-spin-once');
+      timer = setTimeout(() => {
+        timer = null;
+        if (onDelayedStart) onDelayedStart();
+        if (btnEl) {
+          btnEl.classList.remove('is-spin-once');
+          btnEl.classList.add('is-spinning');
+        }
+      }, delayMs);
+    },
+    stop({ clearOnce = false } = {}) {
+      clearTimeout(timer);
+      timer = null;
+      if (onEnd) onEnd();
+      if (btnEl) {
+        btnEl.classList.remove('is-spinning');
+        if (clearOnce) btnEl.classList.remove('is-spin-once');
+      }
+    },
+  };
+}
+
+function captureListFocus(container, rowSelector, { checkClass = null } = {}) {
+  const activeEl = document.activeElement;
+  if (!activeEl || !container || !container.contains(activeEl)) return null;
+  const activeRow = typeof activeEl.closest === 'function' ? activeEl.closest(rowSelector) : null;
+  if (activeRow?.dataset?.path) {
+    if (checkClass && activeEl.classList.contains(checkClass)) {
+      return { kind: 'check', path: activeRow.dataset.path };
+    }
+    if (activeEl.dataset?.rowAction) {
+      return { kind: 'row', path: activeRow.dataset.path, action: activeEl.dataset.rowAction };
+    }
+  }
+  return { kind: 'container' };
+}
+
+function restoreListFocus(
+  container,
+  snapshot,
+  { rowSelector, actionSelector, checkSelector = null, findRow, getActionCandidates }
+) {
+  if (!snapshot || !container) return;
+  if (snapshot.kind === 'check' || snapshot.kind === 'row') {
+    const targetRow = findRow(container, rowSelector, snapshot.path);
+    const candidates = [];
+    if (targetRow) {
+      if (snapshot.kind === 'check') {
+        if (checkSelector) candidates.push(targetRow.querySelector(checkSelector));
+      } else {
+        candidates.push(...getActionCandidates(targetRow, actionSelector, snapshot.action));
+        if (checkSelector) candidates.push(targetRow.querySelector(checkSelector));
+      }
+    }
+    if (!candidates.some((node) => focusIfAvailable(node)) && isFocusLost()) {
+      focusIfAvailable(container);
+    }
+  } else if (isFocusLost()) {
+    focusIfAvailable(container);
+  }
 }
 
 const copiedBtnCleanups = new WeakMap();
@@ -780,6 +840,13 @@ window.WinExplorerUtils = {
   replayAnimClass,
   pulseCount,
   triggerShake,
+  isImeComposing,
+  isInteractiveControlTarget,
+  scheduleRaf,
+  observeIndicatorResize,
+  createDelayedSpinner,
+  captureListFocus,
+  restoreListFocus,
   flashButtonCopied,
   setEmptyMessage,
   createStatusNotifier,

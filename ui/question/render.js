@@ -153,7 +153,7 @@ function removeAttachmentWithUndo(target, { questionId = null } = {}) {
   files.splice(removedIdx, 1);
   scheduleDraftSave();
   render();
-  focusAfterChipRemove(questionId ? { questionId, removedIdx } : { removedIdx });
+  focusAfterChipRemove({ questionId, removedIdx });
   const fallbackLabel = questionId ? '附件' : '附带文件';
   showStatus(`已移除「${removedItem.name || removedItem.relativePath || fallbackLabel}」`, false, {
     duration: 4200,
@@ -164,11 +164,7 @@ function removeAttachmentWithUndo(target, { questionId = null } = {}) {
       if (!liveFiles) return;
       const existingIdx = liveFiles.findIndex((it) => samePath(it.path, removedItem.path));
       if (existingIdx >= 0) {
-        focusAfterChipRemove(
-          questionId
-            ? { questionId, removedIdx: existingIdx, scroll: true }
-            : { removedIdx: existingIdx, scroll: true }
-        );
+        focusAfterChipRemove({ questionId, removedIdx: existingIdx, scroll: true });
         return;
       }
       const insertIdx = Math.min(removedIdx, liveFiles.length);
@@ -184,11 +180,7 @@ function removeAttachmentWithUndo(target, { questionId = null } = {}) {
       }
       scheduleDraftSave();
       render();
-      focusAfterChipRemove(
-        questionId
-          ? { questionId, removedIdx: insertIdx, scroll: true }
-          : { removedIdx: insertIdx, scroll: true }
-      );
+      focusAfterChipRemove({ questionId, removedIdx: insertIdx, scroll: true });
     },
   });
 }
@@ -279,11 +271,7 @@ function openTextareaContextMenu(ta, questionId, clientX, clientY, options) {
       label: '粘贴',
       hint: 'Ctrl+V',
       action: () => {
-        const busyNotice = getBusyAttachNotice();
-        if (busyNotice) {
-          showStatus(busyNotice, false, { persist: Boolean(state.picking) });
-          return;
-        }
+        if (notifyIfAttachBusy()) return;
         pasteClipboardFiles({ questionId, textareaEl: ta, parseTextPaths: true });
       },
     },
@@ -359,7 +347,7 @@ function renderInputBox({ questionId, label, promptText, value, placeholder, fil
   });
   ta.addEventListener('keydown', (e) => {
     if (state.submission || state.submitting || !state.card) return;
-    if (e.repeat || e.isComposing || e.keyCode === 229) return;
+    if (e.repeat || isImeComposing(e)) return;
     const key = typeof e.key === 'string' ? e.key.toLowerCase() : '';
     const isCtrlV = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (key === 'v' || e.code === 'KeyV');
     const isShiftIns = e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Insert';
@@ -368,11 +356,7 @@ function renderInputBox({ questionId, label, promptText, value, placeholder, fil
     scheduleTextareaPasteFallback(() => {
       if (state.disposed || state.submission || state.submitting || !state.card) return;
       if (ta.isConnected === false || ta.value !== prevValue) return;
-      const busyNotice = getBusyAttachNotice();
-      if (busyNotice) {
-        showStatus(busyNotice, false, { persist: Boolean(state.picking) });
-        return;
-      }
+      if (notifyIfAttachBusy()) return;
       pasteClipboardFiles({ questionId, textareaEl: ta, parseTextPaths: true });
     });
   });
@@ -382,11 +366,9 @@ function renderInputBox({ questionId, label, promptText, value, placeholder, fil
     const text = e.clipboardData?.getData('text/plain') || '';
     const hasAttachmentPayload = shouldInterceptTextareaPaste(e);
     if (!hasAttachmentPayload && !looksLikeLocalPathText(text)) return;
-    const busyNotice = getBusyAttachNotice();
-    if (busyNotice) {
+    if (getBusyAttachNotice()) {
       if (text && !hasAttachmentPayload) return;
-      e.preventDefault();
-      showStatus(busyNotice, false, { persist: Boolean(state.picking) });
+      notifyIfAttachBusy(e);
       return;
     }
     e.preventDefault();
@@ -457,47 +439,53 @@ function renderInputBox({ questionId, label, promptText, value, placeholder, fil
   return { box, textarea: ta };
 }
 
+function withQuestionBlocksFlip(flipEnabled, { exit = false, base = false } = {}, mutateFn) {
+  const motion = window.WinExplorerMotion;
+  const blocks = motion && flipEnabled ? Array.from(elBody.querySelectorAll('.q-item')) : null;
+  const prevRects = motion && blocks ? motion.captureRects(blocks) : null;
+  const res = mutateFn(motion);
+  if (motion && prevRects) {
+    const duration = exit
+      ? (base ? motion.MOTION_DURATIONS.exitBase : motion.MOTION_DURATIONS.exitFast)
+      : (base ? motion.MOTION_DURATIONS.enterBase : motion.MOTION_DURATIONS.enterFast);
+    motion.playFlip(prevRects, blocks, {
+      duration,
+      easing: exit ? motion.MOTION_EASINGS.exit : motion.MOTION_EASINGS.springCrisp,
+    });
+  }
+  return res;
+}
+
 function applyQuestionInvalidState(block, isInvalid, { animate = false, flipSiblings = true } = {}) {
   if (!block) return;
   const errId = block.dataset?.errorId || '';
   block.classList.toggle('invalid', isInvalid);
   let errEl = block.querySelector('.q-error-msg');
   const motion = animate ? window.WinExplorerMotion : null;
-  const siblings = motion && flipSiblings ? Array.from(elBody.querySelectorAll('.q-item')) : null;
   if (isInvalid) {
     if (!errEl) {
-      const prevRects = motion && siblings ? motion.captureRects(siblings) : null;
-      errEl = document.createElement('div');
-      errEl.className = 'q-error-msg';
-      errEl.dataset.iconStart = 'warn';
-      if (errId) errEl.id = errId;
-      errEl.textContent = '此题为必填项，请先选择或填写回答';
-      block.appendChild(errEl);
-      if (motion && prevRects) {
-        motion.playFlip(prevRects, siblings, {
-          duration: motion.MOTION_DURATIONS.enterFast,
-          easing: motion.MOTION_EASINGS.springCrisp,
-        });
-      }
+      withQuestionBlocksFlip(animate && flipSiblings, { exit: false }, () => {
+        errEl = document.createElement('div');
+        errEl.className = 'q-error-msg';
+        errEl.dataset.iconStart = 'warn';
+        if (errId) errEl.id = errId;
+        errEl.textContent = '此题为必填项，请先选择或填写回答';
+        block.appendChild(errEl);
+      });
     }
   } else if (errEl) {
-    const prevRects = motion && siblings ? motion.captureRects(siblings) : null;
-    if (motion) {
-      motion.spawnExitGhost(errEl, {
-        key: `q-err:${block.dataset?.qid || errId}`,
-        scrollContainer: elBody,
-        overlayHost: elCard,
-        mode: 'fade-up',
-        duration: motion.MOTION_DURATIONS.exitFast,
-      });
-    }
-    errEl.remove();
-    if (motion && prevRects) {
-      motion.playFlip(prevRects, siblings, {
-        duration: motion.MOTION_DURATIONS.exitFast,
-        easing: motion.MOTION_EASINGS.exit,
-      });
-    }
+    withQuestionBlocksFlip(animate && flipSiblings, { exit: true }, () => {
+      if (motion) {
+        motion.spawnExitGhost(errEl, {
+          key: `q-err:${block.dataset?.qid || errId}`,
+          scrollContainer: elBody,
+          overlayHost: elCard,
+          mode: 'fade-up',
+          duration: motion.MOTION_DURATIONS.exitFast,
+        });
+      }
+      errEl.remove();
+    });
   }
   const linkErrorDesc = (ctrl) => {
     if (!errId) return;
@@ -518,23 +506,15 @@ function applyQuestionInvalidState(block, isInvalid, { animate = false, flipSibl
 }
 
 function syncQuestionValidationUi({ shake = false } = {}) {
-  const blocks = Array.from(elBody.querySelectorAll('.q-item'));
-  const motion = window.WinExplorerMotion;
-  const prevRects = motion ? motion.captureRects(blocks) : null;
-  let firstInvalidBlock = null;
-  for (const block of blocks) {
-    const isInvalid = state.invalidQuestionIds.has(block.dataset?.qid);
-    applyQuestionInvalidState(block, isInvalid, { animate: true, flipSiblings: false });
-    if (isInvalid && !firstInvalidBlock) {
-      firstInvalidBlock = block;
+  const firstInvalidBlock = withQuestionBlocksFlip(true, { exit: false }, () => {
+    let firstInvalid = null;
+    for (const block of elBody.querySelectorAll('.q-item')) {
+      const isInvalid = state.invalidQuestionIds.has(block.dataset?.qid);
+      applyQuestionInvalidState(block, isInvalid, { animate: true, flipSiblings: false });
+      if (isInvalid && !firstInvalid) firstInvalid = block;
     }
-  }
-  if (motion && prevRects) {
-    motion.playFlip(prevRects, blocks, {
-      duration: motion.MOTION_DURATIONS.enterFast,
-      easing: motion.MOTION_EASINGS.springCrisp,
-    });
-  }
+    return firstInvalid;
+  });
   if (shake && firstInvalidBlock) {
     triggerShake(firstInvalidBlock);
   }
@@ -593,14 +573,7 @@ function renderQuestionBlock(q, index) {
       value: draft.text,
       placeholder: q.placeholder || '输入你的回答，或直接 Ctrl+V 粘贴文字 / 文件 / 截图...',
       files: draft.files,
-      onInput: (val) => {
-        const curDraft = state.drafts[q.id];
-        if (!curDraft) return;
-        curDraft.text = val;
-        clearQuestionInvalid(q.id, { syncDom: true });
-        syncQuestionProgressUi();
-        scheduleDraftSave();
-      },
+      onInput: (val) => syncTextareaDraftValue(q.id, val),
     });
     block.appendChild(box);
     applyQuestionInvalidState(block, state.invalidQuestionIds.has(q.id));
@@ -740,14 +713,7 @@ function createCustomInputBox(q, draft) {
     value: draft.custom,
     placeholder: q.placeholder || '写下你的想法，或直接 Ctrl+V 粘贴文字 / 文件 / 截图...',
     files: draft.files,
-    onInput: (val) => {
-      const curDraft = state.drafts[q.id];
-      if (!curDraft) return;
-      curDraft.custom = val;
-      clearQuestionInvalid(q.id, { syncDom: true });
-      syncQuestionProgressUi();
-      scheduleDraftSave();
-    },
+    onInput: (val) => syncTextareaDraftValue(q.id, val),
   });
   return box;
 }
@@ -784,7 +750,6 @@ function patchQuestionBlock(block, q, canPreview, { flipSiblings = true } = {}) 
 
   if (q.allowCustom !== false) {
     const existingBox = optsWrap.querySelector('.q-input-box');
-    const motion = window.WinExplorerMotion;
     if (draft.customOpen) {
       if (existingBox) {
         const ta = existingBox.querySelector('.q-textarea');
@@ -794,46 +759,34 @@ function patchQuestionBlock(block, q, canPreview, { flipSiblings = true } = {}) 
         }
         syncQuestionChips(existingBox, q.id, draft.files, canPreview);
       } else {
-        const siblings = motion && flipSiblings ? Array.from(elBody.querySelectorAll('.q-item')) : null;
-        const prevRects = motion && siblings ? motion.captureRects(siblings) : null;
-        const newBox = createCustomInputBox(q, draft);
-        optsWrap.appendChild(newBox);
-        if (motion) {
-          motion.animateClipReveal(newBox, {
-            key: `q-custom:${q.id}`,
-            radius: '0px',
-            offsetY: -4,
-            duration: motion.MOTION_DURATIONS.enterBase,
-          });
-          if (prevRects) {
-            motion.playFlip(prevRects, siblings, {
+        withQuestionBlocksFlip(flipSiblings, { exit: false, base: true }, (motion) => {
+          const newBox = createCustomInputBox(q, draft);
+          optsWrap.appendChild(newBox);
+          if (motion) {
+            motion.animateClipReveal(newBox, {
+              key: `q-custom:${q.id}`,
+              radius: '0px',
+              offsetY: -4,
               duration: motion.MOTION_DURATIONS.enterBase,
-              easing: motion.MOTION_EASINGS.springCrisp,
             });
           }
-        }
+        });
         textareaChanged = true;
       }
     } else if (existingBox) {
-      const siblings = motion && flipSiblings ? Array.from(elBody.querySelectorAll('.q-item')) : null;
-      const prevRects = motion && siblings ? motion.captureRects(siblings) : null;
-      if (motion) {
-        motion.spawnExitGhost(existingBox, {
-          key: `q-custom:${q.id}`,
-          scrollContainer: elBody,
-          overlayHost: elCard,
-          mode: 'clip-up',
-          radius: '0px',
-          duration: motion.MOTION_DURATIONS.exitBase,
-        });
-      }
-      existingBox.remove();
-      if (motion && prevRects) {
-        motion.playFlip(prevRects, siblings, {
-          duration: motion.MOTION_DURATIONS.exitBase,
-          easing: motion.MOTION_EASINGS.exit,
-        });
-      }
+      withQuestionBlocksFlip(flipSiblings, { exit: true, base: true }, (motion) => {
+        if (motion) {
+          motion.spawnExitGhost(existingBox, {
+            key: `q-custom:${q.id}`,
+            scrollContainer: elBody,
+            overlayHost: elCard,
+            mode: 'clip-up',
+            radius: '0px',
+            duration: motion.MOTION_DURATIONS.exitBase,
+          });
+        }
+        existingBox.remove();
+      });
       textareaChanged = true;
     }
   }

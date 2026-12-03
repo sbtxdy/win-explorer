@@ -11,10 +11,7 @@ function cleanupPdfZoomPan() {
 
 function isPdfQuickLookItem(item) {
   if (!item || item.isDirectory || !item.path) return false;
-  const ext = typeof item.ext === 'string' ? item.ext.toLowerCase() : '';
-  if (ext === '.pdf' || ext === 'pdf') return true;
-  const label = String(item.name || item.path || '').toLowerCase();
-  return label.endsWith('.pdf');
+  return getQuickLookItemExt(item) === '.pdf' || String(item.name || '').toLowerCase().endsWith('.pdf');
 }
 
 function resetPdfQuickLookState() {
@@ -83,29 +80,20 @@ function renderPdfQuickLook(item, pdf, meta) {
   const metaObj = meta && typeof meta === 'object' ? meta : item;
   const filePath = data.path || (metaObj && metaObj.path) || (item && item.path) || '';
 
-  el.qlTitle.textContent = (metaObj && metaObj.name) || (item && item.name) || filePath || 'PDF 预览';
-  el.qlBadge.textContent = data.version ? 'PDF ' + data.version : 'PDF';
-  el.qlBadge.style.display = 'inline-block';
+  setQuickLookHeader(
+    (metaObj && metaObj.name) || (item && item.name) || filePath || 'PDF 预览',
+    data.version ? 'PDF ' + data.version : 'PDF'
+  );
 
-  el.qlMeta.replaceChildren();
-  el.qlMeta.textContent = '';
-  const pathSeg = document.createElement('span');
-  pathSeg.className = 'ql-meta-path';
-  pathSeg.textContent = filePath;
-  el.qlMeta.appendChild(pathSeg);
-  const addSeg = (text) => {
-    const seg = document.createElement('span');
-    seg.className = 'ql-meta-seg';
-    seg.textContent = text;
-    el.qlMeta.appendChild(seg);
-  };
-  if (typeof data.pageCount === 'number' && data.pageCount > 0) addSeg(`${data.pageCount} 页`);
+  const metaParts = [];
+  if (typeof data.pageCount === 'number' && data.pageCount > 0) metaParts.push(`${data.pageCount} 页`);
   const sizeVal = metaObj && typeof metaObj.size === 'number' ? metaObj.size : null;
-  if (sizeVal !== null) addSeg(formatSize(sizeVal));
+  if (sizeVal !== null) metaParts.push(formatSize(sizeVal));
   const mtimeVal = metaObj && (metaObj.mtimeMs || metaObj.mtime);
-  if (mtimeVal) addSeg(`修改于 ${formatFullTime(mtimeVal)}`);
-  if (data.encrypted) addSeg('已加密');
-  if (data.remote) addSeg('远程文件');
+  if (mtimeVal) metaParts.push(`修改于 ${formatFullTime(mtimeVal)}`);
+  if (data.encrypted) metaParts.push('已加密');
+  if (data.remote) metaParts.push('远程文件');
+  renderQuickLookMeta({ path: filePath }, metaParts, { dotPrefix: false, standardMeta: false });
 
   const view = document.createElement('div');
   view.className = 'ql-pdf-view ql-content-enter';
@@ -199,10 +187,6 @@ function renderPdfQuickLook(item, pdf, meta) {
     btnZoom.textContent = zoomed ? '适应' : '放大';
   };
 
-  function resolvePdfPath() {
-    return filePath;
-  }
-
   function showPdfTextMode(navDir = 'none') {
     activePdfNav = null;
     cleanupPdfZoomPan();
@@ -212,18 +196,11 @@ function renderPdfQuickLook(item, pdf, meta) {
       return;
     }
     if (data.hasText) {
-      if (data.textTruncated || data.partialRead) {
-        const note = document.createElement('div');
-        note.className = 'ql-trunc-note';
-        note.textContent = '文本较长，已截断显示（可使用系统默认程序查看完整内容）';
-        stage.appendChild(note);
-      }
-      const pre = document.createElement('pre');
-      pre.className = 'ql-code';
-      const code = document.createElement('code');
-      code.textContent = String(data.text || '');
-      pre.appendChild(code);
-      stage.appendChild(pre);
+      appendCodePreview(stage, data.text || '', {
+        truncNote: data.textTruncated || data.partialRead
+          ? '文本较长，已截断显示（可使用系统默认程序查看完整内容）'
+          : '',
+      });
       if (navDir !== 'none' && window.WinExplorerMotion) {
         window.WinExplorerMotion.animateDirectionalEnter(stage, navDir, { distance: 10, duration: 170 });
       }
@@ -248,30 +225,24 @@ function renderPdfQuickLook(item, pdf, meta) {
   function renderPageImage(dataUrl, navDir = 'none') {
     cleanupPdfZoomPan();
     stage.replaceChildren();
-    const wrap = document.createElement('div');
-    wrap.className = 'ql-pdf-page-wrap';
-    const img = document.createElement('img');
-    img.className = 'ql-pdf-page-img';
-    img.setAttribute('alt', `第 ${currentPage + 1} 页`);
-    img.setAttribute('src', dataUrl);
-    img.classList.toggle('is-zoomed', zoomed);
-    wrap.appendChild(img);
-    stage.appendChild(wrap);
-
-    if (window.WinExplorerMotion && typeof window.WinExplorerMotion.attachZoomPanSurface === 'function') {
-      activePdfZoomPan = window.WinExplorerMotion.attachZoomPanSurface(wrap, img, {
-        minScale: 1,
+    const { img, controller } = mountZoomableImage(stage, {
+      src: dataUrl,
+      alt: `第 ${currentPage + 1} 页`,
+      wrapClass: 'ql-pdf-page-wrap',
+      imgClass: 'ql-pdf-page-img',
+      zoomOpts: {
         maxScale: 3.5,
         toggleScale: 1.65,
-        allowClickToggle: true,
         onScaleChange: ({ zoomed: nextZoomed }) => {
           zoomed = Boolean(nextZoomed);
           btnZoom.textContent = zoomed ? '适应' : '放大';
         },
-      });
-      if (zoomed) {
-        activePdfZoomPan.setZoom(1.65, { immediate: true });
-      }
+      },
+    });
+    img.classList.toggle('is-zoomed', zoomed);
+    activePdfZoomPan = controller;
+    if (activePdfZoomPan) {
+      if (zoomed) activePdfZoomPan.setZoom(1.65, { immediate: true });
     } else {
       img.addEventListener('click', () => {
         zoomed = !zoomed;
@@ -308,7 +279,7 @@ function renderPdfQuickLook(item, pdf, meta) {
     rpc.callServerTool(
       'render_pdf_page',
       {
-        path: resolvePdfPath(),
+        path: filePath,
         pageIndex: currentPage,
         maxDim: 1400,
       },
@@ -356,22 +327,14 @@ function renderPdfQuickLook(item, pdf, meta) {
     else showPdfTextMode(navDir);
   }
 
-  if (tabPage) {
-    tabPage.addEventListener('click', () => {
-      if (mode === 'page') return;
-      mode = 'page';
-      syncToolbar();
-      renderCurrentMode('tab-left');
-    });
-  }
-  if (tabText) {
-    tabText.addEventListener('click', () => {
-      if (mode === 'text') return;
-      mode = 'text';
-      syncToolbar();
-      renderCurrentMode('tab-right');
-    });
-  }
+  const switchMode = (nextMode, navDir) => {
+    if (mode === nextMode) return;
+    mode = nextMode;
+    syncToolbar();
+    renderCurrentMode(navDir);
+  };
+  if (tabPage) tabPage.addEventListener('click', () => switchMode('page', 'tab-left'));
+  if (tabText) tabText.addEventListener('click', () => switchMode('text', 'tab-right'));
 
   btnPrev.addEventListener('click', () => {
     if (currentPage <= 0) return;
@@ -420,9 +383,5 @@ function renderPdfQuickLook(item, pdf, meta) {
   syncToolbar({ immediateIndicator: true });
   renderCurrentMode('none');
   el.qlBody.replaceChildren(view);
-  if (typeof requestAnimationFrame === 'function') {
-    requestAnimationFrame(() => syncModeIndicator(true));
-  } else {
-    syncModeIndicator(true);
-  }
+  scheduleRaf(() => syncModeIndicator(true));
 }

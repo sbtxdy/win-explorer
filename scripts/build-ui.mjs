@@ -42,6 +42,7 @@ export const TARGETS = [
     sharedScripts: SHARED_SCRIPTS,
     pageScripts: [
       'ui/browser/state.js',
+      'ui/browser/quick-look-shared.js',
       'ui/browser/pdf-preview.js',
       'ui/browser/sqlite-preview.js',
       'ui/browser/archive-preview.js',
