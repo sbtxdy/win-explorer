@@ -74,6 +74,7 @@ let refreshGeneration = 0;
 let refreshSpinTimer = null;
 let lastCheckedCount = 0;
 let pendingExpandRevealFrom = -1;
+let pendingDiffMotion = null;
 
 const rpc = window.WinExplorerRpc.createBridge({
   appName: 'Win Explorer Inline Card',
@@ -169,6 +170,7 @@ function applyPayload(sc) {
   elList.removeAttribute('aria-busy');
   lastCheckedCount = 0;
   pendingExpandRevealFrom = -1;
+  pendingDiffMotion = null;
   state.title = sc.title || '产出文件列表';
   state.sourceDir = sc.sourceDir || null;
   state.sourceMode = sc.sourceMode || 'list';
@@ -409,10 +411,25 @@ function getDiffMenuOptions(item) {
 
 let diffToken = 0;
 
+function captureInlineRowRects() {
+  const map = new Map();
+  if (!elList || typeof elList.querySelectorAll !== 'function') return map;
+  const rows = Array.from(elList.querySelectorAll('.row'));
+  const raw = window.WinExplorerMotion?.captureRects(rows);
+  if (!raw) return map;
+  for (const [rowEl, rect] of raw) {
+    const key = normalizeUiPath(rowEl.dataset?.path);
+    if (key) map.set(key, rect);
+  }
+  return map;
+}
+
 async function loadDiff(item) {
   const key = diffKey(item);
   const token = ++diffToken;
+  const prevRowRects = captureInlineRowRects();
   state.diffs.set(key, { status: 'loading', token });
+  pendingDiffMotion = { prevRowRects, revealKey: key, isClosing: false };
   render();
   const isCurrent = () => state.diffs.get(key)?.token === token;
   try {
@@ -424,10 +441,14 @@ async function loadDiff(item) {
     if (!isCurrent()) return;
     const data = res?.structuredContent;
     if (!data || !Array.isArray(data.sections)) throw new Error('缺少差异数据');
+    const readyRowRects = captureInlineRowRects();
     state.diffs.set(key, { status: 'ready', token, data });
+    pendingDiffMotion = { prevRowRects: readyRowRects, revealKey: key, isClosing: false };
   } catch (err) {
     if (!isCurrent()) return;
+    const errRowRects = captureInlineRowRects();
     state.diffs.set(key, { status: 'error', token, error: err.message });
+    pendingDiffMotion = { prevRowRects: errRowRects, revealKey: key, isClosing: false };
   }
   render();
 }
@@ -436,7 +457,22 @@ function toggleDiff(item) {
   if (!canShowDiff(item)) return;
   const key = diffKey(item);
   if (state.diffs.has(key)) {
+    const prevRowRects = captureInlineRowRects();
+    const existingPanel = Array.from(elList.querySelectorAll('.diff-panel')).find(
+      (p) => normalizeUiPath(p.dataset?.diffFor) === key
+    );
+    if (existingPanel && window.WinExplorerMotion) {
+      window.WinExplorerMotion.spawnExitGhost(existingPanel, {
+        key: `inline-diff:${key}`,
+        scrollContainer: elList,
+        overlayHost: elCard,
+        mode: 'clip-up',
+        radius: '10px',
+        duration: window.WinExplorerMotion.MOTION_DURATIONS.exitBase,
+      });
+    }
     state.diffs.delete(key);
+    pendingDiffMotion = { prevRowRects, revealKey: null, isClosing: true };
     render();
     announceAria(`已收起 ${item.name} 的差异`);
     return;

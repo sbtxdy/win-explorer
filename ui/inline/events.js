@@ -220,7 +220,7 @@ function announceInlineRowSelection(item, index, total) {
 }
 
 if (elStatusFilters && typeof ResizeObserver !== 'undefined') {
-  const filterObserver = new ResizeObserver(syncFilterIndicator);
+  const filterObserver = new ResizeObserver(() => syncFilterIndicator({ immediate: true }));
   filterObserver.observe(elStatusFilters);
   rpc.onTeardown(() => filterObserver.disconnect());
 }

@@ -53,7 +53,10 @@ let lightboxReqSeq = 0;
 let lightboxCloseSeq = 0;
 let lightboxClosing = false;
 let lightboxStatusTimer = null;
+let lightboxZoomPan = null;
 let textareaPasteFallbackTimer = null;
+let lastAnsweredCount = null;
+let lastRenderedView = null;
 
 function clearTextareaPasteFallbackTimer() {
   if (textareaPasteFallbackTimer) {
@@ -95,6 +98,7 @@ const elBtnSubmit = document.getElementById('btn-submit');
 const elStatus = document.getElementById('status-bar');
 const elCtxMenu = document.getElementById('ctx-menu');
 const elLightbox = document.getElementById('img-lightbox');
+const elLightboxBody = elLightbox?.querySelector?.('.img-lightbox-body') || null;
 const elLightboxTitle = document.getElementById('img-lightbox-title');
 const elLightboxMeta = document.getElementById('img-lightbox-meta');
 const elLightboxImg = document.getElementById('img-lightbox-img');
@@ -194,6 +198,10 @@ rpc.onTeardown(() => {
   cancelDraftSave();
   clearLightboxStatus();
   clearTextareaPasteFallbackTimer();
+  if (lightboxZoomPan) {
+    lightboxZoomPan.destroy();
+    lightboxZoomPan = null;
+  }
 });
 
 const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
@@ -456,13 +464,27 @@ function ensureImageThumb(fileItem, imgEl) {
     });
 }
 
-function openImageLightbox(fileItem) {
+function ensureLightboxZoomPan() {
+  if (!lightboxZoomPan && elLightboxBody && elLightboxImg && window.WinExplorerMotion) {
+    lightboxZoomPan = window.WinExplorerMotion.attachZoomPanSurface(elLightboxBody, elLightboxImg, {
+      minScale: 1,
+      maxScale: 4,
+      toggleScale: 2.2,
+      allowClickToggle: true,
+    });
+  }
+  return lightboxZoomPan;
+}
+
+function openImageLightbox(fileItem, triggerEl = null) {
   if (!fileItem || !fileItem.path) return;
   lightboxCloseSeq += 1;
   lightboxClosing = false;
   ctxMenu.close();
   clearLightboxStatus();
   state.lightboxItem = fileItem;
+  const zoomPan = ensureLightboxZoomPan();
+  if (zoomPan) zoomPan.reset(true);
   const key = normalizeUiPath(fileItem.path);
   const cachedThumb = state.thumbCache.get(key);
   let hasPreviewImage = false;
@@ -482,7 +504,7 @@ function openImageLightbox(fileItem) {
   elLightboxLoading.textContent = '正在加载高清预览...';
   elLightboxLoading.style.display = 'block';
   if (sizeReporter) sizeReporter.expandForMenu(460);
-  openModalDialog(elLightbox);
+  openModalDialog(elLightbox, triggerEl);
   if (typeof elLightbox.focus === 'function') {
     elLightbox.focus({ preventScroll: true });
   }
@@ -500,8 +522,14 @@ function openImageLightbox(fileItem) {
       if (state.disposed || seq !== lightboxReqSeq || state.lightboxItem !== fileItem) return;
       const sc = res?.structuredContent;
       if (sc?.dataUrl) {
+        const wasHidden = elLightboxImg.style.display === 'none';
         elLightboxImg.src = sc.dataUrl;
         elLightboxImg.style.display = 'block';
+        if (wasHidden && window.WinExplorerMotion) {
+          window.WinExplorerMotion.animateDirectionalEnter(elLightboxImg, 'fade', {
+            duration: window.WinExplorerMotion.MOTION_DURATIONS.enterFast,
+          });
+        }
         hasPreviewImage = true;
       }
       const dims = sc?.origWidth && sc?.origHeight ? `${sc.origWidth}×${sc.origHeight}` : '';
@@ -620,6 +648,8 @@ function applyPayload(sc, { skipHydrate = false } = {}) {
   state.invalidQuestionIds.clear();
   state.renderedEditCardId = null;
   state.renderedExtraKey = null;
+  lastAnsweredCount = null;
+  lastRenderedView = null;
   state.card = sc.card;
   state.filesTruncated = Boolean(sc.filesTruncated);
   state.filesOmittedCount = Number.isInteger(sc.filesOmittedCount) && sc.filesOmittedCount > 0

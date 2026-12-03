@@ -3,6 +3,7 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
   const isImg = exists && !fileItem.isBrokenLink && isImageFile(fileItem);
   const chip = document.createElement('div');
   chip.className = 'file-chip';
+  chip.dataset.pathKey = normalizeUiPath(fileItem.path);
   fileChipItems.set(chip, fileItem);
   chip.title = isImg
     ? `${fileItem.path}\n点击缩略图放大预览 · 双击在资源管理器定位 · 右键更多操作`
@@ -27,7 +28,7 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
     thumbBtn.appendChild(thumbImg);
     thumbBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      openImageLightbox(fileItem);
+      openImageLightbox(fileItem, thumbBtn);
     });
     chip.appendChild(thumbBtn);
     ensureImageThumb(fileItem, thumbImg);
@@ -192,6 +193,54 @@ function removeAttachmentWithUndo(target, { questionId = null } = {}) {
   });
 }
 
+function replaceChipsWithFlip(listEl, files, chipOptions, scrollContainer = null) {
+  const motion = window.WinExplorerMotion;
+  const oldChips = typeof listEl.querySelectorAll === 'function'
+    ? Array.from(listEl.querySelectorAll('.file-chip'))
+    : [];
+  const nextKeys = new Set((files || []).map((f) => normalizeUiPath(f?.path || '')));
+  const prevRectsByKey = new Map();
+
+  if (motion && oldChips.length > 0) {
+    const captured = motion.captureRects(oldChips);
+    for (const chip of oldChips) {
+      const key = chip.dataset?.pathKey || '';
+      if (!key) continue;
+      if (!nextKeys.has(key)) {
+        motion.spawnExitGhost(chip, {
+          key: `q-chip:${key}`,
+          scrollContainer: scrollContainer || elCard,
+          overlayHost: elCard,
+          mode: 'chip-pop',
+          radius: '8px',
+          duration: motion.MOTION_DURATIONS.exitFast,
+        });
+      } else {
+        const rect = captured.get(chip);
+        if (rect) prevRectsByKey.set(key, rect);
+      }
+    }
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const f of files) {
+    frag.appendChild(createFileChip(f, chipOptions));
+  }
+  listEl.replaceChildren(frag);
+
+  if (motion && prevRectsByKey.size > 0 && typeof listEl.querySelectorAll === 'function') {
+    const remapped = new Map();
+    for (const chip of listEl.querySelectorAll('.file-chip')) {
+      const prevRect = prevRectsByKey.get(chip.dataset?.pathKey || '');
+      if (prevRect) remapped.set(chip, prevRect);
+    }
+    motion.playFlip(remapped, null, {
+      duration: motion.MOTION_DURATIONS.enterFast,
+      easing: motion.MOTION_EASINGS.springCrisp,
+    });
+  }
+}
+
 function syncQuestionChips(box, questionId, files, canPreview) {
   const chipList = box?.querySelector('.file-chip-list');
   if (!chipList) return;
@@ -199,20 +248,19 @@ function syncQuestionChips(box, questionId, files, canPreview) {
   if (chipList.dataset.filesKey === nextKey) return;
   chipList.dataset.filesKey = nextKey;
   if (!nextKey) {
-    chipList.replaceChildren();
+    replaceChipsWithFlip(chipList, [], {}, elBody);
     chipList.style.display = 'none';
     return;
   }
-  const frag = document.createDocumentFragment();
-  for (const f of files) {
-    frag.appendChild(
-      createFileChip(f, {
-        removable: true,
-        onRemove: (target) => removeAttachmentWithUndo(target, { questionId }),
-      })
-    );
-  }
-  chipList.replaceChildren(frag);
+  replaceChipsWithFlip(
+    chipList,
+    files,
+    {
+      removable: true,
+      onRemove: (target) => removeAttachmentWithUndo(target, { questionId }),
+    },
+    elBody
+  );
   chipList.style.display = 'flex';
 }
 
@@ -409,22 +457,47 @@ function renderInputBox({ questionId, label, promptText, value, placeholder, fil
   return { box, textarea: ta };
 }
 
-function applyQuestionInvalidState(block, isInvalid) {
+function applyQuestionInvalidState(block, isInvalid, { animate = false, flipSiblings = true } = {}) {
   if (!block) return;
   const errId = block.dataset?.errorId || '';
   block.classList.toggle('invalid', isInvalid);
   let errEl = block.querySelector('.q-error-msg');
+  const motion = animate ? window.WinExplorerMotion : null;
+  const siblings = motion && flipSiblings ? Array.from(elBody.querySelectorAll('.q-item')) : null;
   if (isInvalid) {
     if (!errEl) {
+      const prevRects = motion && siblings ? motion.captureRects(siblings) : null;
       errEl = document.createElement('div');
       errEl.className = 'q-error-msg';
       errEl.dataset.iconStart = 'warn';
       if (errId) errEl.id = errId;
       errEl.textContent = '此题为必填项，请先选择或填写回答';
       block.appendChild(errEl);
+      if (motion && prevRects) {
+        motion.playFlip(prevRects, siblings, {
+          duration: motion.MOTION_DURATIONS.enterFast,
+          easing: motion.MOTION_EASINGS.springCrisp,
+        });
+      }
     }
   } else if (errEl) {
+    const prevRects = motion && siblings ? motion.captureRects(siblings) : null;
+    if (motion) {
+      motion.spawnExitGhost(errEl, {
+        key: `q-err:${block.dataset?.qid || errId}`,
+        scrollContainer: elBody,
+        overlayHost: elCard,
+        mode: 'fade-up',
+        duration: motion.MOTION_DURATIONS.exitFast,
+      });
+    }
     errEl.remove();
+    if (motion && prevRects) {
+      motion.playFlip(prevRects, siblings, {
+        duration: motion.MOTION_DURATIONS.exitFast,
+        easing: motion.MOTION_EASINGS.exit,
+      });
+    }
   }
   const linkErrorDesc = (ctrl) => {
     if (!errId) return;
@@ -445,13 +518,22 @@ function applyQuestionInvalidState(block, isInvalid) {
 }
 
 function syncQuestionValidationUi({ shake = false } = {}) {
+  const blocks = Array.from(elBody.querySelectorAll('.q-item'));
+  const motion = window.WinExplorerMotion;
+  const prevRects = motion ? motion.captureRects(blocks) : null;
   let firstInvalidBlock = null;
-  for (const block of elBody.querySelectorAll('.q-item')) {
+  for (const block of blocks) {
     const isInvalid = state.invalidQuestionIds.has(block.dataset?.qid);
-    applyQuestionInvalidState(block, isInvalid);
+    applyQuestionInvalidState(block, isInvalid, { animate: true, flipSiblings: false });
     if (isInvalid && !firstInvalidBlock) {
       firstInvalidBlock = block;
     }
+  }
+  if (motion && prevRects) {
+    motion.playFlip(prevRects, blocks, {
+      duration: motion.MOTION_DURATIONS.enterFast,
+      easing: motion.MOTION_EASINGS.springCrisp,
+    });
   }
   if (shake && firstInvalidBlock) {
     triggerShake(firstInvalidBlock);
@@ -464,7 +546,7 @@ function clearQuestionInvalid(questionId, { syncDom = false } = {}) {
   state.invalidQuestionIds.delete(questionId);
   if (syncDom) {
     const block = findQuestionBlock(questionId);
-    applyQuestionInvalidState(block, false);
+    applyQuestionInvalidState(block, false, { animate: true });
     reportSize();
   }
 }
@@ -670,7 +752,7 @@ function createCustomInputBox(q, draft) {
   return box;
 }
 
-function patchQuestionBlock(block, q, canPreview) {
+function patchQuestionBlock(block, q, canPreview, { flipSiblings = true } = {}) {
   const draft = state.drafts[q.id];
   if (!draft) return false;
   let textareaChanged = false;
@@ -682,7 +764,7 @@ function patchQuestionBlock(block, q, canPreview) {
       ta.value = nextVal;
     }
     if (box) syncQuestionChips(box, q.id, draft.files, canPreview);
-    applyQuestionInvalidState(block, state.invalidQuestionIds.has(q.id));
+    applyQuestionInvalidState(block, state.invalidQuestionIds.has(q.id), { animate: true, flipSiblings });
     return false;
   }
 
@@ -702,6 +784,7 @@ function patchQuestionBlock(block, q, canPreview) {
 
   if (q.allowCustom !== false) {
     const existingBox = optsWrap.querySelector('.q-input-box');
+    const motion = window.WinExplorerMotion;
     if (draft.customOpen) {
       if (existingBox) {
         const ta = existingBox.querySelector('.q-textarea');
@@ -711,16 +794,51 @@ function patchQuestionBlock(block, q, canPreview) {
         }
         syncQuestionChips(existingBox, q.id, draft.files, canPreview);
       } else {
-        optsWrap.appendChild(createCustomInputBox(q, draft));
+        const siblings = motion && flipSiblings ? Array.from(elBody.querySelectorAll('.q-item')) : null;
+        const prevRects = motion && siblings ? motion.captureRects(siblings) : null;
+        const newBox = createCustomInputBox(q, draft);
+        optsWrap.appendChild(newBox);
+        if (motion) {
+          motion.animateClipReveal(newBox, {
+            key: `q-custom:${q.id}`,
+            radius: '0px',
+            offsetY: -4,
+            duration: motion.MOTION_DURATIONS.enterBase,
+          });
+          if (prevRects) {
+            motion.playFlip(prevRects, siblings, {
+              duration: motion.MOTION_DURATIONS.enterBase,
+              easing: motion.MOTION_EASINGS.springCrisp,
+            });
+          }
+        }
         textareaChanged = true;
       }
     } else if (existingBox) {
+      const siblings = motion && flipSiblings ? Array.from(elBody.querySelectorAll('.q-item')) : null;
+      const prevRects = motion && siblings ? motion.captureRects(siblings) : null;
+      if (motion) {
+        motion.spawnExitGhost(existingBox, {
+          key: `q-custom:${q.id}`,
+          scrollContainer: elBody,
+          overlayHost: elCard,
+          mode: 'clip-up',
+          radius: '0px',
+          duration: motion.MOTION_DURATIONS.exitBase,
+        });
+      }
       existingBox.remove();
+      if (motion && prevRects) {
+        motion.playFlip(prevRects, siblings, {
+          duration: motion.MOTION_DURATIONS.exitBase,
+          easing: motion.MOTION_EASINGS.exit,
+        });
+      }
       textareaChanged = true;
     }
   }
 
-  applyQuestionInvalidState(block, state.invalidQuestionIds.has(q.id));
+  applyQuestionInvalidState(block, state.invalidQuestionIds.has(q.id), { animate: true, flipSiblings });
   return textareaChanged;
 }
 
@@ -841,21 +959,21 @@ function syncQuestionProgressUi() {
     elCount.textContent = `已答 ${answered} / ${total} 题`;
     elCount.classList.toggle('is-complete', allRequiredDone && answered > 0);
     if (prevText && prevText !== elCount.textContent) {
-      pulseCount(elCount);
+      const delta = lastAnsweredCount === null ? 0 : answered - lastAnsweredCount;
+      pulseCount(elCount, delta);
     }
+    lastAnsweredCount = answered;
   } else {
     elCount.textContent = `${total} 题`;
     elCount.classList.remove('is-complete');
+    lastAnsweredCount = null;
   }
   elCount.style.display = 'inline-block';
 }
 
 function renderFileChipBar(listEl, barEl, files, chipOptions) {
-  listEl.replaceChildren();
-  for (const f of files) {
-    listEl.appendChild(createFileChip(f, chipOptions));
-  }
   const visible = files.length > 0;
+  replaceChipsWithFlip(listEl, files, chipOptions, barEl);
   barEl.style.display = visible ? 'flex' : 'none';
   barEl.classList.toggle('is-hidden', !visible);
 }
@@ -941,6 +1059,10 @@ function render() {
     renderFileChipBar(elRefList, elRefBar, refFiles, { removable: false });
   }
 
+  const prevView = lastRenderedView;
+  const nextView = settled ? 'settled' : 'edit';
+  const viewSwitched = prevView !== null && prevView !== nextView;
+
   if (settled) {
     if (textareaResizeObserver) textareaResizeObserver.disconnect();
     state.renderedEditCardId = null;
@@ -961,19 +1083,34 @@ function render() {
       }
       elBody.appendChild(notice);
     }
-    elBody.appendChild(renderSettledReceipt());
+    const receiptEl = renderSettledReceipt();
+    elBody.appendChild(receiptEl);
+    if (viewSwitched && window.WinExplorerMotion) {
+      window.WinExplorerMotion.animateDirectionalEnter(receiptEl, 'up', {
+        distance: 6,
+        duration: window.WinExplorerMotion.MOTION_DURATIONS.enterBase,
+      });
+    }
     elExtraBar.style.display = 'none';
     elExtraBar.classList.add('is-hidden');
     elFooter.style.display = 'none';
   } else {
     if (canPatchEditBody()) {
-      const blocks = elBody.querySelectorAll('.q-item');
+      const blocks = Array.from(elBody.querySelectorAll('.q-item'));
+      const motion = window.WinExplorerMotion;
+      const prevRects = motion ? motion.captureRects(blocks) : null;
       let textareaChanged = false;
       (state.card.questions || []).forEach((q, idx) => {
-        if (patchQuestionBlock(blocks[idx], q, refCanPreview)) {
+        if (patchQuestionBlock(blocks[idx], q, refCanPreview, { flipSiblings: false })) {
           textareaChanged = true;
         }
       });
+      if (motion && prevRects) {
+        motion.playFlip(prevRects, blocks, {
+          duration: motion.MOTION_DURATIONS.enterBase,
+          easing: motion.MOTION_EASINGS.springCrisp,
+        });
+      }
       if (textareaChanged) {
         syncTextareaResizeObserver();
       }
@@ -986,6 +1123,12 @@ function render() {
       state.renderedEditCardId = state.card.cardId;
       elBody.scrollTop = prevScrollTop;
       syncTextareaResizeObserver();
+      if (viewSwitched && window.WinExplorerMotion) {
+        window.WinExplorerMotion.animateDirectionalEnter(elBody, 'down', {
+          distance: 6,
+          duration: window.WinExplorerMotion.MOTION_DURATIONS.enterFast,
+        });
+      }
     }
 
     const extraKey = buildFileListKey(state.extraFiles, refCanPreview);
@@ -1001,6 +1144,7 @@ function render() {
     elBtnAttach.style.display = caps && caps.updateModelContext ? 'inline-flex' : 'none';
     elFooter.style.display = 'flex';
   }
+  lastRenderedView = nextView;
 
   syncActionControls();
   reportSize();

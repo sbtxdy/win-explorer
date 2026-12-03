@@ -327,6 +327,7 @@ elLightbox.addEventListener('keydown', (e) => {
 });
 elLightbox.addEventListener('close', () => {
   state.lightboxItem = null;
+  if (lightboxZoomPan) lightboxZoomPan.reset(true);
   clearLightboxStatus();
   const seq = ++lightboxCloseSeq;
   if (!sizeReporter) return;

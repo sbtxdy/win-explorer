@@ -90,8 +90,11 @@ function isImageFile(item) {
   return IMAGE_EXTS.has((item.ext || '').toLowerCase());
 }
 
-function openModalDialog(dialogEl) {
+function openModalDialog(dialogEl, triggerEl = null) {
   if (!dialogEl) return;
+  if (triggerEl && window.WinExplorerMotion && typeof window.WinExplorerMotion.setDialogOrigin === 'function') {
+    window.WinExplorerMotion.setDialogOrigin(dialogEl, triggerEl);
+  }
   if (!dialogEl.open && typeof dialogEl.showModal === 'function') {
     dialogEl.showModal();
   }
@@ -161,7 +164,12 @@ function getIconName(item) {
   return 'file';
 }
 
-function positionSlidingIndicator(hostEl, indicatorEl, activeEl, { followY = false } = {}) {
+function positionSlidingIndicator(hostEl, indicatorEl, activeEl, opts = {}) {
+  if (window.WinExplorerMotion && typeof window.WinExplorerMotion.moveSlidingIndicator === 'function') {
+    window.WinExplorerMotion.moveSlidingIndicator(hostEl, indicatorEl, activeEl, opts);
+    return;
+  }
+  const { followY = false } = opts;
   const w = indicatorEl && activeEl && typeof activeEl.offsetWidth === 'number' ? activeEl.offsetWidth : 0;
   if (w <= 0) {
     hostEl.classList.remove('has-indicator');
@@ -174,9 +182,9 @@ function positionSlidingIndicator(hostEl, indicatorEl, activeEl, { followY = fal
     const y = typeof activeEl.offsetTop === 'number' && typeof activeEl.offsetHeight === 'number'
       ? activeEl.offsetTop + activeEl.offsetHeight - 2
       : 0;
-    indicatorEl.style.transform = `translate(${x}px, ${y}px)`;
+    indicatorEl.style.transform = `translate3d(${x}px, ${y}px, 0)`;
   } else {
-    indicatorEl.style.transform = `translateX(${x}px)`;
+    indicatorEl.style.transform = `translate3d(${x}px, 0, 0)`;
   }
 }
 
@@ -188,6 +196,9 @@ function flashRow(rowEl) {
 }
 
 function prefersReducedMotion() {
+  if (window.WinExplorerMotion && typeof window.WinExplorerMotion.prefersReducedMotion === 'function') {
+    return window.WinExplorerMotion.prefersReducedMotion();
+  }
   return Boolean(
     typeof window !== 'undefined' &&
     typeof window.matchMedia === 'function' &&
@@ -204,23 +215,36 @@ function replayAnimClass(el, className) {
   el.classList.add(className);
 }
 
-function pulseCount(el) {
+function pulseCount(el, delta = 0) {
   if (!el || prefersReducedMotion()) return;
+  if (
+    typeof el.animate === 'function' &&
+    window.WinExplorerMotion &&
+    typeof window.WinExplorerMotion.animateNumericChange === 'function'
+  ) {
+    window.WinExplorerMotion.animateNumericChange(el, delta);
+    return;
+  }
   replayAnimClass(el, 'ui-count-pop');
 }
 
 function triggerShake(el) {
-  if (!el || prefersReducedMotion() || typeof el.animate !== 'function') return;
+  if (!el) return;
+  if (window.WinExplorerMotion && typeof window.WinExplorerMotion.shake === 'function') {
+    window.WinExplorerMotion.shake(el);
+    return;
+  }
+  if (prefersReducedMotion() || typeof el.animate !== 'function') return;
   el.animate(
     [
-      { transform: 'translateX(0)' },
-      { transform: 'translateX(-4px)', offset: 0.2 },
-      { transform: 'translateX(3.5px)', offset: 0.45 },
-      { transform: 'translateX(-2px)', offset: 0.7 },
-      { transform: 'translateX(1px)', offset: 0.88 },
-      { transform: 'translateX(0)' },
+      { transform: 'translate3d(0, 0, 0)' },
+      { transform: 'translate3d(-4.5px, 0, 0)', offset: 0.18 },
+      { transform: 'translate3d(3.8px, 0, 0)', offset: 0.42 },
+      { transform: 'translate3d(-2.2px, 0, 0)', offset: 0.66 },
+      { transform: 'translate3d(1px, 0, 0)', offset: 0.85 },
+      { transform: 'translate3d(0, 0, 0)' },
     ],
-    { duration: 300, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+    { duration: 280, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
   );
 }
 
@@ -328,11 +352,42 @@ function setEmptyMessage(container, text, className, actions = null) {
 
 function createStatusNotifier(statusEl, { durationMs = 2800, onToggle = null } = {}) {
   let timer = null;
+  let hideTimer = null;
+  let hideSeq = 0;
   let remainingMs = 0;
   let startedAt = 0;
   let activePersist = false;
   let hovered = false;
   let focusedInside = false;
+
+  function finishHide(seq) {
+    if (seq !== hideSeq) return;
+    clearTimeout(hideTimer);
+    hideTimer = null;
+    if (!String(statusEl.className || '').includes('show')) {
+      statusEl.textContent = '';
+      if (onToggle) onToggle();
+    }
+  }
+
+  function hideStatusEl(immediate = false) {
+    const seq = ++hideSeq;
+    clearTimeout(hideTimer);
+    hideTimer = null;
+    if (statusEl.className === 'status-bar' && !statusEl.textContent) return;
+    statusEl.inert = true;
+    statusEl.className = 'status-bar';
+    if (!immediate && typeof statusEl.getAnimations === 'function') {
+      const anims = statusEl.getAnimations().filter((a) => a && a.playState === 'running');
+      if (anims.length > 0) {
+        hideTimer = setTimeout(() => finishHide(seq), 180);
+        Promise.allSettled(anims.map((a) => a.finished)).then(() => finishHide(seq));
+        return;
+      }
+    }
+    statusEl.textContent = '';
+    if (onToggle) onToggle();
+  }
 
   function clearNow() {
     clearTimeout(timer);
@@ -341,11 +396,7 @@ function createStatusNotifier(statusEl, { durationMs = 2800, onToggle = null } =
     activePersist = false;
     hovered = false;
     focusedInside = false;
-    if (statusEl.className !== 'status-bar' || statusEl.textContent) {
-      statusEl.className = 'status-bar';
-      statusEl.textContent = '';
-      if (onToggle) onToggle();
-    }
+    hideStatusEl(false);
   }
 
   function scheduleDismiss(waitMs) {
@@ -369,9 +420,7 @@ function createStatusNotifier(statusEl, { durationMs = 2800, onToggle = null } =
       remainingMs = 0;
       hovered = false;
       focusedInside = false;
-      statusEl.className = 'status-bar';
-      statusEl.textContent = '';
-      if (onToggle) onToggle();
+      hideStatusEl(false);
     }, waitMs);
   }
 
@@ -411,6 +460,10 @@ function createStatusNotifier(statusEl, { durationMs = 2800, onToggle = null } =
   }
 
   function showStatus(text, isError = false, { persist = false, actionLabel = '', onAction = null, duration = null } = {}) {
+    hideSeq += 1;
+    clearTimeout(hideTimer);
+    hideTimer = null;
+    statusEl.inert = false;
     if (actionLabel && typeof onAction === 'function') {
       const textSpan = document.createElement('span');
       textSpan.className = 'status-bar-text';

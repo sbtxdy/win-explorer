@@ -12,6 +12,7 @@ const ROOT = path.resolve(__dirname, '..');
 const GENERATED_BANNER = '<!-- GENERATED FILE: DO NOT EDIT. Edit ui/ and run "npm run build". -->';
 
 const SHARED_SCRIPTS = [
+  'ui/shared/motion.js',
   'ui/shared/rpc.js',
   'ui/shared/actions.js',
   'ui/shared/context-menu.js',

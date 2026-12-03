@@ -50,8 +50,8 @@
   color: var(--text-info);
   flex-shrink: 0;
   transition:
-    color var(--dur-base) var(--ease-out),
-    background var(--dur-base) var(--ease-out);
+    color var(--motion-dur-enter-base) var(--motion-ease-out),
+    background-color var(--motion-dur-enter-base) var(--motion-ease-out);
 }
 
 .q-kind-badge::before {
@@ -61,7 +61,7 @@
   border-radius: var(--radius-pill);
   background: var(--ring-primary);
   flex-shrink: 0;
-  transition: background var(--dur-base) var(--ease-out);
+  transition: background-color var(--motion-dur-enter-base) var(--motion-ease-out);
 }
 
 .qcard.settled .q-kind-badge {
@@ -112,7 +112,7 @@
   font-variant-numeric: tabular-nums;
   color: var(--text-tertiary);
   flex-shrink: 0;
-  transition: color var(--dur-fast) var(--ease-out);
+  transition: color var(--motion-dur-enter-fast) var(--motion-ease-out);
 }
 
 .q-count.is-complete {
@@ -219,10 +219,10 @@
   user-select: none;
   opacity: 1;
   transition:
-    border-color var(--dur-fast) var(--ease-out),
-    background var(--dur-fast) var(--ease-out),
-    opacity var(--dur-fast) var(--ease-out),
-    transform 180ms var(--ease-spring);
+    border-color var(--motion-dur-micro) var(--motion-ease-out),
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    opacity var(--motion-dur-enter-fast) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 @starting-style {
@@ -273,7 +273,9 @@
   overflow: hidden;
   flex-shrink: 0;
   cursor: zoom-in;
-  transition: transform var(--dur-instant) var(--ease-press);
+  transition:
+    filter var(--motion-dur-micro) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 .file-chip-thumb-btn:hover {
@@ -287,7 +289,7 @@
   height: 100%;
   object-fit: cover;
   opacity: 0;
-  transition: opacity var(--dur-base) var(--ease-out);
+  transition: opacity var(--motion-dur-enter-base) var(--motion-ease-out);
 }
 
 .file-chip-thumb.is-loaded {
@@ -342,9 +344,9 @@
   cursor: pointer;
   border-radius: var(--radius-xs);
   transition:
-    background var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out),
-    transform var(--dur-instant) var(--ease-press);
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    color var(--motion-dur-micro) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 .file-chip-btn:hover {
@@ -380,6 +382,11 @@
   flex-direction: column;
   gap: var(--space-5);
   --fade-size: 14px;
+  transition: opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
+}
+
+.q-body[inert] {
+  opacity: 0.68;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -419,8 +426,8 @@
   --icon-style-spacing: 5px;
   opacity: 1;
   transition:
-    opacity var(--dur-fast) var(--ease-out),
-    transform var(--dur-fast) var(--ease-out);
+    opacity var(--motion-dur-enter-fast) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-crisp);
 }
 
 @starting-style {
@@ -432,7 +439,7 @@
 @media (prefers-reduced-motion: no-preference) {
   @starting-style {
     .q-error-msg {
-      transform: translateY(-4px);
+      transform: translate3d(0, -4px, 0);
     }
   }
 }
@@ -492,8 +499,8 @@
   box-shadow: var(--shadow-xs);
   overflow: hidden;
   transition:
-    border-color var(--dur-fast) var(--ease-out),
-    box-shadow var(--dur-fast) var(--ease-out);
+    border-color var(--motion-dur-enter-fast) var(--motion-ease-out),
+    box-shadow var(--motion-dur-enter-fast) var(--motion-ease-out);
 }
 
 .q-opt {
@@ -512,8 +519,8 @@
   font-family: inherit;
   cursor: pointer;
   transition:
-    background var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out);
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    color var(--motion-dur-micro) var(--motion-ease-out);
 }
 
 /* Inset hairline divider aligned optically with label text */
@@ -526,15 +533,25 @@
   height: 1px;
   background: var(--border-hairline);
   pointer-events: none;
-  transition: opacity var(--dur-fast) var(--ease-out);
+  transition: opacity var(--motion-dur-micro) var(--motion-ease-out);
 }
 
 .q-opt:hover {
   background: var(--surface-hover);
 }
 
+.q-opt[data-pressed="true"] {
+  background: var(--surface-active);
+  transition-duration: var(--motion-dur-press);
+}
+
 .q-opt.selected {
   background: var(--surface-selected);
+}
+
+.q-opt.selected[data-pressed="true"] {
+  background: color-mix(in oklab, var(--surface-selected) 78%, var(--ring-primary) 22%);
+  transition-duration: var(--motion-dur-press);
 }
 
 .q-opt.selected::before,
@@ -566,9 +583,9 @@
   flex-shrink: 0;
   background: transparent;
   transition:
-    border-color var(--dur-fast) var(--ease-out),
-    background var(--dur-fast) var(--ease-out),
-    transform var(--dur-fast) var(--ease-out);
+    border-color var(--motion-dur-micro) var(--motion-ease-out),
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 .q-opt:hover .q-opt-indicator {
@@ -595,8 +612,8 @@
   opacity: 0;
   transform: scale(0.42);
   transition:
-    opacity var(--dur-fast) var(--ease-out),
-    transform 120ms var(--ease-out);
+    opacity var(--motion-dur-exit-fast) var(--motion-ease-exit),
+    transform var(--motion-dur-exit-fast) var(--motion-ease-exit);
 }
 
 .q-opt.selected .q-opt-indicator::after {
@@ -604,8 +621,27 @@
   opacity: 1;
   transform: scale(1);
   transition:
-    opacity var(--dur-fast) var(--ease-out),
-    transform var(--dur-base) var(--ease-spring);
+    opacity var(--motion-dur-enter-fast) var(--motion-ease-out),
+    transform var(--motion-dur-spring-tactile) var(--motion-ease-spring-tactile);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .q-opt[data-pressed="true"] .q-opt-indicator {
+    transform: scale(0.9);
+    transition-duration: var(--motion-dur-press);
+    transition-timing-function: var(--motion-ease-press);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .q-opt-indicator::after {
+    transform: scale(1);
+    transition: opacity var(--motion-dur-micro) var(--motion-ease-out);
+  }
+
+  .q-opt.selected .q-opt-indicator::after {
+    transition: opacity var(--motion-dur-micro) var(--motion-ease-out);
+  }
 }
 
 .q-opt-body {
@@ -674,11 +710,9 @@
   box-shadow: var(--shadow-xs);
   opacity: 1;
   transition:
-    border-color var(--dur-fast) var(--ease-out),
-    background var(--dur-fast) var(--ease-out),
-    box-shadow var(--dur-fast) var(--ease-out),
-    opacity var(--dur-base) var(--ease-out),
-    transform var(--dur-base) var(--ease-out);
+    border-color var(--motion-dur-enter-fast) var(--motion-ease-out),
+    background-color var(--motion-dur-enter-fast) var(--motion-ease-out),
+    box-shadow var(--motion-dur-enter-fast) var(--motion-ease-out);
 }
 
 .q-options > .q-input-box {
@@ -688,20 +722,6 @@
   box-shadow: none;
   background: color-mix(in oklab, var(--surface-grouped-bg) 55%, var(--surface-grouped-card));
   padding: var(--space-3) var(--space-3) var(--space-2-5);
-}
-
-@starting-style {
-  .q-options > .q-input-box {
-    opacity: 0;
-  }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  @starting-style {
-    .q-options > .q-input-box {
-      transform: translateY(-4px);
-    }
-  }
 }
 
 .q-item > .q-input-box:focus-within {
@@ -915,11 +935,12 @@
   flex-shrink: 0;
   cursor: pointer;
   transition:
-    background var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out),
-    opacity var(--dur-fast) var(--ease-out),
-    transform var(--dur-instant) var(--ease-press);
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    border-color var(--motion-dur-micro) var(--motion-ease-out),
+    color var(--motion-dur-micro) var(--motion-ease-out),
+    opacity var(--motion-dur-enter-fast) var(--motion-ease-out),
+    box-shadow var(--motion-dur-micro) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 .q-btn:hover:not(:disabled) {
@@ -958,26 +979,21 @@
   cursor: not-allowed;
 }
 
-@keyframes qViewEnter {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
+@media (prefers-reduced-motion: no-preference) {
+  .q-btn:is([data-pressed="true"], :active):not(:disabled),
+  .file-chip-btn:is([data-pressed="true"], :active),
+  .file-chip-thumb-btn:is([data-pressed="true"], :active) {
+    transform: scale(0.965);
+    transition-duration: var(--motion-dur-press);
+    transition-timing-function: var(--motion-ease-press);
   }
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .q-btn:active:not(:disabled),
-  .file-chip-btn:active,
-  .file-chip-thumb-btn:active {
-    transform: scale(0.97);
-  }
-
-  .q-receipt-list {
-    animation: qViewEnter var(--dur-base) var(--ease-out);
+@media (prefers-reduced-motion: reduce) {
+  .q-btn:is([data-pressed="true"], :active):not(:disabled),
+  .file-chip-btn:is([data-pressed="true"], :active),
+  .file-chip-thumb-btn:is([data-pressed="true"], :active) {
+    filter: brightness(0.93);
   }
 }
 
@@ -1094,10 +1110,12 @@
 }
 
 .img-lightbox-body {
+  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
   padding: var(--space-4);
   background: var(--surface-stage);
 }
@@ -1108,6 +1126,7 @@
   object-fit: contain;
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-sm);
+  transition: opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
 }
 
 .img-lightbox-loading {

@@ -9,12 +9,18 @@ function ensureFilterIndicator() {
   return filterIndicatorEl;
 }
 
-function syncFilterIndicator() {
+function syncFilterIndicator(opts = {}) {
   const indicator = elStatusFilters.querySelector('.filter-indicator');
   const activeChip = Array.from(elStatusFilters.querySelectorAll('.filter-chip')).find(
     (c) => c.getAttribute('aria-pressed') === 'true'
   );
-  positionSlidingIndicator(elStatusFilters, indicator, activeChip, { followY: true });
+  positionSlidingIndicator(elStatusFilters, indicator, activeChip, {
+    followY: true,
+    mode: 'clip',
+    radius: '999px',
+    barHeight: 2,
+    immediate: Boolean(opts.immediate),
+  });
 }
 
 function renderStatusFilters(showFilter) {
@@ -475,12 +481,17 @@ function render() {
     }
     elCountPill.style.display = 'inline-block';
     if (checkedCount !== lastCheckedCount && (checkedCount > 0 || lastCheckedCount > 0)) {
-      pulseCount(elCountPill);
+      pulseCount(elCountPill, checkedCount - lastCheckedCount);
     }
   } else {
     elCountPill.title = '';
     elCountPill.style.display = 'none';
   }
+  const checkedVisibilityChanged = (checkedCount > 0) !== (lastCheckedCount > 0);
+  const hdrFlipBtns = [elBtnAttachAll, elBtnCopyFiles, elBtnCopyAll, elBtnDir, elBtnRefresh];
+  const prevHdrRects = checkedVisibilityChanged && window.WinExplorerMotion
+    ? window.WinExplorerMotion.captureRects(hdrFlipBtns)
+    : null;
   lastCheckedCount = checkedCount;
 
   const isSingleUnchecked = totalAll === 1 && checkedCount === 0 && !isFiltered;
@@ -514,6 +525,12 @@ function render() {
       : '重新检查文件是否存在、大小、修改时间和 git 状态';
   elBtnDir.title = state.sourceDir || '';
   elBtnDir.style.display = state.sourceDir ? 'inline-block' : 'none';
+  if (prevHdrRects && window.WinExplorerMotion) {
+    window.WinExplorerMotion.playFlip(prevHdrRects, hdrFlipBtns, {
+      duration: window.WinExplorerMotion.MOTION_DURATIONS.enterFast,
+      easing: window.WinExplorerMotion.MOTION_EASINGS.springCrisp,
+    });
+  }
   const focusInFilterBar = Boolean(
     document.activeElement && elFilterBar.contains(document.activeElement)
   );
@@ -555,25 +572,56 @@ function render() {
 
   const revealFrom = pendingExpandRevealFrom;
   pendingExpandRevealFrom = -1;
+  const diffMotion = pendingDiffMotion;
+  pendingDiffMotion = null;
   const frag = document.createDocumentFragment();
+  let revealPanelEl = null;
   visibleItems.forEach((item, idx) => {
     const row = createInlineRow(item);
-    if (revealFrom >= 0 && idx >= revealFrom && idx - revealFrom < 12) {
+    if (revealFrom >= 0 && idx >= revealFrom && idx - revealFrom < 16) {
       row.classList.add('row-reveal');
-      if (typeof row.style?.setProperty === 'function') {
-        row.style.setProperty('--reveal-delay', `${(idx - revealFrom) * 14}ms`);
-      }
     }
     frag.appendChild(row);
-    const diffEntry = state.diffs.get(normalizeUiPath(item.path));
+    const key = normalizeUiPath(item.path);
+    const diffEntry = state.diffs.get(key);
     if (diffEntry && canShowDiff(item)) {
       row.classList.add('diff-open');
-      frag.appendChild(createDiffPanel(item, diffEntry));
+      const panelEl = createDiffPanel(item, diffEntry);
+      if (diffMotion && diffMotion.revealKey === key) {
+        revealPanelEl = panelEl;
+      }
+      frag.appendChild(panelEl);
     }
   });
   elList.replaceChildren(frag);
   syncInlineRowActionTabIndex();
   elList.scrollTop = prevScrollTop;
+
+  if (diffMotion && window.WinExplorerMotion) {
+    if (revealPanelEl) {
+      window.WinExplorerMotion.animateClipReveal(revealPanelEl, {
+        key: `inline-diff:${diffMotion.revealKey}`,
+        radius: '10px',
+        duration: window.WinExplorerMotion.MOTION_DURATIONS.enterBase,
+        easing: window.WinExplorerMotion.MOTION_EASINGS.springCrisp,
+      });
+    }
+    if (diffMotion.prevRowRects && diffMotion.prevRowRects.size > 0) {
+      const remapped = new Map();
+      for (const rowEl of elList.querySelectorAll('.row')) {
+        const prevRect = diffMotion.prevRowRects.get(normalizeUiPath(rowEl.dataset?.path));
+        if (prevRect) remapped.set(rowEl, prevRect);
+      }
+      window.WinExplorerMotion.playFlip(remapped, null, {
+        duration: diffMotion.isClosing
+          ? window.WinExplorerMotion.MOTION_DURATIONS.exitBase
+          : window.WinExplorerMotion.MOTION_DURATIONS.enterBase,
+        easing: diffMotion.isClosing
+          ? window.WinExplorerMotion.MOTION_EASINGS.exit
+          : window.WinExplorerMotion.MOTION_EASINGS.springCrisp,
+      });
+    }
+  }
 
   if (listFocusSnapshot) {
     const targetRow = findRowByPath(elList, '.row', listFocusSnapshot.path);

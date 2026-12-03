@@ -92,6 +92,14 @@ let searchTimer = null;
 let loadingBarTimer = null;
 let pendingNavDirection = 'none';
 let lastBatchCount = 0;
+let activeQuickLookZoomPan = null;
+
+function cleanupQuickLookZoomPan() {
+  if (activeQuickLookZoomPan) {
+    activeQuickLookZoomPan.destroy();
+    activeQuickLookZoomPan = null;
+  }
+}
 
 function resetInlineRenameState({ clearPendingRefresh = true } = {}) {
   if (state.renamingPath || state.renamingSubmitting) {
@@ -140,6 +148,8 @@ const el = {
   wrapInternal: document.getElementById('wrap-internal'),
   chkInternal: document.getElementById('chk-internal'),
   rootsBar: document.getElementById('roots-bar'),
+  toolbar: typeof document.querySelector === 'function' ? document.querySelector('.toolbar') : null,
+  hintStrip: typeof document.querySelector === 'function' ? document.querySelector('.hint-strip') : null,
   pathRow: document.getElementById('path-row'),
   btnBack: document.getElementById('btn-back'),
   btnForward: document.getElementById('btn-forward'),
@@ -254,31 +264,54 @@ function cancelInFlightListLoad() {
 
 function playListNavMotion(direction) {
   if (!el.listContainer || !direction || direction === 'none') return;
-  el.listContainer.classList.remove('nav-forward', 'nav-back');
-  void el.listContainer.offsetWidth;
-  if (direction === 'forward' || direction === 'tab-right') {
-    el.listContainer.classList.add('nav-forward');
-  } else if (direction === 'back' || direction === 'tab-left') {
-    el.listContainer.classList.add('nav-back');
+  if (window.WinExplorerMotion && typeof window.WinExplorerMotion.animateDirectionalEnter === 'function') {
+    window.WinExplorerMotion.animateDirectionalEnter(el.listContainer, direction, {
+      distance: 10,
+      duration: 180,
+    });
   }
 }
 
 function showToast(text, isError = false) {
+  const alreadyVisible =
+    el.toast.classList.contains('show') &&
+    (typeof el.toast.matches !== 'function' || el.toast.matches(':popover-open'));
+  const modalOpen = Boolean(el.quickLookDialog.open || el.actionDialog.open);
   el.toast.textContent = text;
   el.toast.classList.toggle('error', Boolean(isError));
   el.toast.classList.add('show');
   if (typeof el.toast.showPopover === 'function') {
     try {
-      // Re-open to promote above any modal dialog currently in the Top Layer.
-      if (typeof el.toast.matches === 'function' && el.toast.matches(':popover-open')) {
-        el.toast.hidePopover();
+      if (alreadyVisible && !modalOpen) {
+        // Already at top layer: smooth micro-pulse in place instead of flicker re-open.
+        if (
+          typeof el.toast.animate === 'function' &&
+          window.WinExplorerMotion &&
+          !window.WinExplorerMotion.prefersReducedMotion()
+        ) {
+          el.toast.animate(
+            [
+              { transform: 'translate3d(-50%, 0, 0) scale(0.98)' },
+              { transform: 'translate3d(-50%, 0, 0) scale(1)' },
+            ],
+            {
+              duration: window.WinExplorerMotion.MOTION_DURATIONS.enterFast,
+              easing: window.WinExplorerMotion.MOTION_EASINGS.springSnappy,
+            }
+          );
+        }
+      } else {
+        // Re-open to promote above any modal dialog currently in the Top Layer.
+        if (typeof el.toast.matches === 'function' && el.toast.matches(':popover-open')) {
+          el.toast.hidePopover();
+        }
+        el.toast.showPopover();
       }
-      el.toast.showPopover();
     } catch {
       // Fall back to .toast.show styling when Popover API is unavailable.
     }
   }
-  if (el.quickLookDialog.open || el.actionDialog.open) {
+  if (modalOpen) {
     announceAria(text, isError);
   }
   clearTimeout(toastTimer);
@@ -337,6 +370,8 @@ const rpc = window.WinExplorerRpc.createBridge({
 
 rpc.onTeardown(() => {
   cleanupActiveMediaPreview();
+  cleanupQuickLookZoomPan();
+  resetPdfQuickLookState();
   cancelSearchTimer();
   clearTimeout(toastTimer);
   if (layoutTransitionSizeRaf && typeof cancelAnimationFrame === 'function') {
@@ -844,8 +879,9 @@ function togglePinPath(targetPath) {
   return enqueuePinMutation(() => {
     const isPinned = isPinnedPath(targetPath);
     return requestPinUpdate(isPinned ? { unpinPath: targetPath } : { pinPath: targetPath }, () => {
-      if (!isPinned && samePath(targetPath, state.currentPath)) {
-        replayAnimClass(el.btnPin, 'ui-star-pop');
+      if (samePath(targetPath, state.currentPath)) {
+        el.btnPin.classList.remove('ui-star-pop', 'ui-star-unpin');
+        replayAnimClass(el.btnPin, isPinned ? 'ui-star-unpin' : 'ui-star-pop');
       }
       showToast(isPinned ? '已取消收藏目录' : '已收藏到快捷栏');
     });
@@ -1002,10 +1038,12 @@ async function cleanPastedCache() {
   }
 }
 
-function openQuickLook(item) {
+function openQuickLook(item, triggerEl = null) {
   if (!item || !item.path) return;
   ctxMenu.close();
   cleanupActiveMediaPreview();
+  cleanupQuickLookZoomPan();
+  window.WinExplorerMotion?.clearExitGhost('sqlite-schema');
   state.quickLookItem = item;
   el.qlTitle.textContent = item.name || item.path;
   el.qlBadge.style.display = item.ext ? 'inline-block' : 'none';
@@ -1021,7 +1059,11 @@ function openQuickLook(item) {
   el.qlBody.appendChild(loading);
   el.qlMeta.textContent = item.path;
   el.btnQlAux.style.display = !item.isDirectory && item.fileUri && rpc.canPreview() ? 'inline-flex' : 'none';
-  openModalDialog(el.quickLookDialog);
+  const originEl =
+    triggerEl ||
+    findRowByPath(el.listContainer, '.file-row', item.path) ||
+    document.activeElement;
+  openModalDialog(el.quickLookDialog, originEl);
   if (typeof el.quickLookDialog.focus === 'function') {
     el.quickLookDialog.focus({ preventScroll: true });
   }
@@ -1118,12 +1160,12 @@ function openNewFolderDialog() {
   el.btnActionConfirm.disabled = false;
   el.btnActionConfirm.textContent = '创建';
   el.btnActionConfirm.className = 'pill-btn primary';
-  openModalDialog(el.actionDialog);
+  openModalDialog(el.actionDialog, el.btnNewFolder);
   el.actionDialogInput.focus();
   el.actionDialogInput.select();
 }
 
-function openTrashConfirmDialog(items) {
+function openTrashConfirmDialog(items, triggerEl = null) {
   const targets = (Array.isArray(items) ? items : [items]).filter((it) => it && it.path);
   if (!targets.length) return;
   ctxMenu.close();
@@ -1154,7 +1196,8 @@ function openTrashConfirmDialog(items) {
   el.btnActionConfirm.disabled = false;
   el.btnActionConfirm.textContent = '移入回收站';
   el.btnActionConfirm.className = 'pill-btn danger-btn';
-  openModalDialog(el.actionDialog);
+  const originEl = triggerEl || document.activeElement;
+  openModalDialog(el.actionDialog, originEl);
   el.btnActionCancel.focus();
 }
 

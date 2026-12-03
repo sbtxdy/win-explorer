@@ -244,12 +244,35 @@ function bindToolbarEvents() {
     barEl.addEventListener('transitioncancel', onLayoutTransitionDone);
   }
 
+  function setPrefsDrawerOpen(nextOpen) {
+    const isOpen = Boolean(nextOpen);
+    const applyState = () => {
+      el.prefsBar.classList.toggle('open', isOpen);
+      el.btnPrefs.classList.toggle('active', isOpen);
+      el.btnPrefs.setAttribute('aria-expanded', String(isOpen));
+      if (isOpen) refreshCacheStatsUi();
+    };
+    const motion = window.WinExplorerMotion;
+    if (motion && typeof motion.animateDrawerToggle === 'function') {
+      motion.animateDrawerToggle(
+        el.prefsBar,
+        isOpen,
+        [el.toolbar, el.hintStrip, el.listContainer],
+        {
+          key: 'browser-prefs',
+          overlayHost: el.app,
+          onMutate: applyState,
+          onDone: () => reportBrowserSizeForTransition(el.prefsBar),
+        }
+      );
+    } else {
+      applyState();
+      reportBrowserSizeForTransition(el.prefsBar);
+    }
+  }
+
   el.btnPrefs.addEventListener('click', () => {
-    const isOpen = el.prefsBar.classList.toggle('open');
-    el.btnPrefs.classList.toggle('active', isOpen);
-    el.btnPrefs.setAttribute('aria-expanded', String(isOpen));
-    if (isOpen) refreshCacheStatsUi();
-    reportBrowserSizeForTransition(el.prefsBar);
+    setPrefsDrawerOpen(!el.prefsBar.classList.contains('open'));
   });
 
   let prefSaveSeq = 0;
@@ -459,7 +482,7 @@ function bindToolbarEvents() {
   });
   el.btnBatchTrash.addEventListener('click', () => {
     const selected = getSelectedItems();
-    if (selected.length) openTrashConfirmDialog(selected);
+    if (selected.length) openTrashConfirmDialog(selected, el.btnBatchTrash);
   });
   el.btnBatchSelectAll.addEventListener('click', selectAllItems);
   el.btnBatchClear.addEventListener('click', clearSelection);
@@ -500,6 +523,8 @@ function bindToolbarEvents() {
   el.quickLookDialog.addEventListener('close', () => {
     quickLookReqSeq += 1;
     cleanupActiveMediaPreview();
+    cleanupQuickLookZoomPan();
+    window.WinExplorerMotion?.clearExitGhost('sqlite-schema');
     state.quickLookItem = null;
     resetPdfQuickLookState();
     resetArchiveQuickLookState();
@@ -528,9 +553,17 @@ function bindToolbarEvents() {
 
   bindHorizontalWheel(el.rootsBar);
   bindHorizontalWheel(el.breadcrumbs);
+  if (window.WinExplorerMotion && typeof window.WinExplorerMotion.attachHorizontalRubberBand === 'function') {
+    const detachRootsRb = window.WinExplorerMotion.attachHorizontalRubberBand(el.rootsBar);
+    const detachCrumbsRb = window.WinExplorerMotion.attachHorizontalRubberBand(el.breadcrumbs);
+    rpc.onTeardown(() => {
+      detachRootsRb();
+      detachCrumbsRb();
+    });
+  }
 
   if (el.tabs && typeof ResizeObserver !== 'undefined') {
-    const tabsObserver = new ResizeObserver(syncTabsIndicator);
+    const tabsObserver = new ResizeObserver(() => syncTabsIndicator({ immediate: true }));
     tabsObserver.observe(el.tabs);
     rpc.onTeardown(() => tabsObserver.disconnect());
   }
@@ -574,11 +607,29 @@ function handleGlobalKeydown(e) {
   if (e.key === 'Escape' && el.prefsBar.classList.contains('open')) {
     if (!isInput || el.prefsBar.contains(e.target)) {
       e.preventDefault();
-      el.prefsBar.classList.remove('open');
-      el.btnPrefs.classList.remove('active');
-      el.btnPrefs.setAttribute('aria-expanded', 'false');
+      const motion = window.WinExplorerMotion;
+      const closePrefs = () => {
+        el.prefsBar.classList.remove('open');
+        el.btnPrefs.classList.remove('active');
+        el.btnPrefs.setAttribute('aria-expanded', 'false');
+      };
+      if (motion && typeof motion.animateDrawerToggle === 'function') {
+        motion.animateDrawerToggle(
+          el.prefsBar,
+          false,
+          [el.toolbar, el.hintStrip, el.listContainer],
+          {
+            key: 'browser-prefs',
+            overlayHost: el.app,
+            onMutate: closePrefs,
+            onDone: () => reportBrowserSizeForTransition(el.prefsBar),
+          }
+        );
+      } else {
+        closePrefs();
+        reportBrowserSizeForTransition(el.prefsBar);
+      }
       focusIfAvailable(el.btnPrefs);
-      reportBrowserSizeForTransition(el.prefsBar);
       return;
     }
   }
@@ -700,7 +751,7 @@ function handleGlobalKeydown(e) {
   if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
     if (onInteractiveControl) return;
     e.preventDefault();
-    openQuickLook(selectedItem);
+    openQuickLook(selectedItem, selectedRow);
     return;
   }
 

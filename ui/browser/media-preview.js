@@ -120,7 +120,19 @@ function renderMediaQuickLook(media) {
   rateGroup.setAttribute('role', 'group');
   rateGroup.setAttribute('aria-label', '播放速度');
 
+  const rateIndicator = document.createElement('span');
+  rateIndicator.className = 'ql-media-rate-indicator';
+  rateIndicator.setAttribute('aria-hidden', 'true');
+  rateGroup.appendChild(rateIndicator);
+
   const rateButtons = [];
+  let activeRateBtn = null;
+  const syncRateIndicator = (immediate = false) => {
+    positionSlidingIndicator(rateGroup, rateIndicator, activeRateBtn, {
+      mode: 'translate',
+      immediate,
+    });
+  };
   for (const rate of MEDIA_PLAYBACK_RATES) {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -128,7 +140,10 @@ function renderMediaQuickLook(media) {
     btn.dataset.rate = String(rate);
     btn.textContent = `${rate}x`;
     btn.setAttribute('aria-pressed', rate === 1 ? 'true' : 'false');
-    if (rate === 1) btn.classList.add('active');
+    if (rate === 1) {
+      btn.classList.add('active');
+      activeRateBtn = btn;
+    }
     btn.addEventListener('click', () => {
       try {
         mediaNode.playbackRate = rate;
@@ -141,6 +156,8 @@ function renderMediaQuickLook(media) {
       }
       btn.classList.add('active');
       btn.setAttribute('aria-pressed', 'true');
+      activeRateBtn = btn;
+      syncRateIndicator(false);
     });
     rateButtons.push(btn);
     rateGroup.appendChild(btn);
@@ -191,6 +208,11 @@ function renderMediaQuickLook(media) {
   }
   activeMediaPreview = { node: mediaNode, objectUrl, token: media.token || null };
   el.qlBody.replaceChildren(wrap);
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => syncRateIndicator(true));
+  } else {
+    syncRateIndicator(true);
+  }
   renderMediaMetaLine(meta);
   mediaNode.setAttribute('src', objectUrl || media.url);
 }

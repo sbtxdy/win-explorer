@@ -25,19 +25,62 @@
   interpolate-size: allow-keywords;
   accent-color: var(--bg-primary-solid);
 
-  /* 1. Motion tokens (restrained, tactile) */
-  --dur-instant: 90ms;
-  --dur-fast: 150ms;
-  --dur-base: 220ms;
-  --dur-slow: 280ms;
-  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
-  --ease-in-out: cubic-bezier(0.32, 0.72, 0, 1);
-  --ease-press: cubic-bezier(0.2, 0, 0, 1);
-  --ease-spring: linear(
-    0, 0.011 1.4%, 0.044 2.9%, 0.17 6.3%, 0.45 12%, 0.72 18.6%,
-    0.903 25.6%, 0.999 32.8%, 1.031 39.2%, 1.035 44.5%,
-    1.024 51.8%, 1.007 62.1%, 0.999 73.6%, 0.999 86.4%, 1
+  /* 1. Unified Apple HIG Motion Tokens (calibrated spring physics + 70-75% exit cadence) */
+  --motion-dur-press: 65ms;
+  --motion-dur-micro: 100ms;
+  --motion-dur-exit-fast: 115ms;
+  --motion-dur-enter-fast: 160ms;
+  --motion-dur-exit-base: 160ms;
+  --motion-dur-enter-base: 220ms;
+  --motion-dur-exit-modal: 175ms;
+  --motion-dur-enter-modal: 250ms;
+  --motion-dur-spring-snappy: 260ms;
+  --motion-dur-spring-tactile: 280ms;
+  --motion-dur-feedback-flash: 680ms;
+  --motion-dur-feedback-copied: 1150ms;
+  --motion-dur-spin-once: 420ms;
+  --motion-dur-spin-loop: 720ms;
+  --motion-dur-spin-handoff: -160ms;
+  --motion-dur-progress-loop: 1150ms;
+
+  --motion-ease-press: cubic-bezier(0.2, 0, 0, 1);
+  --motion-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-ease-exit: cubic-bezier(0.32, 0.72, 0, 1);
+  --motion-ease-in-out: cubic-bezier(0.32, 0.72, 0, 1);
+  /* Critically damped (k=780, c=56, m=1, zeta=1.003, 0% overshoot) */
+  --motion-ease-spring-crisp: linear(
+    0, 0.0958 7.1%, 0.2776 14.3%, 0.4601 21.4%, 0.6129 28.6%, 0.7302 35.7%,
+    0.8158 42.9%, 0.8762 50%, 0.9178 57.1%, 0.946 64.3%, 0.9647 71.4%,
+    0.9772 78.6%, 0.9853 85.7%, 0.9906 92.9%, 1
   );
+  /* High-damped snappy (k=680, c=44, m=1, zeta=0.844, 0.7% settle) */
+  --motion-ease-spring-snappy: linear(
+    0, 0.0805 6.3%, 0.249 12.5%, 0.4343 18.8%, 0.6008 25%, 0.7349 31.3%,
+    0.8348 37.5%, 0.9047 43.8%, 0.9506 50%, 0.9789 56.3%, 0.9951 62.5%,
+    1.0032 68.8%, 1.0066 75%, 1.0072 81.3%, 1.0064 87.5%, 1.0052 93.8%, 1
+  );
+  /* Critically damped gentle (k=560, c=47.4, m=1, zeta=1.002, 0% overshoot) */
+  --motion-ease-spring-gentle: linear(
+    0, 0.0923 7.1%, 0.2693 14.3%, 0.4489 21.4%, 0.6011 28.6%, 0.7193 35.7%,
+    0.8064 42.9%, 0.8686 50%, 0.9119 57.1%, 0.9415 64.3%, 0.9615 71.4%,
+    0.9748 78.6%, 0.9836 85.7%, 0.9894 92.9%, 1
+  );
+  /* Tactile micro-pop for 14-18px icons only (k=760, c=40, m=1, zeta=0.725, 3.6% pop) */
+  --motion-ease-spring-tactile: linear(
+    0, 0.1034 6.3%, 0.3171 12.5%, 0.5436 18.8%, 0.7345 25%, 0.8735 31.3%,
+    0.9624 37.5%, 1.0113 43.8%, 1.0323 50%, 1.0363 56.3%, 1.0315 62.5%,
+    1.0235 68.8%, 1.0153 75%, 1.0087 81.3%, 1.0039 87.5%, 1.001 93.8%, 1
+  );
+
+  /* Backward-compatible semantic duration & easing aliases */
+  --dur-instant: var(--motion-dur-micro);
+  --dur-fast: var(--motion-dur-enter-fast);
+  --dur-base: var(--motion-dur-enter-base);
+  --dur-slow: var(--motion-dur-enter-modal);
+  --ease-out: var(--motion-ease-out);
+  --ease-in-out: var(--motion-ease-in-out);
+  --ease-press: var(--motion-ease-press);
+  --ease-spring: var(--motion-ease-spring-snappy);
 
   /* 2. Surface hierarchy (Apple HIG neutral grays + host theme bridge) */
   --bg-primary: var(--color-background-primary, light-dark(#ffffff, #141416));
@@ -90,9 +133,12 @@
 
   /* 7. Interactive fills & status dots */
   --surface-hover: color-mix(in oklab, var(--text-primary) 4.8%, transparent);
+  --surface-active: color-mix(in oklab, var(--text-primary) 9%, transparent);
   --surface-selected: color-mix(in oklab, var(--ring-primary) 11%, transparent);
   --row-bg-hover: color-mix(in oklab, var(--bg-primary) 95.2%, var(--text-primary) 4.8%);
+  --row-bg-active: color-mix(in oklab, var(--bg-primary) 91%, var(--text-primary) 9%);
   --row-bg-selected: color-mix(in oklab, var(--bg-primary) 89%, var(--ring-primary) 11%);
+  --row-bg-selected-active: color-mix(in oklab, var(--bg-primary) 83%, var(--ring-primary) 17%);
   --kbd-bg: color-mix(in oklab, var(--text-primary) 6%, transparent);
   --dot-added: light-dark(#1b7f4b, #30d158);
   --dot-modified: light-dark(#ad5700, #ff9f0a);
@@ -272,13 +318,56 @@ html:not([data-host-ready]) body {
 }
 
 html[data-host-ready] body {
-  transition: opacity var(--dur-fast) var(--ease-out);
+  transition: opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
+}
+
+:where(button, a, input, select, textarea, [tabindex]) {
+  transition:
+    box-shadow var(--motion-dur-micro) var(--motion-ease-out),
+    outline-color var(--motion-dur-micro) var(--motion-ease-out);
 }
 
 :where(button, a, input, select, textarea, [tabindex]):focus-visible {
   outline: 2px solid var(--ring-primary);
   outline-offset: 2px;
   box-shadow: 0 0 0 4px var(--focus-ring-halo);
+}
+
+/* Ghost exit overlay host for zero-reflow sibling FLIP collapses */
+.motion-ghost-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 20;
+}
+
+.motion-ghost-clip {
+  position: absolute;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* Direct manipulation zoom/pan surfaces */
+.zoom-pan-viewport {
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+}
+
+.zoom-pan-content {
+  transform-origin: center center;
+  cursor: zoom-in;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.zoom-pan-viewport.is-zoomed .zoom-pan-content {
+  cursor: grab;
+}
+
+.zoom-pan-viewport.is-dragging .zoom-pan-content {
+  cursor: grabbing;
 }
 
 .header {
@@ -396,12 +485,19 @@ html[data-host-ready] body {
 }
 
 .flash {
-  animation: flashOk 0.72s var(--ease-out);
+  animation: flashOk var(--motion-dur-feedback-flash) var(--motion-ease-out);
 }
 
 @keyframes uiSpin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
+}
+
+/* Angular velocity matches 360deg/720ms (80deg at 160ms = 38%) for seamless handoff to .is-spinning */
+@keyframes uiSpinOnce {
+  0% { transform: rotate(0deg); }
+  38% { transform: rotate(80deg); }
+  100% { transform: rotate(360deg); }
 }
 
 @keyframes uiCountPop {
@@ -410,14 +506,19 @@ html[data-host-ready] body {
   100% { transform: scale(1); }
 }
 
+@keyframes uiCheckConfirm {
+  0% { transform: scale(0.68); }
+  100% { transform: scale(1); }
+}
+
 @keyframes uiFadeRise {
   from {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translate3d(0, 4px, 0);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translate3d(0, 0, 0);
   }
 }
 
@@ -436,36 +537,63 @@ html[data-host-ready] body {
 
 @media (prefers-reduced-motion: no-preference) {
   .is-copied {
-    animation: uiCopiedHold 1.15s var(--ease-out) 1;
+    animation: uiCopiedHold var(--motion-dur-feedback-copied) var(--motion-ease-out) 1;
+  }
+
+  .is-copied::before {
+    animation: uiCheckConfirm var(--motion-dur-spring-tactile) var(--motion-ease-spring-tactile) 1;
   }
 
   .is-spin-once::before {
-    animation: uiSpin 0.42s var(--ease-out) 1;
+    animation: uiSpinOnce var(--motion-dur-spin-once) var(--motion-ease-out) 1;
   }
 
   .is-spinning::before {
-    animation: uiSpin 0.72s linear infinite;
+    animation: uiSpin var(--motion-dur-spin-loop) linear var(--motion-dur-spin-handoff) infinite;
   }
 
   .ui-count-pop {
-    animation: uiCountPop 0.2s var(--ease-out);
+    animation: uiCountPop var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
   }
 }
 
+/* Reduced Motion: disable spatial displacement/rotation/loops, preserve crisp non-motion state feedback & fades */
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation: none !important;
-    transition: none !important;
-    scroll-behavior: auto !important;
+  :root {
+    --motion-dur-press: 0ms;
+    --motion-dur-micro: 60ms;
+    --motion-dur-exit-fast: 70ms;
+    --motion-dur-enter-fast: 80ms;
+    --motion-dur-exit-base: 75ms;
+    --motion-dur-enter-base: 90ms;
+    --motion-dur-exit-modal: 75ms;
+    --motion-dur-enter-modal: 90ms;
+    --motion-dur-spring-snappy: 80ms;
+    --motion-dur-spring-tactile: 0ms;
+    --motion-ease-spring-crisp: ease-out;
+    --motion-ease-spring-snappy: ease-out;
+    --motion-ease-spring-gentle: ease-out;
+    --motion-ease-spring-tactile: ease-out;
+  }
+
+  html,
+  body,
+  .list,
+  .list-container,
+  .q-body {
+    scroll-behavior: auto;
   }
 
   .is-copied,
   .is-copied:hover:not(:disabled) {
-    color: var(--text-success) !important;
-    border-color: color-mix(in oklab, var(--text-success) 35%, transparent) !important;
-    background: var(--bg-success) !important;
+    color: var(--text-success);
+    border-color: color-mix(in oklab, var(--text-success) 35%, transparent);
+    background: var(--bg-success);
+  }
+
+  /* Tactile non-motion press confirmation (surface luminance shift, zero scale) */
+  :where(.mini-btn, .hdr-btn, .ctx-bar-btn, .ctx-item, .status-bar-action):is([data-pressed="true"], :active):not(:disabled) {
+    filter: brightness(0.93);
   }
 }
 
@@ -490,10 +618,11 @@ html[data-host-ready] body {
   cursor: pointer;
   white-space: nowrap;
   transition:
-    color var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
-    background var(--dur-fast) var(--ease-out),
-    transform var(--dur-instant) var(--ease-press);
+    color var(--motion-dur-micro) var(--motion-ease-out),
+    border-color var(--motion-dur-micro) var(--motion-ease-out),
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    box-shadow var(--motion-dur-micro) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 .mini-btn:hover:not(:disabled) {
@@ -537,14 +666,18 @@ html[data-host-ready] body {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .mini-btn:active:not(:disabled),
-  .hdr-btn:active:not(:disabled),
-  .ctx-bar-btn:active {
-    transform: scale(0.97);
+  .mini-btn:is([data-pressed="true"], :active):not(:disabled),
+  .hdr-btn:is([data-pressed="true"], :active):not(:disabled),
+  .ctx-bar-btn:is([data-pressed="true"], :active) {
+    transform: scale(0.965);
+    transition-duration: var(--motion-dur-press);
+    transition-timing-function: var(--motion-ease-press);
   }
 
-  .ctx-item:active {
+  .ctx-item:is([data-pressed="true"], :active) {
     transform: scale(0.988);
+    transition-duration: var(--motion-dur-press);
+    transition-timing-function: var(--motion-ease-press);
   }
 }
 
@@ -569,10 +702,11 @@ html[data-host-ready] body {
   white-space: nowrap;
   --icon-style-size: 1.08em;
   transition:
-    color var(--dur-fast) var(--ease-out),
-    background var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
-    transform var(--dur-instant) var(--ease-press);
+    color var(--motion-dur-micro) var(--motion-ease-out),
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    border-color var(--motion-dur-micro) var(--motion-ease-out),
+    box-shadow var(--motion-dur-micro) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 .hdr-btn:hover:not(:disabled) {
@@ -629,7 +763,7 @@ html[data-host-ready] body {
   mask: var(--icon-search) no-repeat center / contain;
   pointer-events: none;
   forced-color-adjust: none;
-  transition: background-color var(--dur-fast) var(--ease-out);
+  transition: background-color var(--motion-dur-micro) var(--motion-ease-out);
 }
 
 .search-field:focus-within::before {
@@ -649,9 +783,9 @@ html[data-host-ready] body {
   letter-spacing: var(--ls-sub);
   line-height: var(--lh-sub);
   transition:
-    border-color var(--dur-fast) var(--ease-out),
-    background var(--dur-fast) var(--ease-out),
-    box-shadow var(--dur-fast) var(--ease-out);
+    border-color var(--motion-dur-micro) var(--motion-ease-out),
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    box-shadow var(--motion-dur-micro) var(--motion-ease-out);
 }
 
 .search-field-input::placeholder {
@@ -691,23 +825,41 @@ html[data-host-ready] body {
   font-size: var(--fs-sub);
   --icon-style-size: 12px;
   --icon-style-voffset: 0em;
-  transition:
-    color var(--dur-fast) var(--ease-out),
-    background var(--dur-fast) var(--ease-out),
-    opacity var(--dur-fast) var(--ease-out),
-    transform var(--dur-fast) var(--ease-out);
+  transition-property: color, background-color, opacity, transform, display;
+  transition-duration: var(--motion-dur-micro), var(--motion-dur-micro), var(--motion-dur-enter-fast), var(--motion-dur-enter-fast), var(--motion-dur-exit-fast);
+  transition-timing-function: var(--motion-ease-out), var(--motion-ease-out), var(--motion-ease-out), var(--motion-ease-spring-snappy), var(--motion-ease-exit);
+  transition-behavior: allow-discrete;
+}
+
+.search-field-clear[style*="display: none"],
+.search-field-clear[style*="display:none"] {
+  opacity: 0;
+  transition-duration: var(--motion-dur-exit-fast);
+  transition-timing-function: var(--motion-ease-exit);
+}
+
+@starting-style {
+  .search-field-clear {
+    opacity: 0;
+  }
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .search-field-clear[style*="display: none"],
+  .search-field-clear[style*="display:none"] {
+    transform: translateY(-50%) scale(0.76);
+  }
+
   @starting-style {
     .search-field-clear {
-      opacity: 0;
-      transform: translateY(-50%) scale(0.75);
+      transform: translateY(-50%) scale(0.76);
     }
   }
 
-  .search-field-clear:active {
+  .search-field-clear:is([data-pressed="true"], :active) {
     transform: translateY(-50%) scale(0.88);
+    transition-duration: var(--motion-dur-press);
+    transition-timing-function: var(--motion-ease-press);
   }
 }
 
@@ -735,8 +887,8 @@ html[data-host-ready] body {
   pointer-events: none;
   transform-origin: top left;
   transition-property: opacity, transform, display;
-  transition-duration: 110ms;
-  transition-timing-function: var(--ease-out);
+  transition-duration: var(--motion-dur-exit-fast);
+  transition-timing-function: var(--motion-ease-exit);
   transition-behavior: allow-discrete;
 }
 
@@ -759,7 +911,8 @@ html[data-host-ready] body {
   display: block;
   opacity: 1;
   pointer-events: auto;
-  transition-duration: 170ms;
+  transition-duration: var(--motion-dur-enter-fast), var(--motion-dur-spring-snappy), var(--motion-dur-enter-fast);
+  transition-timing-function: var(--motion-ease-out), var(--motion-ease-spring-snappy), var(--motion-ease-out);
 }
 
 @starting-style {
@@ -822,10 +975,10 @@ html[data-host-ready] body {
   white-space: nowrap;
   cursor: pointer;
   transition:
-    background var(--dur-instant) var(--ease-out),
-    border-color var(--dur-instant) var(--ease-out),
-    color var(--dur-instant) var(--ease-out),
-    transform var(--dur-instant) var(--ease-press);
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    border-color var(--motion-dur-micro) var(--motion-ease-out),
+    color var(--motion-dur-micro) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 .ctx-bar-ico {
@@ -884,9 +1037,9 @@ html[data-host-ready] body {
   text-align: start;
   cursor: pointer;
   transition:
-    background var(--dur-instant) var(--ease-out),
-    color var(--dur-instant) var(--ease-out),
-    transform var(--dur-instant) var(--ease-press);
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    color var(--motion-dur-micro) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 .ctx-item-main {
@@ -966,7 +1119,7 @@ html[data-host-ready] body {
   border-top: 1px solid var(--border-hairline);
 }
 
-/* Native Modal Dialog — Concentric Sheet + Subtle Frosted Backdrop */
+/* Native Modal Dialog — Concentric Sheet + Trigger-Origin Projection + Frosted Backdrop */
 dialog.win-modal {
   flex-direction: column;
   padding: 0;
@@ -979,16 +1132,18 @@ dialog.win-modal {
   max-height: calc(100vh - var(--space-6));
   overflow: hidden;
   opacity: 0;
+  transform-origin: var(--modal-origin, 50% 50%);
   transition-property: opacity, transform, display, overlay;
-  transition-duration: var(--dur-fast);
-  transition-timing-function: var(--ease-out);
+  transition-duration: var(--motion-dur-exit-modal);
+  transition-timing-function: var(--motion-ease-exit);
   transition-behavior: allow-discrete;
 }
 
 dialog.win-modal[open] {
   display: flex;
   opacity: 1;
-  transition-duration: var(--dur-slow);
+  transition-duration: var(--motion-dur-enter-fast), var(--motion-dur-enter-modal), var(--motion-dur-enter-modal), var(--motion-dur-enter-modal);
+  transition-timing-function: var(--motion-ease-out), var(--motion-ease-spring-gentle), var(--motion-ease-out), var(--motion-ease-out);
 }
 
 @starting-style {
@@ -999,16 +1154,16 @@ dialog.win-modal[open] {
 
 @media (prefers-reduced-motion: no-preference) {
   dialog.win-modal {
-    transform: translateY(8px) scale(0.965);
+    transform: translate3d(var(--modal-tx, 0px), var(--modal-ty, 8px), 0) scale(0.965);
   }
 
   dialog.win-modal[open] {
-    transform: translateY(0) scale(1);
+    transform: translate3d(0, 0, 0) scale(1);
   }
 
   @starting-style {
     dialog.win-modal[open] {
-      transform: translateY(8px) scale(0.965);
+      transform: translate3d(var(--modal-tx, 0px), var(--modal-ty, 8px), 0) scale(0.965);
     }
   }
 }
@@ -1028,8 +1183,8 @@ dialog.win-modal::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
   transition-property: background-color, backdrop-filter, display, overlay;
-  transition-duration: var(--dur-fast);
-  transition-timing-function: var(--ease-out);
+  transition-duration: var(--motion-dur-exit-modal);
+  transition-timing-function: var(--motion-ease-exit);
   transition-behavior: allow-discrete;
 }
 
@@ -1037,7 +1192,8 @@ dialog.win-modal[open]::backdrop {
   background: var(--surface-backdrop);
   backdrop-filter: var(--backdrop-blur);
   -webkit-backdrop-filter: var(--backdrop-blur);
-  transition-duration: var(--dur-slow);
+  transition-duration: var(--motion-dur-enter-modal);
+  transition-timing-function: var(--motion-ease-out);
 }
 
 @starting-style {
@@ -1045,6 +1201,13 @@ dialog.win-modal[open]::backdrop {
     background: var(--surface-backdrop-clear);
     backdrop-filter: blur(0px);
     -webkit-backdrop-filter: blur(0px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  dialog.win-modal::backdrop,
+  dialog.win-modal[open]::backdrop {
+    transition-property: background-color, display, overlay;
   }
 }
 
@@ -1097,16 +1260,14 @@ dialog.win-modal[open]::backdrop {
   border-top: 1px solid var(--border-hairline);
 }
 
-/* Status Banner */
+/* Status Banner (compositor enter/exit without text vanishing early) */
 .status-bar {
   flex-shrink: 0;
-  display: flex;
+  display: none;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  height: 0;
-  padding: 0 var(--card-pad-x, var(--space-4));
-  overflow: hidden;
+  padding: var(--space-2) var(--card-pad-x, var(--space-4));
   opacity: 0;
   font-size: var(--fs-caption);
   font-weight: var(--fw-medium);
@@ -1114,20 +1275,44 @@ dialog.win-modal[open]::backdrop {
   line-height: var(--lh-caption);
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
-  border-top: 0 solid var(--border-hairline);
+  border-top: 1px solid var(--border-hairline);
   background: var(--bg-secondary);
   color: var(--text-info);
   pointer-events: none;
-  transition: opacity var(--dur-fast) var(--ease-out);
+  transition-property: opacity, transform, background-color, color, display;
+  transition-duration: var(--motion-dur-exit-fast);
+  transition-timing-function: var(--motion-ease-exit);
+  transition-behavior: allow-discrete;
 }
 
 .status-bar.show {
-  height: auto;
-  padding: var(--space-2) var(--card-pad-x, var(--space-4));
-  overflow: visible;
+  display: flex;
   opacity: 1;
-  border-top-width: 1px;
   pointer-events: auto;
+  transition-duration: var(--motion-dur-enter-fast), var(--motion-dur-enter-base), var(--motion-dur-enter-fast), var(--motion-dur-enter-fast), var(--motion-dur-enter-fast);
+  transition-timing-function: var(--motion-ease-out), var(--motion-ease-spring-crisp), var(--motion-ease-out), var(--motion-ease-out), var(--motion-ease-out);
+}
+
+@starting-style {
+  .status-bar.show {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .status-bar {
+    transform: translate3d(0, 4px, 0);
+  }
+
+  .status-bar.show {
+    transform: translate3d(0, 0, 0);
+  }
+
+  @starting-style {
+    .status-bar.show {
+      transform: translate3d(0, 4px, 0);
+    }
+  }
 }
 
 .status-bar.error {
@@ -1157,8 +1342,8 @@ dialog.win-modal[open]::backdrop {
   cursor: pointer;
   white-space: nowrap;
   transition:
-    background var(--dur-fast) var(--ease-out),
-    transform var(--dur-instant) var(--ease-press);
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 .status-bar-action:hover:not(:disabled) {
@@ -1172,12 +1357,14 @@ dialog.win-modal[open]::backdrop {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .status-bar-action:active {
+  .status-bar-action:is([data-pressed="true"], :active):not(:disabled) {
     transform: scale(0.96);
+    transition-duration: var(--motion-dur-press);
+    transition-timing-function: var(--motion-ease-press);
   }
 }
 
-/* Shared Row Actions Overlay & Empty Actions */
+/* Shared Row Actions Overlay & Empty Actions (brisk exit prevents hover trail on fast list scan) */
 .actions,
 .row-actions {
   position: absolute;
@@ -1193,16 +1380,16 @@ dialog.win-modal[open]::backdrop {
   visibility: hidden;
   pointer-events: none;
   transition:
-    opacity var(--dur-fast) var(--ease-out),
-    transform var(--dur-fast) var(--ease-out),
-    visibility 0s linear var(--dur-fast);
+    opacity var(--motion-dur-exit-fast) var(--motion-ease-exit),
+    transform var(--motion-dur-exit-fast) var(--motion-ease-exit),
+    visibility 0s linear var(--motion-dur-exit-fast);
   flex-shrink: 0;
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .actions,
   .row-actions {
-    transform: translateX(4px);
+    transform: translate3d(4px, 0, 0);
   }
 }
 

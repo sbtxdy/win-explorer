@@ -5,6 +5,7 @@ html, body {
 .app {
   container-type: inline-size;
   container-name: browser-app;
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100vh;
@@ -43,9 +44,8 @@ html, body {
   opacity: 0;
   pointer-events: none;
   transition:
-    transform var(--dur-base) var(--ease-in-out),
-    width var(--dur-base) var(--ease-in-out),
-    opacity var(--dur-fast) var(--ease-out);
+    transform var(--motion-dur-enter-base) var(--motion-ease-spring-snappy),
+    opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
 }
 
 .tabs.has-indicator .tabs-indicator {
@@ -69,10 +69,10 @@ html, body {
   cursor: pointer;
   white-space: nowrap;
   transition:
-    color var(--dur-fast) var(--ease-out),
-    background var(--dur-fast) var(--ease-out),
-    box-shadow var(--dur-fast) var(--ease-out),
-    transform var(--dur-instant) var(--ease-press);
+    color var(--motion-dur-micro) var(--motion-ease-out),
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    box-shadow var(--motion-dur-micro) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 .tab-btn:hover:not(.active) {
@@ -120,10 +120,11 @@ html, body {
   cursor: pointer;
   white-space: nowrap;
   transition:
-    background var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out),
-    transform var(--dur-instant) var(--ease-press);
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    border-color var(--motion-dur-micro) var(--motion-ease-out),
+    color var(--motion-dur-micro) var(--motion-ease-out),
+    box-shadow var(--motion-dur-micro) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 .icon-btn {
@@ -200,20 +201,39 @@ html, body {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .icon-btn:active:not(:disabled),
-  .pill-btn:active:not(:disabled),
-  .tab-btn:active,
-  .root-chip:active:not(.invalid),
-  .crumb-btn:active {
-    transform: scale(0.97);
+  .icon-btn:is([data-pressed="true"], :active):not(:disabled),
+  .pill-btn:is([data-pressed="true"], :active):not(:disabled),
+  .tab-btn:is([data-pressed="true"], :active),
+  .root-chip:is([data-pressed="true"], :active):not(.invalid),
+  .crumb-btn:is([data-pressed="true"], :active),
+  .ql-pdf-tab:is([data-pressed="true"], :active),
+  .ql-sqlite-btn:is([data-pressed="true"], :active):not(:disabled),
+  .ql-archive-crumb:is([data-pressed="true"], :active),
+  .ql-media-rate:is([data-pressed="true"], :active) {
+    transform: scale(0.965);
+    transition-duration: var(--motion-dur-press);
+    transition-timing-function: var(--motion-ease-press);
   }
 
   #btn-prefs::before {
-    transition: transform var(--dur-base) var(--ease-out);
+    transition: transform var(--motion-dur-exit-base) var(--motion-ease-exit);
   }
 
   #btn-prefs.active::before {
     transform: rotate(45deg);
+    transition: transform var(--motion-dur-enter-base) var(--motion-ease-spring-snappy);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tabs-indicator,
+  .ql-pdf-mode-indicator,
+  .ql-media-rate-indicator {
+    transition: opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
+  }
+
+  :where(.icon-btn, .pill-btn, .tab-btn, .root-chip:not(.invalid), .crumb-btn, .ql-pdf-tab, .ql-sqlite-btn, .ql-archive-crumb, .ql-media-rate):is([data-pressed="true"], :active):not(:disabled) {
+    filter: brightness(0.93);
   }
 }
 
@@ -266,9 +286,9 @@ html, body {
   --icon-style-size: 12.5px;
   --icon-style-spacing: 0px;
   transition:
-    color var(--dur-fast) var(--ease-out),
-    background var(--dur-fast) var(--ease-out),
-    transform var(--dur-instant) var(--ease-press);
+    color var(--motion-dur-micro) var(--motion-ease-out),
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 .root-chip:focus-visible {
@@ -312,7 +332,7 @@ html, body {
   opacity: 0.82;
 }
 
-/* Collapsible Preferences Drawer */
+/* Collapsible Preferences Drawer (zero-reflow clip-path + sibling FLIP driven by WinExplorerMotion) */
 .prefs-bar {
   --prefs-pad-x: var(--space-4);
   --prefs-pad-y: var(--space-2-5);
@@ -320,55 +340,29 @@ html, body {
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-2-5) var(--space-4);
-  padding: 0 var(--prefs-pad-x);
-  block-size: 0;
-  opacity: 0;
-  overflow: hidden;
+  padding: var(--prefs-pad-y) var(--prefs-pad-x);
   background: color-mix(in oklab, var(--bg-tertiary) 45%, var(--bg-secondary));
-  border-top: 0 solid var(--border-hairline);
-  border-bottom: 0 solid var(--border-hairline);
+  border-top: 1px solid var(--border-hairline);
+  border-bottom: 1px solid var(--border-hairline);
   font-size: var(--fs-sub);
   letter-spacing: var(--ls-sub);
   color: var(--text-secondary);
   flex-shrink: 0;
   --pill-bg: var(--surface-elevated);
-  transition-property: block-size, padding-block, opacity, border-top-width, border-bottom-width, overflow-y, display;
-  transition-duration: var(--dur-fast);
-  transition-timing-function: var(--ease-in-out), var(--ease-in-out), var(--ease-in-out), var(--ease-in-out), var(--ease-in-out), step-start, var(--ease-in-out);
-  transition-behavior: allow-discrete;
 }
 
 .prefs-bar.open {
   display: flex;
   flex-shrink: 1;
   min-height: 36px;
-  block-size: auto;
-  padding: var(--prefs-pad-y) var(--prefs-pad-x);
-  opacity: 1;
-  border-top-width: 1px;
-  border-bottom-width: 1px;
   max-height: min(220px, 40vh);
   overflow-y: auto;
   overscroll-behavior: contain;
   scroll-padding-block: var(--space-1);
-  transition-duration: var(--dur-base);
-  transition-timing-function: var(--ease-in-out), var(--ease-in-out), var(--ease-in-out), var(--ease-in-out), var(--ease-in-out), step-end, var(--ease-in-out);
 }
 
 .app:has(.batch-bar.is-open) .prefs-bar.open {
   max-height: min(120px, 22vh);
-}
-
-@starting-style {
-  .prefs-bar.open {
-    min-height: 0;
-    block-size: 0;
-    padding-block: 0;
-    opacity: 0;
-    border-top-width: 0;
-    border-bottom-width: 0;
-    overflow-y: hidden;
-  }
 }
 
 .prefs-label {
@@ -410,7 +404,7 @@ html, body {
   overflow: hidden;
   pointer-events: none;
   opacity: 0;
-  transition: opacity var(--dur-fast) var(--ease-out);
+  transition: opacity var(--motion-dur-exit-fast) var(--motion-ease-exit);
 }
 
 .loading-bar::after {
@@ -426,33 +420,44 @@ html, body {
 
 .loading-bar.active {
   opacity: 1;
+  transition-duration: var(--motion-dur-enter-fast);
+  transition-timing-function: var(--motion-ease-out);
 }
 
 @keyframes uiStarPop {
+  0% { transform: scale(0.84); }
+  100% { transform: scale(1); }
+}
+
+@keyframes uiStarUnpin {
   0% { transform: scale(1); }
-  42% { transform: scale(1.22); }
+  45% { transform: scale(0.86); }
   100% { transform: scale(1); }
 }
 
 @keyframes uiProgressSlide {
-  0% { transform: translateX(-100%) scaleX(0.32); }
-  55% { transform: translateX(70%) scaleX(0.55); }
-  100% { transform: translateX(260%) scaleX(0.38); }
+  0% { transform: translate3d(-100%, 0, 0) scaleX(0.32); }
+  55% { transform: translate3d(70%, 0, 0) scaleX(0.55); }
+  100% { transform: translate3d(260%, 0, 0) scaleX(0.38); }
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .ui-star-pop::before {
-    animation: uiStarPop 0.32s var(--ease-spring);
+    animation: uiStarPop var(--motion-dur-spring-tactile) var(--motion-ease-spring-tactile);
+  }
+
+  .ui-star-unpin::before {
+    animation: uiStarUnpin var(--motion-dur-enter-fast) var(--motion-ease-out);
   }
 
   .loading-bar::after {
     width: 42%;
     opacity: 0.85;
-    transform: translateX(-100%);
+    transform: translate3d(-100%, 0, 0);
   }
 
   .loading-bar.active::after {
-    animation: uiProgressSlide 1.15s var(--ease-in-out) infinite;
+    animation: uiProgressSlide var(--motion-dur-progress-loop) var(--motion-ease-in-out) infinite;
   }
 }
 
@@ -506,9 +511,9 @@ html, body {
   cursor: pointer;
   white-space: nowrap;
   transition:
-    background var(--dur-instant) var(--ease-out),
-    color var(--dur-instant) var(--ease-out),
-    transform var(--dur-instant) var(--ease-press);
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    color var(--motion-dur-micro) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 .crumb-btn:focus-visible {
@@ -547,6 +552,16 @@ html, body {
   font-size: var(--fs-sub);
   font-family: var(--font-mono-ui);
   box-shadow: 0 0 0 3px var(--focus-ring-halo);
+  transition:
+    opacity var(--motion-dur-enter-fast) var(--motion-ease-out),
+    box-shadow var(--motion-dur-enter-fast) var(--motion-ease-out);
+}
+
+@starting-style {
+  .path-input {
+    opacity: 0;
+    box-shadow: 0 0 0 0 transparent;
+  }
 }
 
 .path-input:focus-visible {
@@ -581,9 +596,10 @@ html, body {
   letter-spacing: var(--ls-sub);
   cursor: pointer;
   transition:
-    border-color var(--dur-fast) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out);
+    border-color var(--motion-dur-micro) var(--motion-ease-out),
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    color var(--motion-dur-micro) var(--motion-ease-out),
+    box-shadow var(--motion-dur-micro) var(--motion-ease-out);
 }
 
 .select-sort:hover {
@@ -652,38 +668,6 @@ html, body {
   box-shadow: none;
 }
 
-@keyframes listSlideForward {
-  from {
-    opacity: 0.45;
-    transform: translateX(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-@keyframes listSlideBack {
-  from {
-    opacity: 0.45;
-    transform: translateX(-8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .list-container.nav-forward {
-    animation: listSlideForward 180ms var(--ease-out);
-  }
-
-  .list-container.nav-back {
-    animation: listSlideBack 180ms var(--ease-out);
-  }
-}
-
 .file-row {
   position: relative;
   --row-bg: var(--bg-primary);
@@ -695,7 +679,7 @@ html, body {
   border-radius: var(--radius-item);
   cursor: default;
   user-select: none;
-  transition: background var(--dur-instant) var(--ease-out);
+  transition: background-color var(--motion-dur-micro) var(--motion-ease-out);
 }
 
 .file-row + .file-row {
@@ -712,6 +696,18 @@ html, body {
   background: var(--row-bg);
 }
 
+.file-row[data-pressed="true"] {
+  --row-bg: var(--row-bg-active);
+  background: var(--row-bg);
+  transition-duration: var(--motion-dur-press);
+}
+
+.file-row.selected[data-pressed="true"] {
+  --row-bg: var(--row-bg-selected-active);
+  background: var(--row-bg);
+  transition-duration: var(--motion-dur-press);
+}
+
 .file-icon {
   width: 18px;
   height: 18px;
@@ -721,7 +717,7 @@ html, body {
   flex-shrink: 0;
   color: var(--text-secondary);
   --icon-style-size: 15px;
-  transition: color var(--dur-instant) var(--ease-out);
+  transition: color var(--motion-dur-micro) var(--motion-ease-out);
 }
 
 .file-row.is-dir .file-icon {
@@ -802,7 +798,7 @@ html, body {
   line-height: var(--lh-caption);
   color: var(--text-tertiary);
   margin-inline-end: var(--space-1);
-  transition: opacity var(--dur-fast) var(--ease-out);
+  transition: opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
 }
 
 .file-row.selected .file-sub,
@@ -820,10 +816,10 @@ html, body {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
-  transform: translateX(0);
+  transform: translate3d(0, 0, 0);
   transition:
-    opacity var(--dur-fast) var(--ease-out),
-    transform var(--dur-fast) var(--ease-out),
+    opacity var(--motion-dur-enter-fast) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-crisp),
     visibility 0s linear 0s;
 }
 
@@ -938,6 +934,16 @@ html, body {
   font-family: inherit;
   font-size: var(--fs-body);
   box-shadow: 0 0 0 3px var(--focus-ring-halo);
+  transition:
+    opacity var(--motion-dur-enter-fast) var(--motion-ease-out),
+    box-shadow var(--motion-dur-enter-fast) var(--motion-ease-out);
+}
+
+@starting-style {
+  .inline-rename-input {
+    opacity: 0;
+    box-shadow: 0 0 0 0 transparent;
+  }
 }
 
 .inline-rename-input:focus-visible {
@@ -966,8 +972,8 @@ html, body {
   opacity: 0;
   pointer-events: none;
   transition-property: opacity, transform, display;
-  transition-duration: var(--dur-base);
-  transition-timing-function: var(--ease-out);
+  transition-duration: var(--motion-dur-exit-base);
+  transition-timing-function: var(--motion-ease-exit);
   transition-behavior: allow-discrete;
 }
 
@@ -983,6 +989,8 @@ html, body {
 .batch-bar.is-open {
   opacity: 1;
   pointer-events: auto;
+  transition-duration: var(--motion-dur-enter-fast), var(--motion-dur-enter-base), var(--motion-dur-enter-base);
+  transition-timing-function: var(--motion-ease-out), var(--motion-ease-spring-snappy), var(--motion-ease-out);
 }
 
 @starting-style {
@@ -993,16 +1001,16 @@ html, body {
 
 @media (prefers-reduced-motion: no-preference) {
   .batch-bar {
-    transform: translateY(8px);
+    transform: translate3d(0, 8px, 0);
   }
 
   .batch-bar.is-open {
-    transform: translateY(0);
+    transform: translate3d(0, 0, 0);
   }
 
   @starting-style {
     .batch-bar.is-open {
-      transform: translateY(8px);
+      transform: translate3d(0, 8px, 0);
     }
   }
 }
@@ -1125,14 +1133,16 @@ html, body {
 
 @media (prefers-reduced-motion: no-preference) {
   .ql-content-enter {
-    animation: uiFadeRise 180ms var(--ease-out);
+    animation: uiFadeRise var(--motion-dur-enter-fast) var(--motion-ease-spring-crisp);
   }
 }
 
 .ql-img-wrap {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
   padding: var(--space-4);
   background: var(--surface-stage);
 }
@@ -1240,6 +1250,7 @@ html, body {
 
 /* Concentric Segmented Mode Group: outer 8px, pad 2px -> inner 6px */
 .ql-pdf-mode-group {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: var(--space-0-5);
@@ -1248,7 +1259,28 @@ html, body {
   background: var(--bg-tertiary);
 }
 
+.ql-pdf-mode-indicator {
+  position: absolute;
+  top: var(--space-0-5);
+  bottom: var(--space-0-5);
+  left: 0;
+  border-radius: var(--radius-xs);
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-xs);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform var(--motion-dur-enter-base) var(--motion-ease-spring-snappy),
+    opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
+}
+
+.ql-pdf-mode-group.has-indicator .ql-pdf-mode-indicator {
+  opacity: 1;
+}
+
 .ql-pdf-tab {
+  position: relative;
+  z-index: 1;
   appearance: none;
   min-block-size: var(--ctrl-min-h-sm);
   border: 0;
@@ -1262,8 +1294,9 @@ html, body {
   border-radius: var(--radius-xs);
   cursor: pointer;
   transition:
-    color var(--dur-fast) var(--ease-out),
-    background var(--dur-fast) var(--ease-out);
+    color var(--motion-dur-micro) var(--motion-ease-out),
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 .ql-pdf-tab:hover {
@@ -1275,6 +1308,11 @@ html, body {
   color: var(--text-primary);
   font-weight: var(--fw-semibold);
   box-shadow: var(--shadow-xs);
+}
+
+.ql-pdf-mode-group.has-indicator .ql-pdf-tab.active {
+  background: transparent;
+  box-shadow: none;
 }
 
 .ql-pdf-pager {
@@ -1347,17 +1385,19 @@ html, body {
 }
 
 .ql-pdf-page-wrap {
+  position: relative;
   display: flex;
-  align-items: flex-start;
-  justify-content: safe center;
+  align-items: center;
+  justify-content: center;
   padding: var(--space-3);
   background: var(--surface-stage);
-  overflow: auto;
+  overflow: hidden;
 }
 
 .ql-pdf-page-img {
   display: block;
   max-width: 100%;
+  max-height: max(120px, calc(100vh - 260px));
   height: auto;
   border-radius: var(--radius-xs);
   background: var(--surface-paper);
@@ -1366,9 +1406,7 @@ html, body {
 }
 
 .ql-pdf-page-img.is-zoomed {
-  max-width: none;
-  width: 145%;
-  cursor: zoom-out;
+  cursor: grab;
 }
 
 /* SQLite Quick Look (clean horizontal hairline table, unified controls) */
@@ -1439,8 +1477,9 @@ html, body {
   letter-spacing: var(--ls-caption);
   cursor: pointer;
   transition:
-    background var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out);
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    color var(--motion-dur-micro) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 .ql-sqlite-btn:hover:not(:disabled) {
@@ -1596,9 +1635,9 @@ html, body {
   font-family: inherit;
   font-size: var(--fs-sub);
   transition:
-    border-color var(--dur-fast) var(--ease-out),
-    background var(--dur-fast) var(--ease-out),
-    box-shadow var(--dur-fast) var(--ease-out);
+    border-color var(--motion-dur-micro) var(--motion-ease-out),
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    box-shadow var(--motion-dur-micro) var(--motion-ease-out);
 }
 
 .ql-archive-search:focus,
@@ -1638,8 +1677,9 @@ html, body {
   cursor: pointer;
   white-space: nowrap;
   transition:
-    background var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out);
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    color var(--motion-dur-micro) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 .ql-archive-crumb:hover {
@@ -1688,12 +1728,17 @@ html, body {
   text-align: start;
   cursor: pointer;
   transition:
-    background var(--dur-instant) var(--ease-out),
-    color var(--dur-instant) var(--ease-out);
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    color var(--motion-dur-micro) var(--motion-ease-out);
 }
 
 .ql-archive-row:hover {
   background: var(--surface-hover);
+}
+
+.ql-archive-row[data-pressed="true"] {
+  background: var(--surface-active);
+  transition-duration: var(--motion-dur-press);
 }
 
 .ql-archive-row[aria-selected="true"],
@@ -1786,17 +1831,6 @@ html, body {
   padding: var(--space-4) var(--space-3);
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .ql-archive-row:active,
-  .ql-archive-crumb:active {
-    transform: scale(0.985);
-  }
-
-  .ql-archive-list {
-    animation: uiFadeRise 150ms var(--ease-out);
-  }
-}
-
 /* Media Quick Look */
 .ql-media-wrap {
   display: flex;
@@ -1837,38 +1871,68 @@ html, body {
 }
 
 .ql-media-rates {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
+  gap: var(--space-0-5);
+  padding: var(--space-0-5);
+  border-radius: var(--radius-sm);
+  background: var(--bg-tertiary);
+}
+
+.ql-media-rate-indicator {
+  position: absolute;
+  top: var(--space-0-5);
+  bottom: var(--space-0-5);
+  left: 0;
+  border-radius: var(--radius-xs);
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-xs);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform var(--motion-dur-enter-base) var(--motion-ease-spring-snappy),
+    opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
+}
+
+.ql-media-rates.has-indicator .ql-media-rate-indicator {
+  opacity: 1;
 }
 
 .ql-media-rate {
+  position: relative;
+  z-index: 1;
   min-block-size: var(--ctrl-min-h-sm);
-  min-inline-size: var(--target-min);
-  padding: var(--space-0-5) var(--space-2);
+  min-inline-size: 46px;
+  padding: var(--space-0-5) var(--space-1-5);
   border-radius: var(--radius-xs);
   border: 1px solid transparent;
-  background: var(--surface-pill);
+  background: transparent;
   color: var(--text-secondary);
   font-size: var(--fs-caption);
   font-weight: var(--fw-medium);
   font-family: var(--font-mono-ui);
   font-variant-numeric: tabular-nums;
+  text-align: center;
   cursor: pointer;
   transition:
-    background var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out);
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    color var(--motion-dur-micro) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
-.ql-media-rate:hover {
-  background: var(--surface-pill-hover);
+.ql-media-rate:hover:not(.active) {
   color: var(--text-primary);
 }
 
 .ql-media-rate.active {
-  background: var(--bg-info);
+  background: var(--surface-elevated);
   color: var(--text-info);
   font-weight: var(--fw-semibold);
+}
+
+.ql-media-rates.has-indicator .ql-media-rate.active {
+  background: transparent;
 }
 
 .ql-media-info {
@@ -1963,8 +2027,8 @@ html, body {
   font-family: inherit;
   font-size: var(--fs-body);
   transition:
-    border-color var(--dur-fast) var(--ease-out),
-    box-shadow var(--dur-fast) var(--ease-out);
+    border-color var(--motion-dur-micro) var(--motion-ease-out),
+    box-shadow var(--motion-dur-micro) var(--motion-ease-out);
 }
 
 .action-dialog-input:focus {
@@ -2026,8 +2090,8 @@ html, body {
   opacity: 0;
   pointer-events: none;
   transition-property: opacity, transform, display, overlay;
-  transition-duration: var(--dur-fast);
-  transition-timing-function: var(--ease-out);
+  transition-duration: var(--motion-dur-exit-base);
+  transition-timing-function: var(--motion-ease-exit);
   transition-behavior: allow-discrete;
   width: max-content;
   max-width: calc(100vw - var(--space-6));
@@ -2046,7 +2110,8 @@ html, body {
 
 .toast:is(:popover-open, .show) {
   opacity: 1;
-  transition-duration: var(--dur-base);
+  transition-duration: var(--motion-dur-enter-fast), var(--motion-dur-enter-base), var(--motion-dur-enter-base), var(--motion-dur-enter-base);
+  transition-timing-function: var(--motion-ease-out), var(--motion-ease-spring-snappy), var(--motion-ease-out), var(--motion-ease-out);
 }
 
 @starting-style {
@@ -2057,16 +2122,16 @@ html, body {
 
 @media (prefers-reduced-motion: no-preference) {
   .toast {
-    transform: translateX(-50%) translateY(10px) scale(0.96);
+    transform: translate3d(-50%, 10px, 0) scale(0.96);
   }
 
   .toast:is(:popover-open, .show) {
-    transform: translateX(-50%) translateY(0) scale(1);
+    transform: translate3d(-50%, 0, 0) scale(1);
   }
 
   @starting-style {
     .toast:popover-open {
-      transform: translateX(-50%) translateY(10px) scale(0.96);
+      transform: translate3d(-50%, 10px, 0) scale(0.96);
     }
   }
 }

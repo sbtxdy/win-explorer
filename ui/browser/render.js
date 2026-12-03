@@ -122,10 +122,13 @@ function syncSearchPlaceholder() {
   }
 }
 
-function syncTabsIndicator() {
+function syncTabsIndicator(opts = {}) {
   if (!el.tabs || !el.tabsIndicator) return;
   const activeTab = state.mode === 'directory' ? el.tabDir : el.tabArtifacts;
-  positionSlidingIndicator(el.tabs, el.tabsIndicator, activeTab);
+  positionSlidingIndicator(el.tabs, el.tabsIndicator, activeTab, {
+    mode: 'translate',
+    immediate: Boolean(opts.immediate),
+  });
 }
 
 function renderTabsAndToolbar() {
@@ -344,7 +347,7 @@ function renderBatchBar() {
   const existing = selected.filter((it) => it.exists !== false && !it.isBrokenLink);
   el.batchCount.textContent = `已选 ${selected.length} 项`;
   if (wasVisible && lastBatchCount > 0 && lastBatchCount !== selected.length) {
-    pulseCount(el.batchCount);
+    pulseCount(el.batchCount, selected.length - lastBatchCount);
   }
   lastBatchCount = selected.length;
   const nextAttach = Boolean(caps && caps.updateModelContext) ? 'inline-flex' : 'none';
@@ -433,6 +436,7 @@ function renderQuickLookBody(preview, item, seq) {
   el.qlBadge.style.display = 'inline-block';
 
   el.qlBody.replaceChildren();
+  cleanupQuickLookZoomPan();
   if (preview.kind === 'image' && preview.dataUrl) {
     const wrap = document.createElement('div');
     wrap.className = 'ql-img-wrap ql-content-enter';
@@ -442,6 +446,14 @@ function renderQuickLookBody(preview, item, seq) {
     img.alt = meta.name || '图片预览';
     wrap.appendChild(img);
     el.qlBody.appendChild(wrap);
+    if (window.WinExplorerMotion) {
+      activeQuickLookZoomPan = window.WinExplorerMotion.attachZoomPanSurface(wrap, img, {
+        minScale: 1,
+        maxScale: 4,
+        toggleScale: 2.2,
+        allowClickToggle: true,
+      });
+    }
   } else if (preview.kind === 'text') {
     renderQuickLookText(el.qlBody, preview, item, seq);
   } else {
@@ -595,7 +607,7 @@ function createBrowserRow(item, isDirMode) {
         rowEl: row,
         canPreview: rpc.canPreview(),
         actions,
-        onQuickLook: (targetItem) => openQuickLook(targetItem),
+        onQuickLook: (targetItem) => openQuickLook(targetItem, row),
         className: 'row-actions',
       })
     );

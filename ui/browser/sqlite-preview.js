@@ -79,7 +79,8 @@ function renderSqliteQuickLook(item, payload, viewState) {
   }
 
   const wrap = document.createElement('div');
-  wrap.className = 'ql-sqlite-wrap ql-content-enter';
+  const isInitialRender = !viewState.navDir;
+  wrap.className = isInitialRender ? 'ql-sqlite-wrap ql-content-enter' : 'ql-sqlite-wrap';
 
   if (sqlite.tables.length === 0) {
     const empty = document.createElement('div');
@@ -111,6 +112,7 @@ function renderSqliteQuickLook(item, payload, viewState) {
     viewState.table = select.value;
     viewState.offset = 0;
     viewState.showSchema = false;
+    viewState.navDir = 'fade';
     loadSqlitePage(item, viewState);
   });
   selectWrap.appendChild(select);
@@ -152,9 +154,23 @@ function renderSqliteQuickLook(item, payload, viewState) {
 
   btnSchema.addEventListener('click', () => {
     viewState.showSchema = !viewState.showSchema;
-    schemaPre.style.display = viewState.showSchema && sqlite.schemaSql ? 'block' : 'none';
-    btnSchema.textContent = viewState.showSchema ? '隐藏建表 SQL' : '建表 SQL';
-    btnSchema.setAttribute('aria-pressed', viewState.showSchema ? 'true' : 'false');
+    const show = Boolean(viewState.showSchema && sqlite.schemaSql);
+    const applySchemaState = () => {
+      schemaPre.style.display = show ? 'block' : 'none';
+      btnSchema.textContent = viewState.showSchema ? '隐藏建表 SQL' : '建表 SQL';
+      btnSchema.setAttribute('aria-pressed', viewState.showSchema ? 'true' : 'false');
+    };
+    const motion = window.WinExplorerMotion;
+    if (motion && typeof motion.animateDrawerToggle === 'function') {
+      motion.animateDrawerToggle(schemaPre, show, [tableScroll, pager], {
+        key: 'sqlite-schema',
+        scrollContainer: el.qlBody,
+        overlayHost: el.quickLookDialog,
+        onMutate: applySchemaState,
+      });
+    } else {
+      applySchemaState();
+    }
   });
 
   const tableScroll = document.createElement('div');
@@ -243,6 +259,7 @@ function renderSqliteQuickLook(item, payload, viewState) {
   btnPrev.disabled = sqlite.offset <= 0;
   btnPrev.addEventListener('click', () => {
     viewState.offset = Math.max(0, sqlite.offset - sqlite.limit);
+    viewState.navDir = 'back';
     loadSqlitePage(item, viewState);
   });
 
@@ -262,6 +279,7 @@ function renderSqliteQuickLook(item, payload, viewState) {
   btnNext.disabled = !sqlite.hasMore;
   btnNext.addEventListener('click', () => {
     viewState.offset = sqlite.offset + sqlite.limit;
+    viewState.navDir = 'forward';
     loadSqlitePage(item, viewState);
   });
 
@@ -270,7 +288,12 @@ function renderSqliteQuickLook(item, payload, viewState) {
   pager.appendChild(btnNext);
   wrap.appendChild(pager);
 
+  const navDir = viewState.navDir || 'none';
+  viewState.navDir = null;
   el.qlBody.replaceChildren(wrap);
+  if (navDir !== 'none' && window.WinExplorerMotion) {
+    window.WinExplorerMotion.animateDirectionalEnter(tableScroll, navDir, { distance: 8, duration: 160 });
+  }
   const tableCountLabel = sqlite.tablesTruncated
     ? `显示前 ${sqlite.tables.length} 张表/视图`
     : `${sqlite.tables.length} 张表/视图`;

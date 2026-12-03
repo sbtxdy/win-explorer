@@ -252,7 +252,7 @@ function renderArchiveQuickLook(item, archive, meta) {
       upBtn.addEventListener('click', () => {
         currentDir = archiveEntryParentDir(currentDir);
         renderCrumbs();
-        renderList();
+        renderList('back');
       });
       crumbs.appendChild(upBtn);
     }
@@ -262,9 +262,10 @@ function renderArchiveQuickLook(item, archive, meta) {
     rootBtn.className = 'ql-archive-crumb' + (currentDir ? '' : ' last');
     rootBtn.textContent = '根目录';
     rootBtn.addEventListener('click', () => {
+      const moved = Boolean(currentDir);
       currentDir = '';
       renderCrumbs();
-      renderList();
+      renderList(moved ? 'back' : 'none');
     });
     crumbs.appendChild(rootBtn);
 
@@ -286,9 +287,10 @@ function renderArchiveQuickLook(item, archive, meta) {
         btn.textContent = seg;
         btn.title = targetPath;
         btn.addEventListener('click', () => {
+          const moved = currentDir !== targetPath;
           currentDir = targetPath;
           renderCrumbs();
-          renderList();
+          renderList(moved ? 'back' : 'none');
         });
         crumbs.appendChild(btn);
       });
@@ -307,7 +309,8 @@ function renderArchiveQuickLook(item, archive, meta) {
     });
   };
 
-  const renderList = () => {
+  const renderList = (navDir = 'none') => {
+    cleanupQuickLookZoomPan();
     const query = searchInput.value.trim().toLowerCase();
     content.replaceChildren();
     content.className = 'ql-archive-content';
@@ -363,7 +366,7 @@ function renderArchiveQuickLook(item, archive, meta) {
           currentDir = node.entryPath;
           searchInput.value = '';
           renderCrumbs();
-          renderList();
+          renderList('forward');
           return;
         }
         if (node.encrypted) {
@@ -375,7 +378,7 @@ function renderArchiveQuickLook(item, archive, meta) {
           back.type = 'button';
           back.className = 'ql-archive-crumb';
           back.textContent = '返回列表';
-          back.addEventListener('click', renderList);
+          back.addEventListener('click', () => renderList('back'));
           content.replaceChildren(back, notice);
           return;
         }
@@ -400,20 +403,24 @@ function renderArchiveQuickLook(item, archive, meta) {
     }
 
     content.appendChild(list);
+    if (navDir !== 'none' && window.WinExplorerMotion) {
+      window.WinExplorerMotion.animateDirectionalEnter(content, navDir, { distance: 10, duration: 170 });
+    }
   };
 
   searchInput.addEventListener('input', () => {
     renderCrumbs();
-    renderList();
+    renderList('none');
   });
 
   renderCrumbs();
-  renderList();
+  renderList('none');
   el.qlBody.replaceChildren(view);
 }
 
 function renderArchiveEntryPreview({ item, archivePath, entry, content, renderList }) {
   const seq = ++archiveEntryReqSeq;
+  cleanupQuickLookZoomPan();
 
   const head = document.createElement('div');
   head.className = 'ql-archive-entry-head';
@@ -427,7 +434,7 @@ function renderArchiveEntryPreview({ item, archivePath, entry, content, renderLi
   backBtn.textContent = '返回列表';
   backBtn.addEventListener('click', () => {
     archiveEntryReqSeq += 1;
-    renderList();
+    renderList('back');
   });
   actionsWrap.appendChild(backBtn);
 
@@ -467,6 +474,9 @@ function renderArchiveEntryPreview({ item, archivePath, entry, content, renderLi
 
   content.className = 'ql-archive-content ql-archive-entry';
   content.replaceChildren(head, bodyWrap);
+  if (window.WinExplorerMotion) {
+    window.WinExplorerMotion.animateDirectionalEnter(content, 'forward', { distance: 10, duration: 170 });
+  }
 
   rpc
     .callServerTool('read_archive_entry', { path: archivePath, entryPath: entry.entryPath })
@@ -485,6 +495,14 @@ function renderArchiveEntryPreview({ item, archivePath, entry, content, renderLi
         img.alt = archiveEntryBaseName(entry.entryPath) || '图片预览';
         wrap.appendChild(img);
         bodyWrap.appendChild(wrap);
+        if (window.WinExplorerMotion) {
+          activeQuickLookZoomPan = window.WinExplorerMotion.attachZoomPanSurface(wrap, img, {
+            minScale: 1,
+            maxScale: 4,
+            toggleScale: 2.2,
+            allowClickToggle: true,
+          });
+        }
         return;
       }
 
