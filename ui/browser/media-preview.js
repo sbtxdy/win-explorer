@@ -141,6 +141,7 @@ function renderMediaQuickLook(media) {
   wrap.appendChild(errorBanner);
 
   const refreshMetadata = () => {
+    if (activeMediaPreview?.node !== mediaNode) return;
     const dynamicParts = [];
     if (kind === 'video' && mediaNode.videoWidth && mediaNode.videoHeight) {
       dynamicParts.push(`${mediaNode.videoWidth}×${mediaNode.videoHeight}`);

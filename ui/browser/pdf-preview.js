@@ -189,6 +189,7 @@ function renderPdfQuickLook(item, pdf, meta) {
   };
 
   function showPdfTextMode(navDir = 'none') {
+    pdfPageReqSeq += 1;
     activePdfNav = null;
     cleanupPdfZoomPan();
     stage.replaceChildren();
@@ -263,6 +264,7 @@ function renderPdfQuickLook(item, pdf, meta) {
   }
 
   function renderPdfPageMode(navDir = 'none') {
+    const seq = ++pdfPageReqSeq;
     activePdfNav = {
       goDelta(delta) {
         const next = currentPage + delta;
@@ -282,7 +284,6 @@ function renderPdfQuickLook(item, pdf, meta) {
     stage.replaceChildren();
     setEmptyMessage(stage, '正在渲染页面…', 'ql-placeholder');
     syncToolbar();
-    const seq = ++pdfPageReqSeq;
     rpc.callServerTool(
       'render_pdf_page',
       {
@@ -378,6 +379,7 @@ function renderPdfQuickLook(item, pdf, meta) {
   };
   pageInput.addEventListener('change', jumpToPage);
   pageInput.addEventListener('keydown', (e) => {
+    if (isImeComposing(e)) return;
     if (e.key !== 'Enter') return;
     e.preventDefault();
     jumpToPage();

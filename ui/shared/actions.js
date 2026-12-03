@@ -220,7 +220,7 @@ function isImeComposing(e) {
 function isInteractiveControlTarget(target, { includeInput = false, includeAnchors = true } = {}) {
   if (!target) return false;
   const tag = String(target.tagName || '').toUpperCase();
-  if (tag === 'BUTTON' || tag === 'A' || (includeInput && tag === 'INPUT')) return true;
+  if (tag === 'BUTTON' || (includeAnchors && tag === 'A') || (includeInput && tag === 'INPUT')) return true;
   if (typeof target.closest !== 'function') return false;
   return Boolean(target.closest('button') || (includeAnchors && target.closest('a')));
 }

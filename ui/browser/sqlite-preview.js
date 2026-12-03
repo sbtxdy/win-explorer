@@ -71,11 +71,13 @@ function renderSqliteQuickLook(item, payload, viewState) {
   }
   select.value = sqlite.activeTable || sqlite.tables[0].name;
   select.addEventListener('change', () => {
-    viewState.table = select.value;
-    viewState.offset = 0;
-    viewState.showSchema = false;
-    viewState.navDir = 'fade';
-    loadSqlitePage(item, viewState);
+    loadSqlitePage(item, viewState, ++quickLookReqSeq, {
+      table: select.value,
+      offset: 0,
+      limit: sqlite.limit || viewState.limit || SQLITE_PAGE_SIZE,
+      navDir: 'fade',
+      resetSchema: true,
+    });
   });
   selectWrap.appendChild(select);
   toolbar.appendChild(selectWrap);
@@ -219,14 +221,19 @@ function renderSqliteQuickLook(item, payload, viewState) {
   btnPrev.type = 'button';
   btnPrev.className = 'pill-btn ql-sqlite-btn ql-sqlite-prev';
   btnPrev.textContent = '上一页';
+  const pageLimit = sqlite.limit || viewState.limit || SQLITE_PAGE_SIZE;
   btnPrev.disabled = sqlite.offset <= 0;
   btnPrev.addEventListener('click', () => {
-    viewState.offset = Math.max(0, sqlite.offset - sqlite.limit);
-    viewState.navDir = 'back';
-    loadSqlitePage(item, viewState);
+    if (btnPrev.disabled) return;
+    loadSqlitePage(item, viewState, ++quickLookReqSeq, {
+      table: sqlite.activeTable,
+      offset: Math.max(0, sqlite.offset - pageLimit),
+      limit: pageLimit,
+      navDir: 'back',
+    });
   });
 
-  const pageNum = Math.floor(sqlite.offset / Math.max(1, sqlite.limit)) + 1;
+  const pageNum = Math.floor(sqlite.offset / Math.max(1, pageLimit)) + 1;
   const startRow = sqlite.rows.length > 0 ? sqlite.offset + 1 : 0;
   const endRow = sqlite.offset + sqlite.rows.length;
   const pageInfo = document.createElement('span');
@@ -241,9 +248,13 @@ function renderSqliteQuickLook(item, payload, viewState) {
   btnNext.textContent = '下一页';
   btnNext.disabled = !sqlite.hasMore;
   btnNext.addEventListener('click', () => {
-    viewState.offset = sqlite.offset + sqlite.limit;
-    viewState.navDir = 'forward';
-    loadSqlitePage(item, viewState);
+    if (btnNext.disabled) return;
+    loadSqlitePage(item, viewState, ++quickLookReqSeq, {
+      table: sqlite.activeTable,
+      offset: sqlite.offset + pageLimit,
+      limit: pageLimit,
+      navDir: 'forward',
+    });
   });
 
   pager.appendChild(btnPrev);
@@ -266,16 +277,44 @@ function renderSqliteQuickLook(item, payload, viewState) {
   renderQuickLookMeta(meta, [tableCountLabel, `${sqlite.columns.length} 列`]);
 }
 
-function showSqliteContentError(message, viewState = null) {
-  const tableScroll = el.qlBody.querySelector('.ql-sqlite-table-scroll');
-  if (!tableScroll) {
-    setEmptyMessage(el.qlBody, message, 'ql-placeholder');
-    return;
-  }
+function setSqliteNavDisabled(disabled) {
+  const prevBtn = el.qlBody.querySelector('.ql-sqlite-prev');
+  if (prevBtn) prevBtn.disabled = disabled;
+  const nextBtn = el.qlBody.querySelector('.ql-sqlite-next');
+  if (nextBtn) nextBtn.disabled = disabled;
+}
+
+function buildSqliteErrorElement(message, retryHandler = null) {
   const errDiv = document.createElement('div');
   errDiv.className = 'ql-placeholder ql-sqlite-query-error';
-  errDiv.textContent = message;
-  tableScroll.replaceChildren(errDiv);
+  const msgEl = document.createElement('div');
+  msgEl.textContent = message;
+  errDiv.appendChild(msgEl);
+  if (typeof retryHandler === 'function') {
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.className = 'pill-btn ql-sqlite-retry';
+    retryBtn.textContent = '重试';
+    retryBtn.addEventListener('click', () => {
+      if (retryBtn.disabled) return;
+      retryBtn.disabled = true;
+      retryHandler();
+    });
+    errDiv.appendChild(retryBtn);
+  }
+  return errDiv;
+}
+
+function showSqliteContentError(message, { item = null, viewState = null, request = null } = {}) {
+  const retryHandler = item && viewState && request
+    ? () => loadSqlitePage(item, viewState, ++quickLookReqSeq, { ...request })
+    : null;
+  const tableScroll = el.qlBody.querySelector('.ql-sqlite-table-scroll');
+  if (!tableScroll) {
+    el.qlBody.replaceChildren(buildSqliteErrorElement(message, retryHandler));
+    return;
+  }
+  tableScroll.replaceChildren(buildSqliteErrorElement(message, retryHandler));
   const schemaPre = el.qlBody.querySelector('.ql-sqlite-schema');
   if (schemaPre) schemaPre.style.display = 'none';
   if (viewState) viewState.showSchema = false;
@@ -287,47 +326,76 @@ function showSqliteContentError(message, viewState = null) {
   }
   const copyBtn = [...el.qlBody.querySelectorAll('.ql-sqlite-btn')].find((b) => b.textContent === '复制本页');
   if (copyBtn) copyBtn.disabled = true;
-  const prevBtn = el.qlBody.querySelector('.ql-sqlite-prev');
-  if (prevBtn) prevBtn.disabled = !viewState || viewState.offset <= 0;
-  const nextBtn = el.qlBody.querySelector('.ql-sqlite-next');
-  if (nextBtn) nextBtn.disabled = true;
+  const pageInfo = el.qlBody.querySelector('.ql-sqlite-page-info');
+  if (pageInfo) pageInfo.textContent = '加载失败';
+  setSqliteNavDisabled(true);
 }
 
-async function loadSqlitePage(item, viewState, seq = ++quickLookReqSeq) {
+async function loadSqlitePage(item, viewState, seq = ++quickLookReqSeq, request = null) {
+  const req = request
+    ? {
+        table: typeof request.table === 'string' && request.table.length > 0 ? request.table : null,
+        offset: typeof request.offset === 'number' && Number.isFinite(request.offset) ? Math.max(0, request.offset) : 0,
+        limit: typeof request.limit === 'number' && request.limit > 0 ? request.limit : (viewState.limit || SQLITE_PAGE_SIZE),
+        navDir: request.navDir || null,
+        resetSchema: Boolean(request.resetSchema),
+      }
+    : {
+        table: typeof viewState.table === 'string' && viewState.table.length > 0 ? viewState.table : null,
+        offset: typeof viewState.offset === 'number' && Number.isFinite(viewState.offset) ? Math.max(0, viewState.offset) : 0,
+        limit: viewState.limit || SQLITE_PAGE_SIZE,
+        navDir: viewState.navDir || null,
+        resetSchema: false,
+      };
+  setSqliteNavDisabled(true);
   try {
     const res = await rpc.callServerTool('inspect_sqlite_file', {
       path: item.path,
-      ...(typeof viewState.table === 'string' && viewState.table.length > 0 ? { table: viewState.table } : {}),
-      offset: viewState.offset,
-      limit: viewState.limit,
+      ...(req.table ? { table: req.table } : {}),
+      offset: req.offset,
+      limit: req.limit,
     });
     if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
     if (res?.isError) {
       const errText = res.content?.[0]?.text || '加载 SQLite 视图失败';
-      showSqliteContentError(errText, viewState);
+      showSqliteContentError(errText, { item, viewState, request: req });
       return;
     }
     const sc = res?.structuredContent;
     if (!sc) {
-      showSqliteContentError('无法读取 SQLite 数据库预览', viewState);
+      showSqliteContentError('无法读取 SQLite 数据库预览', { item, viewState, request: req });
       return;
     }
     if (sc.sqlite && sc.sqlite.activeTable) {
+      if (req.resetSchema || (viewState.table && viewState.table !== sc.sqlite.activeTable)) {
+        viewState.showSchema = false;
+      }
       viewState.table = sc.sqlite.activeTable;
       viewState.offset = sc.sqlite.offset || 0;
+      if (typeof sc.sqlite.limit === 'number' && sc.sqlite.limit > 0) {
+        viewState.limit = sc.sqlite.limit;
+      }
     }
+    viewState.navDir = req.navDir || null;
     renderSqliteQuickLook(item, sc, viewState);
   } catch (err) {
     if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
-    showSqliteContentError(`加载 SQLite 预览失败：${err.message}`, viewState);
+    showSqliteContentError(`加载 SQLite 预览失败：${err.message}`, { item, viewState, request: req });
   }
 }
 
 function openSqliteQuickLook(item, initialSeq) {
-  loadSqlitePage(item, {
+  const viewState = {
     table: null,
     offset: 0,
     limit: SQLITE_PAGE_SIZE,
     showSchema: false,
-  }, initialSeq);
+    navDir: null,
+  };
+  loadSqlitePage(item, viewState, initialSeq, {
+    table: null,
+    offset: 0,
+    limit: SQLITE_PAGE_SIZE,
+    navDir: null,
+  });
 }

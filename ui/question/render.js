@@ -93,6 +93,7 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
       onClick: () => onRemove(fileItem),
     });
     btnRm.dataset.icon = 'close';
+    btnRm.disabled = state.submitting || state.pasting || state.picking;
     chip.appendChild(btnRm);
   }
 
@@ -143,6 +144,7 @@ function buildFileListKey(files, canPreview) {
 }
 
 function removeAttachmentWithUndo(target, { questionId = null } = {}) {
+  if (state.submitting || state.pasting || state.picking) return;
   const getFiles = () => (questionId ? state.drafts[questionId]?.files : state.extraFiles);
   const files = getFiles();
   if (!files) return;

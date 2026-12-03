@@ -500,11 +500,14 @@ rpc.onTeardown(() => {
   endListLoading();
 });
 
-function measureListContentHeight() {
+function measureListContentHeight(measureScrollHeight = null) {
   const list = el.listContainer;
   if (!list || typeof list.scrollHeight !== 'number') return 0;
-  if (typeof list.clientHeight === 'number' && list.scrollHeight > list.clientHeight) {
-    return list.scrollHeight;
+  const scrollH = typeof measureScrollHeight === 'function'
+    ? measureScrollHeight(list)
+    : list.scrollHeight;
+  if (typeof list.clientHeight === 'number' && scrollH > list.clientHeight) {
+    return scrollH;
   }
   const first = list.children && list.children[0];
   const last = list.children && list.children[list.children.length - 1];
@@ -534,11 +537,16 @@ function measureListContentHeight() {
     const span = Math.max(0, last.offsetTop + last.offsetHeight - first.offsetTop);
     return Math.ceil(span + padY + lastMarginBottom);
   }
-  return list.scrollHeight;
+  return scrollH;
 }
 
-function measureBrowserHeight() {
-  const docH = document.documentElement.scrollHeight || 0;
+function measureBrowserHeight(helpers = null) {
+  const measureScrollHeight = helpers && typeof helpers.measureScrollHeight === 'function'
+    ? helpers.measureScrollHeight
+    : null;
+  const docH = (measureScrollHeight
+    ? measureScrollHeight(document.documentElement)
+    : document.documentElement.scrollHeight) || 0;
   if (
     el.app &&
     el.listContainer &&
@@ -550,7 +558,7 @@ function measureBrowserHeight() {
     el.app.clientHeight >= el.listContainer.clientHeight
   ) {
     const chromeH = el.app.clientHeight - el.listContainer.clientHeight;
-    return chromeH + measureListContentHeight() + 4;
+    return chromeH + measureListContentHeight(measureScrollHeight) + 4;
   }
   return docH;
 }
@@ -785,10 +793,13 @@ function handleStructuredPayload(
   }
   let shouldScrollSelected = false;
   if (sc.highlightPath) {
-    state.selectedPath = sc.highlightPath;
-    state.selectionAnchorPath = sc.highlightPath;
-    state.selectedPaths = new Set([normalizeUiPath(sc.highlightPath)]);
-    shouldScrollSelected = true;
+    const matchedHighlight = getCurrentItems().find((it) => samePath(it.path, sc.highlightPath));
+    if (matchedHighlight) {
+      state.selectedPath = matchedHighlight.path;
+      state.selectionAnchorPath = matchedHighlight.path;
+      state.selectedPaths = new Set([normalizeUiPath(matchedHighlight.path)]);
+      shouldScrollSelected = true;
+    }
   }
   const navDir = pendingNavDirection;
   pendingNavDirection = 'none';

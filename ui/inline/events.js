@@ -1,15 +1,16 @@
 function clearInlineCheckedSelection() {
   const hadFocus = document.activeElement === elBtnClearCheck;
-  const prevChecked = new Set(state.checkedPaths);
+  const visibleChecked = getVisibleCheckedItems();
+  const prevChecked = new Set(visibleChecked.map((it) => normalizeUiPath(it.path)));
   state.checkedPaths.clear();
   render();
   if (prevChecked.size > 0) {
     showStatus(`已取消 ${prevChecked.size} 项选择`, false, {
       actionLabel: '撤销',
       onAction: () => {
-        const presentKeys = new Set(state.items.map((it) => normalizeUiPath(it.path)));
+        const visibleKeys = new Set(computeViewState().visibleItems.map((it) => normalizeUiPath(it.path)));
         for (const k of prevChecked) {
-          if (presentKeys.has(k)) state.checkedPaths.add(k);
+          if (visibleKeys.has(k)) state.checkedPaths.add(k);
         }
         render();
       },
@@ -62,6 +63,9 @@ elCollapseBar.addEventListener('click', () => {
   } else {
     pendingExpandRevealFrom = -1;
     resetInlineFilters();
+    const collapsedItems = state.items.slice(0, limit);
+    pruneCheckedToItems(collapsedItems);
+    pruneOpenDiffsToItems(collapsedItems);
   }
   render();
 });
@@ -133,21 +137,27 @@ window.addEventListener('keydown', (e) => {
   }
 
   if (e.key === 'Escape') {
-    if (state.checkedPaths.size > 0) {
+    if (getVisibleCheckedItems().length > 0) {
       e.preventDefault();
       clearInlineCheckedSelection();
       return;
     }
     if (state.diffs.size > 0) {
+      const { visibleItems } = computeViewState();
       const selectedDiffItem = state.selectedPath
-        ? state.items.find((it) => samePath(it.path, state.selectedPath) && state.diffs.has(diffKey(it)))
+        ? visibleItems.find((it) => samePath(it.path, state.selectedPath) && canShowDiff(it) && state.diffs.has(diffKey(it)))
         : null;
       const openKeys = Array.from(state.diffs.keys());
-      const fallbackDiffItem = selectedDiffItem || (
-        openKeys.length > 0
-          ? state.items.find((it) => diffKey(it) === openKeys[openKeys.length - 1])
-          : null
-      );
+      let fallbackDiffItem = selectedDiffItem;
+      if (!fallbackDiffItem) {
+        for (let i = openKeys.length - 1; i >= 0; i -= 1) {
+          const match = visibleItems.find((it) => diffKey(it) === openKeys[i] && canShowDiff(it));
+          if (match) {
+            fallbackDiffItem = match;
+            break;
+          }
+        }
+      }
       if (fallbackDiffItem) {
         e.preventDefault();
         toggleDiff(fallbackDiffItem);
@@ -171,13 +181,13 @@ window.addEventListener('keydown', (e) => {
     }
   }
 
-  const { visibleItems, filtered } = computeViewState();
+  const { visibleItems, visibleCheckedItems } = computeViewState();
   const curIdx = visibleItems.findIndex((it) => samePath(it.path, state.selectedPath));
 
   if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'c') {
     const selText = window.getSelection ? window.getSelection().toString() : '';
     if (!selText) {
-      const checked = getCheckedItems();
+      const checked = visibleCheckedItems;
       if (checked.length > 0) {
         e.preventDefault();
         const text = checked.map((it) => formatItemRef(it)).join('\n');
@@ -198,11 +208,11 @@ window.addEventListener('keydown', (e) => {
 
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
     e.preventDefault();
-    const allChecked = filtered.every((it) => state.checkedPaths.has(normalizeUiPath(it.path)));
+    const allChecked = visibleItems.every((it) => state.checkedPaths.has(normalizeUiPath(it.path)));
     if (allChecked) {
       state.checkedPaths.clear();
     } else {
-      for (const it of filtered) state.checkedPaths.add(normalizeUiPath(it.path));
+      state.checkedPaths = new Set(visibleItems.map((it) => normalizeUiPath(it.path)));
     }
     render();
     return;
@@ -275,6 +285,9 @@ function announceInlineRowSelection(item, index, total) {
 observeIndicatorResize(elStatusFilters, () => syncFilterIndicator({ immediate: true }), rpc.onTeardown);
 
 rpc.onTeardown(() => {
+  state.disposed = true;
+  refreshGeneration += 1;
+  showStatus.clear();
   refreshSpinner.stop();
 });
 

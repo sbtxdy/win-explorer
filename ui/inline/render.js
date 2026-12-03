@@ -37,23 +37,13 @@ function renderStatusFilters(showFilter) {
   for (const child of Array.from(elStatusFilters.children)) {
     if (child !== indicator) child.remove();
   }
-  const counts = new Map();
-  let taggedCount = 0;
-  if (showFilter) {
-    for (const item of state.items) {
-      const label = item.status?.label;
-      if (label) {
-        taggedCount += 1;
-        const entry = counts.get(label);
-        if (entry) {
-          entry.count += 1;
-        } else {
-          counts.set(label, { count: 1, key: item.status?.key || 'custom' });
-        }
-      }
-    }
+  const { counts, visible: hasFilterableStatuses } = showFilter
+    ? getStatusFilterStats()
+    : { counts: new Map(), visible: false };
+  const visible = showFilter && hasFilterableStatuses;
+  if (!visible && state.statusFilter !== null) {
+    state.statusFilter = null;
   }
-  const visible = counts.size > 1 || (counts.size === 1 && taggedCount < state.items.length);
   elStatusFilters.style.display = visible ? 'flex' : 'none';
   elStatusFilters.classList.toggle('visible', visible);
   if (!visible) {
@@ -475,8 +465,17 @@ function render() {
   const prevScrollTop = typeof elList.scrollTop === 'number' ? elList.scrollTop : 0;
   const listFocusSnapshot = captureListFocus(elList, '.row', { checkClass: 'row-check' });
 
-  const { totalAll, limit, hasOverflow, filtered, showFilter, showStatusFilter, visibleItems } = computeViewState();
-  const checkedItems = getCheckedItems();
+  const {
+    totalAll,
+    limit,
+    hasOverflow,
+    filtered,
+    showFilter,
+    showStatusFilter,
+    visibleItems,
+    visibleCheckedItems,
+  } = computeViewState();
+  const checkedItems = visibleCheckedItems;
   const checkedCount = checkedItems.length;
   const actionScope = checkedCount > 0 ? checkedItems : filtered;
   const existingScope = actionScope.filter((it) => it.exists !== false && !it.isBrokenLink);
@@ -648,7 +647,7 @@ function render() {
     }
   });
   elList.replaceChildren(frag);
-  syncInlineRowActionTabIndex();
+  syncInlineRowActionTabIndex(checkedCount > 0);
   elList.scrollTop = prevScrollTop;
 
   if (diffMotion && window.WinExplorerMotion) {

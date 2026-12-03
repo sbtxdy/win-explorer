@@ -744,10 +744,14 @@ function handleGlobalKeydown(e) {
     el.listContainer.querySelector('.file-row.selected');
 
   const onInteractiveControl = isInteractiveControlTarget(e.target);
+  const submittingRenamePath = state.renamingSubmitting ? state.renamingPath : null;
+  const touchesSubmittingRename = (targets) =>
+    Boolean(submittingRenamePath && targets.some((it) => it && samePath(it.path, submittingRenamePath)));
 
   if (e.key === 'Enter') {
     if (onInteractiveControl) return;
     e.preventDefault();
+    if (touchesSubmittingRename([selectedItem])) return;
     openBrowserItemDefault(selectedItem, selectedRow);
     return;
   }
@@ -755,20 +759,24 @@ function handleGlobalKeydown(e) {
   if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
     if (onInteractiveControl) return;
     e.preventDefault();
+    if (touchesSubmittingRename([selectedItem])) return;
     openQuickLook(selectedItem, selectedRow);
     return;
   }
 
   if (e.key === 'F2' && state.mode === 'directory') {
     e.preventDefault();
+    if (touchesSubmittingRename([selectedItem])) return;
     startInlineRename(selectedItem);
     return;
   }
 
   if (e.key === 'Delete' && state.mode === 'directory') {
     e.preventDefault();
-    const targets = getSelectedItems();
-    openTrashConfirmDialog(targets.length ? targets : [selectedItem]);
+    const selected = getSelectedItems();
+    const targets = selected.length ? selected : [selectedItem];
+    if (touchesSubmittingRename(targets)) return;
+    openTrashConfirmDialog(targets);
     return;
   }
 
@@ -777,6 +785,8 @@ function handleGlobalKeydown(e) {
     if (!selText) {
       e.preventDefault();
       const selected = getSelectedItems();
+      const targets = selected.length > 1 ? selected : [selectedItem];
+      if (touchesSubmittingRename(targets)) return;
       if (selected.length > 1) {
         actions.copyText(selected.map((it) => it.path).join('\n'), `已复制 ${selected.length} 条完整路径`);
       } else {

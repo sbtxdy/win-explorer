@@ -53,11 +53,13 @@ const state = {
   checkedPaths: new Set(),
   receivedInitial: false,
   hasPayload: false,
+  initialPayloadSignature: null,
   receivedToolInput: false,
   lastToolInputArgs: null,
   git: null,
   diffs: new Map(),
   diffWrap: true,
+  disposed: false,
 };
 
 const elTitle = document.getElementById('title');
@@ -105,6 +107,7 @@ const rpc = window.WinExplorerRpc.createBridge({
       state.receivedInitial = true;
       recovery.cancel();
       state.hasPayload = false;
+      state.initialPayloadSignature = null;
       setEmptyMessage(elList, `加载失败：${errMsg}`, 'empty');
       reportSize();
       return;
@@ -113,7 +116,9 @@ const rpc = window.WinExplorerRpc.createBridge({
     if (!sc || typeof sc !== 'object') return;
     state.receivedInitial = true;
     recovery.cancel();
-    applyPayload(sc);
+    const signature = getInlinePayloadSignature(sc);
+    if (state.hasPayload && state.initialPayloadSignature === signature) return;
+    applyPayload(sc, signature);
   },
   onToolCancelled: () => {
     state.receivedToolInput = true;
@@ -169,9 +174,27 @@ const ctxMenu = window.WinExplorerMenu.createContextMenu({
   onClose: sizeReporter.resetMenuHeight,
 });
 
-function applyPayload(sc) {
+function getInlinePayloadSignature(sc) {
+  if (!sc || typeof sc !== 'object') return '';
+  const items = Array.isArray(sc.items)
+    ? sc.items.map((it) => `${normalizeUiPath(it?.path)}#${it?.location || ''}`)
+    : [];
+  return JSON.stringify([
+    sc.sourceMode || 'list',
+    sc.title || '',
+    sc.sourceDir || '',
+    sc.sourceDirectory || '',
+    sc.git?.scope || '',
+    sc.git?.root || '',
+    sc.git?.base || '',
+    items,
+  ]);
+}
+
+function applyPayload(sc, signature = getInlinePayloadSignature(sc)) {
   if (!sc || typeof sc !== 'object') return;
   state.hasPayload = true;
+  state.initialPayloadSignature = signature;
   showStatus.clear();
   refreshGeneration += 1;
   refreshSpinner.stop({ clearOnce: true });
@@ -213,9 +236,63 @@ function resetInlineFilters() {
   clearFilterQuery();
 }
 
-function getCheckedItems() {
+function getStatusFilterStats() {
+  const counts = new Map();
+  let taggedCount = 0;
+  for (const item of state.items) {
+    const label = item.status?.label;
+    if (label) {
+      taggedCount += 1;
+      const entry = counts.get(label);
+      if (entry) {
+        entry.count += 1;
+      } else {
+        counts.set(label, { count: 1, key: item.status?.key || 'custom' });
+      }
+    }
+  }
+  const visible = counts.size > 1 || (counts.size === 1 && taggedCount < state.items.length);
+  return { counts, taggedCount, visible };
+}
+
+function reconcileStatusFilter() {
+  if (state.statusFilter === null) return false;
+  if (state.collapsed) {
+    state.statusFilter = null;
+    return true;
+  }
+  const { counts, visible } = getStatusFilterStats();
+  if (!visible || !counts.has(state.statusFilter)) {
+    state.statusFilter = null;
+    return true;
+  }
+  return false;
+}
+
+function pruneCheckedToItems(items) {
+  if (!state.checkedPaths.size) return;
+  const keep = new Set((items || []).map((it) => normalizeUiPath(it?.path)).filter(Boolean));
+  for (const key of [...state.checkedPaths]) {
+    if (!keep.has(key)) state.checkedPaths.delete(key);
+  }
+}
+
+function pruneOpenDiffsToItems(items) {
+  if (!state.diffs.size) return;
+  const keep = new Set((items || []).map((it) => diffKey(it)).filter(Boolean));
+  for (const key of [...state.diffs.keys()]) {
+    if (!keep.has(key)) state.diffs.delete(key);
+  }
+}
+
+function getVisibleCheckedItems(visibleItems = null) {
   if (!state.checkedPaths.size) return [];
-  return state.items.filter((item) => state.checkedPaths.has(normalizeUiPath(item.path)));
+  const list = Array.isArray(visibleItems) ? visibleItems : computeViewState().visibleItems;
+  return list.filter((item) => state.checkedPaths.has(normalizeUiPath(item.path)));
+}
+
+function getCheckedItems() {
+  return getVisibleCheckedItems();
 }
 
 function getFilteredItems() {
@@ -236,8 +313,8 @@ function getFilteredItems() {
 }
 
 function getActionScopeItems() {
-  const checked = getCheckedItems();
-  return checked.length > 0 ? checked : getFilteredItems();
+  const { filtered, visibleCheckedItems } = computeViewState();
+  return visibleCheckedItems.length > 0 ? visibleCheckedItems : filtered;
 }
 
 function toggleCheckedPath(targetPath) {
@@ -247,8 +324,7 @@ function toggleCheckedPath(targetPath) {
   else state.checkedPaths.add(key);
 }
 
-function syncInlineRowActionTabIndex() {
-  const hasChecked = state.checkedPaths.size > 0;
+function syncInlineRowActionTabIndex(hasChecked = getVisibleCheckedItems().length > 0) {
   for (const r of elList.querySelectorAll('.row')) {
     const allowTab = !hasChecked && r.classList.contains('selected');
     for (const btn of r.querySelectorAll('.actions button')) {
@@ -284,11 +360,15 @@ function computeViewState() {
   if (!hasOverflow && state.collapsed) {
     state.collapsed = false;
   }
+  reconcileStatusFilter();
   const filtered = getFilteredItems();
   const showFilter = totalAll > 0 && !state.collapsed && (totalAll > 8 || Boolean(state.filterQuery) || state.forceShowFilter);
   const showStatusFilter = !state.collapsed;
   const visibleItems = hasOverflow && state.collapsed ? filtered.slice(0, limit) : filtered;
-  return { totalAll, limit, hasOverflow, filtered, showFilter, showStatusFilter, visibleItems };
+  const visibleCheckedItems = state.checkedPaths.size
+    ? visibleItems.filter((item) => state.checkedPaths.has(normalizeUiPath(item.path)))
+    : [];
+  return { totalAll, limit, hasOverflow, filtered, showFilter, showStatusFilter, visibleItems, visibleCheckedItems };
 }
 
 function getRescanCapabilities() {
@@ -347,6 +427,7 @@ async function refreshFiles() {
       if (state.selectedPath && !presentKeys.has(normalizeUiPath(state.selectedPath))) {
         state.selectedPath = null;
       }
+      reconcileStatusFilter();
       render();
       reloadOpenDiffs();
       if (canRescanGit) {
@@ -368,11 +449,12 @@ async function refreshFiles() {
       const update = updates.find((entry) => samePath(entry.path, item.path));
       return update ? mergeRefreshedItem(item, update) : item;
     });
+    reconcileStatusFilter();
     render();
     reloadOpenDiffs();
     showStatus(`已刷新 ${updates.length} 项文件信息`);
   } catch (err) {
-    if (generation === refreshGeneration) showStatus(`刷新失败：${err.message}`, true);
+    if (generation === refreshGeneration && !state.disposed) showStatus(`刷新失败：${err.message}`, true);
   } finally {
     if (generation === refreshGeneration) {
       refreshSpinner.stop();
@@ -533,9 +615,17 @@ function toggleDiff(item) {
 }
 
 function reloadOpenDiffs() {
+  const { visibleItems } = computeViewState();
+  const visibleByKey = new Map(visibleItems.map((it) => [diffKey(it), it]));
   for (const key of [...state.diffs.keys()]) {
-    const item = state.items.find((it) => normalizeUiPath(it.path) === key);
-    if (canShowDiff(item)) loadDiff(item);
-    else state.diffs.delete(key);
+    const item = state.items.find((it) => diffKey(it) === key);
+    if (!canShowDiff(item)) {
+      state.diffs.delete(key);
+      continue;
+    }
+    const visibleItem = visibleByKey.get(key);
+    if (visibleItem) {
+      loadDiff(visibleItem);
+    }
   }
 }

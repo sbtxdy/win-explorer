@@ -624,7 +624,16 @@ function hydratePersistedState(cardId) {
   rpc.callServerTool('get_question_state', { cardId }, { priority: 'high' })
     .then((res) => {
       const sc = res && res.structuredContent;
-      if (!sc || !state.card || state.card.cardId !== cardId || state.isEditingResubmit || state.submitting || state.submission) {
+      if (
+        !sc ||
+        !state.card ||
+        state.card.cardId !== cardId ||
+        state.isEditingResubmit ||
+        state.submitting ||
+        state.submission ||
+        state.picking ||
+        state.pasting
+      ) {
         return;
       }
       if (sc.submission) {
@@ -706,10 +715,17 @@ function mergeFileList(targetList, incomingItems, maxCount = 15) {
   return { added, dropped };
 }
 
-function insertTextAtCursor(textareaEl, textVal) {
+function insertTextAtCursor(textareaEl, textVal, range = null) {
   if (!textareaEl || !textVal) return;
-  const start = typeof textareaEl.selectionStart === 'number' ? textareaEl.selectionStart : textareaEl.value.length;
-  const end = typeof textareaEl.selectionEnd === 'number' ? textareaEl.selectionEnd : textareaEl.value.length;
+  const len = textareaEl.value.length;
+  const rawStart = range && typeof range.start === 'number'
+    ? range.start
+    : (typeof textareaEl.selectionStart === 'number' ? textareaEl.selectionStart : len);
+  const rawEnd = range && typeof range.end === 'number'
+    ? range.end
+    : (typeof textareaEl.selectionEnd === 'number' ? textareaEl.selectionEnd : len);
+  const start = Math.max(0, Math.min(len, rawStart));
+  const end = Math.max(start, Math.min(len, rawEnd));
   textareaEl.value = textareaEl.value.slice(0, start) + textVal + textareaEl.value.slice(end);
   if (typeof textareaEl.setSelectionRange === 'function') {
     const nextPos = start + textVal.length;
@@ -732,7 +748,10 @@ function syncSubmitDisabled() {
   elBtnPasteGlobal.disabled = locked;
   elBtnPickGlobal.disabled = locked;
   elBtnCancelEdit.disabled = locked;
-  for (const btn of elBody.querySelectorAll('.q-paste-btn')) {
+  for (const btn of elBody.querySelectorAll('.q-paste-btn, .file-chip-btn.remove')) {
+    btn.disabled = locked;
+  }
+  for (const btn of elExtraList.querySelectorAll('.file-chip-btn.remove')) {
     btn.disabled = locked;
   }
   if (state.submitting) {
@@ -953,9 +972,15 @@ async function pickLocalFilesForTarget({ questionId = null } = {}) {
   let statusHandled = false;
   try {
     const res = await rpc.callServerTool('pick_local_files', { multiple: true }, { timeoutMs: 180000 });
-    if (!targetGuard.isActive()) return;
     const sc = (res && res.structuredContent) || {};
     const items = Array.isArray(sc.items) ? sc.items : [];
+    if (!targetGuard.isActive()) {
+      if (!state.disposed && !state.submission && !sc.cancelled && items.length > 0) {
+        showStatus(`原输入目标已切换，未附加所选的 ${items.length} 个文件`, true);
+        statusHandled = true;
+      }
+      return;
+    }
     if (!sc.cancelled && items.length > 0) {
       applyAttachedItems(items, {
         questionId,
@@ -992,6 +1017,17 @@ async function pasteClipboardFiles({
   if (state.submission || state.submitting || state.pasting || state.picking || !state.card) return;
   const targetGuard = createAttachTargetGuard(questionId);
 
+  const initialTa =
+    (textareaEl && textareaEl.isConnected !== false ? textareaEl : null) ||
+    (questionId ? findQuestionBlock(questionId)?.querySelector('.q-textarea') : null);
+  const snapValue = initialTa ? initialTa.value : null;
+  const snapStart = initialTa && typeof initialTa.selectionStart === 'number' && Number.isFinite(initialTa.selectionStart)
+    ? initialTa.selectionStart
+    : null;
+  const snapEnd = initialTa && typeof initialTa.selectionEnd === 'number' && Number.isFinite(initialTa.selectionEnd)
+    ? initialTa.selectionEnd
+    : null;
+
   let insertedTextTa = null;
   function insertTextFallback(textVal, truncated = false) {
     if (!textVal || (!questionId && !textareaEl)) return false;
@@ -999,7 +1035,16 @@ async function pasteClipboardFiles({
       (questionId && findQuestionBlock(questionId)?.querySelector('.q-textarea')) ||
       (textareaEl && textareaEl.isConnected !== false ? textareaEl : null);
     if (!liveTa) return false;
-    insertTextAtCursor(liveTa, textVal);
+    const useSnapshotRange =
+      initialTa !== null &&
+      liveTa.value === snapValue &&
+      snapStart !== null &&
+      snapEnd !== null;
+    insertTextAtCursor(
+      liveTa,
+      textVal,
+      useSnapshotRange ? { start: snapStart, end: snapEnd } : null
+    );
     syncTextareaDraftValue(questionId, liveTa.value);
     insertedTextTa = liveTa;
     reportSize();
@@ -1061,7 +1106,17 @@ async function pasteClipboardFiles({
     syncSubmitDisabled();
     if (targetGuard.canRestoreFocus()) {
       if (insertedTextTa) {
-        focusIfAvailable(insertedTextTa);
+        const activeEl = document.activeElement;
+        const targetQid = questionId || insertedTextTa.dataset?.qid || null;
+        const inSameQuestion = Boolean(
+          targetQid &&
+          activeEl &&
+          typeof activeEl.closest === 'function' &&
+          activeEl.closest('.q-item')?.dataset?.qid === targetQid
+        );
+        if (isFocusLost(activeEl) || (inSameQuestion && activeEl !== insertedTextTa)) {
+          focusIfAvailable(insertedTextTa);
+        }
       } else {
         restoreQuestionFocus(focusSnapshot);
       }

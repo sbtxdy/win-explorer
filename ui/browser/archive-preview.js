@@ -328,6 +328,7 @@ function renderArchiveQuickLook(item, archive, meta) {
   };
 
   const renderList = (navDir = 'none', focusEntryPath = null) => {
+    archiveEntryReqSeq += 1;
     cleanupQuickLookZoomPan();
     const focusWasInContent = Boolean(document.activeElement && content.contains(document.activeElement));
     const query = searchInput.value.trim().toLowerCase();
@@ -397,6 +398,7 @@ function renderArchiveQuickLook(item, archive, meta) {
           return;
         }
         if (node.encrypted || !canExtract) {
+          archiveEntryReqSeq += 1;
           const wrap = document.createElement('div');
           wrap.className = 'ql-archive-notice-wrap';
           const notice = document.createElement('div');
