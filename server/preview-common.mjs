@@ -82,7 +82,10 @@ export async function resolveRealPathSafe(
     return { ok: true, realPath: original, isRemote: Boolean(isRemote), isSymlink: false, timedOut: false };
   }
   const realpathImpl = typeof realpath === 'function' ? realpath : (p) => fs.promises.realpath(p);
-  const originalIsRemote = Boolean(isRemote) || (knownDrives.length > 0 && isRemoteOrNetworkPath(original, knownDrives));
+  const originalIsRemote =
+    typeof isRemote === 'boolean'
+      ? isRemote
+      : knownDrives.length > 0 && isRemoteOrNetworkPath(original, knownDrives);
   const remoteProbeTimeout = remoteTimeoutMs > 0 ? remoteTimeoutMs : (timeoutMs > 0 ? timeoutMs : SYMLINK_TARGET_TIMEOUT_MS);
   const probeTimeout = originalIsRemote ? remoteProbeTimeout : timeoutMs;
   const localIoOpts = originalIsRemote ? {} : { bypassRemoteCache: true, recordNegativeCache: false };

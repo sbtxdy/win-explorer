@@ -217,11 +217,12 @@ function isImeComposing(e) {
   return Boolean(e && (e.isComposing || e.keyCode === 229));
 }
 
-function isInteractiveControlTarget(target) {
+function isInteractiveControlTarget(target, { includeInput = false, includeAnchors = true } = {}) {
   if (!target) return false;
   const tag = String(target.tagName || '').toUpperCase();
-  if (tag === 'BUTTON' || tag === 'A') return true;
-  return Boolean(typeof target.closest === 'function' && (target.closest('button') || target.closest('a')));
+  if (tag === 'BUTTON' || tag === 'A' || (includeInput && tag === 'INPUT')) return true;
+  if (typeof target.closest !== 'function') return false;
+  return Boolean(target.closest('button') || (includeAnchors && target.closest('a')));
 }
 
 function scheduleRaf(fn) {
@@ -236,19 +237,26 @@ function observeIndicatorResize(hostEl, onResize, onTeardown) {
   if (!hostEl || typeof ResizeObserver === 'undefined') return;
   const observer = new ResizeObserver(onResize);
   observer.observe(hostEl);
-  if (typeof onTeardown === 'function') {
-    onTeardown(() => observer.disconnect());
+  const registerTeardown =
+    typeof onTeardown === 'function'
+      ? onTeardown
+      : onTeardown && typeof onTeardown.onTeardown === 'function'
+        ? onTeardown.onTeardown.bind(onTeardown)
+        : null;
+  if (registerTeardown) {
+    registerTeardown(() => observer.disconnect());
   }
 }
 
 function createDelayedSpinner(btnEl, { delayMs = 160, onDelayedStart = null, onEnd = null } = {}) {
   let timer = null;
   return {
-    start({ spinOnce = true } = {}) {
+    start({ spinOnce = true, shouldActivate = null } = {}) {
       clearTimeout(timer);
       if (spinOnce && btnEl) replayAnimClass(btnEl, 'is-spin-once');
       timer = setTimeout(() => {
         timer = null;
+        if (typeof shouldActivate === 'function' && !shouldActivate()) return;
         if (onDelayedStart) onDelayedStart();
         if (btnEl) {
           btnEl.classList.remove('is-spin-once');

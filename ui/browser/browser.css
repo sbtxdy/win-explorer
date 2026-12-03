@@ -503,6 +503,13 @@ html, body {
   scroll-padding-inline: calc(var(--fade-size) + var(--space-2));
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .roots-bar,
+  .breadcrumbs {
+    scrollbar-width: none;
+  }
+}
+
 .crumb-btn {
   min-block-size: max(22px, var(--target-min));
   border: none;

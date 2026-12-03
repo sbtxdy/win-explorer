@@ -1140,3 +1140,44 @@ test('inline capability race, status filter and refresh preserve user selections
   });
   assert.equal(el('status-filters').style.display, 'none');
 });
+
+test('inline card leaves checkbox Space/Enter native and disconnects status-filter ResizeObserver on teardown', async () => {
+  const target = getTarget('inline');
+  const env = createPageSandbox(target, { loadScripts: false });
+  let disconnected = 0;
+  env.sandbox.ResizeObserver = class {
+    observe() {}
+    disconnect() {
+      disconnected += 1;
+    }
+  };
+  for (const relPath of target.sharedScripts) env.loadScript(relPath);
+  env.loadScriptsTogether(target.pageScripts);
+
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+  emitToolResult(env, {
+    title: '复选框与卸载保护',
+    items: [
+      { name: 'a.txt', path: 'D:\\repo\\a.txt', exists: true, size: 10, ext: '.txt' },
+      { name: 'b.txt', path: 'D:\\repo\\b.txt', exists: true, size: 12, ext: '.txt' },
+    ],
+  });
+
+  const rows = env.elements.get('list').querySelectorAll('.row');
+  rows[0].dispatch('click');
+  const secondCheck = rows[1].querySelector('.row-check');
+  let spacePrevented = false;
+  env.emitWindowEvent('keydown', { key: ' ', target: secondCheck, preventDefault() { spacePrevented = true; } });
+  assert.equal(spacePrevented, false, 'Space on row checkbox must not be intercepted by list shortcut');
+  assert.equal(rows[0].querySelector('.row-check').checked, false, 'selected row must not toggle when checkbox is focused');
+
+  let enterPrevented = false;
+  env.emitWindowEvent('keydown', { key: 'Enter', target: secondCheck, preventDefault() { enterPrevented = true; } });
+  assert.equal(enterPrevented, false, 'Enter on row checkbox must not trigger row openDefault');
+  assert.equal(env.posted.some((m) => m.params?.name === 'open_with_default_app'), false);
+
+  env.emitWindowMessage({ jsonrpc: '2.0', id: 999, method: 'ui/resource-teardown', params: {} });
+  await flush();
+  assert.ok(disconnected >= 1, 'status-filter ResizeObserver must disconnect on teardown');
+});

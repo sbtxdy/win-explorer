@@ -77,7 +77,7 @@ const elCard = document.getElementById('card');
 const elCtxMenu = document.getElementById('ctx-menu');
 
 let refreshGeneration = 0;
-const refreshSpinner = createDelayedSpinner(elBtnRefresh, 160);
+const refreshSpinner = createDelayedSpinner(elBtnRefresh, { delayMs: 160 });
 let lastCheckedCount = 0;
 let pendingExpandRevealFrom = -1;
 let pendingDiffMotion = null;
@@ -298,7 +298,7 @@ async function refreshFiles() {
   const hadFocus = document.activeElement === elBtnRefresh;
   elBtnRefresh.disabled = true;
   elList.setAttribute('aria-busy', 'true');
-  refreshSpinner.start(() => generation === refreshGeneration);
+  refreshSpinner.start({ shouldActivate: () => generation === refreshGeneration });
   try {
     const listGitBase = state.items.find((item) => item.git?.base)?.git.base;
     const args = canRescanGit

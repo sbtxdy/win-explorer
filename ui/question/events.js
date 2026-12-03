@@ -173,7 +173,7 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
     if (retry) restoreDraftsFromSubmission(card, previous);
     const { answers, extraFiles } = collectDraftPayload();
     const res = await rpc.callServerTool('submit_question_answer', {
-      phase: 'prepare', cardId: card.cardId, answers, extraFiles, mode,
+      phase: 'prepare', cardId: card.cardId, answers, extraFiles,
       allowOverwrite: retry || state.isEditingResubmit,
       previousDeliveryId: previous?.deliveryId,
       cardSnapshot: card,

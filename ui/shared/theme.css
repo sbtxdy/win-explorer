@@ -481,7 +481,6 @@ html[data-host-ready] body {
   }
 
   :where(.roots-bar, .breadcrumbs) {
-    scrollbar-width: none;
     mask:
       linear-gradient(black, black) no-clip subtract,
       linear-gradient(to right, black, transparent) var(--fade-inset-x, 0px) var(--fade-inset-y, 0px) / var(--fade-start) calc(100% - var(--fade-inset-y, 0px) * 2) no-repeat no-clip,

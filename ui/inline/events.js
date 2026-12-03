@@ -182,14 +182,14 @@ window.addEventListener('keydown', (e) => {
   }
 
   if (e.key === 'Enter') {
-    if (isInteractiveControlTarget(target, { includeAnchors: true })) return;
+    if (isInteractiveControlTarget(target, { includeInput: true, includeAnchors: true })) return;
     e.preventDefault();
     openItemDefault(selectedItem, selectedRow, actions, { onUnreachable: () => showStatus('文件与所在目录均不存在', true) });
     return;
   }
 
   if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-    if (isInteractiveControlTarget(target)) return;
+    if (isInteractiveControlTarget(target, { includeInput: true, includeAnchors: false })) return;
     e.preventDefault();
     toggleCheckedPath(selectedItem.path);
     render();
@@ -205,7 +205,7 @@ function announceInlineRowSelection(item, index, total) {
   announceAria(`${name}${statusText}${checkedText}，第 ${index + 1} / ${total} 项`);
 }
 
-observeIndicatorResize(elStatusFilters, () => syncFilterIndicator({ immediate: true }), rpc);
+observeIndicatorResize(elStatusFilters, () => syncFilterIndicator({ immediate: true }), rpc.onTeardown);
 
 rpc.onTeardown(() => {
   refreshSpinner.stop();
