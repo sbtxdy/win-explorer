@@ -114,11 +114,11 @@ function openRootContextMenu(root, chipEl, clientX, clientY, options = {}) {
 function syncSearchPlaceholder() {
   if (!el.searchInput) return;
   if (state.mode !== 'directory') {
-    el.searchInput.placeholder = '按名称或对话过滤… (Ctrl+F)';
+    el.searchInput.placeholder = '按名称或对话筛选… (Ctrl+F)';
   } else if (state.recursiveSearch) {
-    el.searchInput.placeholder = '搜索当前目录及子目录… (Ctrl+F)';
+    el.searchInput.placeholder = '筛选当前目录及子目录… (Ctrl+F)';
   } else {
-    el.searchInput.placeholder = '按名称过滤… (Ctrl+F)';
+    el.searchInput.placeholder = '按名称筛选… (Ctrl+F)';
   }
 }
 
@@ -377,9 +377,12 @@ function renderBatchBar() {
     el.btnBatchAttach.style.display !== nextAttach ||
     el.btnBatchCopyFiles.style.display !== nextCopyFiles ||
     el.btnBatchTrash.style.display !== nextTrash;
+  const trashBlocked = state.mode === 'directory' ? getTrashBlockReason(selected.map((it) => it.path)) : null;
   el.btnBatchAttach.style.display = nextAttach;
   el.btnBatchCopyFiles.style.display = nextCopyFiles;
   el.btnBatchTrash.style.display = nextTrash;
+  el.btnBatchTrash.disabled = Boolean(trashBlocked);
+  el.btnBatchTrash.title = trashBlocked || '将已选项目移入 Windows 回收站 (Delete)';
   syncBatchToolbarTabindex();
   if (layoutChanged) reportBrowserSize();
 }
@@ -453,7 +456,21 @@ function renderQuickLookText(container, preview, item, seq) {
         status.textContent = `读取失败：${err.message}`;
       } finally {
         pending = false;
-        if (isCurrent() && cursor) button.removeAttribute('aria-disabled');
+        if (isCurrent()) {
+          if (cursor) {
+            button.removeAttribute('aria-disabled');
+          } else {
+            const wasFocused = document.activeElement === button;
+            button.style.display = 'none';
+            button.disabled = true;
+            if ((wasFocused || isFocusLost()) && el.quickLookDialog.open) {
+              const copyBtnEl = toolbar.querySelector('.ql-text-copy');
+              if (!focusIfAvailable(copyBtnEl)) {
+                focusIfAvailable(el.quickLookDialog);
+              }
+            }
+          }
+        }
       }
     });
   } else if (preview.truncated) {
@@ -554,17 +571,20 @@ function createBrowserRow(item, isDirMode) {
     input.setAttribute('autocorrect', 'off');
     input.setAttribute('autocapitalize', 'none');
     input.setAttribute('spellcheck', 'false');
-    let settled = false;
+    let cancelled = false;
     const finish = (commit, restoreFocus = false) => {
-      if (settled) return;
-      settled = true;
-      if (commit) commitInlineRename(item, input.value, { restoreFocus, inputEl: input });
-      else cancelInlineRename({ restoreFocus });
+      if (cancelled || state.renamingSubmitting) return;
+      if (commit) {
+        commitInlineRename(item, input.value, { restoreFocus, inputEl: input });
+      } else {
+        cancelled = true;
+        cancelInlineRename({ restoreFocus });
+      }
     };
     input.addEventListener('click', (e) => e.stopPropagation());
     input.addEventListener('dblclick', (e) => e.stopPropagation());
     input.addEventListener('keydown', (e) => {
-      if (isImeComposing(e)) return;
+      if (isImeComposing(e) || state.renamingSubmitting) return;
       if (e.key === 'Enter') {
         e.preventDefault();
         e.stopPropagation();
@@ -575,7 +595,10 @@ function createBrowserRow(item, isDirMode) {
         finish(false, true);
       }
     });
-    input.addEventListener('blur', () => finish(false, false));
+    input.addEventListener('blur', () => {
+      if (state.renamingSubmitting) return;
+      finish(false, false);
+    });
     nameLine.appendChild(input);
   } else {
     const nameSpan = document.createElement('span');
@@ -699,7 +722,7 @@ function renderList() {
       msg = `没有匹配「${state.query}」的文件`;
       emptyIcon = 'search';
       emptyActions.push({
-        label: '清除过滤',
+        label: '清除筛选',
         className: 'pill-btn',
         onClick: () => {
           clearSearchState();

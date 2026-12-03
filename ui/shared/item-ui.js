@@ -49,7 +49,7 @@ function buildItemContextMenu({
       quickActions.push({
         label: '打开',
         title: '在资源管理器中打开',
-        icon: 'folder',
+        icon: 'external',
         tone: typeof onEnterDir === 'function' ? '' : 'explorer',
         action: () => actions.openFolder(item.path, rowEl),
       });
@@ -324,7 +324,7 @@ function createItemRowActions({
     className: 'mini-btn secondary-action',
     rowAction: 'copy',
     label: '路径',
-    title: item.location ? `复制路径（含行号 ${item.location}）` : '复制绝对路径',
+    title: item.location ? `复制路径（含行号 ${item.location}）` : '复制完整路径',
     ariaLabel: named('复制路径'),
     onClick: async (btn) => {
       const ok = await actions.copyText(

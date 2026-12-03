@@ -53,7 +53,7 @@ function cleanupActiveMediaPreview() {
   }
 }
 
-function renderMediaQuickLook(media) {
+function renderMediaQuickLook(media, item = null) {
   cleanupActiveMediaPreview();
   const kind = media && media.kind === 'audio' ? 'audio' : 'video';
   const meta = (media && media.meta) || {};
@@ -160,8 +160,18 @@ function renderMediaQuickLook(media) {
       : code === 3 ? '读取成功，但无法解码音视频。'
         : code === 4 && objectUrl ? '当前播放器不支持该媒体格式或编码。'
           : '播放器无法加载此媒体来源。';
-    errorBanner.textContent = `${detail}可使用「默认程序打开」。`;
-    errorBanner.style.display = 'block';
+    const msgSpan = document.createElement('span');
+    msgSpan.textContent = detail;
+    const openBtn = document.createElement('button');
+    openBtn.type = 'button';
+    openBtn.className = 'pill-btn';
+    openBtn.textContent = '默认程序打开';
+    openBtn.addEventListener('click', () => {
+      const targetPath = item?.path || meta.path || state.quickLookItem?.path;
+      if (targetPath) actions.openDefault(targetPath);
+    });
+    errorBanner.replaceChildren(msgSpan, openBtn);
+    errorBanner.style.display = 'flex';
   });
 
   let objectUrl = null;
@@ -195,7 +205,7 @@ function openMediaQuickLook(item, seq) {
           setEmptyMessage(el.qlBody, '无法准备音视频流式预览', 'ql-placeholder');
           return;
         }
-        renderMediaQuickLook(media);
+        renderMediaQuickLook(media, item);
       },
     }
   );

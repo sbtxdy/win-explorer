@@ -817,13 +817,12 @@ test('question card scrolls and routes focus to first missing required question 
     q1Scrolled = opts;
   };
 
-  // 1) Clicking submit button with q1 unanswered scrolls q1 into view and moves focus to q1's first option.
+  // 1) Clicking submit button with q1 unanswered validates locally in 0ms (no RPC), scrolls q1 into view, and moves focus to q1's first option.
   const btnSubmit = env.elements.get('btn-submit');
   btnSubmit.focus();
   btnSubmit.click();
-  const req1 = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
-  reply(env, req1.id, { isError: true, content: [{ type: 'text', text: '请先回答必填问题：必选题一' }] });
   await flush();
+  assert.equal(env.posted.filter((m) => m.params?.name === 'submit_question_answer').length, 0);
   assert.equal(q1Scrolled?.block, 'nearest');
   assert.strictEqual(env.sandbox.document.activeElement, q1Block.querySelector('.q-opt'));
 
@@ -835,9 +834,8 @@ test('question card scrolls and routes focus to first missing required question 
   q2Ta.focus();
   q1Scrolled = null;
   env.emitWindowEvent('keydown', { ctrlKey: true, key: 'Enter' });
-  const req2 = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
-  reply(env, req2.id, { isError: true, content: [{ type: 'text', text: '请先回答必填问题：必选题一' }] });
   await flush();
+  assert.equal(env.posted.filter((m) => m.params?.name === 'submit_question_answer').length, 0);
   assert.equal(q1Scrolled?.block, 'nearest');
   assert.strictEqual(env.sandbox.document.activeElement, q2Ta);
   assert.equal(q2Ta.selectionStart, 1);
@@ -853,9 +851,8 @@ test('question card scrolls and routes focus to first missing required question 
   };
   btnSubmit.focus();
   btnSubmit.click();
-  const req3 = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
-  reply(env, req3.id, { isError: true, content: [{ type: 'text', text: '请先回答必填问题：必选题一' }] });
   await flush();
+  assert.equal(env.posted.filter((m) => m.params?.name === 'submit_question_answer').length, 0);
   assert.equal(customScrolled?.block, 'nearest');
   assert.strictEqual(env.sandbox.document.activeElement, liveQ1Block.querySelector('.q-textarea'));
 
@@ -872,9 +869,8 @@ test('question card scrolls and routes focus to first missing required question 
   const btnAttach = env.elements.get('btn-attach');
   btnAttach.focus();
   btnAttach.click();
-  const req4 = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
-  reply(env, req4.id, { isError: true, content: [{ type: 'text', text: '请先回答必填问题：必填文本' }] });
   await flush();
+  assert.equal(env.posted.filter((m) => m.params?.name === 'submit_question_answer').length, 0);
   assert.equal(q2Scrolled?.block, 'nearest');
   assert.strictEqual(env.sandbox.document.activeElement, liveQ2Ta);
 });
@@ -1035,6 +1031,12 @@ test('question card refreshes ref-files chips after connect capability downgrade
         prompt: '补充说明',
         type: 'text',
       },
+      {
+        id: 'q2',
+        prompt: '其他备注',
+        type: 'text',
+        optional: true,
+      },
     ],
   };
   emitToolResult(env, { card, submission: null });
@@ -1110,7 +1112,7 @@ test('question card refreshes ref-files chips after connect capability downgrade
 
   showReceiptState('qcard_tone_ctx', 'context');
   assert.equal(qcardEl.className, 'qcard receipt-warning');
-  assert.equal(badgeEl.textContent, '已附到输入框 · 待发送');
+  assert.equal(badgeEl.textContent, '已引用到对话 · 待发送');
 
   showReceiptState('qcard_tone_clip', 'clipboard');
   assert.equal(qcardEl.className, 'qcard receipt-warning');
@@ -1272,18 +1274,19 @@ test('question lightbox shows inline error on failure without empty src, and req
   reply(env, hiResReq.id, { isError: true, content: [{ type: 'text', text: '图片体积过大，请使用默认程序查看' }] });
   await flush();
 
-  assert.equal(lightboxLoading.style.display, 'block');
+  assert.equal(lightboxLoading.style.display, 'flex');
   assert.equal(lightboxLoading.classList.contains('error'), true);
   assert.equal(lightboxLoading.getAttribute('role'), 'alert');
   assert.match(lightboxLoading.textContent, /图片体积过大/);
+  assert.equal(lightboxLoading.querySelector('button')?.textContent, '重试');
   assert.equal(env.elements.get('status-bar').classList.contains('show'), false, 'lightbox failure must not rely on inert outer status bar');
 
   env.elements.get('btn-lightbox-close').click();
   assert.equal(env.elements.get('img-lightbox').open, false);
 
   // Trigger Ctrl+Enter submit from q2 textarea while both q1 and q2 are empty:
-  // q2 textarea gets aria-invalid="true" & aria-describedby; q1 role="group" must NOT carry aria-invalid,
-  // and q1 option buttons receive aria-describedby so screen readers announce the error when focused.
+  // q2 textarea gets aria-invalid="true" & aria-describedby immediately via client pre-validation;
+  // q1 role="group" must NOT carry aria-invalid, and q1 option buttons receive aria-describedby.
   const bodyEl = env.elements.get('q-body');
   const blocks = bodyEl.querySelectorAll('.q-item');
   const q1Opts = blocks[0].querySelector('.q-options');
@@ -1296,9 +1299,8 @@ test('question lightbox shows inline error on failure without empty src, and req
 
   q2Textarea.focus();
   env.emitWindowEvent('keydown', { key: 'Enter', ctrlKey: true, target: q2Textarea });
-  const submitReq = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
-  reply(env, submitReq.id, { isError: true, content: [{ type: 'text', text: '请先回答必填问题：必选题一' }] });
   await flush();
+  assert.equal(env.posted.filter((m) => m.params?.name === 'submit_question_answer').length, 0);
 
   assert.equal(blocks[0].classList.contains('invalid'), true);
   assert.equal(blocks[1].classList.contains('invalid'), true);
@@ -2188,7 +2190,7 @@ test('question UX polish: multi-question progress, attachment undo submit guard,
   const undoBtn = statusBar.querySelector('.status-bar-action');
   assert.ok(undoBtn);
   assert.equal(undoBtn.textContent, '撤销');
-  const undoTimer = timers.findLast((t) => t.ms === 4200 && !t.cleared);
+  const undoTimer = timers.findLast((t) => t.ms === 5000 && !t.cleared);
   assert.ok(undoTimer);
   statusBar.dispatch('pointerenter');
   assert.equal(undoTimer.cleared, true, 'hovering status bar must pause undo auto-dismiss');
@@ -3358,4 +3360,142 @@ test('question edit-resubmit syncs newly attached screenshots via editOnly witho
   assert.equal(draftReqs().length, 5);
   assert.equal(draftReqs()[4].params.arguments.editOnly, true);
   assert.deepEqual(Array.from(draftReqs()[4].params.arguments.extraFiles), []);
+});
+
+test('question UX upgrades: single-text denoise, Home/End options, image preview lightbox + aux + retry, char counter, draft restore default, and edit submit label', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  answerInitialize(env, { message: {}, updateModelContext: {}, openFile: {} });
+  await flush();
+
+  const el = (id) => env.elements.get(id);
+
+  // 1) Single text question hides redundant footer paste/pick buttons and hides noisy "1 题" badge, while keeping progressive char counter.
+  emitToolResult(env, {
+    card: {
+      cardId: 'qcard_ux_single_text',
+      title: '单题降噪',
+      files: [{ name: 'shot.png', path: 'D:\\repo\\shot.png', exists: true, isDirectory: false, ext: '.png', fileUri: 'file:///D:/repo/shot.png' }],
+      questions: [{ id: 'q1', prompt: '请补充需求', type: 'text' }],
+    },
+    submission: null,
+  });
+  await flush();
+  assert.equal(el('q-count').style.display, 'none');
+  assert.equal(el('btn-paste-global').style.display, 'none');
+  assert.equal(el('btn-pick-global').style.display, 'none');
+
+  // Clicking "预览" button on image reference chip opens Lightbox directly and shows "侧栏预览" button inside Lightbox.
+  const imgPreviewBtn = el('ref-files-list').querySelector('.file-chip-btn');
+  assert.equal(imgPreviewBtn?.textContent, '预览');
+  imgPreviewBtn.click();
+  assert.equal(el('img-lightbox').open, true);
+  assert.equal(el('btn-lightbox-preview').style.display, 'inline-flex');
+
+  // Fail lightbox high-res preview -> Retry button re-triggers get_image_preview.
+  const lbReq1 = env.posted.filter((m) => m.params?.name === 'get_image_preview').at(-1);
+  reply(env, lbReq1.id, { isError: true, content: [{ type: 'text', text: '读取超时' }] });
+  await flush();
+  const lbRetryBtn = el('img-lightbox-loading').querySelector('button');
+  assert.equal(lbRetryBtn?.textContent, '重试');
+  lbRetryBtn.focus();
+  const countBeforeRetry = env.posted.filter((m) => m.params?.name === 'get_image_preview').length;
+  lbRetryBtn.click();
+  assert.equal(env.posted.filter((m) => m.params?.name === 'get_image_preview').length, countBeforeRetry + 1);
+  assert.strictEqual(env.sandbox.document.activeElement, el('img-lightbox'), 'retrying lightbox load must return focus to dialog');
+  el('btn-lightbox-close').click();
+
+  // Progressive char counter appears at >=80% of MAX_ANSWER_LEN (12000) and blocks over-limit locally without RPC.
+  const ta = el('q-body').querySelector('.q-textarea');
+  const counter = el('q-body').querySelector('.q-char-count');
+  assert.equal(counter.style.display, 'none');
+  ta.value = 'a'.repeat(10000);
+  ta.dispatch('input');
+  assert.equal(counter.style.display, 'inline');
+  assert.match(counter.textContent, /10000 \/ 12000/);
+  ta.value = 'a'.repeat(12005);
+  ta.dispatch('input');
+  assert.equal(counter.classList.contains('is-over'), true);
+  el('btn-submit').click();
+  await flush();
+  assert.equal(env.posted.filter((m) => m.params?.name === 'submit_question_answer').length, 0);
+  assert.match(el('status-bar').textContent, /12000/);
+
+  // 2) Multi-question with optional item, restored draft "恢复默认" action, Home/End option nav, and edit-resubmit label.
+  emitToolResult(env, {
+    card: {
+      cardId: 'qcard_ux_multi_draft',
+      title: '多题与草稿恢复',
+      questions: [
+        {
+          id: 'q1',
+          prompt: '必选策略',
+          type: 'single',
+          recommended: 'a',
+          options: [
+            { value: 'a', label: 'A' },
+            { value: 'b', label: 'B' },
+            { value: 'c', label: 'C' },
+          ],
+        },
+        { id: 'q2', prompt: '选填备注', type: 'text', optional: true },
+      ],
+    },
+    draft: {
+      answers: { q1: { selected: ['b'], custom: '', files: [] } },
+      extraFiles: [],
+    },
+    submission: null,
+  });
+  await flush();
+
+  const hydrateReq = env.posted.filter((m) => m.params?.name === 'get_question_state').at(-1);
+  assert.ok(hydrateReq);
+  reply(env, hydrateReq.id, {
+    structuredContent: {
+      draft: {
+        answers: { q1: { selected: ['b'], custom: '', files: [] } },
+        extraFiles: [],
+      },
+      submission: null,
+    },
+  });
+  await flush();
+
+  // Progress shows "可提交" when required items are answered and optional remains.
+  assert.equal(el('q-count').textContent, '已答 1 / 2 题 · 可提交');
+
+  // Restored draft status offers "恢复默认" restoring recommended option 'a'.
+  const restoreDefaultBtn = el('status-bar').querySelector('.status-bar-action');
+  assert.equal(restoreDefaultBtn?.textContent, '恢复默认');
+  restoreDefaultBtn.click();
+  const opts = el('q-body').querySelectorAll('.q-opt');
+  assert.equal(opts[0].classList.contains('selected'), true);
+  assert.equal(opts[1].classList.contains('selected'), false);
+
+  // Home / End move focus to first / last option inside .q-options.
+  const optsEl = el('q-body').querySelector('.q-options');
+  opts[0].focus();
+  optsEl.dispatch('keydown', { key: 'End', target: opts[0], preventDefault() {} });
+  assert.strictEqual(env.sandbox.document.activeElement, opts.at(-1));
+  optsEl.dispatch('keydown', { key: 'Home', target: opts.at(-1), preventDefault() {} });
+  assert.strictEqual(env.sandbox.document.activeElement, opts[0]);
+
+  // Edit-resubmit mode updates primary button text to "重新提交并发送".
+  emitToolResult(env, {
+    card: {
+      cardId: 'qcard_ux_resubmit_label',
+      title: '重填文案',
+      questions: [{ id: 'q1', prompt: '意见', type: 'text' }],
+    },
+    submission: {
+      deliveryId: 'd-edit-1',
+      deliveredVia: 'message',
+      answers: { q1: { text: '原回答', files: [] } },
+      extraFiles: [],
+      formattedText: '原回答',
+    },
+  });
+  el('btn-edit-answer').click();
+  assert.equal(el('btn-submit').textContent, '重新提交并发送');
+  assert.equal(el('btn-attach').textContent, '引用到对话');
 });

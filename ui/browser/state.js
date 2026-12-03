@@ -23,6 +23,7 @@ const {
   restoreListFocus,
   flashButtonCopied,
   setEmptyMessage,
+  STATUS_DURATIONS,
   createAsyncQueue,
 } = window.WinExplorerUtils;
 const {
@@ -74,6 +75,7 @@ const state = {
   editingPath: false,
   quickLookItem: null,
   pendingDialogAction: null,
+  actionDialogBusy: false,
   receivedInitialResult: false,
   hasPayload: false,
   receivedToolInput: false,
@@ -94,6 +96,8 @@ function resetViewIntent(mode = state.mode, path = mode === 'directory' ? state.
 }
 let cacheStatsPending = false;
 let cleanCachePending = false;
+let lastCacheUnreferencedCount = null;
+let browserInitLoadSeq = 0;
 let toastTimer = null;
 let searchTimer = null;
 let pendingNavDirection = 'none';
@@ -182,6 +186,10 @@ const el = {
   quickLookDialog: document.getElementById('quick-look-dialog'),
   qlTitle: document.getElementById('ql-title'),
   qlBadge: document.getElementById('ql-badge'),
+  qlNavGroup: document.getElementById('ql-nav-group'),
+  qlNavPos: document.getElementById('ql-nav-pos'),
+  btnQlPrev: document.getElementById('btn-ql-prev'),
+  btnQlNext: document.getElementById('btn-ql-next'),
   btnQlClose: document.getElementById('btn-ql-close'),
   qlBody: document.getElementById('ql-body'),
   qlMeta: document.getElementById('ql-meta'),
@@ -259,7 +267,13 @@ function endListLoading() {
 
 function focusPrefsFallback(primaryEl = null) {
   const prefsOpen = el.prefsBar.classList.contains('open');
-  if (prefsOpen && ((primaryEl && focusIfAvailable(primaryEl)) || focusIfAvailable(el.btnCleanCache))) {
+  if (
+    prefsOpen &&
+    ((primaryEl && focusIfAvailable(primaryEl)) ||
+      focusIfAvailable(el.btnCleanCache) ||
+      focusIfAvailable(el.selTerminalApp) ||
+      focusIfAvailable(el.chkHidden))
+  ) {
     return;
   }
   focusIfAvailable(el.btnPrefs);
@@ -433,11 +447,57 @@ function showToast(text, isError = false, options = null) {
     options && typeof options.duration === 'number' && options.duration > 0
       ? options.duration
       : hasAction
-        ? 5000
+        ? STATUS_DURATIONS.action
         : isError
-          ? 4000
-          : 2600;
+          ? STATUS_DURATIONS.error
+          : STATUS_DURATIONS.normal;
   scheduleToastDismiss(duration);
+}
+
+function showBrowserErrorState(message, onRetry = retryBrowserLoad) {
+  setEmptyMessage(
+    el.listContainer,
+    message,
+    'empty-state',
+    typeof onRetry === 'function'
+      ? [{ label: '重试', className: 'pill-btn', onClick: onRetry }]
+      : null,
+    { icon: 'warn' }
+  );
+  reportBrowserSize();
+}
+
+async function fetchInitialBrowserPayload(isCurrent) {
+  try {
+    const res = await rpc.callServerTool('open_explorer_browser', state.lastToolInputArgs || {});
+    if (!isCurrent()) return;
+    const sc = res && res.structuredContent;
+    if (sc && typeof sc === 'object') {
+      cancelInFlightListLoad();
+      state.receivedInitialResult = true;
+      handleStructuredPayload(sc, {
+        recordHistory: true,
+        clearSearch: true,
+        resetSort: true,
+      });
+    } else {
+      showBrowserErrorState('加载失败：未返回目录内容');
+    }
+  } catch (err) {
+    if (isCurrent()) {
+      cancelInFlightListLoad();
+      resetViewIntent();
+      showBrowserErrorState(`加载失败：${err.message}`);
+    }
+  }
+}
+
+function retryBrowserLoad() {
+  const seq = ++browserInitLoadSeq;
+  recovery.cancel();
+  setEmptyMessage(el.listContainer, '正在重新加载…', 'empty-state');
+  reportBrowserSize();
+  fetchInitialBrowserPayload(() => seq === browserInitLoadSeq);
 }
 
 const rpc = window.WinExplorerRpc.createBridge({
@@ -460,8 +520,7 @@ const rpc = window.WinExplorerRpc.createBridge({
       recovery.cancel();
       state.hasPayload = false;
       resetViewIntent();
-      setEmptyMessage(el.listContainer, `加载失败：${errMsg}`, 'empty-state');
-      reportBrowserSize();
+      showBrowserErrorState(`加载失败：${errMsg}`);
       return;
     }
     const sc = params && params.structuredContent;
@@ -613,27 +672,8 @@ const ctxMenu = window.WinExplorerMenu.createContextMenu({
 });
 
 const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
-  try {
-    const res = await rpc.callServerTool('open_explorer_browser', state.lastToolInputArgs || {});
-    if (!isCurrent()) return;
-    const sc = res && res.structuredContent;
-    if (sc && typeof sc === 'object') {
-      cancelInFlightListLoad();
-      state.receivedInitialResult = true;
-      handleStructuredPayload(sc, {
-        recordHistory: true,
-        clearSearch: true,
-        resetSort: true,
-      });
-    }
-  } catch (err) {
-    if (isCurrent()) {
-      cancelInFlightListLoad();
-      resetViewIntent();
-      setEmptyMessage(el.listContainer, `加载失败：${err.message}`, 'empty-state');
-      reportBrowserSize();
-    }
-  }
+  const seq = ++browserInitLoadSeq;
+  await fetchInitialBrowserPayload(() => isCurrent() && seq === browserInitLoadSeq);
 });
 
 function syncSortControls() {
@@ -668,10 +708,17 @@ function pushHistory(dirPath) {
 
 function clearSearchState() {
   cancelSearchTimer();
-  if (!state.query && !el.searchInput.value) return;
+  const hadQuery = Boolean(state.query || el.searchInput.value);
+  const hadRecursive = Boolean(state.recursiveSearch);
+  if (!hadQuery && !hadRecursive) return;
   state.query = '';
   el.searchInput.value = '';
   el.btnClearSearch.style.display = 'none';
+  if (hadRecursive) {
+    state.recursiveSearch = false;
+    el.btnRecursive.setAttribute('aria-pressed', 'false');
+    if (typeof syncSearchPlaceholder === 'function') syncSearchPlaceholder();
+  }
 }
 
 function clearSelection() {
@@ -829,7 +876,7 @@ function prepareListLoad() {
   }
 }
 
-function handleListLoadError(err) {
+function handleListLoadError(err, { manualPathInput = '' } = {}) {
   endListLoading();
   pendingNavDirection = 'none';
   const wasFocusOnTabs = document.activeElement === el.tabDir || document.activeElement === el.tabArtifacts;
@@ -838,7 +885,21 @@ function handleListLoadError(err) {
   if (wasFocusOnTabs) {
     focusIfAvailable(state.mode === 'directory' ? el.tabDir : el.tabArtifacts);
   }
-  showToast(err.message, true);
+  if (manualPathInput) {
+    showToast(err.message, true, {
+      actionLabel: '重新编辑',
+      onAction: () => {
+        if (state.mode !== 'directory') return;
+        state.editingPath = true;
+        renderBreadcrumbs();
+        el.pathInput.value = manualPathInput;
+        el.pathInput.focus();
+        if (typeof el.pathInput.select === 'function') el.pathInput.select();
+      },
+    });
+  } else {
+    showToast(err.message, true);
+  }
 }
 
 async function loadDirectory(targetPath, options = {}) {
@@ -850,6 +911,7 @@ async function loadDirectory(targetPath, options = {}) {
     highlightPath = null,
     saveSort = false,
     navDirection = null,
+    manualPathInput = '',
   } = options;
   prepareListLoad();
 
@@ -907,7 +969,7 @@ async function loadDirectory(targetPath, options = {}) {
     });
   } catch (err) {
     if (seq !== listReqSeq) return;
-    handleListLoadError(err);
+    handleListLoadError(err, { manualPathInput });
   }
 }
 
@@ -1169,13 +1231,20 @@ async function refreshCacheStatsUi() {
     const res = await rpc.callServerTool('manage_pasted_cache', { action: 'stats' });
     const sc = res?.structuredContent;
     if (!sc) return;
-    el.btnCleanCache.textContent = sc.unreferencedCount > 0
-      ? `清理截图缓存 (${sc.unreferencedCount})`
+    const count = Number.isFinite(sc.unreferencedCount) ? sc.unreferencedCount : 0;
+    lastCacheUnreferencedCount = count;
+    const wasFocused = document.activeElement === el.btnCleanCache;
+    el.btnCleanCache.textContent = count > 0
+      ? `清理截图缓存 (${count})`
       : '清理截图缓存';
-    el.btnCleanCache.classList.toggle('is-idle', !(sc.unreferencedCount > 0));
-    el.btnCleanCache.title = sc.unreferencedCount > 0
-      ? `可清理 ${sc.unreferencedCount} 个未引用截图${sc.unreferencedBytes ? `（约 ${formatSize(sc.unreferencedBytes)}）` : ''}`
+    el.btnCleanCache.classList.toggle('is-idle', !(count > 0));
+    el.btnCleanCache.disabled = cleanCachePending || count === 0;
+    el.btnCleanCache.title = count > 0
+      ? `可清理 ${count} 个未引用截图${sc.unreferencedBytes ? `（约 ${formatSize(sc.unreferencedBytes)}）` : ''}`
       : '当前没有未引用的临时截图';
+    if (wasFocused && el.btnCleanCache.disabled) {
+      focusPrefsFallback();
+    }
   } catch {
     // Non-fatal cache stats failure.
   } finally {
@@ -1203,24 +1272,53 @@ async function cleanPastedCache() {
     showToast(`清理缓存失败：${err.message}`, true);
   } finally {
     cleanCachePending = false;
-    el.btnCleanCache.disabled = false;
+    el.btnCleanCache.disabled = lastCacheUnreferencedCount === 0;
     if (el.btnCleanCache.textContent === '清理中…') {
       el.btnCleanCache.textContent = prevLabel || '清理截图缓存';
     }
-    if (wasFocused && isFocusLost()) {
+    if (wasFocused && (el.btnCleanCache.disabled || isFocusLost())) {
       focusPrefsFallback();
     }
   }
 }
 
-function openQuickLook(item, triggerEl = null) {
+function syncQuickLookNav() {
+  if (!el.qlNavGroup) return;
+  const items = getCurrentItems();
+  const idx = state.quickLookItem
+    ? items.findIndex((it) => samePath(it.path, state.quickLookItem.path))
+    : -1;
+  const show = items.length > 1 && idx >= 0;
+  el.qlNavGroup.style.display = show ? 'inline-flex' : 'none';
+  if (!show) return;
+  if (el.qlNavPos) el.qlNavPos.textContent = `${idx + 1} / ${items.length}`;
+  if (el.btnQlPrev) el.btnQlPrev.disabled = idx <= 0;
+  if (el.btnQlNext) el.btnQlNext.disabled = idx >= items.length - 1;
+}
+
+function stepQuickLookItem(delta) {
+  if (!state.quickLookItem || !el.quickLookDialog.open) return false;
+  const items = getCurrentItems();
+  const idx = items.findIndex((it) => samePath(it.path, state.quickLookItem.path));
+  if (idx < 0) return false;
+  const nextIdx = idx + delta;
+  if (nextIdx < 0 || nextIdx >= items.length) return false;
+  const nextItem = items[nextIdx];
+  selectItemByPath(nextItem.path, true);
+  openQuickLook(nextItem, null, { keepFocus: true });
+  return true;
+}
+
+function openQuickLook(item, triggerEl = null, { keepFocus = false } = {}) {
   if (!item || !item.path) return;
   ctxMenu.close();
   cleanupActiveMediaPreview();
   cleanupQuickLookZoomPan();
   window.WinExplorerMotion?.clearExitGhost('sqlite-schema');
+  const wasOpen = Boolean(el.quickLookDialog.open);
   state.quickLookItem = item;
   setQuickLookHeader(item.name || item.path, item.ext || '');
+  syncQuickLookNav();
   el.qlBody.replaceChildren();
   const loading = document.createElement('div');
   loading.className = 'ql-placeholder';
@@ -1232,12 +1330,16 @@ function openQuickLook(item, triggerEl = null) {
   el.qlBody.appendChild(loading);
   el.qlMeta.textContent = item.path;
   el.btnQlAux.style.display = !item.isDirectory && item.fileUri && rpc.canPreview() ? 'inline-flex' : 'none';
-  const originEl =
-    triggerEl ||
-    findRowByPath(el.listContainer, '.file-row', item.path) ||
-    document.activeElement;
-  openModalDialog(el.quickLookDialog, originEl);
-  if (typeof el.quickLookDialog.focus === 'function') {
+  if (!wasOpen) {
+    const originEl =
+      triggerEl ||
+      findRowByPath(el.listContainer, '.file-row', item.path) ||
+      document.activeElement;
+    openModalDialog(el.quickLookDialog, originEl);
+  }
+  if (!keepFocus && typeof el.quickLookDialog.focus === 'function') {
+    el.quickLookDialog.focus({ preventScroll: true });
+  } else if (keepFocus && isFocusLost() && typeof el.quickLookDialog.focus === 'function') {
     el.quickLookDialog.focus({ preventScroll: true });
   }
 
@@ -1313,14 +1415,19 @@ function openNewFolderDialog() {
   if (state.mode !== 'directory' || !state.currentPath) return;
   ctxMenu.close();
   actionDialogReqSeq += 1;
+  state.actionDialogBusy = false;
   state.pendingDialogAction = { type: 'new_folder', parentDir: state.currentPath };
   el.actionDialogTitle.textContent = '新建文件夹';
   el.actionDialogDesc.textContent = `在当前目录创建子文件夹：${state.currentPath}`;
   el.actionDialogInput.style.display = 'block';
+  el.actionDialogInput.disabled = false;
   el.actionDialogInput.value = suggestNewFolderName();
   setActionDialogError('');
   el.actionDialogList.style.display = 'none';
   el.actionDialogList.replaceChildren();
+  el.actionDialog.setAttribute('closedby', 'any');
+  el.actionDialog.setAttribute('aria-busy', 'false');
+  el.btnActionCancel.disabled = false;
   el.btnActionConfirm.disabled = false;
   el.btnActionConfirm.textContent = '创建';
   el.btnActionConfirm.className = 'pill-btn solid-primary';
@@ -1329,23 +1436,70 @@ function openNewFolderDialog() {
   el.actionDialogInput.select();
 }
 
+function getTrashBlockReason(paths) {
+  const list = Array.isArray(paths) ? paths : [paths];
+  for (const raw of list) {
+    const p = String(raw || '').trim();
+    if (!p) continue;
+    if (/^(?:\\\\|\/\/)/.test(p)) {
+      return '网络路径不支持安全移入回收站（为防止永久删除已拦截）';
+    }
+    if (/^[a-zA-Z]:[\\/]*$/.test(p) || p === '/' || p === '\\') {
+      return '不能将磁盘根目录移入回收站';
+    }
+    const driveMatch = /^([a-zA-Z]):/.exec(p);
+    if (driveMatch && Array.isArray(state.roots)) {
+      const prefix = `${driveMatch[1].toLowerCase()}:`;
+      const driveRoot = state.roots.find(
+        (r) =>
+          (r?.category === 'drive-network' || r?.category === 'drive') &&
+          typeof r.path === 'string' &&
+          r.path.toLowerCase().startsWith(prefix)
+      );
+      if (driveRoot) {
+        if (driveRoot.category === 'drive-network' || driveRoot.badge === '网络') {
+          return '网络驱动器不支持安全移入回收站（为防止永久删除已拦截）';
+        }
+        if (driveRoot.badge === '移动') {
+          return '非本地固定磁盘不支持安全移入回收站（为防止永久删除已拦截）';
+        }
+      }
+    }
+  }
+  return null;
+}
+
 function openTrashConfirmDialog(items, triggerEl = null) {
   const targets = (Array.isArray(items) ? items : [items]).filter((it) => it && it.path);
   if (!targets.length) return;
+  const blockReason = getTrashBlockReason(targets.map((it) => it.path));
+  if (blockReason) {
+    ctxMenu.close();
+    showToast(blockReason, true);
+    return;
+  }
   ctxMenu.close();
   actionDialogReqSeq += 1;
+  state.actionDialogBusy = false;
   state.pendingDialogAction = { type: 'trash', items: targets };
   el.actionDialogTitle.textContent = '移入回收站';
-  el.actionDialogDesc.textContent = targets.length === 1
-    ? `确定将「${targets[0].name}」移入 Windows 回收站吗？（可随时在回收站还原）`
-    : `确定将以下 ${targets.length} 项移入 Windows 回收站吗？（可随时在回收站还原）`;
+  const dirCount = targets.filter((it) => it.isDirectory).length;
+  if (targets.length === 1) {
+    el.actionDialogDesc.textContent = targets[0].isDirectory
+      ? `确定将文件夹「${targets[0].name}」及其全部内容移入 Windows 回收站吗？（可在回收站还原）`
+      : `确定将「${targets[0].name}」移入 Windows 回收站吗？（可在回收站还原）`;
+  } else if (dirCount > 0) {
+    el.actionDialogDesc.textContent = `确定将以下 ${targets.length} 项（含 ${dirCount} 个文件夹及其全部内容）移入 Windows 回收站吗？（可在回收站还原）`;
+  } else {
+    el.actionDialogDesc.textContent = `确定将以下 ${targets.length} 项移入 Windows 回收站吗？（可在回收站还原）`;
+  }
   el.actionDialogInput.style.display = 'none';
   setActionDialogError('');
   el.actionDialogList.replaceChildren();
   if (targets.length > 1) {
     for (const it of targets.slice(0, 8)) {
       const li = document.createElement('li');
-      li.textContent = it.name || it.path;
+      li.textContent = `${it.name || it.path}${it.isDirectory ? '（文件夹）' : ''}`;
       el.actionDialogList.appendChild(li);
     }
     if (targets.length > 8) {
@@ -1357,6 +1511,9 @@ function openTrashConfirmDialog(items, triggerEl = null) {
   } else {
     el.actionDialogList.style.display = 'none';
   }
+  el.actionDialog.setAttribute('closedby', 'any');
+  el.actionDialog.setAttribute('aria-busy', 'false');
+  el.btnActionCancel.disabled = false;
   el.btnActionConfirm.disabled = false;
   el.btnActionConfirm.textContent = '移入回收站';
   el.btnActionConfirm.className = 'pill-btn solid-danger';
@@ -1497,6 +1654,22 @@ async function commitInlineRename(item, rawName, { restoreFocus = false, inputEl
   } catch (err) {
     const isCurrent = seq === inlineRenameSeq;
     const pendingDir = inlineRenameNeedsRefreshDir;
+    const canKeepInputOpen =
+      isCurrent &&
+      state.renamingPath &&
+      samePath(state.renamingPath, item.path) &&
+      isStillInDirectoryView(sourceDir) &&
+      inputEl &&
+      inputEl.isConnected !== false;
+    if (canKeepInputOpen) {
+      state.renamingSubmitting = false;
+      inputEl.disabled = false;
+      triggerShake(inputEl);
+      if (typeof inputEl.focus === 'function') inputEl.focus();
+      if (typeof inputEl.select === 'function') inputEl.select();
+      showToast(err.message, true);
+      return;
+    }
     if (isCurrent && state.renamingPath && samePath(state.renamingPath, item.path)) {
       const prevPath = state.renamingPath;
       state.renamingPath = null;
@@ -1514,6 +1687,7 @@ async function commitInlineRename(item, rawName, { restoreFocus = false, inputEl
   } finally {
     if (
       seq === inlineRenameSeq &&
+      !state.renamingPath &&
       restoreFocus &&
       typeof el.listContainer.focus === 'function' &&
       isFocusLost()

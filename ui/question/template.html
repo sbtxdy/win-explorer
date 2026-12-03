@@ -45,12 +45,12 @@
 
     <div class="q-footer" id="q-footer" style="display:none;">
       <div class="q-footer-left">
-        <button class="q-btn subtle" id="btn-paste-global" type="button" data-icon-start="clip" title="从剪贴板附加已复制的本地文件或截图（也可直接按 Ctrl+V）">粘贴文件</button>
-        <button class="q-btn subtle" id="btn-pick-global" type="button" data-icon-start="folder" title="打开系统文件选择器多选本地文件">选择文件</button>
+        <button class="q-btn subtle" id="btn-paste-global" type="button" data-icon-start="clip" title="从剪贴板粘贴文件或截图作为整卡附带参考（也可直接按 Ctrl+V）">附带粘贴</button>
+        <button class="q-btn subtle" id="btn-pick-global" type="button" data-icon-start="folder" title="选择本地文件作为整卡附带参考">附带文件</button>
         <span class="q-footer-hint">Ctrl+V 粘贴附件 · Ctrl+Enter 提交</span>
       </div>
       <div class="q-footer-actions">
-        <button class="q-btn" id="btn-attach" type="button" title="将已选回答挂载到下一条消息上下文，方便继续补充说明">附到输入框</button>
+        <button class="q-btn" id="btn-attach" type="button" title="将当前回答引用到下一条消息，方便继续补充说明">引用到对话</button>
         <button class="q-btn primary" id="btn-submit" type="button">提交并发送</button>
       </div>
     </div>
@@ -73,6 +73,7 @@
     <div class="img-lightbox-foot win-modal-foot">
       <div class="img-lightbox-status" id="img-lightbox-status" role="status" aria-live="polite" aria-atomic="true"></div>
       <div class="img-lightbox-actions">
+        <button class="hdr-btn" id="btn-lightbox-preview" type="button" data-icon-start="eye" style="display:none;">侧栏预览</button>
         <button class="hdr-btn subtle-fill" id="btn-lightbox-reveal" type="button" data-icon-start="locate" aria-label="在资源管理器中定位">定位</button>
         <button class="hdr-btn" id="btn-lightbox-open" type="button" data-icon-start="external">默认程序打开</button>
         <button class="hdr-btn" id="btn-lightbox-copy" type="button" data-icon-start="copy">复制路径</button>

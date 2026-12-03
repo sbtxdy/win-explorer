@@ -128,9 +128,16 @@ function renderCollapseBar(hasOverflow, totalAll, limit) {
     chev.setAttribute('aria-hidden', 'true');
     elCollapseBar.replaceChildren(label, chev);
   }
+  const hasDir = state.items.some((it) => it && it.isDirectory);
+  const unit = hasDir ? '项' : '个文件';
+  const totalUnit = hasDir ? '项' : '个';
+  const hiddenConflicts = state.collapsed
+    ? state.items.slice(limit).filter((it) => it?.status?.key === 'conflict').length
+    : 0;
+  const conflictPart = hiddenConflicts > 0 ? `含 ${hiddenConflicts} 处冲突 · ` : '';
   label.textContent = state.collapsed
-    ? `展开其余 ${hiddenCount} 个文件（共 ${totalAll} 个）`
-    : `收起列表（仅显示前 ${limit} 个）`;
+    ? `展开其余 ${hiddenCount} ${unit}（${conflictPart}共 ${totalAll} ${totalUnit}）`
+    : `收起列表（仅显示前 ${limit} ${totalUnit}）`;
 }
 
 function createInlineRow(item) {
@@ -164,14 +171,22 @@ function createInlineRow(item) {
   check.checked = isChecked;
   check.title = '勾选以批量引用或复制';
   check.setAttribute('aria-label', `勾选 ${item.name}`);
+  let checkShiftPending = false;
   check.addEventListener('click', (e) => {
     e.stopPropagation();
+    checkShiftPending = Boolean(e.shiftKey);
   });
   check.addEventListener('dblclick', (e) => {
     e.stopPropagation();
   });
   check.addEventListener('change', () => {
-    toggleCheckedPath(item.path);
+    const useRange = checkShiftPending;
+    checkShiftPending = false;
+    if (useRange) {
+      applyInlineRangeCheck(item.path, check.checked);
+    } else {
+      toggleCheckedPath(item.path);
+    }
     render();
   });
   row.appendChild(check);
@@ -201,11 +216,29 @@ function createInlineRow(item) {
 
   const git = item.git;
   if (git && (git.binary || git.added || git.deleted)) {
-    const stat = document.createElement('span');
-    stat.className = 'diffstat';
+    const clickableDiff = canShowDiff(item);
+    const stat = document.createElement(clickableDiff ? 'button' : 'span');
+    if (clickableDiff) {
+      stat.type = 'button';
+      stat.tabIndex = -1;
+      const diffOpen = state.diffs.has(diffKey(item));
+      stat.className = 'diffstat is-clickable';
+      stat.setAttribute('aria-expanded', diffOpen ? 'true' : 'false');
+      stat.setAttribute('aria-label', `${diffOpen ? '收起' : '查看'} ${item.name} 的 git 差异`);
+      stat.addEventListener('click', (e) => {
+        e.stopPropagation();
+        ctxMenu.close();
+        toggleDiff(item);
+      });
+      stat.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+      });
+    } else {
+      stat.className = 'diffstat';
+    }
     if (git.binary) {
       stat.textContent = '二进制';
-      stat.title = 'git：二进制文件有改动';
+      stat.title = clickableDiff ? 'git：二进制文件有改动（点击展开或收起差异）' : 'git：二进制文件有改动';
     } else {
       for (const [cls, text] of [['add', git.added ? `+${git.added}` : ''], ['del', git.deleted ? `−${git.deleted}` : '']]) {
         if (!text) continue;
@@ -214,7 +247,9 @@ function createInlineRow(item) {
         part.textContent = text;
         stat.appendChild(part);
       }
-      stat.title = `git：新增 ${git.added || 0} 行，删除 ${git.deleted || 0} 行`;
+      stat.title = clickableDiff
+        ? `git：新增 ${git.added || 0} 行，删除 ${git.deleted || 0} 行（点击展开或收起差异）`
+        : `git：新增 ${git.added || 0} 行，删除 ${git.deleted || 0} 行`;
     }
     nameLine.appendChild(stat);
   }
@@ -293,6 +328,13 @@ function createInlineRow(item) {
 
   row.addEventListener('click', (e) => {
     ctxMenu.close();
+    if (e.shiftKey) {
+      e.preventDefault();
+      const desired = !state.checkedPaths.has(normalizeUiPath(item.path));
+      applyInlineRangeCheck(item.path, desired);
+      render();
+      return;
+    }
     if (e.ctrlKey || e.metaKey) {
       toggleCheckedPath(item.path);
       state.selectedPath = item.path;
@@ -555,7 +597,7 @@ function render() {
 
   const isSingleUnchecked = totalAll === 1 && checkedCount === 0 && !isFiltered;
   elBtnClearCheck.style.display = checkedCount > 0 ? 'inline-block' : 'none';
-  setScopedButtonLabel(elBtnAttachAll, '引用', checkedCount > 0 ? `已选 (${checkedCount})` : (isSingleUnchecked ? '' : scopeLabel));
+  setScopedButtonLabel(elBtnAttachAll, '引用', checkedCount > 0 ? `（已选 ${checkedCount}）` : (isSingleUnchecked ? '' : `（${scopeLabel}）`));
   elBtnAttachAll.classList.toggle('subtle-fill', checkedCount > 0);
   elBtnAttachAll.style.display = Boolean(caps && caps.updateModelContext) && actionScope.length > 0 ? 'inline-block' : 'none';
   setScopedButtonLabel(elBtnCopyFiles, '复制文件', checkedCount > 0 ? `（已选 ${existingScope.length}）` : (isSingleUnchecked ? '' : `（${scopeLabel}）`));
@@ -599,9 +641,26 @@ function render() {
   if (totalAll === 0) {
     renderCollapseBar(false, 0, limit);
     const emptyIcon = state.sourceMode === 'git' ? 'check' : 'folder';
-    setEmptyMessage(elList, state.sourceMode === 'git' ? '没有 git 改动' : '暂无文件', 'empty', null, {
-      icon: emptyIcon,
-    });
+    const emptyActions = [];
+    if (canRescanGit) {
+      emptyActions.push({ label: '重新检查', className: 'mini-btn', onClick: refreshFiles });
+    } else if (canRescanDir || canRescanArtifacts) {
+      emptyActions.push({ label: '重新扫描', className: 'mini-btn', onClick: refreshFiles });
+    }
+    if (state.sourceDir) {
+      emptyActions.push({
+        label: '打开目录',
+        className: 'mini-btn',
+        onClick: () => actions.openFolder(state.sourceDir),
+      });
+    }
+    setEmptyMessage(
+      elList,
+      state.sourceMode === 'git' ? '没有 git 改动' : '暂无文件',
+      'empty',
+      emptyActions.length ? emptyActions : null,
+      { icon: emptyIcon }
+    );
     if (listFocusSnapshot && isFocusLost()) focusIfAvailable(elList);
     reportSize();
     return;

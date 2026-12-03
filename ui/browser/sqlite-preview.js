@@ -262,9 +262,17 @@ function renderSqliteQuickLook(item, payload, viewState) {
   pager.appendChild(btnNext);
   wrap.appendChild(pager);
 
+  const focusWasInBody = Boolean(
+    document.activeElement &&
+    typeof el.qlBody.contains === 'function' &&
+    el.qlBody.contains(document.activeElement)
+  );
   const navDir = viewState.navDir || 'none';
   viewState.navDir = null;
   el.qlBody.replaceChildren(wrap);
+  if ((focusWasInBody || isFocusLost()) && el.quickLookDialog.open) {
+    focusIfAvailable(el.quickLookDialog);
+  }
   if (navDir !== 'none' && window.WinExplorerMotion) {
     window.WinExplorerMotion.animateDirectionalEnter(tableScroll, navDir, {
       distance: 8,
@@ -278,10 +286,30 @@ function renderSqliteQuickLook(item, payload, viewState) {
 }
 
 function setSqliteNavDisabled(disabled) {
-  const prevBtn = el.qlBody.querySelector('.ql-sqlite-prev');
-  if (prevBtn) prevBtn.disabled = disabled;
-  const nextBtn = el.qlBody.querySelector('.ql-sqlite-next');
-  if (nextBtn) nextBtn.disabled = disabled;
+  const activeEl = document.activeElement;
+  let disabledFocused = false;
+  const setDisabled = (node, val) => {
+    if (!node) return;
+    if (val && activeEl === node) disabledFocused = true;
+    node.disabled = val;
+  };
+  setDisabled(el.qlBody.querySelector('.ql-sqlite-prev'), disabled);
+  setDisabled(el.qlBody.querySelector('.ql-sqlite-next'), disabled);
+  setDisabled(el.qlBody.querySelector('.ql-sqlite-select'), disabled);
+  if (disabled) setDisabled(el.qlBody.querySelector('.ql-sqlite-schema-btn'), true);
+  if (disabledFocused && el.quickLookDialog.open) {
+    focusIfAvailable(el.quickLookDialog);
+  }
+}
+
+function setSqliteLoadingState(loading) {
+  setSqliteNavDisabled(loading);
+  const tableScroll = el.qlBody.querySelector('.ql-sqlite-table-scroll');
+  if (tableScroll) tableScroll.setAttribute('aria-busy', loading ? 'true' : 'false');
+  if (loading) {
+    const pageInfo = el.qlBody.querySelector('.ql-sqlite-page-info');
+    if (pageInfo) pageInfo.textContent = '正在加载…';
+  }
 }
 
 function buildSqliteErrorElement(message, retryHandler = null) {
@@ -297,7 +325,9 @@ function buildSqliteErrorElement(message, retryHandler = null) {
     retryBtn.textContent = '重试';
     retryBtn.addEventListener('click', () => {
       if (retryBtn.disabled) return;
+      const wasFocused = document.activeElement === retryBtn;
       retryBtn.disabled = true;
+      if (wasFocused && el.quickLookDialog.open) focusIfAvailable(el.quickLookDialog);
       retryHandler();
     });
     errDiv.appendChild(retryBtn);
@@ -328,7 +358,10 @@ function showSqliteContentError(message, { item = null, viewState = null, reques
   if (copyBtn) copyBtn.disabled = true;
   const pageInfo = el.qlBody.querySelector('.ql-sqlite-page-info');
   if (pageInfo) pageInfo.textContent = '加载失败';
+  tableScroll.setAttribute('aria-busy', 'false');
   setSqliteNavDisabled(true);
+  const select = el.qlBody.querySelector('.ql-sqlite-select');
+  if (select) select.disabled = false;
 }
 
 async function loadSqlitePage(item, viewState, seq = ++quickLookReqSeq, request = null) {
@@ -347,7 +380,7 @@ async function loadSqlitePage(item, viewState, seq = ++quickLookReqSeq, request 
         navDir: viewState.navDir || null,
         resetSchema: false,
       };
-  setSqliteNavDisabled(true);
+  setSqliteLoadingState(true);
   try {
     const res = await rpc.callServerTool('inspect_sqlite_file', {
       path: item.path,

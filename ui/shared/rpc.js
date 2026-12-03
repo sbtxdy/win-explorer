@@ -230,6 +230,15 @@ function createBridge(options = {}) {
     window.parent.postMessage(payload, '*');
   }
 
+  function formatTimeoutError(method) {
+    if (method === 'ui/initialize') return '与宿主建立连接超时，请重试';
+    if (method === 'ui/message') return '发送消息响应超时，请稍后重试';
+    if (method === 'ui/update-model-context') return '引用到对话响应超时，请稍后重试';
+    if (method === 'com.google.antigravity/toggle-aux-pane') return '侧栏预览响应超时，请稍后重试';
+    if (method === 'tools/call') return '操作响应超时，请稍后重试';
+    return '请求响应超时，请稍后重试';
+  }
+
   function sendRequest(method, params, requestOptions = {}) {
     if (disposed) return Promise.reject(teardownError());
     const id = rpcId++;
@@ -240,7 +249,7 @@ function createBridge(options = {}) {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(id);
-        reject(new Error(`请求超时: ${method}`));
+        reject(new Error(formatTimeoutError(method)));
       }, timeoutMs);
       pending.set(id, {
         resolve: (res) => {

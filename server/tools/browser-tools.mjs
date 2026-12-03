@@ -16,6 +16,7 @@ import {
   APP_URI,
   SYMLINK_TARGET_TIMEOUT_MS,
   TIMEOUT_SENTINEL,
+  formatFsError,
   isFsRoot,
   normalizePathValue,
   parsePathReferenceLexical,
@@ -293,7 +294,7 @@ async function writeNewEntryWithTimeout({ checkPath, ioPath, ioTimeoutMs, write,
     const res = await runRemoteIo(ioPath, ioTimeoutMs, write);
     if (res === TIMEOUT_SENTINEL) return errorResult(timeoutText);
   } catch (err) {
-    return errorResult(`${failPrefix}：${err.code || err.message}`);
+    return errorResult(`${failPrefix}：${formatFsError(err)}`);
   }
   return null;
 }

@@ -50,6 +50,7 @@ const state = {
   forceShowFilter: false,
   statusFilter: null,
   selectedPath: null,
+  lastCheckedAnchorPath: null,
   checkedPaths: new Set(),
   receivedInitial: false,
   hasPayload: false,
@@ -109,8 +110,7 @@ const rpc = window.WinExplorerRpc.createBridge({
       recovery.cancel();
       state.hasPayload = false;
       state.initialPayloadSignature = null;
-      setEmptyMessage(elList, `加载失败：${errMsg}`, 'empty');
-      reportSize();
+      showInlineErrorState(`加载失败：${errMsg}`);
       return;
     }
     const sc = params && params.structuredContent;
@@ -134,7 +134,22 @@ const rpc = window.WinExplorerRpc.createBridge({
   },
 });
 
-const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
+let inlineLoadSeq = 0;
+
+function showInlineErrorState(message, onRetry = retryInlineLoad) {
+  setEmptyMessage(
+    elList,
+    message,
+    'empty',
+    typeof onRetry === 'function'
+      ? [{ label: '重试', className: 'mini-btn', onClick: onRetry }]
+      : null,
+    { icon: 'warn' }
+  );
+  reportSize();
+}
+
+async function fetchInitialInlinePayload(isCurrent) {
   try {
     const res = await rpc.callServerTool('show_files_inline', state.lastToolInputArgs || {});
     if (!isCurrent()) return;
@@ -142,12 +157,27 @@ const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
     if (sc && typeof sc === 'object') {
       state.receivedInitial = true;
       applyPayload(sc);
+    } else {
+      showInlineErrorState('加载失败：未返回文件列表');
     }
   } catch (err) {
     if (!isCurrent()) return;
-    setEmptyMessage(elList, `加载失败：${err.message}`, 'empty');
-    reportSize();
+    showInlineErrorState(`加载失败：${err.message}`);
   }
+}
+
+function retryInlineLoad() {
+  if (state.disposed) return;
+  const seq = ++inlineLoadSeq;
+  recovery.cancel();
+  setEmptyMessage(elList, '正在重新加载…', 'empty');
+  reportSize();
+  fetchInitialInlinePayload(() => !state.disposed && seq === inlineLoadSeq);
+}
+
+const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
+  const seq = ++inlineLoadSeq;
+  await fetchInitialInlinePayload(() => isCurrent() && !state.disposed && seq === inlineLoadSeq);
 });
 
 const sizeReporter = rpc.createSizeReporter({
@@ -220,6 +250,7 @@ function applyPayload(sc, signature = getInlinePayloadSignature(sc)) {
   state.totalCount = Number.isInteger(sc.totalCount) && sc.totalCount >= state.items.length ? sc.totalCount : null;
   state.maxVisible = Number.isInteger(sc.maxVisible) && sc.maxVisible > 0 ? sc.maxVisible : 5;
   state.selectedPath = null;
+  state.lastCheckedAnchorPath = null;
   state.checkedPaths.clear();
   resetInlineFilters();
   state.collapsed = state.items.length > state.maxVisible;
@@ -325,6 +356,40 @@ function toggleCheckedPath(targetPath) {
   if (!key) return;
   if (state.checkedPaths.has(key)) state.checkedPaths.delete(key);
   else state.checkedPaths.add(key);
+  state.lastCheckedAnchorPath = targetPath;
+}
+
+function applyInlineRangeCheck(targetPath, desiredChecked) {
+  const { visibleItems } = computeViewState();
+  const targetIdx = visibleItems.findIndex((it) => samePath(it.path, targetPath));
+  if (targetIdx < 0) {
+    toggleCheckedPath(targetPath);
+    return;
+  }
+  const anchorPath = state.lastCheckedAnchorPath || state.selectedPath;
+  const anchorIdx = anchorPath
+    ? visibleItems.findIndex((it) => samePath(it.path, anchorPath))
+    : -1;
+  if (anchorIdx < 0) {
+    const key = normalizeUiPath(targetPath);
+    if (key) {
+      if (desiredChecked) state.checkedPaths.add(key);
+      else state.checkedPaths.delete(key);
+    }
+    state.selectedPath = targetPath;
+    state.lastCheckedAnchorPath = targetPath;
+    return;
+  }
+  const from = Math.min(anchorIdx, targetIdx);
+  const to = Math.max(anchorIdx, targetIdx);
+  for (let i = from; i <= to; i += 1) {
+    const key = normalizeUiPath(visibleItems[i].path);
+    if (!key) continue;
+    if (desiredChecked) state.checkedPaths.add(key);
+    else state.checkedPaths.delete(key);
+  }
+  state.selectedPath = targetPath;
+  state.lastCheckedAnchorPath = targetPath;
 }
 
 function syncInlineRowActionTabIndex(hasChecked = getVisibleCheckedItems().length > 0) {
@@ -430,6 +495,9 @@ async function refreshFiles() {
       if (state.selectedPath && !presentKeys.has(normalizeUiPath(state.selectedPath))) {
         state.selectedPath = null;
       }
+      if (state.lastCheckedAnchorPath && !presentKeys.has(normalizeUiPath(state.lastCheckedAnchorPath))) {
+        state.lastCheckedAnchorPath = null;
+      }
       reconcileStatusFilter();
       render();
       reloadOpenDiffs();
@@ -532,7 +600,7 @@ function remapInlineListRects(prevRects) {
   return remapped;
 }
 
-function toggleDiffWrap() {
+function toggleDiffWrap({ notifyStatus = false } = {}) {
   const prevRects = captureInlineListRects();
   state.diffWrap = !state.diffWrap;
   const nextTitle = state.diffWrap
@@ -554,7 +622,9 @@ function toggleDiffWrap() {
     });
   }
   reportSize();
-  announceAria(state.diffWrap ? '已开启差异自动换行' : '已切换为横向滚动查看差异');
+  const statusMsg = state.diffWrap ? '已开启差异自动换行' : '已切换为横向滚动查看差异';
+  announceAria(statusMsg);
+  if (notifyStatus) showStatus(statusMsg);
   if (typeof rpc.callServerTool === 'function') {
     Promise.resolve(rpc.callServerTool('update_browser_prefs', { diffWrap: state.diffWrap })).catch(() => {});
   }

@@ -516,6 +516,7 @@
 
 .diffstat {
   display: inline-flex;
+  align-items: center;
   gap: var(--space-1);
   flex-shrink: 0;
   font-family: var(--font-mono-ui);
@@ -525,6 +526,23 @@
   font-variant-numeric: tabular-nums;
   color: var(--text-tertiary);
   white-space: nowrap;
+}
+
+button.diffstat.is-clickable {
+  padding: 1px var(--space-1);
+  margin: -1px calc(var(--space-1) * -1);
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  cursor: pointer;
+}
+
+button.diffstat.is-clickable:hover {
+  background: var(--surface-pill);
+}
+
+button.diffstat.is-clickable[aria-expanded="true"] {
+  background: var(--bg-info);
 }
 
 .diffstat .add,

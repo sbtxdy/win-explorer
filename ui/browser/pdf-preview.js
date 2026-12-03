@@ -281,8 +281,16 @@ function renderPdfQuickLook(item, pdf, meta) {
       return;
     }
     cleanupPdfZoomPan();
+    const focusInStage = Boolean(
+      document.activeElement &&
+      typeof stage.contains === 'function' &&
+      stage.contains(document.activeElement)
+    );
     stage.replaceChildren();
     setEmptyMessage(stage, '正在渲染页面…', 'ql-placeholder');
+    if ((focusInStage || isFocusLost()) && el.quickLookDialog.open) {
+      focusIfAvailable(el.quickLookDialog);
+    }
     syncToolbar();
     rpc.callServerTool(
       'render_pdf_page',
@@ -317,16 +325,33 @@ function renderPdfQuickLook(item, pdf, meta) {
 
   function showPageError(message) {
     cleanupPdfZoomPan();
+    const focusInStage = Boolean(
+      document.activeElement &&
+      typeof stage.contains === 'function' &&
+      stage.contains(document.activeElement)
+    );
     stage.replaceChildren();
-    setEmptyMessage(stage, message, 'ql-placeholder');
+    const errActions = [
+      {
+        label: '重试本页',
+        className: 'pill-btn',
+        onClick: () => renderPdfPageMode('none'),
+      },
+    ];
     if (data.hasText) {
-      const switchBtn = makePdfButton('切换到提取文本', 'pill-btn');
-      switchBtn.addEventListener('click', () => {
-        mode = 'text';
-        syncToolbar();
-        renderCurrentMode('tab-right');
+      errActions.push({
+        label: '切换到提取文本',
+        className: 'pill-btn',
+        onClick: () => {
+          mode = 'text';
+          syncToolbar();
+          renderCurrentMode('tab-right');
+        },
       });
-      stage.appendChild(switchBtn);
+    }
+    setEmptyMessage(stage, message, 'ql-placeholder', errActions, { icon: 'warn' });
+    if ((focusInStage || isFocusLost()) && el.quickLookDialog.open) {
+      focusIfAvailable(el.quickLookDialog);
     }
   }
 

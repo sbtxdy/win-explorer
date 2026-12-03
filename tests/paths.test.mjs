@@ -648,3 +648,12 @@ test('runRemoteIo holds per-root slot across timeout, isolates refresh_inline_fi
     resetRemoteProbeState();
   }
 });
+
+test('formatFsError translates common POSIX error codes into actionable Chinese messages', async () => {
+  const { formatFsError } = await import('../server/paths.mjs');
+  assert.match(formatFsError({ code: 'EACCES', message: 'EACCES: permission denied' }), /没有访问或写入权限/);
+  assert.match(formatFsError({ code: 'EBUSY', message: 'EBUSY: resource busy' }), /正被其他程序占用/);
+  assert.match(formatFsError({ code: 'ENOENT', message: 'ENOENT: no such file' }), /路径不存在或已被移除/);
+  assert.match(formatFsError({ code: 'ENOSPC', message: 'ENOSPC: no space left' }), /磁盘空间不足/);
+  assert.equal(formatFsError({ message: '自定义错误原因' }), '自定义错误原因');
+});

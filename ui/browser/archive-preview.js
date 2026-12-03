@@ -347,10 +347,32 @@ function renderArchiveQuickLook(item, archive, meta) {
     }
 
     if (!nodes.length) {
-      const empty = document.createElement('div');
-      empty.className = 'ql-placeholder';
-      empty.textContent = query ? '没有匹配的条目' : (currentDir ? '此文件夹为空' : '压缩包内没有条目');
-      content.appendChild(empty);
+      if (query) {
+        setEmptyMessage(
+          content,
+          '没有匹配的条目',
+          'ql-placeholder',
+          [
+            {
+              label: '清除筛选',
+              className: 'pill-btn',
+              onClick: () => {
+                searchInput.value = '';
+                syncArchiveSearchClear();
+                renderCrumbs();
+                renderList();
+                focusIfAvailable(searchInput);
+              },
+            },
+          ],
+          { icon: 'search' }
+        );
+      } else {
+        const empty = document.createElement('div');
+        empty.className = 'ql-placeholder';
+        empty.textContent = currentDir ? '此文件夹为空' : '压缩包内没有条目';
+        content.appendChild(empty);
+      }
       if ((focusWasInContent || navDir === 'back') && isFocusLost()) {
         focusIfAvailable(el.quickLookDialog);
       }
@@ -603,9 +625,34 @@ function renderArchiveEntryPreview({ item, archivePath, entry, content, renderLi
     .catch((err) => {
       if (seq !== archiveEntryReqSeq || state.quickLookItem !== item) return;
       bodyWrap.replaceChildren();
-      const info = document.createElement('div');
-      info.className = 'ql-placeholder';
-      info.textContent = `读取条目失败：${err?.message || '未知错误'}`;
-      bodyWrap.appendChild(info);
+      setEmptyMessage(
+        bodyWrap,
+        `读取条目失败：${err?.message || '未知错误'}`,
+        'ql-placeholder',
+        [
+          {
+            label: '重试',
+            className: 'pill-btn',
+            onClick: () => {
+              const focusInBody = Boolean(
+                document.activeElement &&
+                typeof bodyWrap.contains === 'function' &&
+                bodyWrap.contains(document.activeElement)
+              );
+              renderArchiveEntryPreview({
+                item,
+                archivePath,
+                entry,
+                content,
+                renderList,
+              });
+              if ((focusInBody || isFocusLost()) && el.quickLookDialog.open) {
+                focusIfAvailable(el.quickLookDialog);
+              }
+            },
+          },
+        ],
+        { icon: 'warn' }
+      );
     });
 }

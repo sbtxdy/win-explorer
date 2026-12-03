@@ -790,6 +790,20 @@
   color: var(--text-primary);
 }
 
+.q-char-count {
+  font-family: var(--font-mono-ui);
+  font-size: var(--fs-micro);
+  letter-spacing: var(--ls-micro);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.q-char-count.is-over {
+  color: var(--text-danger);
+  font-weight: var(--fw-semibold);
+}
+
 /* Sticky Frosted Footer Chrome */
 .q-footer {
   display: flex;
@@ -1138,6 +1152,11 @@
 
 .img-lightbox-loading.error {
   color: var(--text-danger);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 
 .img-lightbox-foot {

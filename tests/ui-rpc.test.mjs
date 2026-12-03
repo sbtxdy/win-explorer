@@ -1462,3 +1462,104 @@ test('motion helpers track concurrent downward FLIPs, redirect directional enter
   assert.equal(vp.querySelector('.zoom-hud'), null);
   assert.equal(vp.classList.contains('is-zoomed'), false);
 });
+
+test('shared actions dedupe in-flight spawns, show delayed pending status, unify copy & status durations, and humanize RPC timeouts', async () => {
+  const env = createBrowserSandbox();
+  const timers = [];
+  env.sandbox.setTimeout = (fn, ms) => {
+    const entry = { fn, ms, cleared: false };
+    timers.push(entry);
+    return timers.length;
+  };
+  env.sandbox.clearTimeout = (id) => {
+    if (timers[id - 1]) timers[id - 1].cleared = true;
+  };
+  env.loadScript('ui/shared/rpc.js');
+  env.loadScript('ui/shared/actions.js');
+  env.loadScript('ui/shared/item-ui.js');
+
+  const rpc = env.sandbox.window.WinExplorerRpc.createBridge();
+  const connectP = rpc.connect();
+  reply(env, env.posted[0].id, { hostCapabilities: { updateModelContext: {}, openFile: {}, message: {} } });
+  await connectP;
+
+  // 1) RPC timeout error hides raw JSON-RPC method names like "tools/call".
+  const slowCall = rpc.callServerTool('list_directory', { path: 'D:\\slow' }, { timeoutMs: 3000 });
+  const rpcTimer = timers.findLast((t) => t.ms === 3000 && !t.cleared);
+  assert.ok(rpcTimer);
+  rpcTimer.fn();
+  await assert.rejects(slowCall, /操作响应超时，请稍后重试/);
+
+  // 2) createActions dedupes concurrent openTerminal & startNewConversation and shows delayed pending status (>220ms).
+  const notices = [];
+  const actions = env.sandbox.window.WinExplorerActions.createActions({
+    rpc,
+    notify: (msg, isError = false, opts = null) => notices.push({ msg, isError, opts }),
+  });
+
+  const term1 = actions.openTerminal('D:\\repo');
+  const term2 = actions.openTerminal('D:\\repo');
+  const termReqs = env.posted.filter((m) => m.params?.name === 'open_terminal');
+  assert.equal(termReqs.length, 1, 'duplicate click during in-flight openTerminal must not spawn a second terminal');
+  assert.match(notices.at(-1).msg, /正在打开终端/);
+
+  const pendingTimer = timers.findLast((t) => t.ms === 220 && !t.cleared);
+  assert.ok(pendingTimer);
+  pendingTimer.fn();
+  assert.match(notices.at(-1).msg, /正在打开终端…/);
+
+  reply(env, termReqs[0].id, { structuredContent: { ok: true, path: 'D:\\repo' } });
+  await Promise.all([term1, term2]);
+  assert.match(notices.at(-1).msg, /已在终端打开：repo/);
+
+  const conv1 = actions.startNewConversation({ name: 'plan.md', path: 'D:\\repo\\plan.md' });
+  const conv2 = actions.startNewConversation({ name: 'plan.md', path: 'D:\\repo\\plan.md' });
+  const convReqs = env.posted.filter((m) => m.method === 'ui/message');
+  assert.equal(convReqs.length, 1, 'duplicate click during startNewConversation must not spawn duplicate sessions');
+  reply(env, convReqs[0].id, {});
+  await Promise.all([conv1, conv2]);
+
+  // 3) Unified copy: attachToContext uses "已引用到下一条消息" (no "挂载"), preview error avoids "URI".
+  const attachP = actions.attachToContext({ name: 'a.js', path: 'D:\\repo\\a.js' });
+  const attachReq = env.posted.filter((m) => m.method === 'ui/update-model-context').at(-1);
+  reply(env, attachReq.id, {});
+  await attachP;
+  assert.match(notices.at(-1).msg, /已引用到下一条消息：a\.js/);
+  assert.equal(notices.at(-1).msg.includes('挂载'), false);
+
+  await actions.previewInAuxPane({ name: 'no-uri.bin', path: 'D:\\repo\\no-uri.bin' });
+  assert.equal(notices.at(-1).isError, true);
+  assert.equal(notices.at(-1).msg.includes('URI'), false);
+
+  // 4) createStatusNotifier applies differentiated default durations: 2800ms normal, 4500ms error, 5000ms action.
+  const statusEl = env.sandbox.document.createElement('div');
+  env.sandbox.document.body.appendChild(statusEl);
+  const notifier = env.sandbox.window.WinExplorerUtils.createStatusNotifier(statusEl);
+  notifier('已完成');
+  assert.equal(timers.at(-1).ms, 2800);
+  notifier('操作失败', true);
+  assert.equal(timers.at(-1).ms, 4500);
+  notifier('已移除', false, { actionLabel: '撤销', onAction() {} });
+  assert.equal(timers.at(-1).ms, 5000);
+  // Replacing a focused action button must recompute focusedInside so the next plain message still schedules auto-dismiss.
+  const actionBtn = statusEl.querySelector('.status-bar-action');
+  actionBtn.focus();
+  statusEl.dispatch('focusin');
+  const timerCountBeforeOverwrite = timers.length;
+  notifier('普通完成');
+  assert.equal(timers.length, timerCountBeforeOverwrite + 1);
+  assert.equal(timers.at(-1).ms, 2800);
+
+  // 5) Directory context-menu quick actions distinguish "进入" (folder) vs "打开" (external).
+  const dirMenu = env.sandbox.window.WinExplorerItemUi.buildItemContextMenu({
+    item: { name: 'src', path: 'D:\\repo\\src', isDirectory: true, exists: true },
+    actions,
+    onEnterDir: () => {},
+  });
+  const bar = dirMenu.find((e) => e.type === 'bar');
+  assert.ok(bar);
+  const enterBtn = bar.items.find((it) => it.label === '进入');
+  const openBtn = bar.items.find((it) => it.label === '打开');
+  assert.equal(enterBtn?.icon, 'folder');
+  assert.equal(openBtn?.icon, 'external');
+});

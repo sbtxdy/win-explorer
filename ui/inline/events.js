@@ -2,7 +2,11 @@ function clearInlineCheckedSelection() {
   const hadFocus = document.activeElement === elBtnClearCheck;
   const visibleChecked = getVisibleCheckedItems();
   const prevChecked = new Set(visibleChecked.map((it) => normalizeUiPath(it.path)));
-  state.checkedPaths.clear();
+  const prevAnchor = state.lastCheckedAnchorPath;
+  for (const k of prevChecked) {
+    state.checkedPaths.delete(k);
+  }
+  state.lastCheckedAnchorPath = null;
   render();
   if (prevChecked.size > 0) {
     showStatus(`已取消 ${prevChecked.size} 项选择`, false, {
@@ -11,6 +15,9 @@ function clearInlineCheckedSelection() {
         const visibleKeys = new Set(computeViewState().visibleItems.map((it) => normalizeUiPath(it.path)));
         for (const k of prevChecked) {
           if (visibleKeys.has(k)) state.checkedPaths.add(k);
+        }
+        if (prevAnchor && visibleKeys.has(normalizeUiPath(prevAnchor))) {
+          state.lastCheckedAnchorPath = prevAnchor;
         }
         render();
       },
@@ -43,7 +50,7 @@ elBtnCopyAll.addEventListener('click', async () => {
   const list = getActionScopeItems();
   if (!list.length) return;
   const text = list.map((it) => formatItemRef(it)).join('\n');
-  if (await actions.copyText(text, `已复制 ${list.length} 条路径`)) {
+  if (await actions.copyText(text, `已复制 ${list.length} 条完整路径`)) {
     flashButtonCopied(elBtnCopyAll);
   }
 });
@@ -57,17 +64,45 @@ elCollapseBar.addEventListener('click', () => {
   if (state.items.length <= limit) return;
   const expanding = state.collapsed;
   pendingCollapseFlipRects = captureInlineListRects();
+  let droppedCheckedCount = 0;
+  let prevFilterQuery = '';
+  let prevStatusFilter = null;
+  let prevForceShowFilter = false;
+  let prevCheckedSnapshot = null;
   state.collapsed = !state.collapsed;
   if (expanding) {
     pendingExpandRevealFrom = limit;
   } else {
     pendingExpandRevealFrom = -1;
+    prevFilterQuery = state.filterQuery;
+    prevStatusFilter = state.statusFilter;
+    prevForceShowFilter = state.forceShowFilter;
+    prevCheckedSnapshot = new Set(state.checkedPaths);
     resetInlineFilters();
     const collapsedItems = state.items.slice(0, limit);
     pruneCheckedToItems(collapsedItems);
     pruneOpenDiffsToItems(collapsedItems);
+    droppedCheckedCount = prevCheckedSnapshot.size - state.checkedPaths.size;
   }
   render();
+  if (droppedCheckedCount > 0 && prevCheckedSnapshot) {
+    showStatus(`已收起列表（同时取消了 ${droppedCheckedCount} 项折叠区勾选）`, false, {
+      actionLabel: '撤销',
+      onAction: () => {
+        state.collapsed = false;
+        state.filterQuery = prevFilterQuery;
+        elFilterInput.value = prevFilterQuery;
+        elClearFilter.style.display = prevFilterQuery ? 'inline-flex' : 'none';
+        state.statusFilter = prevStatusFilter;
+        state.forceShowFilter = prevForceShowFilter;
+        const presentKeys = new Set(state.items.map((it) => normalizeUiPath(it.path)));
+        for (const k of prevCheckedSnapshot) {
+          if (presentKeys.has(k)) state.checkedPaths.add(k);
+        }
+        render();
+      },
+    });
+  }
 });
 
 elFilterInput.addEventListener('input', () => {
@@ -176,7 +211,7 @@ window.addEventListener('keydown', (e) => {
   if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'w') {
     if (elList.querySelector('.diff-wrap-btn')) {
       e.preventDefault();
-      toggleDiffWrap();
+      toggleDiffWrap({ notifyStatus: true });
       return;
     }
   }
@@ -191,7 +226,7 @@ window.addEventListener('keydown', (e) => {
       if (checked.length > 0) {
         e.preventDefault();
         const text = checked.map((it) => formatItemRef(it)).join('\n');
-        actions.copyText(text, `已复制 ${checked.length} 条路径`);
+        actions.copyText(text, `已复制 ${checked.length} 条完整路径`);
       } else if (curIdx >= 0) {
         e.preventDefault();
         const selectedItem = visibleItems[curIdx];
@@ -210,11 +245,12 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     const allChecked = visibleItems.every((it) => state.checkedPaths.has(normalizeUiPath(it.path)));
     if (allChecked) {
-      state.checkedPaths.clear();
+      clearInlineCheckedSelection();
     } else {
       state.checkedPaths = new Set(visibleItems.map((it) => normalizeUiPath(it.path)));
+      render();
+      announceAria(`已全选 ${visibleItems.length} 项`);
     }
-    render();
     return;
   }
 
@@ -284,21 +320,31 @@ function announceInlineRowSelection(item, index, total) {
 
 observeIndicatorResize(elStatusFilters, () => syncFilterIndicator({ immediate: true }), rpc.onTeardown);
 
+let inlineConnectSeq = 0;
+
 rpc.onTeardown(() => {
   state.disposed = true;
+  inlineConnectSeq += 1;
   refreshGeneration += 1;
   showStatus.clear();
   refreshSpinner.stop();
 });
 
 async function init() {
+  const seq = ++inlineConnectSeq;
   try {
     await rpc.connect();
+    if (state.disposed || seq !== inlineConnectSeq) return;
     if (state.hasPayload) render();
     else if (!state.receivedInitial && !state.receivedToolInput) recovery.schedule(1200);
     reportSize();
   } catch (err) {
-    setEmptyMessage(elList, `连接失败：${err.message}`, 'empty');
+    if (state.disposed || seq !== inlineConnectSeq || state.hasPayload || state.receivedInitial) return;
+    showInlineErrorState(`连接失败：${err.message}`, () => {
+      setEmptyMessage(elList, '正在重新连接…', 'empty');
+      reportSize();
+      init();
+    });
   }
 }
 

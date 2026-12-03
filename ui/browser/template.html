@@ -79,8 +79,8 @@
       </div>
       <div class="filter-row">
         <div class="search-wrap search-field">
-          <input class="search-input search-field-input" id="search-input" type="text" aria-label="按名称过滤文件" placeholder="按名称过滤… (Ctrl+F)" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
-          <button class="search-field-clear ui-icon" id="btn-clear-search" type="button" style="display:none;" data-icon="close" aria-label="清除过滤"></button>
+          <input class="search-input search-field-input" id="search-input" type="text" aria-label="按名称筛选文件" placeholder="按名称筛选… (Ctrl+F)" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
+          <button class="search-field-clear ui-icon" id="btn-clear-search" type="button" style="display:none;" data-icon="close" aria-label="清除筛选"></button>
         </div>
         <button class="pill-btn toggle-btn" id="btn-recursive" type="button" aria-pressed="false" title="搜索时向下递归扫描最多 4 层子目录（2 秒超时保护）">含子目录</button>
         <select class="select-sort" id="sel-sort" title="排序方式" aria-label="排序方式">
@@ -131,7 +131,14 @@
         <h1 class="ql-title win-modal-title" id="ql-title">快速预览</h1>
         <span class="tag-pill" id="ql-badge" style="display:none;"></span>
       </div>
-      <button class="pill-btn" id="btn-ql-close" type="button" aria-label="关闭快速预览">关闭</button>
+      <div class="ql-head-actions">
+        <div class="ql-nav-group" id="ql-nav-group" style="display:none;">
+          <button class="icon-btn ui-icon" id="btn-ql-prev" type="button" data-icon="arrow-l" title="预览上一项 (Alt+↑)" aria-label="预览上一项"></button>
+          <span class="ql-nav-pos" id="ql-nav-pos"></span>
+          <button class="icon-btn ui-icon" id="btn-ql-next" type="button" data-icon="arrow-r" title="预览下一项 (Alt+↓)" aria-label="预览下一项"></button>
+        </div>
+        <button class="pill-btn" id="btn-ql-close" type="button" aria-label="关闭快速预览">关闭</button>
+      </div>
     </div>
     <div class="ql-body win-modal-body" id="ql-body"></div>
     <div class="ql-meta" id="ql-meta"></div>

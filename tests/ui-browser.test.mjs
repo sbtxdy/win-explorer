@@ -341,7 +341,8 @@ test('browser renders tool-result isError and lets Enter activate focused button
   });
   const emptyState = errEnv.elements.get('list-container').querySelector('.empty-state');
   assert.ok(emptyState);
-  assert.equal(emptyState.textContent, '加载失败：读取目录失败：EACCES');
+  assert.equal(emptyState.querySelector('.empty-msg')?.textContent, '加载失败：读取目录失败：EACCES');
+  assert.equal(emptyState.querySelector('.empty-actions button')?.textContent, '重试');
   assert.ok(errEnv.posted.filter((m) => m.method === 'ui/notifications/size-changed').length > sizeBefore);
 
   // Focused <button> or child inside <button> must not be intercepted by global Enter shortcut.
@@ -565,7 +566,7 @@ test('browser preserves early tool-result isError across rpc.connect without ove
     isError: true,
     content: [{ type: 'text', text: '读取目录失败：EACCES' }],
   });
-  assert.equal(env.elements.get('list-container').querySelector('.empty-state')?.textContent, '加载失败：读取目录失败：EACCES');
+  assert.equal(env.elements.get('list-container').querySelector('.empty-state .empty-msg')?.textContent, '加载失败：读取目录失败：EACCES');
 
   env.elements.get('app').clientHeight = 460;
   env.elements.get('list-container').clientHeight = 320;
@@ -574,7 +575,7 @@ test('browser preserves early tool-result isError across rpc.connect without ove
   await flush();
 
   assert.equal(
-    env.elements.get('list-container').querySelector('.empty-state')?.textContent,
+    env.elements.get('list-container').querySelector('.empty-state .empty-msg')?.textContent,
     '加载失败：读取目录失败：EACCES',
     'rpc.connect completion must not overwrite an early error state with empty-directory text'
   );
@@ -1123,9 +1124,17 @@ test('browser action dialog guards async close/reopen races and search-input Esc
   await flush();
   assert.equal(confirmBtn.disabled, true, 'stale loadDirectory must not unlock an active second submission');
 
-  // 2) Cancel mkdirReq2 while in flight and immediately open Trash dialog -> stale mkdir failure must NOT close
-  //    the Trash dialog, write into #action-dialog-error, or steal focus to hidden #action-dialog-input.
+  // 2) While mkdirReq2 is in flight, user Cancel / Escape must be blocked to prevent fake-cancel;
+  //    if dialog is closed programmatically, stale mkdir failure must NOT pollute the reopened Trash dialog.
+  assert.equal(cancelBtn.disabled, true);
+  assert.equal(actionDialog.getAttribute('closedby'), 'none');
+  assert.equal(actionDialog.getAttribute('aria-busy'), 'true');
   cancelBtn.click();
+  assert.equal(actionDialog.open, true, 'clicking Cancel while in flight must not fake-cancel mutation');
+  let cancelPrevented = false;
+  actionDialog.dispatch('cancel', { preventDefault() { cancelPrevented = true; } });
+  assert.equal(cancelPrevented, true, 'Escape cancel while in flight must be prevented');
+  actionDialog.close();
   assert.equal(actionDialog.open, false);
   assert.equal(confirmBtn.disabled, false);
 
@@ -1143,11 +1152,14 @@ test('browser action dialog guards async close/reopen races and search-input Esc
   assert.notStrictEqual(env.sandbox.document.activeElement, inputEl, 'hidden input must not steal focus');
   assert.match(toastEl.textContent, /新建文件夹失败：磁盘已满/);
 
-  // 3) Submit Trash, cancel mid-flight, select b.txt and open a New Folder dialog -> stale trash_entries success
-  //    must NOT close the New Folder dialog or wipe the user's new selection on b.txt.
+  // 3) Submit Trash -> Cancel is blocked while in flight; on programmatic close & reopening New Folder dialog,
+  //    stale trash_entries success must NOT close the New Folder dialog or wipe the user's new selection on b.txt.
   confirmBtn.click();
   const trashReq = env.posted.filter((m) => m.params?.name === 'trash_entries').at(-1);
+  assert.equal(cancelBtn.disabled, true);
   cancelBtn.click();
+  assert.equal(actionDialog.open, true, 'clicking Cancel while trash_entries is in flight must stay locked');
+  actionDialog.close();
   rows[1].dispatch('click');
   env.elements.get('btn-new-folder').click();
   assert.equal(actionDialog.open, true);
@@ -2206,7 +2218,9 @@ test('browser card uses 25s trash timeout, restores cache/row-action focus, anno
     reply(env, postStatsReq.id, { structuredContent: { unreferencedCount: 0 } });
     await flush();
   }
-  assert.strictEqual(env.sandbox.document.activeElement, btnCleanCache);
+  assert.equal(btnCleanCache.disabled, true, 'button disables when unreferenced cache reaches 0');
+  assert.notStrictEqual(env.sandbox.document.activeElement, env.sandbox.document.body, 'focus must fall back inside prefs bar when clean button disables');
+  assert.equal(env.elements.get('prefs-bar').contains(env.sandbox.document.activeElement), true);
 });
 
 test('browser card Shift+F10/ContextMenu targets focused file row even without selection', async () => {
@@ -2829,12 +2843,13 @@ test('browser defers size sync across active prefs-bar/batch-bar transitions and
   emitToolResultParams(env, { isError: true, content: [{ type: 'text', text: '目录权限不足' }] });
   await flush();
   assert.equal(listEl.getAttribute('aria-busy'), null);
-  assert.equal(listEl.querySelector('.empty-state')?.textContent, '加载失败：目录权限不足');
+  assert.equal(listEl.querySelector('.empty-state .empty-msg')?.textContent, '加载失败：目录权限不足');
+  assert.equal(listEl.querySelector('.empty-state .empty-actions button')?.textContent, '重试');
 
   // Late response from stale artifacts RPC must not overwrite the error state.
   reply(env, staleArtifactsReq.id, { structuredContent: { mode: 'artifacts', artifacts: { items: [{ name: 'old.md', path: 'D:\\old.md' }] } } });
   await flush();
-  assert.equal(listEl.querySelector('.empty-state')?.textContent, '加载失败：目录权限不足');
+  assert.equal(listEl.querySelector('.empty-state .empty-msg')?.textContent, '加载失败：目录权限不足');
 
   // viewIntent was reset on isError, so clicking tab-artifacts afterwards still dispatches a new RPC.
   const artifactsCountBeforeRetry = env.posted.filter((m) => m.params?.name === 'get_recent_artifacts').length;
@@ -4010,4 +4025,275 @@ test('browser Quick Look previewers guard races and state across SQLite, PDF, Ar
   assert.equal(el('ql-meta').textContent, metaBeforeLateEvent);
   assert.equal(el('ql-meta').textContent.includes('1920×1080'), false);
   el('btn-ql-close').click();
+});
+
+test('browser UX upgrades: pre-block non-recycle trash, folder warning, rename keep-input on error, manual path re-edit, recursive reset, Quick Look nav & SQLite/PDF/archive/media recovery', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  answerInitialize(env, { updateModelContext: {}, openFile: {} });
+  await flush();
+
+  const el = (id) => env.elements.get(id);
+  const folderItem = { name: 'src', path: 'D:\\repo\\src', isDirectory: true, size: 0, mtimeMs: 100, ext: '' };
+  const file1 = { name: 'a.txt', path: 'D:\\repo\\a.txt', isDirectory: false, size: 10, mtimeMs: 101, ext: '.txt' };
+  const file2 = { name: 'b.pdf', path: 'D:\\repo\\b.pdf', isDirectory: false, size: 20, mtimeMs: 102, ext: '.pdf' };
+  const file3 = { name: 'c.db', path: 'D:\\repo\\c.db', isDirectory: false, size: 30, mtimeMs: 103, ext: '.db' };
+  const file4 = { name: 'd.zip', path: 'D:\\repo\\d.zip', isDirectory: false, size: 40, mtimeMs: 104, ext: '.zip' };
+  const file5 = { name: 'e.mp4', path: 'D:\\repo\\e.mp4', isDirectory: false, size: 50, mtimeMs: 105, ext: '.mp4' };
+
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: [folderItem, file1, file2, file3, file4, file5],
+      totalCount: 6,
+      truncated: false,
+    },
+    roots: [
+      { label: 'D:', path: 'D:\\', category: 'drive', badge: '磁盘' },
+      { label: 'Z: NAS', path: 'Z:\\', category: 'drive-network', badge: '网络' },
+    ],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+
+  // 1) Folder trash confirmation warns explicitly about folder and its entire contents.
+  const rows = el('list-container').querySelectorAll('.file-row');
+  rows[0].dispatch('click');
+  el('btn-batch-trash').click();
+  assert.equal(el('action-dialog').open, true);
+  assert.match(el('action-dialog-desc').textContent, /文件夹「src」及其全部内容/);
+  el('btn-action-cancel').click();
+
+  // 2) F2 inline rename failure keeps input open with typed value selected so user does not lose text.
+  rows[1].dispatch('click');
+  env.emitWindowEvent('keydown', { key: 'F2', target: el('list-container'), preventDefault() {} });
+  const renameInput = el('list-container').querySelector('.inline-rename-input');
+  assert.ok(renameInput);
+  renameInput.value = 'conflict-name.txt';
+  renameInput.dispatch('keydown', { key: 'Enter', preventDefault() {}, stopPropagation() {} });
+  const renameReq = env.posted.filter((m) => m.params?.name === 'rename_entry').at(-1);
+  reply(env, renameReq.id, { isError: true, content: [{ type: 'text', text: '目标名称已存在' }] });
+  await flush();
+  const stillOpenInput = el('list-container').querySelector('.inline-rename-input');
+  assert.ok(stillOpenInput, 'rename input must stay open after server error');
+  assert.equal(stillOpenInput.value, 'conflict-name.txt');
+  assert.equal(stillOpenInput.disabled, false);
+  stillOpenInput.dispatch('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });
+
+  // 3) Manual path error toast provides "重新编辑" action restoring the failed path into #path-input.
+  el('btn-edit-path').click();
+  el('path-input').value = 'D:\\repo\\typo-dir';
+  el('path-input').dispatch('keydown', { key: 'Enter', preventDefault() {} });
+  const badPathReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  reply(env, badPathReq.id, { isError: true, content: [{ type: 'text', text: '路径不存在' }] });
+  await flush();
+  const reEditBtn = el('toast').querySelector('.toast-action');
+  assert.equal(reEditBtn?.textContent, '重新编辑');
+  reEditBtn.click();
+  assert.equal(el('path-input').value, 'D:\\repo\\typo-dir');
+  el('path-input').dispatch('keydown', { key: 'Escape', preventDefault() {} });
+
+  // 4) Clearing search resets recursiveSearch to false so recursive scan never lingers silently.
+  el('btn-recursive').click();
+  assert.equal(el('btn-recursive').getAttribute('aria-pressed'), 'true');
+  el('search-input').value = 'abc';
+  el('search-input').dispatch('input');
+  el('btn-clear-search').click();
+  assert.equal(el('btn-recursive').getAttribute('aria-pressed'), 'false');
+  const clearListReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  if (clearListReq) {
+    reply(env, clearListReq.id, {
+      structuredContent: {
+        mode: 'directory',
+        listing: {
+          currentPath: 'D:\\repo',
+          parentPath: 'D:\\',
+          breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+          entries: [folderItem, file1, file2, file3, file4, file5],
+          totalCount: 6,
+          truncated: false,
+        },
+      },
+    });
+    await flush();
+  }
+
+  // 5) Folder double-click preference change shows saved feedback toast.
+  el('sel-folder-dbl').value = 'reveal';
+  el('sel-folder-dbl').dispatch('change');
+  const prefReq = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
+  assert.ok(prefReq);
+  reply(env, prefReq.id, { structuredContent: { prefs: { folderDoubleClick: 'reveal', showHidden: false, pinnedPaths: [] } } });
+  await flush();
+  assert.match(el('toast').textContent, /双击文件夹偏好已保存/);
+
+  // 6) Quick Look header prev/next switcher + Alt+ArrowDown + text EOF hides "读取下一段".
+  el('list-container').querySelectorAll('.file-row')[1].dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ', target: el('list-container'), preventDefault() {} });
+  assert.equal(el('quick-look-dialog').open, true);
+  assert.equal(el('ql-nav-group').style.display, 'inline-flex');
+  assert.equal(el('ql-nav-pos').textContent, '2 / 6');
+  const txtReq1 = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  reply(env, txtReq1.id, {
+    structuredContent: {
+      preview: { kind: 'text', text: 'chunk1', lineCount: 1, truncated: true, nextCursor: 'page-2', bytesRead: 6, meta: file1 },
+    },
+  });
+  await flush();
+  const moreBtn = el('ql-body').querySelector('.ql-text-next');
+  assert.ok(moreBtn);
+  moreBtn.focus();
+  moreBtn.click();
+  await flush();
+  const txtReq2 = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  assert.notEqual(txtReq2.id, txtReq1.id);
+  reply(env, txtReq2.id, {
+    structuredContent: {
+      preview: { kind: 'text', text: 'chunk2', lineCount: 1, truncated: false, nextCursor: null, bytesRead: 10, meta: file1 },
+    },
+  });
+  await flush();
+  assert.equal(moreBtn.style.display, 'none', 'load-more button must hide after reaching EOF');
+  assert.notStrictEqual(env.sandbox.document.activeElement, moreBtn, 'focus must move off hidden EOF load-more button');
+  assert.notStrictEqual(env.sandbox.document.activeElement, env.sandbox.document.body, 'EOF focus recovery must stay inside Quick Look');
+
+  // Alt+ArrowDown advances Quick Look straight to b.pdf (3 / 6), and PDF page render error shows "重试本页".
+  el('quick-look-dialog').dispatch('keydown', { key: 'ArrowDown', altKey: true, preventDefault() {}, stopPropagation() {} });
+  assert.equal(el('ql-nav-pos').textContent, '3 / 6');
+  const pdfMetaReq = env.posted.filter((m) => m.params?.name === 'inspect_pdf_file').at(-1);
+  reply(env, pdfMetaReq.id, {
+    structuredContent: {
+      pdf: { pageCount: 2, hasText: false, canRenderPages: true, meta: file2 },
+    },
+  });
+  await flush();
+  const pdfPageReq = env.posted.filter((m) => m.params?.name === 'render_pdf_page').at(-1);
+  reply(env, pdfPageReq.id, { isError: true, content: [{ type: 'text', text: '渲染超时' }] });
+  await flush();
+  const pdfRetryBtn = el('ql-body').querySelector('.empty-actions button');
+  assert.equal(pdfRetryBtn?.textContent, '重试本页');
+
+  // Next item -> c.db (SQLite): table switch disables select & shows "正在加载…" + aria-busy="true".
+  el('btn-ql-next').click();
+  assert.equal(el('ql-nav-pos').textContent, '4 / 6');
+  const sqlInitReq = env.posted.filter((m) => m.params?.name === 'inspect_sqlite_file').at(-1);
+  reply(env, sqlInitReq.id, {
+    structuredContent: {
+      sqlite: {
+        meta: file3,
+        tables: [{ name: 'users', type: 'table', rowCount: 1 }, { name: 'logs', type: 'table', rowCount: 5 }],
+        activeTable: 'users',
+        columns: ['id'],
+        rows: [[1]],
+        totalRows: 1,
+        offset: 0,
+        limit: 50,
+      },
+    },
+  });
+  await flush();
+  const sqlSelect = el('ql-body').querySelector('.ql-sqlite-select');
+  sqlSelect.value = 'logs';
+  sqlSelect.dispatch('change');
+  assert.equal(sqlSelect.disabled, true);
+  assert.equal(el('ql-body').querySelector('.ql-sqlite-page-info').textContent, '正在加载…');
+  assert.equal(el('ql-body').querySelector('.ql-sqlite-table-scroll').getAttribute('aria-busy'), 'true');
+  const sqlSwitchReq = env.posted.filter((m) => m.params?.name === 'inspect_sqlite_file').at(-1);
+  reply(env, sqlSwitchReq.id, {
+    structuredContent: {
+      sqlite: {
+        meta: file3,
+        tables: [{ name: 'users', type: 'table', rowCount: 1 }, { name: 'logs', type: 'table', rowCount: 5 }],
+        activeTable: 'logs',
+        columns: ['id'],
+        rows: [[2]],
+        totalRows: 5,
+        offset: 0,
+        limit: 50,
+      },
+    },
+  });
+  await flush();
+
+  // Next item -> d.zip (Archive): empty filter offers "清除筛选", entry error offers "重试".
+  el('btn-ql-next').click();
+  const zipInitReq = env.posted.filter((m) => m.params?.name === 'list_archive_entries').at(-1);
+  reply(env, zipInitReq.id, {
+    structuredContent: {
+      archive: {
+        meta: file4,
+        format: 'zip',
+        canExtract: true,
+        totalCount: 1,
+        entries: [{ name: 'readme.txt', entryPath: 'readme.txt', path: 'readme.txt', size: 10, isDirectory: false, previewable: true }],
+      },
+    },
+  });
+  await flush();
+  const zipSearch = el('ql-body').querySelector('.ql-archive-search');
+  zipSearch.value = 'nope';
+  zipSearch.dispatch('input');
+  const clearZipFilterBtn = el('ql-body').querySelector('.empty-actions button');
+  assert.equal(clearZipFilterBtn?.textContent, '清除筛选');
+  clearZipFilterBtn.click();
+  assert.equal(zipSearch.value, '');
+  el('ql-body').querySelector('.ql-archive-row').click();
+  const zipEntryReq = env.posted.filter((m) => m.params?.name === 'read_archive_entry').at(-1);
+  reply(env, zipEntryReq.id, { isError: true, content: [{ type: 'text', text: '解压失败' }] });
+  await flush();
+  const zipRetryBtn = el('ql-body').querySelector('.empty-actions button');
+  assert.equal(zipRetryBtn?.textContent, '重试');
+  const zipEntryCountBefore = env.posted.filter((m) => m.params?.name === 'read_archive_entry').length;
+  zipRetryBtn.click();
+  assert.equal(env.posted.filter((m) => m.params?.name === 'read_archive_entry').length, zipEntryCountBefore + 1);
+
+  // Next item -> e.mp4 (Media): decode error banner renders inline "默认程序打开" button.
+  el('btn-ql-next').click();
+  const mediaReq = env.posted.filter((m) => m.params?.name === 'prepare_media_stream').at(-1);
+  reply(env, mediaReq.id, {
+    structuredContent: {
+      media: { kind: 'video', url: 'http://127.0.0.1:9999/e', token: 'tok-e', mime: 'video/mp4', meta: file5 },
+    },
+  });
+  await flush();
+  const videoNode = el('ql-body').querySelector('video');
+  videoNode.error = { code: 3 };
+  videoNode.dispatch('error');
+  const mediaOpenBtn = el('ql-body').querySelector('.ql-media-error button');
+  assert.equal(mediaOpenBtn?.textContent, '默认程序打开');
+  const openCountBefore = env.posted.filter((m) => m.params?.name === 'open_in_system').length;
+  mediaOpenBtn.click();
+  const mediaOpenReqs = env.posted.filter((m) => m.params?.name === 'open_in_system');
+  assert.equal(mediaOpenReqs.length, openCountBefore + 1, 'clicking media error default-open button must invoke open_in_system without throwing');
+  assert.equal(mediaOpenReqs.at(-1).params.arguments.path, file5.path);
+  reply(env, mediaOpenReqs.at(-1).id, { structuredContent: { ok: true } });
+  await flush();
+  el('btn-ql-close').click();
+
+  // 7) P0-3: Network drive / UNC entries disable batch trash and block Trash modal upfront without showing misleading dialog.
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'Z:\\share',
+      parentPath: 'Z:\\',
+      breadcrumbs: [{ name: 'Z:\\', path: 'Z:\\' }, { name: 'share', path: 'Z:\\share' }],
+      entries: [
+        { name: 'remote1.txt', path: 'Z:\\share\\remote1.txt', isDirectory: false, size: 10, mtimeMs: 100, ext: '.txt' },
+        { name: 'remote2.txt', path: 'Z:\\share\\remote2.txt', isDirectory: false, size: 20, mtimeMs: 101, ext: '.txt' },
+      ],
+      totalCount: 2,
+      truncated: false,
+    },
+    roots: [{ label: 'Z: NAS', path: 'Z:\\', category: 'drive-network', badge: '网络' }],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  const netRows = el('list-container').querySelectorAll('.file-row');
+  netRows[0].dispatch('click');
+  netRows[1].dispatch('click', { shiftKey: true });
+  assert.equal(el('batch-bar').style.display, 'flex');
+  assert.equal(el('btn-batch-trash').disabled, true);
+  env.emitWindowEvent('keydown', { key: 'Delete', target: el('list-container'), preventDefault() {} });
+  assert.equal(el('action-dialog').open, false, 'network path must never open misleading recycle confirmation dialog');
+  assert.match(el('toast').textContent, /网络驱动器不支持安全移入回收站/);
 });

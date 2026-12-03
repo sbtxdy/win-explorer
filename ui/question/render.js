@@ -6,7 +6,7 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
   chip.dataset.pathKey = normalizeUiPath(fileItem.path);
   fileChipItems.set(chip, fileItem);
   chip.title = isImg
-    ? `${fileItem.path}\n点击缩略图放大预览 · 双击在资源管理器定位 · 右键更多操作`
+    ? `${fileItem.path}\n点击预览放大查看 · 双击在资源管理器定位 · 右键更多操作`
     : `${fileItem.path}\n双击在资源管理器定位 · 右键更多操作`;
 
   if (isImg) {
@@ -68,6 +68,14 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
         onClick: () => actions.openFolder(fileItem.parentDir, chip),
       }));
     }
+  } else if (isImg) {
+    chip.appendChild(createActionButton({
+      className: 'file-chip-btn',
+      label: '预览',
+      title: '点击放大查看图片',
+      ariaLabel: named('预览'),
+      onClick: (btn) => openImageLightbox(fileItem, btn),
+    }));
   } else if (!fileItem.isDirectory && !fileItem.isBrokenLink && rpc.canPreview() && fileItem.fileUri) {
     chip.appendChild(createActionButton({
       className: 'file-chip-btn',
@@ -127,7 +135,10 @@ function focusAfterChipRemove({ questionId = null, removedIdx = 0, scroll = fals
       block?.querySelector('.q-paste-btn');
   } else {
     const rmBtns = elExtraList.querySelectorAll('.file-chip-btn.remove');
-    const fallback = !elBtnPasteGlobal.disabled ? elBtnPasteGlobal : elBtnSubmit;
+    const globalBtnVisible = elBtnPasteGlobal.style.display !== 'none' && !elBtnPasteGlobal.disabled;
+    const fallback = globalBtnVisible
+      ? elBtnPasteGlobal
+      : (elBody.querySelector('.q-textarea') || elBtnSubmit);
     target = rmBtns[Math.min(removedIdx, rmBtns.length - 1)] || fallback;
   }
   if (scroll && target && typeof target.scrollIntoView === 'function') {
@@ -158,7 +169,6 @@ function removeAttachmentWithUndo(target, { questionId = null } = {}) {
   focusAfterChipRemove({ questionId, removedIdx });
   const fallbackLabel = questionId ? '附件' : '附带文件';
   showStatus(`已移除「${removedItem.name || removedItem.relativePath || fallbackLabel}」`, false, {
-    duration: 4200,
     actionLabel: '撤销',
     onAction: () => {
       if (state.disposed || state.submitting || state.submission || state.card !== targetCard) return;
@@ -331,6 +341,25 @@ function openTextareaContextMenu(ta, questionId, clientX, clientY, options) {
   ctxMenu.open(clientX, clientY, entries, options);
 }
 
+function syncInputCharCount(box, value) {
+  const counterEl = box?.querySelector('.q-char-count');
+  if (!counterEl) return;
+  const len = typeof value === 'string' ? value.length : 0;
+  const maxLen = getMaxAnswerLength();
+  const warnThreshold = Math.floor(maxLen * 0.8);
+  if (len < warnThreshold) {
+    counterEl.style.display = 'none';
+    counterEl.textContent = '';
+    counterEl.classList.remove('is-over');
+    return;
+  }
+  const over = len > maxLen;
+  counterEl.textContent = `${len} / ${maxLen}`;
+  counterEl.classList.toggle('is-over', over);
+  counterEl.title = over ? `超出字数上限 ${len - maxLen} 字，请精简后再提交` : `还可输入 ${maxLen - len} 字`;
+  counterEl.style.display = 'inline';
+}
+
 function renderInputBox({ questionId, label, promptText, value, placeholder, files, onInput }) {
   const box = document.createElement('div');
   box.className = 'q-input-box';
@@ -429,15 +458,20 @@ function renderInputBox({ questionId, label, promptText, value, placeholder, fil
   btnPick.dataset.qid = questionId;
   btnPick.dataset.btnKind = 'pick';
   btnPick.dataset.iconStart = 'folder';
-  btnPick.textContent = '选择本地文件';
+  btnPick.textContent = '选文件';
   btnPick.title = '选择本地文件附加到此题';
   if (multiQ && qCtx) btnPick.setAttribute('aria-label', `选择本地文件到「${qCtx}」`);
   btnPick.disabled = locked;
   btnPick.addEventListener('click', () => pickLocalFilesForTarget({ questionId }));
   btnGroup.appendChild(btnPick);
 
+  const charCount = document.createElement('span');
+  charCount.className = 'q-char-count';
+  charCount.style.display = 'none';
   bar.appendChild(btnGroup);
+  bar.appendChild(charCount);
   box.appendChild(bar);
+  syncInputCharCount(box, value);
   return { box, textarea: ta };
 }
 
@@ -704,7 +738,7 @@ function renderQuestionBlock(q, index) {
 
   optsWrap.addEventListener('keydown', (e) => {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
     const hitOpt = e.target && typeof e.target.closest === 'function' ? e.target.closest('.q-opt') : null;
     if (!hitOpt || !optsWrap.contains(hitOpt)) return;
     const optBtns = Array.from(optsWrap.querySelectorAll('.q-opt'));
@@ -712,9 +746,14 @@ function renderQuestionBlock(q, index) {
     const idx = optBtns.indexOf(hitOpt);
     if (idx < 0) return;
     e.preventDefault();
-    const nextIdx = e.key === 'ArrowDown'
-      ? (idx + 1) % optBtns.length
-      : (idx - 1 + optBtns.length) % optBtns.length;
+    const nextIdx =
+      e.key === 'Home'
+        ? 0
+        : e.key === 'End'
+          ? optBtns.length - 1
+          : e.key === 'ArrowDown'
+            ? (idx + 1) % optBtns.length
+            : (idx - 1 + optBtns.length) % optBtns.length;
     if (typeof optBtns[nextIdx].focus === 'function') {
       optBtns[nextIdx].focus();
     }
@@ -749,7 +788,10 @@ function patchQuestionBlock(block, q, canPreview, { flipSiblings = true } = {}) 
     if (ta && ta.value !== nextVal) {
       ta.value = nextVal;
     }
-    if (box) syncQuestionChips(box, q.id, draft.files, canPreview);
+    if (box) {
+      syncQuestionChips(box, q.id, draft.files, canPreview);
+      syncInputCharCount(box, nextVal);
+    }
     applyQuestionInvalidState(block, state.invalidQuestionIds.has(q.id), { animate: true, flipSiblings });
     return false;
   }
@@ -778,6 +820,7 @@ function patchQuestionBlock(block, q, canPreview, { flipSiblings = true } = {}) 
           ta.value = nextVal;
         }
         syncQuestionChips(existingBox, q.id, draft.files, canPreview);
+        syncInputCharCount(existingBox, nextVal);
       } else {
         withQuestionBlocksFlip(flipSiblings, { exit: false, base: true }, (motion) => {
           const newBox = createCustomInputBox(q, draft);
@@ -926,11 +969,22 @@ function syncQuestionProgressUi() {
   const total = questions.length;
   const settled = Boolean(state.submission);
   const prevText = elCount.textContent;
-  if (!settled && total > 1) {
+  if (total <= 1) {
+    elCount.textContent = '';
+    elCount.title = '';
+    elCount.classList.remove('is-complete');
+    elCount.style.display = 'none';
+    lastAnsweredCount = null;
+    return;
+  }
+  if (!settled) {
     const answered = questions.filter((q) => isQuestionAnswered(q)).length;
     const missingRequired = questions.filter((q) => !q.optional && !isQuestionAnswered(q)).length;
     const allRequiredDone = missingRequired === 0;
-    elCount.textContent = `已答 ${answered} / ${total} 题`;
+    const hasOptionalPending = allRequiredDone && answered < total;
+    elCount.textContent = hasOptionalPending
+      ? `已答 ${answered} / ${total} 题 · 可提交`
+      : `已答 ${answered} / ${total} 题`;
     elCount.title = allRequiredDone
       ? '必填题已全部完成，可按 Ctrl+Enter 提交'
       : `还有 ${missingRequired} 道必填题未作答`;
@@ -971,7 +1025,7 @@ function render() {
   const sent = channel === 'message';
   const showUnsaved = Boolean(state.unsavedReceipt && !state.submitting);
   const receiptLabels = {
-    message: '已发送', context: '已附到输入框 · 待发送', clipboard: '已复制 · 待粘贴发送',
+    message: '已发送', context: '已引用到对话 · 待发送', clipboard: '已复制 · 待粘贴发送',
     failed: '未发送', pending: '发送结果待确认',
   };
   let cardClass = 'qcard';
@@ -1117,6 +1171,10 @@ function render() {
         onRemove: (target) => removeAttachmentWithUndo(target),
       });
     }
+
+    const hideDuplicateGlobalAttach = isSingleTextQuestionCard() && state.extraFiles.length === 0;
+    elBtnPasteGlobal.style.display = hideDuplicateGlobalAttach ? 'none' : 'inline-flex';
+    elBtnPickGlobal.style.display = hideDuplicateGlobalAttach ? 'none' : 'inline-flex';
 
     const caps = rpc.getHostCapabilities();
     elBtnAttach.style.display = caps && caps.updateModelContext ? 'inline-flex' : 'none';

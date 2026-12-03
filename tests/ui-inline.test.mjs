@@ -35,13 +35,13 @@ test('inline card updates header labels, pushes stateless context, and preserves
   assert.equal(filterBar.style.display, 'flex');
   assert.equal(collapseBar.classList.contains('show'), false);
   assert.equal(btnCopyFiles.textContent, '复制文件（全部）');
-  assert.equal(btnAttachAll.textContent, '引用全部');
+  assert.equal(btnAttachAll.textContent, '引用（全部）');
 
   // Matching filter updates header button scope text to "筛选" while keeping WCAG 2.5.3 contiguous visible labels.
   filterInput.value = 'file-1';
   filterInput.dispatch('input');
   assert.equal(btnCopyFiles.textContent, '复制文件（筛选）');
-  assert.equal(btnAttachAll.textContent, '引用筛选');
+  assert.equal(btnAttachAll.textContent, '引用（筛选）');
 
   // Non-matching filter keeps collapse bar hidden and filter bar visible.
   filterInput.value = 'no-such-file-xyz';
@@ -146,7 +146,8 @@ test('inline card renders tool-result isError and reports size instead of stayin
 
   const emptyEl = env.elements.get('list').querySelector('.empty');
   assert.ok(emptyEl);
-  assert.equal(emptyEl.textContent, '加载失败：路径不存在：D:\\missing');
+  assert.equal(emptyEl.querySelector('.empty-msg')?.textContent, '加载失败：路径不存在：D:\\missing');
+  assert.equal(emptyEl.querySelector('.empty-actions button')?.textContent, '重试');
   assert.ok(env.posted.filter((m) => m.method === 'ui/notifications/size-changed').length > sizeBefore);
 });
 
@@ -159,14 +160,14 @@ test('inline card preserves early tool-result isError across rpc.connect without
     isError: true,
     content: [{ type: 'text', text: '路径不存在：Z:\\missing' }],
   });
-  assert.equal(env.elements.get('list').querySelector('.empty')?.textContent, '加载失败：路径不存在：Z:\\missing');
+  assert.equal(env.elements.get('list').querySelector('.empty .empty-msg')?.textContent, '加载失败：路径不存在：Z:\\missing');
 
   env.elements.get('card').scrollHeight = 128;
   reply(env, initMsg.id, { hostCapabilities: { updateModelContext: {} }, hostContext: { theme: 'light' } });
   await flush();
 
   assert.equal(
-    env.elements.get('list').querySelector('.empty')?.textContent,
+    env.elements.get('list').querySelector('.empty .empty-msg')?.textContent,
     '加载失败：路径不存在：Z:\\missing',
     'rpc.connect completion must not overwrite an early error state with empty-list text'
   );
@@ -1058,7 +1059,7 @@ test('inline card offers line-ref and Markdown link copy, shows status chips for
   env.emitWindowEvent('keydown', { key: 'ArrowDown' });
   env.emitWindowEvent('keydown', { key: 'ArrowUp' });
   env.emitWindowEvent('keydown', { key: ' ' });
-  assert.equal(env.elements.get('btn-attach-all').textContent, '引用已选 (1)');
+  assert.equal(env.elements.get('btn-attach-all').textContent, '引用（已选 1）');
   assert.equal(env.elements.get('btn-clear-check').style.display, 'inline-block');
 
   env.elements.get('btn-attach-all').click();
@@ -1501,7 +1502,7 @@ test('inline card isolates hidden checked items across filter, Ctrl+A, Ctrl+C, a
   el('filter-input').value = 'alpha';
   el('filter-input').dispatch('input');
   assert.equal(el('count-pill').textContent, '已选 1 / 9');
-  assert.equal(el('btn-attach-all').textContent, '引用已选 (1)');
+  assert.equal(el('btn-attach-all').textContent, '引用（已选 1）');
   assert.equal(el('btn-copy-files').textContent, '复制文件（已选 1）');
   assert.equal(el('btn-copy-all').textContent, '复制路径（已选 1）');
 
@@ -1536,7 +1537,7 @@ test('inline card isolates hidden checked items across filter, Ctrl+A, Ctrl+C, a
   el('filter-input').dispatch('input');
   assert.equal(el('count-pill').textContent, '2 / 9');
   assert.equal(el('btn-clear-check').style.display, 'none');
-  assert.equal(el('btn-attach-all').textContent, '引用筛选');
+  assert.equal(el('btn-attach-all').textContent, '引用（筛选）');
 
   // (b) Ctrl+A selects ONLY currently visible filtered rows (beta-1.mjs & beta-2.mjs).
   env.emitWindowEvent('keydown', { key: 'a', ctrlKey: true, target: el('list'), preventDefault() {} });
@@ -1993,4 +1994,100 @@ test('inline card reloads stale diff on status-filter reveal, cancels pre-refres
   listEnv.elements.get('btn-refresh').click();
   const listRef3 = listEnv.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
   assert.equal(listRef3.params.arguments.gitBase, 'HEAD~3');
+});
+
+test('inline UX upgrades: clickable diffstat, Shift+Click range check, collapse/Ctrl+A undo, conflict summary, wrap toast, and error retry', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  answerInitialize(env, { updateModelContext: {}, openFile: {} });
+  await flush();
+
+  const el = (id) => env.elements.get(id);
+  // 1) Tool error includes inline Retry button that re-calls show_files_inline.
+  emitToolResultParams(env, { isError: true, content: [{ type: 'text', text: '读取失败' }] });
+  const retryBtn = el('list').querySelector('.empty .empty-actions button');
+  assert.equal(retryBtn?.textContent, '重试');
+  retryBtn.click();
+  const retryReq = env.posted.filter((m) => m.params?.name === 'show_files_inline').at(-1);
+  assert.ok(retryReq);
+
+  // 2) Collapsed git list with hidden conflicts surfaces conflict count & accurate item unit; clicking diffstat toggles git diff.
+  const items = Array.from({ length: 7 }, (_, i) => ({
+    name: i === 6 ? 'conflict.js' : `f${i}.js`,
+    path: `D:\\repo\\${i === 6 ? 'conflict.js' : `f${i}.js`}`,
+    exists: true,
+    isDirectory: i === 5,
+    size: i === 5 ? 0 : 120,
+    ext: i === 5 ? '' : '.js',
+    status: i === 6
+      ? { key: 'conflict', label: '冲突' }
+      : i === 5
+        ? null
+        : { key: 'modified', label: '修改' },
+    git: i === 5
+      ? null
+      : {
+          added: 4,
+          deleted: 1,
+          binary: false,
+          badge: i === 6 ? { key: 'conflict', label: '冲突' } : { key: 'modified', label: '修改' },
+        },
+  }));
+  emitToolResult(env, {
+    title: 'Git 体验回归',
+    sourceMode: 'git',
+    sourceDir: 'D:\\repo',
+    maxVisible: 3,
+    items,
+  });
+
+  assert.match(el('collapse-bar').textContent, /展开其余 4 项（含 1 处冲突 · 共 7 项）/);
+
+  // Click .diffstat directly on row 0 -> fetches get_git_diff without hovering for the trailing diff button.
+  const diffstatBtn = el('list').querySelector('.row .diffstat');
+  assert.equal(diffstatBtn?.tagName, 'BUTTON');
+  diffstatBtn.click();
+  const diffReq = env.posted.filter((m) => m.params?.name === 'get_git_diff').at(-1);
+  assert.equal(diffReq?.params?.arguments?.path, 'D:\\repo\\f0.js');
+  reply(env, diffReq.id, {
+    structuredContent: {
+      sections: [{
+        label: '未暂存',
+        added: 4,
+        deleted: 1,
+        binary: false,
+        hunks: [{ header: '@@ -1 +1 @@', lines: [{ t: '+', o: null, n: 1, s: 'hello' }] }],
+      }],
+    },
+  });
+  await flush();
+  assert.ok(el('list').querySelector('.diff-panel'));
+
+  // Keyboard W toggles wrap and announces visible status toast.
+  env.emitWindowEvent('keydown', { key: 'w', target: el('list'), preventDefault() {} });
+  assert.match(el('status-bar').textContent, /横向滚动|自动换行/);
+
+  // 3) Expand, Shift+Click range check rows 0..4, then collapse -> offers Undo restoring expansion & checked items.
+  el('collapse-bar').click();
+  const expandedRows = el('list').querySelectorAll('.row');
+  expandedRows[0].querySelector('.row-check').dispatch('change');
+  expandedRows[4].dispatch('click', { shiftKey: true, preventDefault() {} });
+  assert.equal(el('count-pill').textContent, '已选 5 / 7');
+
+  el('collapse-bar').click();
+  assert.equal(el('count-pill').textContent, '已选 3 / 7');
+  const collapseUndo = el('status-bar').querySelector('.status-bar-action');
+  assert.equal(collapseUndo?.textContent, '撤销');
+  collapseUndo.click();
+  assert.equal(el('list').querySelectorAll('.row').length, 7);
+  assert.equal(el('count-pill').textContent, '已选 5 / 7');
+
+  // 4) Ctrl+A select all -> second Ctrl+A clears with Undo toast.
+  env.emitWindowEvent('keydown', { key: 'a', ctrlKey: true, target: el('list'), preventDefault() {} });
+  assert.equal(el('count-pill').textContent, '已选 7 / 7');
+  env.emitWindowEvent('keydown', { key: 'a', ctrlKey: true, target: el('list'), preventDefault() {} });
+  assert.equal(el('count-pill').textContent, '共 7 个');
+  const ctrlAUndo = el('status-bar').querySelector('.status-bar-action');
+  assert.equal(ctrlAUndo?.textContent, '撤销');
+  ctrlAUndo.click();
+  assert.equal(el('count-pill').textContent, '已选 7 / 7');
 });

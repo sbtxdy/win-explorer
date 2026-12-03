@@ -58,14 +58,23 @@ async function applySortChange(nextBy, nextDir) {
   reloadIntendedView({ saveSort: true, directoryOnly: true });
 }
 
+function setActionDialogBusy(busy) {
+  state.actionDialogBusy = Boolean(busy);
+  el.btnActionConfirm.disabled = Boolean(busy);
+  el.btnActionCancel.disabled = Boolean(busy);
+  el.actionDialogInput.disabled = Boolean(busy);
+  el.actionDialog.setAttribute('closedby', busy ? 'none' : 'any');
+  el.actionDialog.setAttribute('aria-busy', busy ? 'true' : 'false');
+}
+
 async function submitActionDialog() {
-  if (el.btnActionConfirm.disabled) return;
+  if (state.actionDialogBusy || el.btnActionConfirm.disabled) return;
   const pending = state.pendingDialogAction;
   if (!pending) return;
   const seq = actionDialogReqSeq;
   const isCurrentRequest = () => seq === actionDialogReqSeq;
   const closeAfterSubmit = () => {
-    el.btnActionConfirm.disabled = false;
+    setActionDialogBusy(false);
     closeModalDialog(el.actionDialog);
   };
   if (pending.type === 'new_folder') {
@@ -77,7 +86,7 @@ async function submitActionDialog() {
       return;
     }
     setActionDialogError('');
-    el.btnActionConfirm.disabled = true;
+    setActionDialogBusy(true);
     el.btnActionConfirm.textContent = '创建中…';
     try {
       const res = await rpc.callServerTool('create_directory', {
@@ -99,6 +108,7 @@ async function submitActionDialog() {
       }
     } catch (err) {
       if (isCurrentRequest()) {
+        setActionDialogBusy(false);
         setActionDialogError(err?.message || '新建文件夹失败');
         triggerShake(el.actionDialogInput);
         el.actionDialogInput.focus();
@@ -107,7 +117,7 @@ async function submitActionDialog() {
       }
     } finally {
       if (isCurrentRequest()) {
-        el.btnActionConfirm.disabled = false;
+        setActionDialogBusy(false);
         el.btnActionConfirm.textContent = '创建';
       }
     }
@@ -117,7 +127,7 @@ async function submitActionDialog() {
   if (pending.type === 'trash') {
     const paths = pending.items.map((it) => it.path);
     const sourceDir = state.currentPath;
-    el.btnActionConfirm.disabled = true;
+    setActionDialogBusy(true);
     el.btnActionConfirm.textContent = '移入中…';
     try {
       const res = await rpc.callServerTool('trash_entries', { paths }, { timeoutMs: 25000 });
@@ -165,7 +175,7 @@ async function submitActionDialog() {
       }
     } finally {
       if (isCurrentRequest()) {
-        el.btnActionConfirm.disabled = false;
+        setActionDialogBusy(false);
         el.btnActionConfirm.textContent = '移入回收站';
       }
     }
@@ -309,6 +319,7 @@ function bindToolbarEvents() {
         el.selFolderDbl.value = state.prefs.folderDoubleClick || 'enter';
         updateHintStrip();
       },
+      successToast: '双击文件夹偏好已保存',
     });
   });
 
@@ -375,7 +386,7 @@ function bindToolbarEvents() {
         if (typeof el.listContainer.focus === 'function') {
           el.listContainer.focus({ preventScroll: true });
         }
-        loadDirectory(val);
+        loadDirectory(val, { manualPathInput: val });
       } else if (typeof el.btnEditPath.focus === 'function') {
         el.btnEditPath.focus({ preventScroll: true });
       }
@@ -474,6 +485,12 @@ function bindToolbarEvents() {
   bindBatchToolbarRovingTabindex();
 
   // Quick Look dialog events.
+  if (el.btnQlPrev) {
+    el.btnQlPrev.addEventListener('click', () => stepQuickLookItem(-1));
+  }
+  if (el.btnQlNext) {
+    el.btnQlNext.addEventListener('click', () => stepQuickLookItem(1));
+  }
   el.btnQlClose.addEventListener('click', () => closeModalDialog(el.quickLookDialog));
   el.btnQlAux.addEventListener('click', () => {
     if (state.quickLookItem) actions.previewInAuxPane(state.quickLookItem);
@@ -491,6 +508,21 @@ function bindToolbarEvents() {
     }
   });
   el.quickLookDialog.addEventListener('keydown', (e) => {
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      if (e.key === 'ArrowUp') {
+        if (stepQuickLookItem(-1)) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+      } else if (e.key === 'ArrowDown') {
+        if (stepQuickLookItem(1)) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+      }
+    }
     if (handlePdfQuickLookKeydown(e)) return;
     if (handleArchiveQuickLookKeydown(e)) return;
     if (e.key === '0' && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -529,7 +561,15 @@ function bindToolbarEvents() {
   });
 
   // Action dialog (New Folder / Trash confirm) events.
-  el.btnActionCancel.addEventListener('click', () => closeModalDialog(el.actionDialog));
+  el.btnActionCancel.addEventListener('click', () => {
+    if (state.actionDialogBusy) return;
+    closeModalDialog(el.actionDialog);
+  });
+  el.actionDialog.addEventListener('cancel', (e) => {
+    if (state.actionDialogBusy) {
+      e.preventDefault();
+    }
+  });
   el.btnActionConfirm.addEventListener('click', submitActionDialog);
   el.actionDialogInput.addEventListener('input', () => {
     setActionDialogError('');
@@ -538,14 +578,15 @@ function bindToolbarEvents() {
     if (isImeComposing(e)) return;
     if (e.key === 'Enter') {
       e.preventDefault();
-      if (el.btnActionConfirm.disabled) return;
+      if (state.actionDialogBusy || el.btnActionConfirm.disabled) return;
       submitActionDialog();
     }
   });
   el.actionDialog.addEventListener('close', () => {
+    if (el.actionDialog.open) return;
     actionDialogReqSeq += 1;
     state.pendingDialogAction = null;
-    el.btnActionConfirm.disabled = false;
+    setActionDialogBusy(false);
     setActionDialogError('');
   });
 
@@ -806,12 +847,18 @@ function announceBrowserRowSelection(item, index, total) {
   announceAria(`${name}，${kind}${multiText}，第 ${index + 1} / ${total} 项`);
 }
 
-async function init() {
-  bindToolbarEvents();
-  window.addEventListener('keydown', handleGlobalKeydown);
+let browserConnectSeq = 0;
+let browserDisposed = false;
+rpc.onTeardown(() => {
+  browserDisposed = true;
+  browserConnectSeq += 1;
+});
 
+async function connectBrowser() {
+  const seq = ++browserConnectSeq;
   try {
     await rpc.connect();
+    if (browserDisposed || seq !== browserConnectSeq) return;
     if (state.hasPayload) {
       if (!state.renamingPath && !state.editingPath) {
         renderAll();
@@ -826,8 +873,19 @@ async function init() {
     }
     reportBrowserSize();
   } catch (err) {
-    setEmptyMessage(el.listContainer, `与宿主通信失败：${err.message}`, 'empty-state');
+    if (browserDisposed || seq !== browserConnectSeq || state.hasPayload || state.receivedInitialResult) return;
+    showBrowserErrorState(`与宿主通信失败：${err.message}`, () => {
+      setEmptyMessage(el.listContainer, '正在重新连接文件浏览器服务…', 'empty-state');
+      reportBrowserSize();
+      connectBrowser();
+    });
   }
+}
+
+function init() {
+  bindToolbarEvents();
+  window.addEventListener('keydown', handleGlobalKeydown);
+  connectBrowser();
 }
 
 init();

@@ -438,7 +438,21 @@ function setEmptyMessage(container, text, className, actions = null, options = n
   return div;
 }
 
-function createStatusNotifier(statusEl, { durationMs = 2800, onToggle = null } = {}) {
+const STATUS_DURATIONS = {
+  normal: 2800,
+  error: 4500,
+  action: 5000,
+};
+
+function createStatusNotifier(
+  statusEl,
+  {
+    durationMs = STATUS_DURATIONS.normal,
+    errorDurationMs = STATUS_DURATIONS.error,
+    actionDurationMs = STATUS_DURATIONS.action,
+    onToggle = null,
+  } = {}
+) {
   let timer = null;
   let hideTimer = null;
   let hideSeq = 0;
@@ -571,12 +585,19 @@ function createStatusNotifier(statusEl, { durationMs = 2800, onToggle = null } =
       statusEl.textContent = text;
     }
     statusEl.className = isError ? 'status-bar show error' : 'status-bar show';
+    focusedInside = Boolean(
+      document.activeElement &&
+      typeof statusEl.contains === 'function' &&
+      statusEl.contains(document.activeElement)
+    );
     if (onToggle) onToggle();
     clearTimeout(timer);
     timer = null;
     activePersist = Boolean(persist);
     if (!activePersist) {
-      const waitMs = Number.isFinite(duration) && duration > 0 ? duration : durationMs;
+      const hasAction = Boolean(actionLabel && typeof onAction === 'function');
+      const fallbackMs = hasAction ? actionDurationMs : isError ? errorDurationMs : durationMs;
+      const waitMs = Number.isFinite(duration) && duration > 0 ? duration : fallbackMs;
       remainingMs = waitMs;
       if (!hovered && !focusedInside) {
         scheduleDismiss(waitMs);
@@ -631,8 +652,68 @@ function toContextEntry(item) {
   };
 }
 
+const ACTION_PENDING_DELAY_MS = 220;
+const ACTION_PENDING_TIMEOUT_MS = 15000;
+
 function createActions({ rpc, notify }) {
   const enqueueAttachOp = createAsyncQueue();
+  const inFlightActions = new Set();
+  const pendingTimers = new Set();
+  let disposed = false;
+
+  if (rpc && typeof rpc.onTeardown === 'function') {
+    rpc.onTeardown(() => {
+      disposed = true;
+      for (const t of pendingTimers) clearTimeout(t);
+      pendingTimers.clear();
+    });
+  }
+
+  async function withPendingNotice(pendingText, run) {
+    let settled = false;
+    let pendingShown = false;
+    let finalNotified = false;
+    const emit = (msg, isError = false, opts = undefined) => {
+      if (disposed) return;
+      finalNotified = true;
+      notify(msg, isError, opts);
+    };
+    let timer = null;
+    if (pendingText && !disposed) {
+      timer = setTimeout(() => {
+        pendingTimers.delete(timer);
+        if (settled || disposed) return;
+        pendingShown = true;
+        notify(pendingText, false, { duration: ACTION_PENDING_TIMEOUT_MS });
+      }, ACTION_PENDING_DELAY_MS);
+      pendingTimers.add(timer);
+    }
+    try {
+      return await run(emit);
+    } finally {
+      settled = true;
+      if (timer) {
+        clearTimeout(timer);
+        pendingTimers.delete(timer);
+      }
+      if (!disposed && pendingShown && !finalNotified && typeof notify.clear === 'function') {
+        notify.clear();
+      }
+    }
+  }
+
+  async function runTrackedAction(lockKey, pendingText, run, fallbackValue = undefined) {
+    if (lockKey && inFlightActions.has(lockKey)) {
+      notify(pendingText || '操作正在执行，请稍候…');
+      return fallbackValue;
+    }
+    if (lockKey) inFlightActions.add(lockKey);
+    try {
+      return await withPendingNotice(pendingText, run);
+    } finally {
+      if (lockKey) inFlightActions.delete(lockKey);
+    }
+  }
 
   async function pushModelContext(items, sourceLabel) {
     const text = items.length === 1
@@ -641,104 +722,125 @@ function createActions({ rpc, notify }) {
     const result = await rpc.sendRequest('ui/update-model-context', {
       content: [{ type: 'text', text }],
     });
-    if (result?.isError) throw new Error('宿主拒绝更新引用');
+    if (result?.isError) throw new Error('当前对话暂不支持引用文件，请稍后重试');
   }
 
-  async function reveal(targetPath, rowEl) {
-    try {
-      await rpc.callServerTool('reveal_in_explorer', { path: targetPath });
-      notify(`已在资源管理器中定位：${getBaseName(targetPath)}`);
-      flashRow(rowEl);
-    } catch (err) {
-      notify(`定位失败：${err.message}`, true);
-    }
+  function reveal(targetPath, rowEl) {
+    const key = `reveal:${normalizeUiPath(targetPath).toLowerCase()}`;
+    return runTrackedAction(key, '正在资源管理器中定位…', async (emit) => {
+      try {
+        await rpc.callServerTool('reveal_in_explorer', { path: targetPath });
+        emit(`已在资源管理器中定位：${getBaseName(targetPath)}`);
+        flashRow(rowEl);
+      } catch (err) {
+        emit(`定位失败：${err.message}`, true);
+      }
+    });
   }
 
-  async function openFolder(targetPath, rowEl) {
-    try {
-      await rpc.callServerTool('open_folder_in_explorer', { path: targetPath });
-      notify(`已在资源管理器中打开目录：${getBaseName(targetPath)}`);
-      flashRow(rowEl);
-    } catch (err) {
-      notify(`打开目录失败：${err.message}`, true);
-    }
+  function openFolder(targetPath, rowEl) {
+    const key = `openFolder:${normalizeUiPath(targetPath).toLowerCase()}`;
+    return runTrackedAction(key, '正在资源管理器中打开目录…', async (emit) => {
+      try {
+        await rpc.callServerTool('open_folder_in_explorer', { path: targetPath });
+        emit(`已在资源管理器中打开目录：${getBaseName(targetPath)}`);
+        flashRow(rowEl);
+      } catch (err) {
+        emit(`打开目录失败：${err.message}`, true);
+      }
+    });
   }
 
-  async function previewInAuxPane(item, rowEl) {
+  function previewInAuxPane(item, rowEl) {
     if (!item || !item.fileUri) {
-      notify('该条目缺少可预览的文件 URI', true);
-      return;
+      notify('该条目暂不支持侧栏预览', true);
+      return Promise.resolve();
     }
-    try {
-      const res = await rpc.sendRequest('com.google.antigravity/toggle-aux-pane', {
-        tabType: 'fileView',
-        uri: item.fileUri,
-      });
-      if (res && res.isError) {
-        notify('当前视图不支持侧栏预览，可双击定位或用默认程序打开', true);
-        return;
+    const key = `preview:${normalizeUiPath(item.path || item.fileUri).toLowerCase()}`;
+    return runTrackedAction(key, '正在打开侧栏预览…', async (emit) => {
+      try {
+        const res = await rpc.sendRequest('com.google.antigravity/toggle-aux-pane', {
+          tabType: 'fileView',
+          uri: item.fileUri,
+        });
+        if (res && res.isError) {
+          emit('当前视图不支持侧栏预览，可双击定位或用默认程序打开', true);
+          return;
+        }
+        emit(`已在侧栏预览：${item.name}`);
+        flashRow(rowEl);
+      } catch (err) {
+        emit(`侧栏预览不可用：${err.message}`, true);
       }
-      notify(`已在侧栏预览：${item.name}`);
-      flashRow(rowEl);
-    } catch (err) {
-      notify(`侧栏预览不可用：${err.message}`, true);
-    }
+    });
   }
 
-  async function openDefault(targetPath) {
-    try {
-      const res = await rpc.callServerTool('open_in_system', { path: targetPath });
-      const name = getBaseName(targetPath);
-      const mode = res && res.structuredContent && res.structuredContent.mode;
-      if (mode === 'openas') {
-        notify(`未关联默认程序，已弹出系统「打开方式」：${name}`);
-      } else {
-        notify(`已用默认程序打开：${name}`);
+  function openDefault(targetPath) {
+    const key = `openDefault:${normalizeUiPath(targetPath).toLowerCase()}`;
+    return runTrackedAction(key, '正在用默认程序打开…', async (emit) => {
+      try {
+        const res = await rpc.callServerTool('open_in_system', { path: targetPath });
+        const name = getBaseName(targetPath);
+        const mode = res && res.structuredContent && res.structuredContent.mode;
+        if (mode === 'openas') {
+          emit(`未关联默认程序，已弹出系统「打开方式」：${name}`);
+        } else {
+          emit(`已用默认程序打开：${name}`);
+        }
+      } catch (err) {
+        emit(`打开失败：${err.message}`, true);
       }
-    } catch (err) {
-      notify(`打开失败：${err.message}`, true);
-    }
+    });
   }
 
-  async function openTerminal(targetPath, rowEl) {
-    try {
-      const res = await rpc.callServerTool('open_terminal', { path: targetPath });
-      const dir = (res && res.structuredContent && res.structuredContent.path) || targetPath;
-      notify(`已在终端打开：${getBaseName(dir) || dir}`);
-      flashRow(rowEl);
-    } catch (err) {
-      notify(`打开终端失败：${err.message}`, true);
-    }
+  function openTerminal(targetPath, rowEl) {
+    const key = `openTerminal:${normalizeUiPath(targetPath).toLowerCase()}`;
+    return runTrackedAction(key, '正在打开终端…', async (emit) => {
+      try {
+        const res = await rpc.callServerTool('open_terminal', { path: targetPath });
+        const dir = (res && res.structuredContent && res.structuredContent.path) || targetPath;
+        emit(`已在终端打开：${getBaseName(dir) || dir}`);
+        flashRow(rowEl);
+      } catch (err) {
+        emit(`打开终端失败：${err.message}`, true);
+      }
+    });
   }
 
-  async function copyFile(item, rowEl) {
-    try {
-      await rpc.callServerTool('copy_file_to_clipboard', { path: item.path });
-      notify(`已复制文件（可直接 Ctrl+V 粘贴）：${item.name}`);
-      flashRow(rowEl);
-      return true;
-    } catch (err) {
-      notify(`复制文件失败：${err.message}`, true);
-      return false;
-    }
+  function copyFile(item, rowEl) {
+    if (!item || !item.path) return Promise.resolve(false);
+    const key = `copyFile:${normalizeUiPath(item.path).toLowerCase()}`;
+    return runTrackedAction(key, '正在复制文件到剪贴板…', async (emit) => {
+      try {
+        await rpc.callServerTool('copy_file_to_clipboard', { path: item.path });
+        emit(`已复制文件（可直接 Ctrl+V 粘贴）：${item.name}`);
+        flashRow(rowEl);
+        return true;
+      } catch (err) {
+        emit(`复制文件失败：${err.message}`, true);
+        return false;
+      }
+    }, false);
   }
 
-  async function copyFiles(paths, okLabel) {
+  function copyFiles(paths, okLabel) {
     const valid = Array.isArray(paths) ? paths.filter(Boolean) : [];
     if (!valid.length) {
       notify('没有可复制的现存文件', true);
-      return false;
+      return Promise.resolve(false);
     }
-    try {
-      const res = await rpc.callServerTool('copy_file_to_clipboard', { paths: valid });
-      const count = (res && res.structuredContent && res.structuredContent.count) || valid.length;
-      const skipped = res?.structuredContent?.skipped || 0;
-      notify(skipped ? `已复制 ${count} 个文件，跳过 ${skipped} 个失效路径` : (okLabel || `已复制 ${count} 个文件（可直接 Ctrl+V 粘贴）`));
-      return true;
-    } catch (err) {
-      notify(`批量复制文件失败：${err.message}`, true);
-      return false;
-    }
+    return runTrackedAction('copyFiles', '正在复制文件到剪贴板…', async (emit) => {
+      try {
+        const res = await rpc.callServerTool('copy_file_to_clipboard', { paths: valid });
+        const count = (res && res.structuredContent && res.structuredContent.count) || valid.length;
+        const skipped = res?.structuredContent?.skipped || 0;
+        emit(skipped ? `已复制 ${count} 个文件，跳过 ${skipped} 个失效路径` : (okLabel || `已复制 ${count} 个文件（可直接 Ctrl+V 粘贴）`));
+        return true;
+      } catch (err) {
+        emit(`批量复制文件失败：${err.message}`, true);
+        return false;
+      }
+    }, false);
   }
 
   async function copyText(text, okLabel) {
@@ -767,15 +869,17 @@ function createActions({ rpc, notify }) {
   function attachToContext(item, rowEl, sourceLabel = '文件卡片') {
     if (!item || !item.path) return Promise.resolve();
     const entry = toContextEntry(item);
-    return enqueueAttachOp(async () => {
-      try {
-        await pushModelContext([entry], sourceLabel);
-        notify(`已挂载到下一条消息上下文：${entry.name}`);
-        flashRow(rowEl);
-      } catch (err) {
-        notify(`引用到对话失败：${err.message}`, true);
-      }
-    });
+    return enqueueAttachOp(() =>
+      withPendingNotice('正在引用到对话…', async (emit) => {
+        try {
+          await pushModelContext([entry], sourceLabel);
+          emit(`已引用到下一条消息：${entry.name}`);
+          flashRow(rowEl);
+        } catch (err) {
+          emit(`引用到对话失败：${err.message}`, true);
+        }
+      })
+    );
   }
 
   function attachManyToContext(items, sourceLabel = '文件卡片') {
@@ -790,49 +894,54 @@ function createActions({ rpc, notify }) {
       notify('没有可引用的文件', true);
       return Promise.resolve();
     }
-    return enqueueAttachOp(async () => {
-      try {
-        await pushModelContext(entries, sourceLabel);
-        notify(
-          entries.length === 1
-            ? `已挂载到下一条消息上下文：${entries[0].name}`
-            : `已引用 ${entries.length} 个路径到下一条消息上下文`
-        );
-      } catch (err) {
-        notify(`批量引用失败：${err.message}`, true);
-      }
-    });
+    return enqueueAttachOp(() =>
+      withPendingNotice('正在引用到对话…', async (emit) => {
+        try {
+          await pushModelContext(entries, sourceLabel);
+          emit(
+            entries.length === 1
+              ? `已引用到下一条消息：${entries[0].name}`
+              : `已引用 ${entries.length} 项到下一条消息`
+          );
+        } catch (err) {
+          emit(`批量引用失败：${err.message}`, true);
+        }
+      })
+    );
   }
 
-  async function startNewConversation(item, rowEl, sourceLabel = '文件卡片') {
-    if (!item || !item.path) return;
+  function startNewConversation(item, rowEl, sourceLabel = '文件卡片') {
+    if (!item || !item.path) return Promise.resolve();
     const kindLabel = item.isDirectory ? '目录' : '文件';
     const refStr = formatItemRef(item);
     const promptText = item.isDirectory
       ? `请结合目录「${refStr}」（来自${sourceLabel}）梳理其结构、主要文件与核心内容，并给出简要说明。`
       : `请阅读并分析文件「${refStr}」（来自${sourceLabel}），概括其核心内容、关键结构与值得关注的问题。`;
-    try {
-      const res = await rpc.sendRequest('ui/message', {
-        role: 'user',
-        content: [{ type: 'text', text: promptText }],
-        _meta: {
-          'com.google.antigravity/message': {
-            target: 'new',
+    const key = `newConv:${normalizeUiPath(item.path).toLowerCase()}`;
+    return runTrackedAction(key, '正在新开后台对话…', async (emit) => {
+      try {
+        const res = await rpc.sendRequest('ui/message', {
+          role: 'user',
+          content: [{ type: 'text', text: promptText }],
+          _meta: {
+            'com.google.antigravity/message': {
+              target: 'new',
+            },
           },
-        },
-      });
-      if (res && res.isError) {
-        notify('新开对话失败：宿主拒绝发送消息', true);
-        return;
+        });
+        if (res && res.isError) {
+          emit('新开对话失败：宿主拒绝发送消息', true);
+          return;
+        }
+        const meta = res && res._meta && res._meta['com.google.antigravity/message'];
+        const convId = meta && typeof meta.conversationId === 'string' ? meta.conversationId : '';
+        const suffix = convId ? `（${convId.slice(0, 8)}）` : '';
+        emit(`已针对此${kindLabel}新开后台对话${suffix}：${item.name}`);
+        flashRow(rowEl);
+      } catch (err) {
+        emit(`新开对话失败：${err.message}`, true);
       }
-      const meta = res && res._meta && res._meta['com.google.antigravity/message'];
-      const convId = meta && typeof meta.conversationId === 'string' ? meta.conversationId : '';
-      const suffix = convId ? `（${convId.slice(0, 8)}）` : '';
-      notify(`已针对此${kindLabel}新开后台对话${suffix}：${item.name}`);
-      flashRow(rowEl);
-    } catch (err) {
-      notify(`新开对话失败：${err.message}`, true);
-    }
+    });
   }
 
   return {
@@ -878,6 +987,7 @@ window.WinExplorerUtils = {
   restoreListFocus,
   flashButtonCopied,
   setEmptyMessage,
+  STATUS_DURATIONS,
   createStatusNotifier,
   createAsyncQueue,
 };

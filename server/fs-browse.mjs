@@ -10,6 +10,7 @@ import {
   buildBreadcrumbs,
   computeCommonDir,
   extractDriveLetter,
+  formatFsError,
   getBrainDir,
   inspectFilePathAsync,
   isFsRoot,
@@ -469,7 +470,7 @@ async function readDirentsOrThrow(dirPath, ioTimeoutMs, bypassRemoteCache) {
     return res;
   } catch (err) {
     if (err?.message?.startsWith('读取目录超时 ')) throw err;
-    throw new Error(`读取目录失败 ${dirPath}：${err.code || err.message}`);
+    throw new Error(`读取目录失败 ${dirPath}：${formatFsError(err)}`);
   }
 }
 
@@ -810,7 +811,7 @@ export function createBrowserService({
       pushRoot(path.basename(recentDir) || recentDir, recentDir, 'recent-dir', '最近');
     }
 
-    pushRoot('反重力产出 (brain)', brainDir, 'artifacts', '产物');
+    pushRoot('产出目录', brainDir, 'artifacts', '产物');
 
     if (desktopDir) pushRoot('桌面', desktopDir, 'system', null, { verified: true });
     if (downloadsDir) pushRoot('下载', downloadsDir, 'system', null, { verified: true });

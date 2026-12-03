@@ -114,6 +114,29 @@ export function samePath(a, b) {
   return pathKey(a) === pathKey(b);
 }
 
+const FS_ERROR_MESSAGES = {
+  EACCES: '没有访问或写入权限',
+  EPERM: '没有访问或写入权限',
+  EBUSY: '文件或目录正被其他程序占用，请关闭后重试',
+  ENOENT: '路径不存在或已被移除',
+  EEXIST: '目标名称已存在',
+  ENOTDIR: '路径中存在非目录项',
+  EISDIR: '目标是一个文件夹',
+  ENAMETOOLONG: '路径或名称过长',
+  ENOSPC: '磁盘空间不足',
+  EROFS: '目标位置为只读，无法修改',
+  EXDEV: '不支持跨磁盘直接移动',
+  ENOTEMPTY: '目标文件夹非空',
+};
+
+export function formatFsError(err) {
+  const code = err && typeof err.code === 'string' ? err.code : '';
+  if (code && FS_ERROR_MESSAGES[code]) {
+    return FS_ERROR_MESSAGES[code];
+  }
+  return (err && typeof err.message === 'string' && err.message.trim()) || code || '未知错误';
+}
+
 export function isFsRoot(p) {
   if (!p) return true;
   const resolved = normalizePathValue(p);

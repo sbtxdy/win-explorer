@@ -129,6 +129,19 @@ function focusMissingQuestion(question, { moveFocus = false } = {}) {
   return focusIfAvailable(target);
 }
 
+function findOverlengthQuestion(card) {
+  const maxLen = getMaxAnswerLength();
+  for (const q of (card && card.questions) || []) {
+    const d = state.drafts[q.id];
+    if (!d) continue;
+    const textVal = q.type === 'text' ? (d.text || '') : (d.customOpen ? (d.custom || '') : '');
+    if (textVal.length > maxLen) {
+      return { question: q, length: textVal.length, maxLen };
+    }
+  }
+  return null;
+}
+
 async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } = {}) {
   const card = state.card;
   if (!card || state.submitting || (state.submission && !retry)) return;
@@ -136,7 +149,6 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
     showStatus(state.pasting ? '正在读取剪贴板附件，请稍候再提交' : '正在选择本地文件，请稍候再提交');
     return;
   }
-  cancelDraftSave();
   const prevFocused = document.activeElement;
   const restoreFocusTarget =
     !isFocusLost(prevFocused) && typeof prevFocused.focus === 'function'
@@ -154,6 +166,36 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
         }
       : null;
 
+  if (!retry && !state.unsavedReceipt && !state.isEditingResubmit) {
+    const missingList = findMissingRequiredQuestions(card);
+    if (missingList.length > 0) {
+      state.invalidQuestionIds = new Set(missingList.map((q) => q.id));
+      syncQuestionValidationUi({ shake: true });
+      showStatus(`请先回答必填问题：${missingList.map((q) => q.prompt).join('、')}`, true);
+      const canMoveFocus =
+        isFocusLost() ||
+        document.activeElement === elBtnSubmit ||
+        document.activeElement === elBtnAttach;
+      const moveFocus =
+        canMoveFocus &&
+        (Boolean(routeInvalidFocus) ||
+          !restoreFocusTarget ||
+          prevFocused === elBtnSubmit ||
+          prevFocused === elBtnAttach);
+      focusMissingQuestion(missingList[0], { moveFocus });
+      return;
+    }
+    const over = findOverlengthQuestion(card);
+    if (over) {
+      const block = findQuestionBlock(over.question.id);
+      if (block) triggerShake(block);
+      showStatus(`「${over.question.prompt}」超出 ${over.maxLen} 字上限（当前 ${over.length} 字），请精简后再提交`, true);
+      focusMissingQuestion(over.question, { moveFocus: Boolean(routeInvalidFocus) });
+      return;
+    }
+  }
+
+  cancelDraftSave();
   let validationMissingQ = null;
   state.submitting = true;
   state.submittingAction = retry ? 'retry' : mode;
@@ -203,7 +245,7 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
       return;
     }
     if (!submission?.deliveryId || !formattedText) {
-      throw new Error('服务未返回投递编号，请刷新插件后再试');
+      throw new Error('提交服务状态异常，请重试或复制回答后手动发送');
     }
 
     const result = await deliverAnswer(mode, formattedText);
@@ -228,7 +270,7 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
     }
     const labels = {
       message: '回答已发送给 AI',
-      context: '回答已附到下一条消息上下文，可补充说明后发送',
+      context: '回答已引用到下一条消息，可补充说明后发送',
       clipboard: '回答已复制，请粘贴到输入框发送',
       failed: '回答已保存，投递失败，可重试发送',
     };
@@ -311,6 +353,11 @@ elBtnPasteGlobal.addEventListener('click', () => pasteClipboardFiles({ questionI
 elBtnPickGlobal.addEventListener('click', () => pickLocalFilesForTarget({ questionId: null }));
 
 elBtnLightboxClose.addEventListener('click', () => closeModalDialog(elLightbox));
+if (elBtnLightboxPreview) {
+  elBtnLightboxPreview.addEventListener('click', () => {
+    if (state.lightboxItem) actions.previewInAuxPane(state.lightboxItem);
+  });
+}
 elBtnLightboxReveal.addEventListener('click', () => {
   if (state.lightboxItem) actions.reveal(state.lightboxItem.path);
 });
@@ -476,7 +523,11 @@ document.addEventListener('paste', (e) => {
   if (!shouldInterceptPasteEvent(e) && !looksLikeLocalPathText(plainText)) return;
   if (notifyIfAttachBusy(e)) return;
   e.preventDefault();
-  pasteClipboardFiles({ questionId: null, parseTextPaths: true });
+  const targetQuestionId =
+    isSingleTextQuestionCard() && state.extraFiles.length === 0
+      ? state.card.questions[0].id
+      : null;
+  pasteClipboardFiles({ questionId: targetQuestionId, parseTextPaths: true });
 });
 
 window.addEventListener('keydown', (e) => {
@@ -511,14 +562,26 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
+let questionConnectSeq = 0;
+rpc.onTeardown(() => {
+  questionConnectSeq += 1;
+});
+
 async function init() {
+  const seq = ++questionConnectSeq;
   try {
     await rpc.connect();
+    if (state.disposed || seq !== questionConnectSeq) return;
     if (state.card) render();
     else if (!state.receivedInitial) recovery.schedule(2500);
     reportSize();
   } catch (err) {
-    setEmptyMessage(elBody, `连接失败：${err.message}`, 'q-empty');
+    if (state.disposed || seq !== questionConnectSeq || state.card || state.receivedInitial) return;
+    showQuestionErrorState(`连接失败：${err.message}`, () => {
+      setEmptyMessage(elBody, '正在重新连接…', 'q-empty');
+      reportSize();
+      init();
+    });
   }
 }
 
