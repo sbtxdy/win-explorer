@@ -159,7 +159,7 @@ function renderMediaQuickLook(media) {
       : code === 3 ? '读取成功，但无法解码音视频。'
         : code === 4 && objectUrl ? '当前播放器不支持该媒体格式或编码。'
           : '播放器无法加载此媒体来源。';
-    errorBanner.textContent = `${detail}可使用「默认程序」打开。`;
+    errorBanner.textContent = `${detail}可使用「默认程序打开」。`;
     errorBanner.style.display = 'block';
   });
 

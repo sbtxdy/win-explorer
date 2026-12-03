@@ -281,12 +281,118 @@ function playListNavMotion(direction) {
   }
 }
 
-function showToast(text, isError = false) {
+let toastHovered = false;
+let toastFocused = false;
+let toastRemainingMs = 0;
+let toastStartedAt = 0;
+
+function clearToastActionButton() {
+  const actBtn = typeof el.toast.querySelector === 'function' ? el.toast.querySelector('.toast-action') : null;
+  if (!actBtn) return;
+  const msgEl = typeof el.toast.querySelector === 'function' ? el.toast.querySelector('.toast-msg') : null;
+  el.toast.textContent = msgEl ? msgEl.textContent : '';
+}
+
+function finalizeToastHide() {
+  const focusWasInToast = Boolean(document.activeElement && el.toast.contains(document.activeElement));
+  clearToastActionButton();
+  el.toast.inert = true;
+  el.toast.classList.remove('show');
+  hideToastPopover();
+  toastFocused = false;
+  if (focusWasInToast && !isAnyModalOpen()) {
+    focusIfAvailable(el.listContainer);
+  }
+}
+
+function dismissToastNow() {
+  clearTimeout(toastTimer);
+  toastTimer = null;
+  toastRemainingMs = 0;
+  toastHovered = false;
+  finalizeToastHide();
+}
+
+function scheduleToastDismiss(waitMs) {
+  clearTimeout(toastTimer);
+  toastTimer = null;
+  toastRemainingMs = Math.max(0, waitMs);
+  if (toastHovered || toastFocused || toastRemainingMs <= 0) return;
+  toastStartedAt = Date.now();
+  toastTimer = setTimeout(() => {
+    toastTimer = null;
+    toastRemainingMs = 0;
+    finalizeToastHide();
+  }, toastRemainingMs);
+}
+
+function pauseToastDismiss() {
+  if (!toastTimer) return;
+  clearTimeout(toastTimer);
+  toastTimer = null;
+  const elapsed = Date.now() - toastStartedAt;
+  toastRemainingMs = Math.max(800, toastRemainingMs - elapsed);
+}
+
+function resumeToastDismiss() {
+  if (toastHovered || toastFocused || toastRemainingMs <= 0) return;
+  if (!el.toast.classList.contains('show')) return;
+  scheduleToastDismiss(toastRemainingMs);
+}
+
+if (el.toast && typeof el.toast.addEventListener === 'function') {
+  el.toast.addEventListener('pointerenter', () => {
+    toastHovered = true;
+    pauseToastDismiss();
+  });
+  el.toast.addEventListener('pointerleave', () => {
+    toastHovered = false;
+    resumeToastDismiss();
+  });
+  el.toast.addEventListener('focusin', () => {
+    toastFocused = true;
+    pauseToastDismiss();
+  });
+  el.toast.addEventListener('focusout', () => {
+    toastFocused = false;
+    resumeToastDismiss();
+  });
+}
+
+function showToast(text, isError = false, options = null) {
   const alreadyVisible =
     el.toast.classList.contains('show') &&
     (typeof el.toast.matches !== 'function' || el.toast.matches(':popover-open'));
   const modalOpen = Boolean(el.quickLookDialog.open || el.actionDialog.open);
-  el.toast.textContent = text;
+  const focusWasInToast = Boolean(document.activeElement && el.toast.contains(document.activeElement));
+  const actionLabel = options && typeof options.actionLabel === 'string' ? options.actionLabel : '';
+  const onAction = options && typeof options.onAction === 'function' ? options.onAction : null;
+  const hasAction = Boolean(actionLabel && onAction);
+  el.toast.inert = false;
+  if (hasAction) {
+    const msgSpan = document.createElement('span');
+    msgSpan.className = 'toast-msg';
+    msgSpan.textContent = text;
+    const actBtn = document.createElement('button');
+    actBtn.type = 'button';
+    actBtn.className = 'toast-action';
+    actBtn.textContent = actionLabel;
+    let acted = false;
+    actBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (acted) return;
+      acted = true;
+      dismissToastNow();
+      onAction();
+    });
+    el.toast.replaceChildren(msgSpan, actBtn);
+  } else {
+    el.toast.textContent = text;
+  }
+  toastFocused = Boolean(document.activeElement && el.toast.contains(document.activeElement));
+  if (focusWasInToast && !toastFocused && !modalOpen) {
+    focusIfAvailable(el.listContainer);
+  }
   el.toast.classList.toggle('error', Boolean(isError));
   el.toast.classList.add('show');
   if (typeof el.toast.showPopover === 'function') {
@@ -323,11 +429,15 @@ function showToast(text, isError = false) {
   if (modalOpen) {
     announceAria(text, isError);
   }
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    el.toast.classList.remove('show');
-    hideToastPopover();
-  }, 2600);
+  const duration =
+    options && typeof options.duration === 'number' && options.duration > 0
+      ? options.duration
+      : hasAction
+        ? 5000
+        : isError
+          ? 4000
+          : 2600;
+  scheduleToastDismiss(duration);
 }
 
 const rpc = window.WinExplorerRpc.createBridge({
@@ -561,6 +671,34 @@ function clearSelection() {
   state.selectedPaths.clear();
   state.selectionAnchorPath = null;
   syncSelectionDom();
+}
+
+function clearSelectionWithUndo({ keepSinglePath = null } = {}) {
+  const prevCount = state.selectedPaths.size;
+  if (prevCount < 2) {
+    if (keepSinglePath) selectItemByPath(keepSinglePath, false);
+    else clearSelection();
+    return;
+  }
+  const snapshotPaths = new Set(state.selectedPaths);
+  const snapshotSelected = state.selectedPath;
+  const snapshotAnchor = state.selectionAnchorPath;
+  const snapshotDir = state.currentPath;
+  const snapshotMode = state.mode;
+  if (keepSinglePath) selectItemByPath(keepSinglePath, false);
+  else clearSelection();
+  showToast(`已取消选择 ${prevCount} 项`, false, {
+    actionLabel: '撤销',
+    onAction: () => {
+      if (state.mode !== snapshotMode) return;
+      if (snapshotMode === 'directory' && !samePath(state.currentPath, snapshotDir)) return;
+      state.selectedPaths = new Set(snapshotPaths);
+      state.selectedPath = snapshotSelected;
+      state.selectionAnchorPath = snapshotAnchor;
+      pruneSelectionToCurrentItems();
+      syncSelectionDom();
+    },
+  });
 }
 
 function pruneSelectionToCurrentItems() {
@@ -892,13 +1030,27 @@ function togglePinPath(targetPath) {
         el.btnPin.classList.remove('ui-star-pop', 'ui-star-unpin');
         replayAnimClass(el.btnPin, isPinned ? 'ui-star-unpin' : 'ui-star-pop');
       }
-      showToast(isPinned ? '已取消收藏目录' : '已收藏到快捷栏');
+      if (isPinned) {
+        showToast('已取消收藏目录', false, {
+          actionLabel: '撤销',
+          onAction: () => enqueuePinMutation(() => requestPinUpdate({ pinPath: targetPath }, () => showToast('已恢复收藏'))),
+        });
+      } else {
+        showToast('已收藏到快捷栏');
+      }
     });
   });
 }
 
 function unpinExplicitPath(targetPath) {
-  return enqueuePinMutation(() => requestPinUpdate({ unpinPath: targetPath }, () => showToast('已移除收藏')));
+  return enqueuePinMutation(() =>
+    requestPinUpdate({ unpinPath: targetPath }, () =>
+      showToast('已移除收藏', false, {
+        actionLabel: '撤销',
+        onAction: () => enqueuePinMutation(() => requestPinUpdate({ pinPath: targetPath }, () => showToast('已恢复收藏'))),
+      })
+    )
+  );
 }
 
 function syncRowActionsTabindex() {
@@ -937,6 +1089,7 @@ function syncSelectionDom() {
   }
   syncRowActionsTabindex();
   renderBatchBar();
+  updateHintStrip();
   return matchedRow;
 }
 
@@ -1022,8 +1175,10 @@ async function refreshCacheStatsUi() {
 async function cleanPastedCache() {
   if (cleanCachePending || el.btnCleanCache.disabled) return;
   const wasFocused = document.activeElement === el.btnCleanCache;
+  const prevLabel = el.btnCleanCache.textContent;
   cleanCachePending = true;
   el.btnCleanCache.disabled = true;
+  el.btnCleanCache.textContent = '清理中…';
   try {
     const res = await rpc.callServerTool('manage_pasted_cache', { action: 'prune' });
     const sc = res?.structuredContent;
@@ -1038,6 +1193,9 @@ async function cleanPastedCache() {
   } finally {
     cleanCachePending = false;
     el.btnCleanCache.disabled = false;
+    if (el.btnCleanCache.textContent === '清理中…') {
+      el.btnCleanCache.textContent = prevLabel || '清理截图缓存';
+    }
     if (wasFocused && isFocusLost()) {
       focusPrefsFallback();
     }
@@ -1056,10 +1214,10 @@ function openQuickLook(item, triggerEl = null) {
   const loading = document.createElement('div');
   loading.className = 'ql-placeholder';
   loading.textContent = isSqliteQuickLookItem(item)
-    ? '正在只读解析 SQLite 数据库...'
+    ? '正在只读解析 SQLite 数据库…'
     : isMediaQuickLookItem(item)
-      ? '正在准备音视频流式预览...'
-      : '正在加载预览...';
+      ? '正在准备音视频流式预览…'
+      : '正在加载预览…';
   el.qlBody.appendChild(loading);
   el.qlMeta.textContent = item.path;
   el.btnQlAux.style.display = !item.isDirectory && item.fileUri && rpc.canPreview() ? 'inline-flex' : 'none';
@@ -1154,7 +1312,7 @@ function openNewFolderDialog() {
   el.actionDialogList.replaceChildren();
   el.btnActionConfirm.disabled = false;
   el.btnActionConfirm.textContent = '创建';
-  el.btnActionConfirm.className = 'pill-btn primary';
+  el.btnActionConfirm.className = 'pill-btn solid-primary';
   openModalDialog(el.actionDialog, el.btnNewFolder);
   el.actionDialogInput.focus();
   el.actionDialogInput.select();
@@ -1190,7 +1348,7 @@ function openTrashConfirmDialog(items, triggerEl = null) {
   }
   el.btnActionConfirm.disabled = false;
   el.btnActionConfirm.textContent = '移入回收站';
-  el.btnActionConfirm.className = 'pill-btn danger-btn';
+  el.btnActionConfirm.className = 'pill-btn solid-danger';
   const originEl = triggerEl || document.activeElement;
   openModalDialog(el.actionDialog, originEl);
   el.btnActionCancel.focus();
@@ -1285,7 +1443,34 @@ async function commitInlineRename(item, rawName, { restoreFocus = false, inputEl
       state.renamingPath = null;
       state.renamingSubmitting = false;
     }
-    showToast(`已重命名为：${nextName}`);
+    showToast(
+      `已重命名为：${nextName}`,
+      false,
+      newPath
+        ? {
+            actionLabel: '撤销',
+            onAction: async () => {
+              try {
+                const undoRes = await rpc.callServerTool('rename_entry', {
+                  path: newPath,
+                  newName: item.name,
+                });
+                const restoredPath = undoRes?.structuredContent?.newPath || item.path;
+                showToast(`已恢复原名称：${item.name}`);
+                if (isStillInDirectoryView(sourceDir) && !state.renamingPath) {
+                  await loadDirectory(state.currentPath, {
+                    recordHistory: false,
+                    preserveQuery: true,
+                    highlightPath: restoredPath,
+                  });
+                }
+              } catch (undoErr) {
+                showToast(`撤销重命名失败：${undoErr.message}`, true);
+              }
+            },
+          }
+        : null
+    );
     if (isStillInDirectoryView(sourceDir)) {
       if (!state.renamingPath) {
         inlineRenameNeedsRefreshDir = null;

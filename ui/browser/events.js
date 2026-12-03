@@ -78,12 +78,14 @@ async function submitActionDialog() {
     }
     setActionDialogError('');
     el.btnActionConfirm.disabled = true;
+    el.btnActionConfirm.textContent = '创建中…';
     try {
       const res = await rpc.callServerTool('create_directory', {
         parentDir: pending.parentDir,
         name,
       });
       if (isCurrentRequest()) {
+        el.btnActionConfirm.textContent = '创建';
         closeAfterSubmit();
         focusIfAvailable(el.listContainer);
       }
@@ -106,6 +108,7 @@ async function submitActionDialog() {
     } finally {
       if (isCurrentRequest()) {
         el.btnActionConfirm.disabled = false;
+        el.btnActionConfirm.textContent = '创建';
       }
     }
     return;
@@ -115,9 +118,11 @@ async function submitActionDialog() {
     const paths = pending.items.map((it) => it.path);
     const sourceDir = state.currentPath;
     el.btnActionConfirm.disabled = true;
+    el.btnActionConfirm.textContent = '移入中…';
     try {
       const res = await rpc.callServerTool('trash_entries', { paths }, { timeoutMs: 25000 });
       if (isCurrentRequest()) {
+        el.btnActionConfirm.textContent = '移入回收站';
         closeAfterSubmit();
         clearSelection();
         if (typeof el.listContainer.focus === 'function') {
@@ -138,7 +143,10 @@ async function submitActionDialog() {
       }
     } catch (err) {
       const isCurrent = isCurrentRequest();
-      if (isCurrent) closeAfterSubmit();
+      if (isCurrent) {
+        el.btnActionConfirm.textContent = '移入回收站';
+        closeAfterSubmit();
+      }
       showToast(`移入回收站失败：${err.message}`, true);
       if (isStillInDirectoryView(sourceDir)) {
         await loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
@@ -158,6 +166,7 @@ async function submitActionDialog() {
     } finally {
       if (isCurrentRequest()) {
         el.btnActionConfirm.disabled = false;
+        el.btnActionConfirm.textContent = '移入回收站';
       }
     }
   }
@@ -298,6 +307,7 @@ function bindToolbarEvents() {
     persistBrowserPref('folderDoubleClick', el.selFolderDbl.value, {
       syncControl: () => {
         el.selFolderDbl.value = state.prefs.folderDoubleClick || 'enter';
+        updateHintStrip();
       },
     });
   });
@@ -403,11 +413,16 @@ function bindToolbarEvents() {
 
   el.searchInput.addEventListener('keydown', (e) => {
     if (isImeComposing(e)) return;
-    if (e.key === 'Escape' && (state.query || el.searchInput.value)) {
-      e.preventDefault();
-      e.stopPropagation();
-      clearSearchState();
-      reloadIntendedView({ preserveQuery: true });
+    if (e.key === 'Escape') {
+      if (state.query || el.searchInput.value) {
+        e.preventDefault();
+        e.stopPropagation();
+        clearSearchState();
+        reloadIntendedView({ preserveQuery: true });
+      } else {
+        e.preventDefault();
+        focusIfAvailable(el.listContainer);
+      }
     }
   });
 
@@ -455,7 +470,7 @@ function bindToolbarEvents() {
     if (selected.length) openTrashConfirmDialog(selected, el.btnBatchTrash);
   });
   el.btnBatchSelectAll.addEventListener('click', selectAllItems);
-  el.btnBatchClear.addEventListener('click', clearSelection);
+  el.btnBatchClear.addEventListener('click', () => clearSelectionWithUndo());
   bindBatchToolbarRovingTabindex();
 
   // Quick Look dialog events.
@@ -659,8 +674,7 @@ function handleGlobalKeydown(e) {
 
   if (e.key === 'Escape' && state.selectedPaths.size > 1) {
     e.preventDefault();
-    if (state.selectedPath) selectItemByPath(state.selectedPath, false);
-    else clearSelection();
+    clearSelectionWithUndo({ keepSinglePath: state.selectedPath || null });
     return;
   }
 

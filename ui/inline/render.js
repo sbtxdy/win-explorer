@@ -366,7 +366,18 @@ function createDiffPanel(item, entry) {
     return panel;
   }
   if (entry.status === 'error') {
-    appendDiffNote(panel, `读取差异失败：${entry.error}`, 'is-error');
+    const errRow = document.createElement('div');
+    errRow.className = 'diff-note is-error';
+    const errText = document.createElement('span');
+    errText.textContent = `读取差异失败：${entry.error}`;
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.className = 'mini-btn';
+    retryBtn.textContent = '重试';
+    retryBtn.addEventListener('click', () => loadDiff(item));
+    errRow.appendChild(errText);
+    errRow.appendChild(retryBtn);
+    panel.appendChild(errRow);
     return panel;
   }
   const sections = entry.data?.sections || [];
@@ -374,7 +385,7 @@ function createDiffPanel(item, entry) {
     appendDiffNote(panel, '当前没有 git 改动');
     return panel;
   }
-  for (const section of sections) {
+  sections.forEach((section, secIdx) => {
     const head = document.createElement('div');
     head.className = 'diff-section-head';
     const label = document.createElement('span');
@@ -390,14 +401,23 @@ function createDiffPanel(item, entry) {
       head.appendChild(add);
       head.appendChild(del);
     }
+    if (secIdx === 0) {
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'mini-btn diff-close-btn';
+      closeBtn.textContent = '收起';
+      closeBtn.setAttribute('aria-label', `收起 ${item.name} 的差异`);
+      closeBtn.addEventListener('click', () => toggleDiff(item));
+      head.appendChild(closeBtn);
+    }
     panel.appendChild(head);
     if (section.binary) {
       appendDiffNote(panel, '二进制文件，无法显示文本差异');
-      continue;
+      return;
     }
     if (!section.hunks.length) {
       appendDiffNote(panel, section.truncated ? '差异过长，已省略' : '没有文本差异（可能仅重命名或权限变更）');
-      continue;
+      return;
     }
     const body = document.createElement('div');
     body.className = 'diff-body';
@@ -410,7 +430,7 @@ function createDiffPanel(item, entry) {
     }
     panel.appendChild(body);
     if (section.truncated) appendDiffNote(panel, '差异过长，仅显示前一部分', 'is-warn');
-  }
+  });
   return panel;
 }
 
@@ -476,6 +496,37 @@ function render() {
     elCountPill.title = '';
     elCountPill.style.display = 'none';
   }
+  if (elGitSummary) {
+    let totalAdded = 0;
+    let totalDeleted = 0;
+    for (const it of filtered) {
+      if (it.git && !it.git.binary) {
+        if (it.git.added > 0) totalAdded += it.git.added;
+        if (it.git.deleted > 0) totalDeleted += it.git.deleted;
+      }
+    }
+    if (totalAdded > 0 || totalDeleted > 0) {
+      const frag = document.createDocumentFragment();
+      if (totalAdded > 0) {
+        const a = document.createElement('span');
+        a.className = 'add';
+        a.textContent = `+${totalAdded}`;
+        frag.appendChild(a);
+      }
+      if (totalDeleted > 0) {
+        const d = document.createElement('span');
+        d.className = 'del';
+        d.textContent = `−${totalDeleted}`;
+        frag.appendChild(d);
+      }
+      elGitSummary.replaceChildren(frag);
+      elGitSummary.style.display = 'inline-flex';
+      elGitSummary.title = `当前列表合计新增 ${totalAdded} 行，删除 ${totalDeleted} 行`;
+    } else {
+      elGitSummary.replaceChildren();
+      elGitSummary.style.display = 'none';
+    }
+  }
   const checkedVisibilityChanged = (checkedCount > 0) !== (lastCheckedCount > 0);
   const hdrFlipBtns = [elBtnAttachAll, elBtnCopyFiles, elBtnCopyAll, elBtnDir, elBtnRefresh];
   const prevHdrRects = checkedVisibilityChanged && window.WinExplorerMotion
@@ -521,7 +572,10 @@ function render() {
 
   if (totalAll === 0) {
     renderCollapseBar(false, 0, limit);
-    setEmptyMessage(elList, state.sourceMode === 'git' ? '没有 git 改动' : '暂无文件', 'empty');
+    const emptyIcon = state.sourceMode === 'git' ? 'check' : 'folder';
+    setEmptyMessage(elList, state.sourceMode === 'git' ? '没有 git 改动' : '暂无文件', 'empty', null, {
+      icon: emptyIcon,
+    });
     if (listFocusSnapshot && isFocusLost()) focusIfAvailable(elList);
     reportSize();
     return;
@@ -539,7 +593,7 @@ function render() {
           focusIfAvailable(elList);
         },
       },
-    ]);
+    ], { icon: 'search' });
     if (listFocusSnapshot && isFocusLost()) focusIfAvailable(elList);
     reportSize();
     return;

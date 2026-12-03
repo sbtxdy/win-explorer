@@ -85,14 +85,14 @@ function renderSqliteQuickLook(item, payload, viewState) {
 
   const btnSchema = document.createElement('button');
   btnSchema.type = 'button';
-  btnSchema.className = 'ql-sqlite-btn ql-sqlite-schema-btn';
+  btnSchema.className = 'pill-btn ql-sqlite-btn ql-sqlite-schema-btn';
   btnSchema.textContent = viewState.showSchema ? '隐藏建表 SQL' : '建表 SQL';
   btnSchema.setAttribute('aria-pressed', viewState.showSchema ? 'true' : 'false');
   btnSchema.disabled = !sqlite.schemaSql;
 
   const btnCopyTsv = document.createElement('button');
   btnCopyTsv.type = 'button';
-  btnCopyTsv.className = 'ql-sqlite-btn';
+  btnCopyTsv.className = 'pill-btn ql-sqlite-btn';
   btnCopyTsv.textContent = '复制本页';
   btnCopyTsv.disabled = !sqlite.rows || sqlite.rows.length === 0;
   btnCopyTsv.addEventListener('click', async () => {
@@ -216,7 +216,7 @@ function renderSqliteQuickLook(item, payload, viewState) {
 
   const btnPrev = document.createElement('button');
   btnPrev.type = 'button';
-  btnPrev.className = 'ql-sqlite-btn ql-sqlite-prev';
+  btnPrev.className = 'pill-btn ql-sqlite-btn ql-sqlite-prev';
   btnPrev.textContent = '上一页';
   btnPrev.disabled = sqlite.offset <= 0;
   btnPrev.addEventListener('click', () => {
@@ -236,7 +236,7 @@ function renderSqliteQuickLook(item, payload, viewState) {
 
   const btnNext = document.createElement('button');
   btnNext.type = 'button';
-  btnNext.className = 'ql-sqlite-btn ql-sqlite-next';
+  btnNext.className = 'pill-btn ql-sqlite-btn ql-sqlite-next';
   btnNext.textContent = '下一页';
   btnNext.disabled = !sqlite.hasMore;
   btnNext.addEventListener('click', () => {

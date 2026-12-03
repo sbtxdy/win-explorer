@@ -1,7 +1,20 @@
 function clearInlineCheckedSelection() {
   const hadFocus = document.activeElement === elBtnClearCheck;
+  const prevChecked = new Set(state.checkedPaths);
   state.checkedPaths.clear();
   render();
+  if (prevChecked.size > 0) {
+    showStatus(`已取消 ${prevChecked.size} 项选择`, false, {
+      actionLabel: '撤销',
+      onAction: () => {
+        const presentKeys = new Set(state.items.map((it) => normalizeUiPath(it.path)));
+        for (const k of prevChecked) {
+          if (presentKeys.has(k)) state.checkedPaths.add(k);
+        }
+        render();
+      },
+    });
+  }
   if (hadFocus) {
     for (const node of [elBtnAttachAll, elBtnCopyFiles, elBtnCopyAll, elBtnDir, elBtnRefresh, elList]) {
       if (focusIfAvailable(node)) break;
@@ -79,23 +92,43 @@ window.addEventListener('keydown', (e) => {
     tag === 'SELECT' ||
     (tag === 'INPUT' && target.type !== 'checkbox');
 
-  if (isTextInput) {
-    if (isImeComposing(e)) return;
-    if (target === elFilterInput && e.key === 'Escape' && state.filterQuery) {
-      e.preventDefault();
-      clearFilterQuery();
-      render();
-    }
+  if (e.key === 'F5') {
+    e.preventDefault();
+    refreshFiles();
     return;
   }
 
   if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
-    if (elFilterBar.style.display !== 'none') {
-      e.preventDefault();
-      elFilterInput.focus();
-      if (typeof elFilterInput.select === 'function') elFilterInput.select();
-      return;
+    if (state.items.length > 0) {
+      if (elFilterBar.style.display === 'none') {
+        if (state.collapsed && state.items.length > (state.maxVisible || 5)) {
+          state.collapsed = false;
+        }
+        state.forceShowFilter = true;
+        render();
+      }
+      if (elFilterBar.style.display !== 'none') {
+        e.preventDefault();
+        elFilterInput.focus();
+        if (typeof elFilterInput.select === 'function') elFilterInput.select();
+        return;
+      }
     }
+  }
+
+  if (isTextInput) {
+    if (isImeComposing(e)) return;
+    if (target === elFilterInput && e.key === 'Escape') {
+      if (state.filterQuery) {
+        e.preventDefault();
+        clearFilterQuery();
+        render();
+      } else {
+        e.preventDefault();
+        focusIfAvailable(elList);
+      }
+    }
+    return;
   }
 
   if (e.key === 'Escape' && state.checkedPaths.size > 0) {

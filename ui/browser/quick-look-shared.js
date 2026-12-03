@@ -85,7 +85,7 @@ function appendCodePreview(container, text, { truncNote = '' } = {}) {
   return pre;
 }
 
-function runQuickLookToolCall(item, seq, toolName, args, { onSuccess, errorPrefix, onStale } = {}) {
+function runQuickLookToolCall(item, seq, toolName, args, { onSuccess, errorPrefix, onStale, onRetry } = {}) {
   return rpc.callServerTool(toolName, args)
     .then((res) => {
       if (seq !== quickLookReqSeq || state.quickLookItem !== item) {
@@ -96,6 +96,19 @@ function runQuickLookToolCall(item, seq, toolName, args, { onSuccess, errorPrefi
     })
     .catch((err) => {
       if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
-      setEmptyMessage(el.qlBody, `${errorPrefix}：${err.message}`, 'ql-placeholder');
+      const retryAction =
+        onRetry === false
+          ? null
+          : [
+              {
+                label: '重试',
+                className: 'pill-btn primary',
+                onClick: () => {
+                  if (typeof onRetry === 'function') onRetry();
+                  else if (typeof openQuickLook === 'function') openQuickLook(item);
+                },
+              },
+            ];
+      setEmptyMessage(el.qlBody, `${errorPrefix}：${err.message}`, 'ql-placeholder', retryAction, { icon: 'warn' });
     });
 }

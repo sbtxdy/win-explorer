@@ -16,6 +16,7 @@
       <div class="title-wrap">
         <h1 class="title" id="title">产出文件列表</h1>
         <span class="count-pill" id="count-pill" style="display:none;"></span>
+        <span class="git-summary-stat" id="git-summary-stat" style="display:none;"></span>
       </div>
       <div class="header-actions">
         <button class="hdr-btn" id="btn-clear-check" type="button" data-icon-start="close" style="display:none;" title="取消当前勾选"><span>取消</span><span class="hdr-btn-scope">选择</span></button>
@@ -23,18 +24,18 @@
         <button class="hdr-btn" id="btn-copy-files" type="button" data-icon-start="copy" style="display:none;" title="复制卡片内现存文件（可直接 Ctrl+V 粘贴）"><span>复制文件</span><span class="hdr-btn-scope">（全部）</span></button>
         <button class="hdr-btn" id="btn-copy-all" type="button" data-icon-start="link" style="display:none;" title="复制卡片内文件完整路径"><span>复制路径</span><span class="hdr-btn-scope">（全部）</span></button>
         <button class="hdr-btn" id="btn-open-dir" type="button" data-icon-start="folder" style="display:none;"><span class="hdr-btn-scope">打开</span><span>目录</span></button>
-        <button class="hdr-btn" id="btn-refresh" type="button" data-icon-start="refresh" title="重新检查文件是否存在、大小和修改时间" style="display:none;">刷新</button>
+        <button class="hdr-btn" id="btn-refresh" type="button" data-icon-start="refresh" title="重新检查文件是否存在、大小和修改时间 (F5)" style="display:none;"><span class="hdr-btn-scope">刷新</span></button>
       </div>
     </div>
     <div class="subbar">
       <div class="status-filters" id="status-filters" style="display:none;" role="group" aria-label="按文件状态筛选"></div>
       <div class="filter-bar search-field" id="filter-bar" style="display:none;">
-        <input class="filter-input search-field-input" id="filter-input" type="text" aria-label="筛选文件" placeholder="按文件名、路径或备注筛选..." autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
+        <input class="filter-input search-field-input" id="filter-input" type="text" aria-label="筛选文件" placeholder="筛选名称、路径或备注…" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
         <button class="search-field-clear ui-icon" id="btn-clear-filter" type="button" style="display:none;" data-icon="close" aria-label="清除筛选"></button>
       </div>
     </div>
     <div class="list" id="list" role="region" aria-labelledby="title" tabindex="0">
-      <div class="empty">正在加载文件列表...</div>
+      <div class="empty">正在加载文件列表…</div>
     </div>
     <button class="collapse-bar" id="collapse-bar" type="button" aria-expanded="false"></button>
     <div class="status-bar" id="status-bar" role="status" aria-live="polite" aria-atomic="true"></div>

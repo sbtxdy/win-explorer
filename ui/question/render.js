@@ -571,7 +571,7 @@ function renderQuestionBlock(q, index) {
       label: q.prompt,
       promptText: q.prompt,
       value: draft.text,
-      placeholder: q.placeholder || '输入你的回答，或直接 Ctrl+V 粘贴文字 / 文件 / 截图...',
+      placeholder: q.placeholder || '输入你的回答，可 Ctrl+V 粘贴文字、文件或截图…',
       files: draft.files,
       onInput: (val) => syncTextareaDraftValue(q.id, val),
     });
@@ -672,7 +672,7 @@ function renderQuestionBlock(q, index) {
     body.appendChild(lbl);
     const hint = document.createElement('div');
     hint.className = 'q-opt-hint';
-    hint.textContent = '支持输入补充说明，或直接 Ctrl+V 粘贴参考文件 / 截图';
+    hint.textContent = '自定义补充说明或粘贴附件';
     body.appendChild(hint);
     btnOther.appendChild(body);
 
@@ -711,7 +711,7 @@ function createCustomInputBox(q, draft) {
     label: `${q.prompt}（其他补充说明）`,
     promptText: q.prompt,
     value: draft.custom,
-    placeholder: q.placeholder || '写下你的想法，或直接 Ctrl+V 粘贴文字 / 文件 / 截图...',
+    placeholder: q.placeholder || '输入补充说明，可 Ctrl+V 粘贴文字、文件或截图…',
     files: draft.files,
     onInput: (val) => syncTextareaDraftValue(q.id, val),
   });
@@ -908,8 +908,12 @@ function syncQuestionProgressUi() {
   const prevText = elCount.textContent;
   if (!settled && total > 1) {
     const answered = questions.filter((q) => isQuestionAnswered(q)).length;
-    const allRequiredDone = questions.every((q) => q.optional || isQuestionAnswered(q));
+    const missingRequired = questions.filter((q) => !q.optional && !isQuestionAnswered(q)).length;
+    const allRequiredDone = missingRequired === 0;
     elCount.textContent = `已答 ${answered} / ${total} 题`;
+    elCount.title = allRequiredDone
+      ? '必填题已全部完成，可按 Ctrl+Enter 提交'
+      : `还有 ${missingRequired} 道必填题未作答`;
     elCount.classList.toggle('is-complete', allRequiredDone && answered > 0);
     if (prevText && prevText !== elCount.textContent) {
       const delta = lastAnsweredCount === null ? 0 : answered - lastAnsweredCount;
@@ -918,6 +922,7 @@ function syncQuestionProgressUi() {
     lastAnsweredCount = answered;
   } else {
     elCount.textContent = `${total} 题`;
+    elCount.title = '';
     elCount.classList.remove('is-complete');
     lastAnsweredCount = null;
   }

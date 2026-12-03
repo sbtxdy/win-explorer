@@ -2932,3 +2932,68 @@ test('question card latches textarea ResizeObserver oscillation at taller bound 
   presetBtn.click();
   assert.equal(sizeHeights().at(-1), 280, 'explicit render() must clear oscillation hold and shrink immediately');
 });
+
+test('question UX upgrades: progress missing-required tooltip, delayed paste loading cue, and lightbox copy path', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  const { timers } = installManualTimers(env);
+  answerInitialize(env, { message: {}, updateModelContext: {} });
+  await flush();
+
+  emitToolResult(env, {
+    card: {
+      cardId: 'qcard_ux_01',
+      title: '交互细节测试',
+      files: [{ name: 'shot.png', path: 'D:\\repo\\shot.png', exists: true, ext: '.png', thumbDataUrl: 'data:image/png;base64,AA==' }],
+      questions: [
+        { id: 'q1', prompt: '必填题一', type: 'single', options: [{ value: 'a', label: 'A' }] },
+        { id: 'q2', prompt: '选填题二', type: 'text', optional: true },
+      ],
+    },
+    submission: null,
+  });
+  await flush();
+
+  // 1) Progress tooltip surfaces missing required count, updating once answered.
+  const qCount = env.elements.get('q-count');
+  assert.match(qCount.title, /还有 1 道必填题未作答/);
+  env.elements.get('q-body').querySelector('.q-opt').click();
+  assert.match(qCount.title, /必填题已全部完成/);
+
+  // 2) Slow clipboard paste shows delayed pending status at 220ms and clears cleanly on silent text insert.
+  const q2Ta = env.elements.get('q-body').querySelector('.q-textarea');
+  const q2PasteBtn = env.elements.get('q-body').querySelector('.q-paste-btn');
+  q2PasteBtn.click();
+  const pendingTimer = timers.findLast((t) => t.ms === 220 && !t.cleared);
+  assert.ok(pendingTimer, 'paste must schedule delayed 220ms pending status timer');
+  pendingTimer.fn();
+  assert.equal(env.elements.get('status-bar').textContent, '正在读取剪贴板…');
+  const clipReq = env.posted.filter((m) => m.params?.name === 'read_clipboard_files').at(-1);
+  reply(env, clipReq.id, { structuredContent: { kind: 'text', text: '粘贴的文本', items: [] } });
+  await flush();
+  assert.equal(q2Ta.value, '粘贴的文本');
+  assert.equal(env.elements.get('status-bar').textContent, '');
+
+  // 4) Initial tool-result error without prior title must switch placeholder title from '正在加载提问卡片…' to '提问卡片加载失败'.
+  const errEnv = createPageSandbox(getTarget('question'));
+  errEnv.elements.get('q-title').textContent = '正在加载提问卡片…';
+  answerInitialize(errEnv, { message: {} });
+  await flush();
+  errEnv.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/tool-result',
+    params: { isError: true, content: [{ type: 'text', text: '卡片不存在' }] },
+  });
+  await flush();
+  assert.equal(errEnv.elements.get('q-title').textContent, '提问卡片加载失败');
+
+  // 3) Image Lightbox exposes copy-path button aligned with Quick Look.
+  env.elements.get('ref-files-list').querySelector('.file-chip-thumb-btn').click();
+  assert.equal(env.elements.get('img-lightbox').open, true);
+  env.elements.get('btn-lightbox-copy').click();
+  const copyReq = env.posted.filter((m) => m.params?.name === 'copy_text_to_clipboard').at(-1);
+  assert.ok(copyReq);
+  assert.equal(copyReq.params.arguments.text, 'D:\\repo\\shot.png');
+  reply(env, copyReq.id, { structuredContent: { ok: true } });
+  await flush();
+  assert.match(env.elements.get('img-lightbox-status').textContent, /已复制完整路径/);
+});

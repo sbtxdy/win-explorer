@@ -131,6 +131,29 @@ function syncTabsIndicator(opts = {}) {
   });
 }
 
+function updateHintStrip() {
+  if (!el.hintText) return;
+  const isDirMode = state.mode === 'directory';
+  const selCount = state.selectedPaths.size;
+  if (!isDirMode) {
+    el.hintText.textContent = selCount >= 2
+      ? `已选 ${selCount} 项 · Space 预览 · Esc 取消选择`
+      : '最近对话产出 · 双击定位 · Space 预览';
+    return;
+  }
+  if (selCount >= 2) {
+    el.hintText.textContent = `已选 ${selCount} 项 · Delete 移入回收站 · Esc 取消选择`;
+    return;
+  }
+  if (selCount === 1) {
+    el.hintText.textContent = 'Space 快速预览 · F2 重命名 · Delete 回收站';
+    return;
+  }
+  el.hintText.textContent = state.prefs.folderDoubleClick === 'reveal'
+    ? '双击定位项目 · Space 预览 · 右键更多操作'
+    : '双击进入文件夹 · Space 预览 · 右键更多操作';
+}
+
 function renderTabsAndToolbar() {
   const isDirMode = state.mode === 'directory';
   el.tabDir.classList.toggle('active', isDirMode);
@@ -147,9 +170,7 @@ function renderTabsAndToolbar() {
   el.btnNewFolder.style.display = isDirMode ? 'inline-flex' : 'none';
   el.btnOpenCurrent.style.display = isDirMode ? 'inline-flex' : 'none';
   el.wrapInternal.style.display = isDirMode ? 'none' : 'inline-flex';
-  el.hintText.textContent = isDirMode
-    ? '双击定位 · Ctrl/Shift 多选 · Space 预览 · F2 重命名 · Delete 回收站'
-    : '最近对话产出 · 双击定位 · Space 预览 · Ctrl/Shift 多选';
+  updateHintStrip();
   syncSearchPlaceholder();
   syncSortControls();
   syncTerminalPrefControls();
@@ -636,12 +657,15 @@ function renderList() {
   }
 
   renderBatchBar();
+  updateHintStrip();
 
   if (!items || items.length === 0) {
     const emptyActions = [];
     let msg;
+    let emptyIcon = 'folder';
     if (state.query) {
-      msg = `没有匹配 “${state.query}” 的文件`;
+      msg = `没有匹配「${state.query}」的文件`;
+      emptyIcon = 'search';
       emptyActions.push({
         label: '清除过滤',
         className: 'pill-btn',
@@ -683,8 +707,9 @@ function renderList() {
       }
     } else {
       msg = '暂未发现近期产出文件';
+      emptyIcon = 'file';
     }
-    setEmptyMessage(container, msg, 'empty-state', emptyActions);
+    setEmptyMessage(container, msg, 'empty-state', emptyActions, { icon: emptyIcon });
     if (listFocusSnapshot && !isAnyModalOpen() && isFocusLost()) {
       focusIfAvailable(container);
     }

@@ -316,6 +316,13 @@ elBtnLightboxReveal.addEventListener('click', () => {
 elBtnLightboxOpen.addEventListener('click', () => {
   if (state.lightboxItem) actions.openDefault(state.lightboxItem.path);
 });
+if (elBtnLightboxCopy) {
+  elBtnLightboxCopy.addEventListener('click', async () => {
+    if (!state.lightboxItem) return;
+    const ok = await actions.copyText(state.lightboxItem.path, '已复制完整路径');
+    if (ok) flashButtonCopied(elBtnLightboxCopy);
+  });
+}
 elLightbox.addEventListener('keydown', (e) => {
   if (e.key === ' ' && !e.repeat && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
     const tag = ((e.target && e.target.tagName) || '').toUpperCase();

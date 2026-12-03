@@ -1181,3 +1181,81 @@ test('inline card leaves checkbox Space/Enter native and disconnects status-filt
   await flush();
   assert.ok(disconnected >= 1, 'status-filter ResizeObserver must disconnect on teardown');
 });
+
+test('inline UX upgrades: collapsed Ctrl+F auto-expands, F5 refreshes, clear-check offers undo, git summary & diff retry/close render', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  const items = Array.from({ length: 10 }, (_, i) => ({
+    name: `mod-${i}.js`,
+    path: `D:\\repo\\mod-${i}.js`,
+    exists: true,
+    size: 120 + i,
+    ext: '.js',
+    status: { key: 'modified', label: '修改' },
+    git: { added: 3, deleted: 1, binary: false },
+  }));
+  emitToolResult(env, {
+    title: 'Git 改动',
+    sourceMode: 'git',
+    git: { root: 'D:\\repo', scope: 'D:\\repo' },
+    maxVisible: 5,
+    items,
+  });
+
+  // 1) Aggregate git diff stat renders in header (+30 −10).
+  const gitStat = env.elements.get('git-summary-stat');
+  assert.equal(gitStat.style.display, 'inline-flex');
+  assert.match(gitStat.textContent, /\+30/);
+  assert.match(gitStat.textContent, /−10/);
+
+  // 2) Ctrl+F on collapsed card auto-expands and focuses filter input.
+  assert.equal(env.elements.get('filter-bar').style.display, 'none');
+  env.emitWindowEvent('keydown', { key: 'f', ctrlKey: true, target: env.elements.get('list') });
+  assert.equal(env.elements.get('filter-bar').style.display, 'flex');
+  assert.strictEqual(env.sandbox.document.activeElement, env.elements.get('filter-input'));
+
+  // 3) Empty filter Escape returns focus to list; Ctrl+F & F5 inside filter input are intercepted cleanly.
+  env.emitWindowEvent('keydown', { key: 'f', ctrlKey: true, target: env.elements.get('filter-input') });
+  assert.strictEqual(env.sandbox.document.activeElement, env.elements.get('filter-input'));
+  env.emitWindowEvent('keydown', { key: 'Escape', target: env.elements.get('filter-input') });
+  assert.strictEqual(env.sandbox.document.activeElement, env.elements.get('list'));
+  env.emitWindowEvent('keydown', { key: 'F5', target: env.elements.get('list') });
+  const refreshReq = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
+  assert.ok(refreshReq, 'F5 must trigger refresh_inline_files');
+  reply(env, refreshReq.id, { structuredContent: { mode: 'git', items } });
+  await flush();
+
+  // 4) Clear checked selection offers Undo in status bar and restores selection.
+  const firstChk = env.elements.get('list').querySelector('.row-check');
+  firstChk.checked = true;
+  firstChk.dispatch('change');
+  env.elements.get('btn-clear-check').click();
+  assert.equal(env.elements.get('list').querySelector('.row-check').checked, false);
+  const undoBtn = env.elements.get('status-bar').querySelector('.status-bar-action');
+  assert.ok(undoBtn && undoBtn.textContent === '撤销');
+  undoBtn.click();
+  assert.equal(env.elements.get('list').querySelector('.row-check').checked, true);
+
+  // 5) Diff panel error offers Retry, and loaded diff panel offers header Collapse button.
+  env.elements.get('list').querySelector('.mini-btn.diff').click();
+  const diffReq1 = env.posted.filter((m) => m.params?.name === 'get_git_diff').at(-1);
+  reply(env, diffReq1.id, { isError: true, content: [{ type: 'text', text: 'git 忙' }] });
+  await flush();
+  const diffRetryBtn = env.elements.get('list').querySelector('.diff-panel .diff-note.is-error button');
+  assert.ok(diffRetryBtn && diffRetryBtn.textContent === '重试');
+  diffRetryBtn.click();
+  const diffReq2 = env.posted.filter((m) => m.params?.name === 'get_git_diff').at(-1);
+  assert.notEqual(diffReq2.id, diffReq1.id);
+  reply(env, diffReq2.id, {
+    structuredContent: {
+      sections: [{ label: '未暂存', added: 1, deleted: 0, binary: false, hunks: [{ header: '@@ -1 +1 @@', lines: [{ t: '+', o: null, n: 1, s: 'ok' }] }] }],
+    },
+  });
+  await flush();
+  const closeDiffBtn = env.elements.get('list').querySelector('.diff-panel .diff-close-btn');
+  assert.ok(closeDiffBtn && closeDiffBtn.textContent === '收起');
+  closeDiffBtn.click();
+  assert.equal(env.elements.get('list').querySelector('.diff-panel'), null);
+});

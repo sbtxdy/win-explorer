@@ -108,6 +108,7 @@ const elLightboxStatus = document.getElementById('img-lightbox-status');
 const elBtnLightboxClose = document.getElementById('btn-lightbox-close');
 const elBtnLightboxReveal = document.getElementById('btn-lightbox-reveal');
 const elBtnLightboxOpen = document.getElementById('btn-lightbox-open');
+const elBtnLightboxCopy = document.getElementById('btn-lightbox-copy');
 
 let sizeReporter = null;
 function reportSize() {
@@ -163,7 +164,7 @@ const rpc = window.WinExplorerRpc.createBridge({
       recovery.cancel();
       state.receivedInitial = true;
       if (!state.card) {
-        if (!elTitle.textContent || elTitle.textContent === '正在加载提问卡片...') {
+        if (!elTitle.textContent || elTitle.textContent === '正在加载提问卡片…' || elTitle.textContent === '正在加载提问卡片...') {
           elTitle.textContent = '提问卡片加载失败';
         }
         state.renderedEditCardId = null;
@@ -502,7 +503,7 @@ function openImageLightbox(fileItem, triggerEl = null) {
   }
   elLightboxLoading.className = 'img-lightbox-loading';
   elLightboxLoading.removeAttribute('role');
-  elLightboxLoading.textContent = '正在加载高清预览...';
+  elLightboxLoading.textContent = '正在加载高清预览…';
   elLightboxLoading.style.display = 'block';
   if (sizeReporter) sizeReporter.expandForMenu(460);
   openModalDialog(elLightbox, triggerEl);
@@ -1008,6 +1009,12 @@ async function pasteClipboardFiles({
   const focusSnapshot = captureQuestionFocus();
   state.pasting = true;
   syncSubmitDisabled();
+  let showedPastePending = false;
+  const pastePendingTimer = setTimeout(() => {
+    if (!state.pasting || !targetGuard.isActive()) return;
+    showedPastePending = true;
+    showStatus('正在读取剪贴板…', false, { persist: true });
+  }, 220);
   try {
     const clipboardArgs = {};
     if (parseTextPaths) clipboardArgs.parseTextPaths = true;
@@ -1043,6 +1050,10 @@ async function pasteClipboardFiles({
     }
     showStatus(`读取剪贴板失败：${err.message}`, true);
   } finally {
+    clearTimeout(pastePendingTimer);
+    if (showedPastePending && elStatus.textContent === '正在读取剪贴板…') {
+      showStatus.clear();
+    }
     state.pasting = false;
     syncSubmitDisabled();
     if (targetGuard.canRestoreFocus()) {

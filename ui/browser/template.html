@@ -57,8 +57,10 @@
           <option value="new_window">新建独立窗口</option>
         </select>
       </label>
-      <button class="pill-btn" id="btn-clear-invalid-pins" style="display:none;" type="button"></button>
-      <button class="pill-btn" id="btn-clean-cache" type="button" title="清理未被任何提问记录或草稿引用的临时截图">清理截图缓存</button>
+      <div class="prefs-maintenance">
+        <button class="pill-btn" id="btn-clear-invalid-pins" style="display:none;" type="button"></button>
+        <button class="pill-btn" id="btn-clean-cache" type="button" title="清理未被任何提问记录或草稿引用的临时截图">清理截图缓存</button>
+      </div>
       <label class="prefs-label" id="wrap-internal" for="chk-internal" style="display:none;">
         <input type="checkbox" id="chk-internal" />
         包含内部元数据文件
@@ -77,7 +79,7 @@
       </div>
       <div class="filter-row">
         <div class="search-wrap search-field">
-          <input class="search-input search-field-input" id="search-input" type="text" aria-label="按名称过滤文件" placeholder="按名称过滤... (Ctrl+F)" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
+          <input class="search-input search-field-input" id="search-input" type="text" aria-label="按名称过滤文件" placeholder="按名称过滤… (Ctrl+F)" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
           <button class="search-field-clear ui-icon" id="btn-clear-search" type="button" style="display:none;" data-icon="close" aria-label="清除过滤"></button>
         </div>
         <button class="pill-btn toggle-btn" id="btn-recursive" type="button" aria-pressed="false" title="搜索时向下递归扫描最多 4 层子目录（2 秒超时保护）">含子目录</button>
@@ -96,24 +98,27 @@
     </div>
 
     <div class="hint-strip">
-      <span id="hint-text">双击定位 · 右键菜单 · Ctrl/Shift 多选 · Space 快速预览</span>
+      <span id="hint-text">双击进入文件夹 · Space 预览 · 右键更多操作</span>
       <span id="count-text">0 项</span>
     </div>
 
     <div class="list-container" id="list-container" role="tabpanel" aria-labelledby="tab-dir" tabindex="0">
-      <div class="empty-state">正在连接文件浏览器服务...</div>
+      <div class="empty-state">正在连接文件浏览器服务…</div>
     </div>
 
     <div class="batch-bar" id="batch-bar" role="toolbar" focusgroup="toolbar wrap" aria-label="批量文件操作" aria-controls="list-container" style="display:none;">
       <span class="batch-count" id="batch-count">已选 0 项</span>
-      <div class="batch-actions" role="group" aria-label="已选操作">
+      <div class="batch-actions batch-main-group" role="group" aria-label="已选操作">
         <button class="pill-btn primary" id="btn-batch-attach" type="button" data-icon-start="quote">引用到对话</button>
         <button class="pill-btn" id="btn-batch-copy-files" type="button" data-icon-start="copy">复制文件</button>
         <button class="pill-btn" id="btn-batch-copy-paths" type="button" data-icon-start="link">复制路径</button>
+      </div>
+      <span class="batch-sep batch-sep-danger" role="separator" aria-orientation="vertical"></span>
+      <div class="batch-actions batch-danger-group" role="group" aria-label="危险操作">
         <button class="pill-btn danger-btn" id="btn-batch-trash" type="button" data-icon-start="trash">移入回收站</button>
       </div>
       <span class="batch-sep" role="separator" aria-orientation="vertical"></span>
-      <div class="batch-actions" role="group" aria-label="选择控制">
+      <div class="batch-actions batch-ctrl-group" role="group" aria-label="选择控制">
         <button class="pill-btn" id="btn-batch-select-all" type="button">全选</button>
         <button class="pill-btn" id="btn-batch-clear" type="button">取消</button>
       </div>

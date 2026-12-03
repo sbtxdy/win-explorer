@@ -47,6 +47,7 @@ const state = {
   maxVisible: 5,
   collapsed: true,
   filterQuery: '',
+  forceShowFilter: false,
   statusFilter: null,
   selectedPath: null,
   checkedPaths: new Set(),
@@ -60,6 +61,7 @@ const state = {
 
 const elTitle = document.getElementById('title');
 const elCountPill = document.getElementById('count-pill');
+const elGitSummary = document.getElementById('git-summary-stat');
 const elBtnClearCheck = document.getElementById('btn-clear-check');
 const elBtnAttachAll = document.getElementById('btn-attach-all');
 const elBtnCopyFiles = document.getElementById('btn-copy-files');
@@ -168,6 +170,7 @@ const ctxMenu = window.WinExplorerMenu.createContextMenu({
 function applyPayload(sc) {
   if (!sc || typeof sc !== 'object') return;
   state.hasPayload = true;
+  showStatus.clear();
   refreshGeneration += 1;
   refreshSpinner.stop({ clearOnce: true });
   elBtnRefresh.disabled = false;
@@ -202,6 +205,7 @@ function clearFilterQuery() {
 
 function resetInlineFilters() {
   state.statusFilter = null;
+  state.forceShowFilter = false;
   clearFilterQuery();
 }
 
@@ -277,7 +281,7 @@ function computeViewState() {
     state.collapsed = false;
   }
   const filtered = getFilteredItems();
-  const showFilter = !state.collapsed && (totalAll > 8 || Boolean(state.filterQuery));
+  const showFilter = totalAll > 0 && !state.collapsed && (totalAll > 8 || Boolean(state.filterQuery) || state.forceShowFilter);
   const showStatusFilter = !state.collapsed;
   const visibleItems = hasOverflow && state.collapsed ? filtered.slice(0, limit) : filtered;
   return { totalAll, limit, hasOverflow, filtered, showFilter, showStatusFilter, visibleItems };
@@ -324,6 +328,7 @@ async function refreshFiles() {
       }
       if (canRescanGit && rescanSc?.git) state.git = rescanSc.git;
       state.items = updates;
+      if (updates.length === 0) state.forceShowFilter = false;
       state.truncated = Boolean(rescanSc?.truncated);
       state.omittedCount = Number.isInteger(rescanSc?.omittedCount) && rescanSc.omittedCount > 0
         ? rescanSc.omittedCount

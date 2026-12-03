@@ -387,32 +387,51 @@ function flashButtonCopied(btnEl) {
   }
 }
 
-function setEmptyMessage(container, text, className, actions = null) {
+function setEmptyMessage(container, text, className, actions = null, options = null) {
   const div = document.createElement('div');
   div.className = className;
-  if (!Array.isArray(actions) || actions.length === 0) {
+  const hasActions = Array.isArray(actions) && actions.length > 0;
+  const icon = options && typeof options.icon === 'string' ? options.icon : '';
+  const detail = options && typeof options.detail === 'string' ? options.detail : '';
+  if (!hasActions && !icon && !detail) {
     div.textContent = text;
     container.replaceChildren(div);
     return div;
+  }
+  if (icon) {
+    const ico = document.createElement('span');
+    ico.className = 'ui-icon empty-icon';
+    ico.dataset.icon = icon;
+    ico.setAttribute('aria-hidden', 'true');
+    div.appendChild(ico);
   }
   const msg = document.createElement('div');
   msg.className = 'empty-msg';
   msg.textContent = text;
   div.appendChild(msg);
 
-  const actWrap = document.createElement('div');
-  actWrap.className = 'empty-actions';
-  for (const act of actions) {
-    if (!act || !act.label || typeof act.onClick !== 'function') continue;
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = act.className || 'mini-btn';
-    btn.textContent = act.label;
-    btn.addEventListener('click', act.onClick);
-    actWrap.appendChild(btn);
+  if (detail) {
+    const sub = document.createElement('div');
+    sub.className = 'empty-detail';
+    sub.textContent = detail;
+    div.appendChild(sub);
   }
-  if (actWrap.children.length > 0) {
-    div.appendChild(actWrap);
+
+  if (hasActions) {
+    const actWrap = document.createElement('div');
+    actWrap.className = 'empty-actions';
+    for (const act of actions) {
+      if (!act || !act.label || typeof act.onClick !== 'function') continue;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = act.className || 'mini-btn';
+      btn.textContent = act.label;
+      btn.addEventListener('click', act.onClick);
+      actWrap.appendChild(btn);
+    }
+    if (actWrap.children.length > 0) {
+      div.appendChild(actWrap);
+    }
   }
   container.replaceChildren(div);
   return div;

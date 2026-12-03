@@ -60,6 +60,28 @@
   font-weight: var(--fw-semibold);
 }
 
+.git-summary-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-family: var(--font-mono-ui);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+  letter-spacing: var(--ls-micro);
+  line-height: var(--lh-micro);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.git-summary-stat .add {
+  color: var(--text-success);
+}
+
+.git-summary-stat .del {
+  color: var(--text-danger);
+}
+
 .header-actions {
   display: flex;
   flex-wrap: wrap;
@@ -85,8 +107,13 @@
   }
 
   .header-actions > button {
-    padding: var(--space-1) var(--space-1-5);
+    padding: var(--space-1) var(--space-1);
     font-size: var(--fs-caption);
+    --icon-style-spacing: 3px;
+  }
+
+  #btn-refresh {
+    padding-inline: var(--space-1-5);
   }
 
   .hdr-btn-scope {
@@ -96,6 +123,10 @@
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
+  }
+
+  #btn-refresh::before {
+    margin-inline-end: 0;
   }
 
   .status-bar {
@@ -206,7 +237,7 @@
 }
 
 .filter-bar {
-  flex: 0 1 210px;
+  flex: 0 1 224px;
   min-width: 150px;
   margin-inline-start: auto;
   padding: var(--space-1) 0;
@@ -510,7 +541,7 @@
 
 /* Concentric Inline Diff Panel */
 .diff-panel {
-  margin: var(--space-1) var(--space-2) var(--space-2) 34px;
+  margin: var(--space-1) var(--space-2-5) var(--space-2) calc(var(--space-2-5) + 15px + var(--space-2-5));
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
   background: var(--bg-secondary);
@@ -520,7 +551,7 @@
 
 @container inline-card (max-width: 480px) {
   .diff-panel {
-    margin: var(--space-1) var(--space-1) var(--space-2);
+    margin: var(--space-1) var(--space-1-5) var(--space-2);
   }
 }
 
@@ -537,6 +568,10 @@
   border-bottom: 1px solid var(--border-hairline);
 }
 
+.diff-close-btn {
+  margin-inline-start: auto;
+}
+
 .diff-section-head .add,
 .diff-section-head .del {
   font-family: var(--font-mono-ui);
@@ -547,6 +582,8 @@
 .diff-body {
   max-height: 260px;
   overflow: auto;
+  scrollbar-width: thin;
+  padding: var(--space-1) 0 var(--space-2);
   font-family: var(--font-mono-ui);
   font-size: var(--fs-caption);
   line-height: 1.54;
@@ -611,6 +648,10 @@
 }
 
 .diff-note.is-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
   color: var(--text-danger);
 }
 
@@ -675,15 +716,13 @@
     visibility 0s linear 0s;
 }
 
-@container inline-card (width < 660px) {
-  .row:hover .mtime,
-  .row:hover .size,
-  .list:not(:has(.row.checked)) .row.selected .mtime,
-  .list:not(:has(.row.checked)) .row.selected .size,
-  .row:has(.actions:focus-within) .mtime,
-  .row:has(.actions:focus-within) .size {
-    opacity: 0;
-  }
+.row:hover .mtime,
+.row:hover .size,
+.list:not(:has(.row.checked)) .row.selected .mtime,
+.list:not(:has(.row.checked)) .row.selected .size,
+.row:has(.actions:focus-within) .mtime,
+.row:has(.actions:focus-within) .size {
+  opacity: 0;
 }
 
 @container inline-card (max-width: 540px) {

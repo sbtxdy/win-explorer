@@ -3372,3 +3372,138 @@ test('browser pushes stateless context attachments and clears invalid pins on de
   await flush();
   assert.equal(el('btn-clear-invalid-pins').style.display, 'none');
 });
+
+test('browser UX upgrades: undoable rename/unpin/batch-clear toasts, dynamic hint strip, pending action labels, and Quick Look retry', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const { timers } = installManualTimers(env);
+  answerInitialize(env, { message: {}, updateModelContext: {} }, { theme: 'dark' });
+  await flush();
+
+  const el = (id) => env.elements.get(id);
+  const listing = {
+    currentPath: 'D:\\repo',
+    parentPath: 'D:\\',
+    breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+    entries: [
+      { name: 'alpha.md', path: 'D:\\repo\\alpha.md', isDirectory: false, exists: true, size: 10, mtimeMs: 100, ext: '.md' },
+      { name: 'beta.md', path: 'D:\\repo\\beta.md', isDirectory: false, exists: true, size: 20, mtimeMs: 100, ext: '.md' },
+    ],
+    totalCount: 2,
+    truncated: false,
+  };
+  emitToolResult(env, {
+    mode: 'directory',
+    listing,
+    roots: [{ label: 'repo', path: 'D:\\repo', category: 'pinned', badge: '收藏' }],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: ['D:\\repo'], sortBy: 'name', sortDir: 'asc' },
+  });
+
+  // 1) Dynamic hint strip adapts to folderDoubleClick pref and selection count.
+  assert.match(el('hint-text').textContent, /双击进入文件夹/);
+  el('sel-folder-dbl').value = 'reveal';
+  el('sel-folder-dbl').dispatch('change');
+  assert.match(el('hint-text').textContent, /双击定位项目/);
+  const prefReq = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
+  reply(env, prefReq.id, { structuredContent: { prefs: { folderDoubleClick: 'reveal' } } });
+  await flush();
+
+  // 2) Multi-select clear offers 1-click Undo toast with hover pause.
+  const rows = el('list-container').querySelectorAll('.file-row');
+  rows[0].dispatch('click');
+  assert.match(el('hint-text').textContent, /F2 重命名/);
+  rows[1].dispatch('click', { ctrlKey: true });
+  assert.match(el('hint-text').textContent, /已选 2 项/);
+  el('btn-batch-clear').click();
+  assert.equal(el('batch-bar').style.display, 'none');
+  const toastEl = el('toast');
+  const undoClearBtn = toastEl.querySelector('.toast-action');
+  assert.ok(undoClearBtn, 'clearing multi-selection must show Undo button in toast');
+  const toastTimerBeforeHover = timers.at(-1);
+  toastEl.dispatch('pointerenter');
+  assert.equal(toastTimerBeforeHover.cleared, true, 'hovering toast must pause auto-dismiss');
+  // New toast while hovered must refresh remaining duration instead of reusing stale remainder.
+  el('btn-batch-clear').click();
+  toastEl.dispatch('pointerleave');
+  undoClearBtn.click();
+  assert.equal(el('batch-bar').style.display, 'flex', 'clicking Undo must restore multi-selection');
+  assert.equal(toastEl.inert, true, 'dismissed toast must be inert');
+  assert.equal(toastEl.querySelector('.toast-action'), null, 'dismissed toast must drop expired Undo button');
+
+  // Focusing Undo button then replacing toast with plain message must NOT deadlock toastFocused.
+  el('btn-batch-clear').click();
+  const focusedUndoBtn = toastEl.querySelector('.toast-action');
+  assert.ok(focusedUndoBtn);
+  focusedUndoBtn.focus();
+  toastEl.dispatch('focusin');
+  el('btn-open-current').click();
+  const openDirReq = env.posted.filter((m) => m.params?.name === 'open_folder_in_explorer').at(-1);
+  assert.ok(openDirReq);
+  reply(env, openDirReq.id, { isError: true, content: [{ type: 'text', text: '无法打开' }] });
+  await flush();
+  const replacementTimer = timers.at(-1);
+  assert.ok(replacementTimer && !replacementTimer.cleared, 'replacing focused undo toast must schedule auto-dismiss');
+  replacementTimer.fn();
+  assert.equal(toastEl.classList.contains('show'), false);
+  // Restore multi-selection for subsequent assertions.
+  rows[0].dispatch('click');
+  rows[1].dispatch('click', { ctrlKey: true });
+
+  // 3) Unpin offers Undo toast that re-pins.
+  el('btn-pin').click();
+  const unpinReq = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
+  assert.equal(unpinReq.params.arguments.unpinPath, 'D:\\repo');
+  reply(env, unpinReq.id, { structuredContent: { roots: [], prefs: { pinnedPaths: [] } } });
+  await flush();
+  const undoPinBtn = toastEl.querySelector('.toast-action');
+  assert.ok(undoPinBtn, 'unpin must offer Undo button');
+  undoPinBtn.click();
+  const repinReq = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
+  assert.equal(repinReq.params.arguments.pinPath, 'D:\\repo');
+  reply(env, repinReq.id, { structuredContent: { roots: [{ label: 'repo', path: 'D:\\repo', category: 'pinned' }], prefs: { pinnedPaths: ['D:\\repo'] } } });
+  await flush();
+
+  // 4) Inline rename offers Undo toast that renames back to original name.
+  rows[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: 'F2' });
+  const renInput = el('list-container').querySelector('.inline-rename-input');
+  renInput.value = 'renamed.md';
+  renInput.dispatch('keydown', { key: 'Enter' });
+  const renReq = env.posted.filter((m) => m.params?.name === 'rename_entry').at(-1);
+  reply(env, renReq.id, { structuredContent: { ok: true, newPath: 'D:\\repo\\renamed.md' } });
+  await flush();
+  const dirAfterRen = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  reply(env, dirAfterRen.id, { structuredContent: { listing } });
+  await flush();
+  const undoRenBtn = toastEl.querySelector('.toast-action');
+  assert.ok(undoRenBtn, 'rename must offer Undo button');
+  undoRenBtn.click();
+  const undoRenReq = env.posted.filter((m) => m.params?.name === 'rename_entry').at(-1);
+  assert.equal(undoRenReq.params.arguments.path, 'D:\\repo\\renamed.md');
+  assert.equal(undoRenReq.params.arguments.newName, 'alpha.md');
+  reply(env, undoRenReq.id, { structuredContent: { ok: true, newPath: 'D:\\repo\\alpha.md' } });
+  await flush();
+
+  // 5) Action dialog uses solid primary/danger classes and pending labels while in-flight.
+  el('btn-new-folder').click();
+  assert.ok(el('btn-action-confirm').classList.contains('solid-primary'));
+  el('action-dialog-input').value = 'new-sub';
+  el('btn-action-confirm').click();
+  assert.equal(el('btn-action-confirm').textContent, '创建中…');
+  const mkReq = env.posted.filter((m) => m.params?.name === 'create_directory').at(-1);
+  reply(env, mkReq.id, { structuredContent: { ok: true, path: 'D:\\repo\\new-sub' } });
+  await flush();
+  assert.equal(el('btn-action-confirm').textContent, '创建');
+
+  // 6) Quick Look tool error renders a Retry button that re-invokes preview_file_content.
+  const latestRows = el('list-container').querySelectorAll('.file-row');
+  latestRows[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ' });
+  const prevReq1 = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  reply(env, prevReq1.id, { isError: true, content: [{ type: 'text', text: '磁盘繁忙' }] });
+  await flush();
+  const retryBtn = el('ql-body').querySelector('.empty-actions button');
+  assert.ok(retryBtn && retryBtn.textContent === '重试');
+  const countBeforeRetry = env.posted.filter((m) => m.params?.name === 'preview_file_content').length;
+  retryBtn.click();
+  assert.equal(env.posted.filter((m) => m.params?.name === 'preview_file_content').length, countBeforeRetry + 1);
+});

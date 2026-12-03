@@ -875,6 +875,74 @@ test('readTarEntry rejects truncated TAR payloads and normalizes // paths consis
   assert.equal(readReq.params.arguments.entryPath, 'docs/nested/note.txt');
 });
 
+test('archive Quick Look keeps Back button on non-extractable entries and Escape clears archive search without closing dialog', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  answerInitialize(env, { message: {}, updateModelContext: {} });
+  await flush();
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: [{ name: 'demo.7z', path: 'D:\\repo\\demo.7z', isDirectory: false, size: 1024, mtimeMs: 100, ext: '.7z' }],
+      totalCount: 1,
+      truncated: false,
+    },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  await flush();
+  env.elements.get('list-container').querySelector('.file-row').dispatchEvent({ type: 'click', shiftKey: false, ctrlKey: false, metaKey: false });
+  env.emitWindowEvent('keydown', { key: ' ', target: env.sandbox.document.body });
+  await flush();
+  const listReq = env.posted.find((m) => m.params?.name === 'list_archive_entries');
+  reply(env, listReq.id, {
+    structuredContent: {
+      ok: true,
+      meta: { name: 'demo.7z', path: 'D:\\repo\\demo.7z', ext: '.7z', size: 1024, mtimeMs: 100 },
+      archive: {
+        ok: true,
+        format: '7z',
+        formatLabel: '7Z',
+        canExtract: false,
+        totalEntries: 2,
+        truncated: false,
+        entries: [
+          { entryPath: 'a.txt', isDirectory: false, size: 10 },
+          { entryPath: 'b.txt', isDirectory: false, size: 20 },
+        ],
+      },
+    },
+  });
+  await flush();
+
+  const qlBody = env.elements.get('ql-body');
+  const searchInput = qlBody.querySelector('.ql-archive-search');
+  assert.ok(searchInput);
+  searchInput.value = 'a';
+  searchInput.dispatchEvent({ type: 'input' });
+  assert.equal(qlBody.querySelectorAll('.ql-archive-row').length, 1);
+
+  // Escape inside archive search clears query instead of closing the Quick Look dialog.
+  let escStopped = false;
+  searchInput.dispatchEvent({ type: 'keydown', key: 'Escape', preventDefault() {}, stopPropagation() { escStopped = true; } });
+  assert.equal(escStopped, true);
+  assert.equal(searchInput.value, '');
+  assert.equal(qlBody.querySelectorAll('.ql-archive-row').length, 2);
+
+  // Clicking non-extractable entry renders Back button + Open with Default App button so user is never trapped, and Back restores focus to the row.
+  qlBody.querySelector('.ql-archive-row').dispatchEvent({ type: 'click' });
+  const btns = qlBody.querySelectorAll('.ql-archive-notice-actions button');
+  assert.equal(btns.length, 2);
+  assert.equal(btns[0].textContent, '返回列表');
+  assert.equal(btns[1].textContent, '默认程序打开');
+  btns[0].dispatchEvent({ type: 'click' });
+  const restoredRows = qlBody.querySelectorAll('.ql-archive-row');
+  assert.equal(restoredRows.length, 2);
+  assert.strictEqual(env.sandbox.document.activeElement, restoredRows[0], 'returning to archive list must restore focus instead of dropping to body');
+});
+
 test('real Windows tar.exe escapes bracket wildcards, strips ./ on -C . archives, and reports maxBuffer cleanly', {
   skip: process.platform !== 'win32' || !fs.existsSync(SYSTEM_TAR_EXE),
 }, async () => {

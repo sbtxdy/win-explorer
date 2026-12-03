@@ -192,12 +192,24 @@ function renderArchiveQuickLook(item, archive, meta) {
   summary.textContent = `共 ${entryTotal} 项${truncNote}`;
   toolbar.appendChild(summary);
 
+  const searchWrap = document.createElement('div');
+  searchWrap.className = 'ql-archive-search-wrap search-field';
   const searchInput = document.createElement('input');
-  searchInput.type = 'search';
-  searchInput.className = 'ql-archive-search';
-  searchInput.placeholder = '筛选条目...';
+  searchInput.type = 'text';
+  searchInput.className = 'ql-archive-search search-field-input';
+  searchInput.placeholder = '筛选条目…';
   searchInput.setAttribute('aria-label', '筛选压缩包条目');
-  toolbar.appendChild(searchInput);
+  searchInput.setAttribute('autocomplete', 'off');
+  searchInput.setAttribute('spellcheck', 'false');
+  const clearSearchBtn = document.createElement('button');
+  clearSearchBtn.type = 'button';
+  clearSearchBtn.className = 'search-field-clear ui-icon';
+  clearSearchBtn.dataset.icon = 'close';
+  clearSearchBtn.setAttribute('aria-label', '清除压缩包筛选');
+  clearSearchBtn.style.display = 'none';
+  searchWrap.appendChild(searchInput);
+  searchWrap.appendChild(clearSearchBtn);
+  toolbar.appendChild(searchWrap);
   view.appendChild(toolbar);
 
   const crumbs = document.createElement('div');
@@ -295,8 +307,13 @@ function renderArchiveQuickLook(item, archive, meta) {
     });
   };
 
-  const renderList = (navDir = 'none') => {
+  const syncArchiveSearchClear = () => {
+    clearSearchBtn.style.display = searchInput.value ? 'inline-flex' : 'none';
+  };
+
+  const renderList = (navDir = 'none', focusEntryPath = null) => {
     cleanupQuickLookZoomPan();
+    const focusWasInContent = Boolean(document.activeElement && content.contains(document.activeElement));
     const query = searchInput.value.trim().toLowerCase();
     content.replaceChildren();
     content.className = 'ql-archive-content';
@@ -317,12 +334,16 @@ function renderArchiveQuickLook(item, archive, meta) {
       empty.className = 'ql-placeholder';
       empty.textContent = query ? '没有匹配的条目' : (currentDir ? '此文件夹为空' : '压缩包内没有条目');
       content.appendChild(empty);
+      if ((focusWasInContent || navDir === 'back') && isFocusLost()) {
+        focusIfAvailable(el.quickLookDialog);
+      }
       return;
     }
 
     const list = document.createElement('div');
     list.className = 'ql-archive-list';
     const visible = nodes.slice(0, ARCHIVE_FILTER_ROW_LIMIT);
+    let restoreRow = null;
 
     for (const { node, label } of visible) {
       const row = document.createElement('button');
@@ -330,6 +351,9 @@ function renderArchiveQuickLook(item, archive, meta) {
       row.className = 'ql-archive-row';
       row.dataset.entryPath = node.entryPath;
       row.title = node.entryPath;
+      if (focusEntryPath && node.entryPath === focusEntryPath) {
+        restoreRow = row;
+      }
 
       let tagText;
       if (node.isDirectory) tagText = '目录';
@@ -351,28 +375,37 @@ function renderArchiveQuickLook(item, archive, meta) {
         if (node.isDirectory) {
           currentDir = node.entryPath;
           searchInput.value = '';
+          syncArchiveSearchClear();
           renderCrumbs();
           renderList('forward');
           return;
         }
-        if (node.encrypted) {
+        if (node.encrypted || !canExtract) {
+          const wrap = document.createElement('div');
+          wrap.className = 'ql-archive-notice-wrap';
           const notice = document.createElement('div');
           notice.className = 'ql-placeholder ql-archive-notice';
-          notice.textContent = '该条目已加密，请使用系统默认程序解压查看';
-          list.replaceChildren();
+          notice.textContent = node.encrypted
+            ? '该条目已加密，请使用系统默认程序解压查看'
+            : '当前压缩包格式不支持条目预览，请使用默认程序打开';
+          const actRow = document.createElement('div');
+          actRow.className = 'ql-archive-notice-actions';
           const back = document.createElement('button');
           back.type = 'button';
-          back.className = 'ql-archive-crumb';
+          back.className = 'pill-btn';
           back.textContent = '返回列表';
-          back.addEventListener('click', () => renderList('back'));
-          content.replaceChildren(back, notice);
-          return;
-        }
-        if (!canExtract) {
-          const notice = document.createElement('div');
-          notice.className = 'ql-placeholder ql-archive-notice';
-          notice.textContent = '当前压缩包格式不支持条目预览，请使用系统默认程序打开';
-          content.replaceChildren(notice);
+          back.addEventListener('click', () => renderList('back', node.entryPath));
+          const openBtn = document.createElement('button');
+          openBtn.type = 'button';
+          openBtn.className = 'pill-btn primary';
+          openBtn.textContent = '默认程序打开';
+          openBtn.addEventListener('click', () => actions.openDefault(item.path));
+          actRow.appendChild(back);
+          actRow.appendChild(openBtn);
+          wrap.appendChild(notice);
+          wrap.appendChild(actRow);
+          content.replaceChildren(wrap);
+          back.focus();
           return;
         }
         openArchiveEntryPreview(node);
@@ -389,14 +422,37 @@ function renderArchiveQuickLook(item, archive, meta) {
     }
 
     content.appendChild(list);
+    if (focusWasInContent || navDir === 'back') {
+      const targetFocus = restoreRow || list.querySelector('.ql-archive-row') || el.quickLookDialog;
+      focusIfAvailable(targetFocus);
+    }
     if (navDir !== 'none' && window.WinExplorerMotion) {
       window.WinExplorerMotion.animateDirectionalEnter(content, navDir, { distance: 10, duration: 170 });
     }
   };
 
   searchInput.addEventListener('input', () => {
+    syncArchiveSearchClear();
     renderCrumbs();
     renderList('none');
+  });
+  searchInput.addEventListener('keydown', (e) => {
+    if (isImeComposing(e)) return;
+    if (e.key === 'Escape' && searchInput.value) {
+      e.preventDefault();
+      e.stopPropagation();
+      searchInput.value = '';
+      syncArchiveSearchClear();
+      renderCrumbs();
+      renderList('none');
+    }
+  });
+  clearSearchBtn.addEventListener('click', () => {
+    searchInput.value = '';
+    syncArchiveSearchClear();
+    renderCrumbs();
+    renderList('none');
+    focusIfAvailable(searchInput);
   });
 
   renderCrumbs();
@@ -416,11 +472,11 @@ function renderArchiveEntryPreview({ item, archivePath, entry, content, renderLi
 
   const backBtn = document.createElement('button');
   backBtn.type = 'button';
-  backBtn.className = 'ql-archive-crumb';
+  backBtn.className = 'pill-btn ql-archive-back';
   backBtn.textContent = '返回列表';
   backBtn.addEventListener('click', () => {
     archiveEntryReqSeq += 1;
-    renderList('back');
+    renderList('back', entry.entryPath);
   });
   actionsWrap.appendChild(backBtn);
 
@@ -439,7 +495,7 @@ function renderArchiveEntryPreview({ item, archivePath, entry, content, renderLi
 
   const copyBtn = document.createElement('button');
   copyBtn.type = 'button';
-  copyBtn.className = 'ql-archive-crumb ql-archive-copy';
+  copyBtn.className = 'pill-btn ql-archive-copy';
   copyBtn.textContent = '复制内容';
   copyBtn.style.display = 'none';
   copyBtn.addEventListener('click', async () => {
@@ -455,7 +511,7 @@ function renderArchiveEntryPreview({ item, archivePath, entry, content, renderLi
 
   const loading = document.createElement('div');
   loading.className = 'ql-placeholder';
-  loading.textContent = '正在读取条目内容...';
+  loading.textContent = '正在读取条目内容…';
   bodyWrap.appendChild(loading);
 
   content.className = 'ql-archive-content ql-archive-entry';

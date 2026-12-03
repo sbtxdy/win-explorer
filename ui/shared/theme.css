@@ -79,7 +79,7 @@
   --bg-menu: var(--color-background-secondary, light-dark(#ffffff, #242426));
   --bg-menu-hover: var(--color-background-tertiary, light-dark(#ececf1, #2e2e32));
   --input-bg: var(--color-background-primary, light-dark(#ffffff, #141416));
-  --surface-grouped-bg: light-dark(var(--bg-secondary), color-mix(in oklab, var(--bg-primary) 94%, black 6%));
+  --surface-grouped-bg: light-dark(var(--bg-secondary), color-mix(in oklab, var(--bg-primary) 72%, black 28%));
   --surface-grouped-card: light-dark(var(--bg-primary), var(--bg-secondary));
   --surface-elevated: light-dark(var(--bg-primary), color-mix(in oklab, var(--bg-secondary) 86%, var(--text-primary) 14%));
   --surface-field-recessed: color-mix(in oklab, var(--text-primary) 4.8%, var(--bg-primary));
@@ -111,8 +111,9 @@
   --text-warning: var(--color-text-warning, light-dark(#ad5700, #ff9f0a));
   --ring-primary: var(--color-ring-primary, light-dark(#0071e3, #2997ff));
   --bg-primary-solid: #0071e3;
-  --bg-primary-solid-hover: light-dark(#0066cc, #147ce5);
+  --bg-primary-solid-hover: light-dark(#005ec4, #0066cc);
   --bg-danger-solid: #d70015;
+  --bg-danger-solid-hover: light-dark(#be0013, #e61c2e);
   --focus-ring-halo: color-mix(in oklab, var(--ring-primary) 22%, transparent);
 
   /* 6. Hairline dividers & borders */
@@ -140,7 +141,10 @@
   --surface-highlight: inset 0 1px 0 var(--surface-highlight-color);
   --glass-bg: color-mix(in oklab, var(--bg-secondary) 80%, transparent);
   --glass-bg-elevated: color-mix(in oklab, var(--bg-menu) 82%, transparent);
-  --glass-bg-toast: color-mix(in oklab, var(--text-primary) 88%, transparent);
+  --glass-bg-toast: light-dark(rgba(29, 29, 31, 0.88), rgba(44, 44, 46, 0.92));
+  --toast-text: #ffffff;
+  --toast-action: #99d5ff;
+  --toast-border: light-dark(rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.16));
   --glass-border: light-dark(rgba(0, 0, 0, 0.095), rgba(255, 255, 255, 0.14));
   --glass-highlight-color: light-dark(rgba(255, 255, 255, 0.82), rgba(255, 255, 255, 0.12));
   --glass-highlight: inset 0 1px 0 var(--glass-highlight-color);
@@ -419,6 +423,9 @@ html[data-host-ready] body {
 [data-icon="link"] { --icon: var(--icon-link); }
 [data-icon="folder-up"] { --icon: var(--icon-folder-up); }
 [data-icon="chevron-d"] { --icon: var(--icon-chevron-d); }
+[data-icon="search"] { --icon: var(--icon-search); }
+[data-icon="check"] { --icon: var(--icon-check); }
+[data-icon="warn"] { --icon: var(--icon-warn); }
 
 [data-icon-start="folder"] { --icon-start: var(--icon-folder); }
 [data-icon-start="locate"] { --icon-start: var(--icon-locate); }
@@ -1469,19 +1476,32 @@ dialog.win-modal[open]::backdrop {
   }
 }
 
-@container (min-width: 660px) {
+@media (hover: none) {
   .actions,
   .row-actions {
-    position: static;
-    inset-inline-end: auto;
-    inset-block: auto;
-    min-width: 178px;
-    justify-content: flex-end;
-    padding: 0;
-    border-radius: 0;
-    background: none;
-    transform: none;
+    --row-actions-pad-left: var(--space-5);
   }
+}
+
+.empty-icon {
+  width: 28px;
+  height: 28px;
+  --icon-style-size: 24px;
+  color: var(--text-tertiary);
+  opacity: 0.72;
+}
+
+.empty-msg {
+  color: var(--text-secondary);
+  font-weight: var(--fw-medium);
+}
+
+.empty-detail {
+  color: var(--text-tertiary);
+  font-size: var(--fs-caption);
+  letter-spacing: var(--ls-caption);
+  line-height: var(--lh-caption);
+  max-width: 34ch;
 }
 
 .empty-actions {
@@ -1497,7 +1517,7 @@ dialog.win-modal[open]::backdrop {
   :root {
     --glass-bg: var(--bg-secondary);
     --glass-bg-elevated: var(--bg-menu);
-    --glass-bg-toast: var(--text-primary);
+    --glass-bg-toast: light-dark(#1d1d1f, #2c2c2e);
     --glass-blur: none;
     --glass-blur-subtle: none;
     --backdrop-blur: none;
@@ -1568,14 +1588,5 @@ dialog.win-modal[open]::backdrop {
     inset-block: 2px;
     background: Canvas;
     padding-inline-start: var(--space-1-5);
-  }
-
-  @container (min-width: 660px) {
-    .actions,
-    .row-actions {
-      inset-block: auto;
-      background: transparent;
-      padding-inline-start: 0;
-    }
   }
 }
