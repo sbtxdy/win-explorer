@@ -138,6 +138,7 @@ test('show_files_inline warns in model text for unexpected missing paths and res
   assert.ok(res.content[0].text.includes('1 个路径不存在'));
   assert.ok(res.content[0].text.includes('typo.mjs'));
   assert.ok(res.content[0].text.includes('勿在卡片下方重复长篇汇报'));
+  assert.ok(res.content[0].text.includes('enter_plan_mode'));
   assert.equal(res.content[0].text.includes('双击'), false);
   assert.equal(res.content[0].text.includes('old.mjs'), false);
   assert.equal(res.structuredContent.items[0].relativePath.replace(/\\/g, '/'), 'src/ok.mjs');
@@ -452,6 +453,7 @@ test('ask_card warns on missing ref files, supports allowOverwrite resubmit, and
   assert.equal(askRes.isError, undefined);
   assert.ok(askRes.content[0].text.includes('1 个参考路径不存在'));
   assert.ok(askRes.content[0].text.includes('missing-ref.md'));
+  assert.ok(askRes.content[0].text.includes('enter_plan_mode'));
   const cardId = askRes.structuredContent.card.cardId;
 
   const clipRes = await h.handle('read_clipboard_files', {});
@@ -584,10 +586,22 @@ test('all MCP tool schemas pass recursive Gemini-compatible JSON Schema validati
   assert.equal(optsDesc.includes('{ label'), false);
   assert.equal(filesDesc.includes('{ path'), false);
   assert.match(askCard.description, /禁止空正文提前调用/);
+  assert.deepEqual(askCard.annotations, {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: false,
+  });
   const inlineTool = TOOLS.find((tool) => tool.name === 'show_files_inline');
   assert.match(inlineTool.inputSchema.properties.paths.description, /baseDir/);
   assert.match(inlineTool.inputSchema.properties.directory.description, /最近产出/);
   assert.match(inlineTool.description, /禁止空正文提前调用/);
+  assert.deepEqual(inlineTool.annotations, {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  });
 });
 
 test('eager MCP tool schemas and agent instruction files stay within context byte budgets', () => {
@@ -606,8 +620,10 @@ test('eager MCP tool schemas and agent instruction files stay within context byt
     );
   assert.ok(eagerBytes <= 3600, `eager MCP tool schemas grew to ${eagerBytes} bytes (budget <= 3600)`);
 
-  const rulesBytes = Buffer.byteLength(fs.readFileSync(path.join(PLUGIN_ROOT, 'rules', 'AGENTS.md'), 'utf8'), 'utf8');
+  const rulesText = fs.readFileSync(path.join(PLUGIN_ROOT, 'rules', 'AGENTS.md'), 'utf8');
+  const rulesBytes = Buffer.byteLength(rulesText, 'utf8');
   assert.ok(rulesBytes <= 1600, `rules/AGENTS.md grew to ${rulesBytes} bytes (budget <= 1600)`);
+  assert.ok(rulesText.includes('`enter_plan_mode`'));
 
   const agentsBytes = Buffer.byteLength(fs.readFileSync(path.join(PLUGIN_ROOT, 'AGENTS.md'), 'utf8'), 'utf8');
   assert.ok(agentsBytes <= 1500, `AGENTS.md grew to ${agentsBytes} bytes (budget <= 1500)`);

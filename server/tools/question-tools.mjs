@@ -101,7 +101,7 @@ async function handleAskCard(args, { shell, questionStore }) {
     content: [
       {
         type: 'text',
-        text: `已在消息中展示提问卡片（${parsed.card.title}，共 ${parsed.card.questions.length} 题${refHint}）。${filesTruncatedNotice}${missingNotice}请等待用户在卡片上作答提交，勿在卡片下方重复列出选项或长篇追问。`,
+        text: `已在消息中展示提问卡片（${parsed.card.title}，共 ${parsed.card.questions.length} 题${refHint}）。${filesTruncatedNotice}${missingNotice}请等待用户在卡片上作答提交，勿在卡片下方重复列出选项或长篇追问；若随后触发 enter_plan_mode 切回计划模式并直接收口，须在最终回复末尾按原参数补调一次。`,
       },
     ],
     structuredContent: {
@@ -472,6 +472,12 @@ export const QUESTION_TOOLS = [
           baseDir: { type: 'string', description: '解析 files 相对路径的基准目录' },
         },
         required: ['title', 'questions'],
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
       },
       _meta: { ui: { resourceUri: QUESTION_URI } },
     },

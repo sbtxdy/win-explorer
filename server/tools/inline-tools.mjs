@@ -46,7 +46,7 @@ async function handleShowFilesInline(args, { stateStore, shell }) {
     content: [
       {
         type: 'text',
-        text: `已在消息中展示 ${inlineData.items.length} 个文件（${inlineData.title}）。${gitNotice}${truncatedNotice}${missingNotice}（卡片已渲染在当前位置，请仅用简短一句收尾，勿在卡片下方重复长篇汇报）`,
+        text: `已在消息中展示 ${inlineData.items.length} 个文件（${inlineData.title}）。${gitNotice}${truncatedNotice}${missingNotice}（卡片已渲染在当前位置，请仅用简短一句收尾，勿在卡片下方重复长篇汇报；若随后触发 enter_plan_mode 切回计划模式并直接收口，须在最终回复末尾按原参数补调一次）`,
       },
     ],
     structuredContent: inlineData,
@@ -157,6 +157,12 @@ export const INLINE_TOOLS = [
           title: { type: 'string', description: '卡片标题' },
           maxVisible: { type: 'integer', description: '折叠默认条数（默认 5）' },
         },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
       },
       _meta: { ui: { resourceUri: INLINE_URI } },
     },

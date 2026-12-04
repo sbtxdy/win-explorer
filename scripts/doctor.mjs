@@ -17,6 +17,7 @@ const RULES_NON_TOOL_TOKENS = new Set([
   'ask_question',
   'call_mcp_tool',
   'update_steps',
+  'enter_plan_mode',
 ]);
 
 function modelVisible(tool) {
