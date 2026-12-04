@@ -1,6 +1,6 @@
 {
   "name": "win-explorer",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "private": true,
   "type": "module",
   "description": "Zero-dependency Antigravity MCP App file explorer and interactive card plugin for Windows.",
