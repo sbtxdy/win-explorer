@@ -12,6 +12,8 @@ function createContextMenu({
   let closeCleanupSeq = 0;
   if (menuEl) {
     menuEl.inert = true;
+    menuEl.dataset.liquidGlass = '1';
+    window.WinExplorerMotion?.registerLiquidGlass?.(menuEl);
     if (typeof menuEl.getAttribute === 'function' && !menuEl.getAttribute('aria-label')) {
       menuEl.setAttribute('aria-label', '快捷操作菜单');
     }
@@ -251,6 +253,7 @@ function createContextMenu({
     menuEl.style.transition = '';
     menuEl.style.visibility = 'visible';
     menuEl.classList.add('open');
+    window.WinExplorerMotion?.registerLiquidGlass?.(menuEl);
     menuEl.focus({ preventScroll: true });
     if (focusFirst) {
       updateFocus(0, { keyboard: true });

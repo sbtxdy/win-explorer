@@ -125,7 +125,7 @@ test('rejected context falls back to clipboard and exposes failed copying for a 
     respond(commit, { structuredContent: { submission: { ...submission, deliveredVia: channel, messageUnconfirmed: true } } });
     await flush();
     assert.equal(env.elements.get('qcard').classList.contains('settled'), false);
-    assert.equal(env.elements.get('btn-retry-delivery').style.display, 'inline-block');
+    assert.equal(env.elements.get('btn-retry-delivery').style.display, 'inline-flex');
     assert.match(env.elements.get('q-body').querySelector('.q-empty').textContent, /查看对话记录/);
   }
 });

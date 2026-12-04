@@ -338,4 +338,80 @@ test('theme tokens meet WCAG contrast, avoid IACVT light-dark() values, and temp
   for (const name of usedIconStarts) {
     assert.ok(mappedDataIconStarts.has(name), `missing [data-icon-start="${name}"] mapping in ui/shared/theme.css`);
   }
+
+  // Visual Token, Hit-Target, High-Contrast & Liquid Glass Layering Guardrails
+  const targetMinPx = parseFloat(rootBlock.match(/--target-min:\s*([0-9.]+)px;/)?.[1] || 'NaN');
+  assert.ok(targetMinPx >= 28, `desktop --target-min (${targetMinPx}px) must be >= 28px`);
+  const coarseBlock = themeCss.match(/@media\s*\(pointer:\s*coarse\)\s*\{\s*:root\s*\{([\s\S]*?)\}/)?.[1] || '';
+  const coarseTargetPx = parseFloat(coarseBlock.match(/--target-min:\s*([0-9.]+)px;/)?.[1] || 'NaN');
+  const coarseCtrlSmPx = parseFloat(coarseBlock.match(/--ctrl-min-h-sm:\s*([0-9.]+)px;/)?.[1] || 'NaN');
+  assert.ok(coarseTargetPx >= 44 && coarseCtrlSmPx >= 44, `coarse pointer hit targets must be >= 44px`);
+
+  const borderControlStrong = parseColorToken('--border-control-strong');
+  const primarySolidHover = parseColorToken('--bg-primary-solid-hover');
+  assert.ok(borderControlStrong && primarySolidHover);
+  for (const mode of ['light', 'dark']) {
+    assert.ok(
+      contrastRatio(borderControlStrong[mode], bgPrimary[mode]) >= 3.0,
+      `${mode} --border-control-strong vs --bg-primary must be >= 3.0:1`
+    );
+    assert.ok(
+      contrastRatio(borderControlStrong[mode], bgSecondary[mode]) >= 3.0,
+      `${mode} --border-control-strong vs --bg-secondary must be >= 3.0:1`
+    );
+    assert.ok(
+      contrastRatio(primarySolidHover[mode], '#ffffff') >= 4.5,
+      `${mode} --bg-primary-solid-hover vs #ffffff must be >= 4.5:1`
+    );
+  }
+  assert.ok(
+    luminance(primarySolidHover.dark) > luminance(primarySolid.dark),
+    `dark --bg-primary-solid-hover (${primarySolidHover.dark}) must lighten vs --bg-primary-solid (${primarySolid.dark})`
+  );
+
+  const hcBlock = themeCss.match(/@media\s*\(prefers-contrast:\s*more\)\s*\{\s*:root\s*\{([\s\S]*?)\}/)?.[1] || '';
+  const parseHcToken = (name) => {
+    const line = hcBlock.match(new RegExp(`${name}:\\s*([^;]+);`))?.[1] || '';
+    const pair = line.match(/light-dark\(\s*(#[0-9a-fA-F]{6})\s*,\s*(#[0-9a-fA-F]{6})\s*\)/);
+    return pair ? { light: pair[1], dark: pair[2] } : null;
+  };
+  const hcPrim = parseHcToken('--text-primary');
+  const hcSec = parseHcToken('--text-secondary');
+  const hcTert = parseHcToken('--text-tertiary');
+  assert.ok(hcPrim && hcSec && hcTert, 'prefers-contrast: more must define AAA text hierarchy');
+  for (const mode of ['light', 'dark']) {
+    const pRatio = contrastRatio(hcPrim[mode], bgPrimary[mode]);
+    const sRatio = contrastRatio(hcSec[mode], bgPrimary[mode]);
+    const tRatio = contrastRatio(hcTert[mode], bgSecondary[mode]);
+    assert.ok(pRatio > sRatio && sRatio > tRatio, `${mode} prefers-contrast: more hierarchy inverted`);
+    assert.ok(tRatio >= 7.0, `${mode} prefers-contrast: more --text-tertiary vs --bg-secondary (${tRatio.toFixed(2)}) < 7.0:1`);
+  }
+
+  for (const [name, css] of [
+    ['theme.css', themeCss],
+    ['inline.css', inlineCss],
+    ['browser.css', browserCss],
+    ['question.css', questionCss],
+  ]) {
+    const cleaned = css
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/:root\s*\{[\s\S]*?\n\}/g, '')
+      .replace(/@media\s*\((?:prefers-contrast:\s*more|prefers-reduced-transparency:\s*reduce)\)\s*\{\s*:root\s*\{[\s\S]*?\n  \}/g, '');
+    assert.equal(
+      /#[0-9a-fA-F]{3,8}\b|%23[0-9a-fA-F]{3,6}/.test(cleaned),
+      false,
+      `${name} must not hardcode hex colors outside :root / accessibility token overrides`
+    );
+  }
+
+  const qFooterBlock = questionCss.match(/\.q-footer\s*\{([^}]*)\}/)?.[1] || '';
+  assert.equal(/backdrop-filter\s*:/.test(qFooterBlock), false, '.q-footer is a non-floating sibling and must not use backdrop-filter');
+  for (const [label, css, sel] of [
+    ['.diff-ln', inlineCss, /\.diff-ln\s*\{([^}]*)\}/],
+    ['#hint-text', browserCss, /#hint-text\s*\{([^}]*)\}/],
+    ['.root-chip.active .root-badge', browserCss, /\.root-chip\.active\s+\.root-badge\s*\{([^}]*)\}/],
+  ]) {
+    const body = css.match(sel)?.[1] || '';
+    assert.equal(/\bopacity\s*:\s*0\.[0-8]/.test(body), false, `${label} must not reduce contrast via opacity`);
+  }
 });

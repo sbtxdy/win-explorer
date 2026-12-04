@@ -59,6 +59,8 @@ function renderSqliteQuickLook(item, payload, viewState) {
 
   const selectWrap = document.createElement('div');
   selectWrap.className = 'ql-sqlite-picker';
+  const selectBox = document.createElement('span');
+  selectBox.className = 'select-wrap ql-sqlite-select-wrap';
   const select = document.createElement('select');
   select.className = 'ql-sqlite-select';
   select.setAttribute('aria-label', '选择数据表或视图');
@@ -79,7 +81,8 @@ function renderSqliteQuickLook(item, payload, viewState) {
       resetSchema: true,
     });
   });
-  selectWrap.appendChild(select);
+  selectBox.appendChild(select);
+  selectWrap.appendChild(selectBox);
   toolbar.appendChild(selectWrap);
 
   const actionsWrap = document.createElement('div');

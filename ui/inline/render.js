@@ -596,15 +596,15 @@ function render() {
   lastCheckedCount = checkedCount;
 
   const isSingleUnchecked = totalAll === 1 && checkedCount === 0 && !isFiltered;
-  elBtnClearCheck.style.display = checkedCount > 0 ? 'inline-block' : 'none';
+  elBtnClearCheck.style.display = checkedCount > 0 ? 'inline-flex' : 'none';
   setScopedButtonLabel(elBtnAttachAll, '引用', checkedCount > 0 ? `（已选 ${checkedCount}）` : (isSingleUnchecked ? '' : `（${scopeLabel}）`));
   elBtnAttachAll.classList.toggle('subtle-fill', checkedCount > 0);
-  elBtnAttachAll.style.display = Boolean(caps && caps.updateModelContext) && actionScope.length > 0 ? 'inline-block' : 'none';
+  elBtnAttachAll.style.display = Boolean(caps && caps.updateModelContext) && actionScope.length > 0 ? 'inline-flex' : 'none';
   setScopedButtonLabel(elBtnCopyFiles, '复制文件', checkedCount > 0 ? `（已选 ${existingScope.length}）` : (isSingleUnchecked ? '' : `（${scopeLabel}）`));
-  elBtnCopyFiles.style.display = existingScope.length > 0 ? 'inline-block' : 'none';
+  elBtnCopyFiles.style.display = existingScope.length > 0 ? 'inline-flex' : 'none';
   setScopedButtonLabel(elBtnCopyAll, '复制路径', checkedCount > 0 ? `（已选 ${checkedCount}）` : (isSingleUnchecked ? '' : `（${scopeLabel}）`));
-  elBtnCopyAll.style.display = actionScope.length > 0 ? 'inline-block' : 'none';
-  elBtnRefresh.style.display = totalAll || canRescanDir || canRescanArtifacts || canRescanGit ? 'inline-block' : 'none';
+  elBtnCopyAll.style.display = actionScope.length > 0 ? 'inline-flex' : 'none';
+  elBtnRefresh.style.display = totalAll || canRescanDir || canRescanArtifacts || canRescanGit ? 'inline-flex' : 'none';
   elBtnRefresh.title = canRescanGit
     ? '重新读取 git 改动列表与行数统计'
     : canRescanDir
@@ -613,7 +613,7 @@ function render() {
       ? '重新扫描最近 Antigravity 产出文件列表、大小和修改时间'
       : '重新检查文件是否存在、大小、修改时间和 git 状态';
   elBtnDir.title = state.sourceDir || '';
-  elBtnDir.style.display = state.sourceDir ? 'inline-block' : 'none';
+  elBtnDir.style.display = state.sourceDir ? 'inline-flex' : 'none';
   if (prevHdrRects && window.WinExplorerMotion) {
     window.WinExplorerMotion.playFlip(prevHdrRects, hdrFlipBtns, {
       duration: window.WinExplorerMotion.MOTION_DURATIONS.enterFast,
@@ -720,7 +720,7 @@ function render() {
     if (revealPanelEl) {
       window.WinExplorerMotion.animateClipReveal(revealPanelEl, {
         key: `inline-diff:${diffMotion.revealKey}`,
-        radius: '10px',
+        radius: '8px',
         duration: window.WinExplorerMotion.MOTION_DURATIONS.enterBase,
         easing: window.WinExplorerMotion.MOTION_EASINGS.springCrisp,
       });

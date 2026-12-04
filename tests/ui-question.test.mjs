@@ -232,7 +232,7 @@ test('question card supports optional single unselect, cancel-edit without losin
 
   // Enter edit mode -> skipped optional question remains unselected, and Cancel button is visible!
   env.elements.get('btn-edit-answer').dispatch('click');
-  assert.equal(env.elements.get('btn-cancel-edit').style.display, 'inline-block');
+  assert.equal(env.elements.get('btn-cancel-edit').style.display, 'inline-flex');
   assert.equal(bodyEl.querySelectorAll('.q-opt')[0].classList.contains('selected'), false);
 
   // Click Cancel -> restores settled receipt without sending any new message!
@@ -292,7 +292,7 @@ test('question card preserves edit drafts on alreadySubmitted conflict, escapes 
   reply(env, prep1.id, { structuredContent: { ok: true, alreadySubmitted: true, submission: v2Sub, formattedText: v2Sub.formattedText } });
   await flush();
   assert.equal(env.elements.get('qcard').classList.contains('settled'), false);
-  assert.equal(env.elements.get('btn-cancel-edit').style.display, 'inline-block');
+  assert.equal(env.elements.get('btn-cancel-edit').style.display, 'inline-flex');
   assert.equal(body.querySelector('.q-textarea').value, '刚写的长文不能丢');
 
   // Clicking submit again now sends updated previousDeliveryId = del-v2 and proceeds to delivery.
@@ -425,7 +425,7 @@ test('question card escapes evicted unsavedReceipt, guards concurrent/stale past
   reply(env, commitTransient.id, { isError: true, content: [{ type: 'text', text: '临时写入失败' }] });
   await flush();
   assert.ok(body.querySelector('.q-notice')?.textContent.includes('投递结果尚未保存'));
-  assert.equal(env.elements.get('btn-retry-delivery').style.display, 'inline-block');
+  assert.equal(env.elements.get('btn-retry-delivery').style.display, 'inline-flex');
   assert.equal(env.elements.get('btn-retry-delivery').textContent, '重试保存回执');
   assert.equal(env.elements.get('btn-retry-delivery').disabled, false);
   assert.equal(env.elements.get('btn-edit-answer').disabled, true);
@@ -975,7 +975,7 @@ test('question card restores focus when hiding edit/cancel buttons or removing p
   assert.strictEqual(env.sandbox.document.activeElement, btnCancel);
   btnCancel.click();
   assert.equal(btnCancel.style.display, 'none');
-  assert.equal(btnEdit.style.display, 'inline-block');
+  assert.equal(btnEdit.style.display, 'inline-flex');
   assert.strictEqual(env.sandbox.document.activeElement, btnEdit);
 
   // 5) When first question has no customOpen (preset selection), "修改重填" routes focus to the first option button.
@@ -1456,13 +1456,13 @@ test('question lightbox closes ctxMenu, shows in-dialog action feedback + ariaNo
   const btnEdit = env.elements.get('btn-edit-answer');
   const btnCancel = env.elements.get('btn-cancel-edit');
   btnEdit.click();
-  assert.equal(btnCancel.style.display, 'inline-block');
+  assert.equal(btnCancel.style.display, 'inline-flex');
   assert.equal(btnCancel.disabled, false);
 
   env.elements.get('btn-pick-global').click();
   assert.equal(btnCancel.disabled, true);
   btnCancel.click();
-  assert.equal(btnCancel.style.display, 'inline-block', 'cancel-edit click must be ignored while picking');
+  assert.equal(btnCancel.style.display, 'inline-flex', 'cancel-edit click must be ignored while picking');
   const pickReq = env.posted.filter((m) => m.params?.name === 'pick_local_files').at(-1);
   reply(env, pickReq.id, { structuredContent: { cancelled: true, items: [] } });
   await flush();
@@ -1638,7 +1638,7 @@ test('question card hides empty q-header-actions container in active state and s
 
   // Edit-resubmit state keeps header actions visible for btn-cancel-edit.
   env.elements.get('btn-edit-answer').click();
-  assert.equal(env.elements.get('btn-cancel-edit').style.display, 'inline-block');
+  assert.equal(env.elements.get('btn-cancel-edit').style.display, 'inline-flex');
   assert.equal(headerActions.style.display, 'flex');
 
   // Cancelling edit returns to settled receipt where header actions remain visible.
@@ -2258,14 +2258,14 @@ test('question UX polish: multi-question progress, attachment undo submit guard,
   env.elements.get('btn-cancel-edit').click();
 
   const btnRestore = env.elements.get('btn-restore-edit');
-  assert.equal(btnRestore.style.display, 'inline-block');
+  assert.equal(btnRestore.style.display, 'inline-flex');
 
   // Copying answer overwrites status bar, yet #btn-restore-edit remains visible & clickable!
   env.elements.get('btn-copy-answer').click();
   const copyAnswerReq = env.posted.findLast((m) => m.params?.name === 'copy_text_to_clipboard');
   reply(env, copyAnswerReq.id, { structuredContent: { ok: true } });
   await flush();
-  assert.equal(btnRestore.style.display, 'inline-block');
+  assert.equal(btnRestore.style.display, 'inline-flex');
 
   btnRestore.click();
   assert.equal(bodyEl.querySelector('.q-textarea').value, '修改后的未提交内容');

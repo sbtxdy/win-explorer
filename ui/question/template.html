@@ -12,7 +12,7 @@
 </head>
 <body>
   <div class="qcard" id="qcard">
-    <div class="q-header">
+    <header class="q-header">
       <div class="q-title-wrap">
         <span class="q-kind-badge" id="q-kind-badge">提问</span>
         <h1 class="q-title" id="q-title">正在加载提问卡片…</h1>
@@ -25,7 +25,7 @@
         <button class="hdr-btn subtle-fill" id="btn-retry-delivery" type="button" data-icon-start="refresh" style="display:none;">重试发送</button>
         <button class="hdr-btn" id="btn-copy-answer" type="button" data-icon-start="copy" style="display:none;">复制回答</button>
       </div>
-    </div>
+    </header>
 
     <div class="q-subtitle is-hidden" id="q-subtitle" style="display:none;"></div>
 
@@ -43,17 +43,17 @@
       <div class="file-chip-list" id="extra-files-list"></div>
     </div>
 
-    <div class="q-footer" id="q-footer" style="display:none;">
+    <footer class="q-footer" id="q-footer" style="display:none;">
       <div class="q-footer-left">
-        <button class="q-btn subtle" id="btn-paste-global" type="button" data-icon-start="clip" title="从剪贴板粘贴文件或截图作为整卡附带参考（也可直接按 Ctrl+V）">附带粘贴</button>
-        <button class="q-btn subtle" id="btn-pick-global" type="button" data-icon-start="folder" title="选择本地文件作为整卡附带参考">附带文件</button>
+        <button class="q-btn subtle" id="btn-paste-global" type="button" data-icon-start="clip" title="从剪贴板粘贴文件或截图作为整卡附带参考（也可直接按 Ctrl+V）">粘贴附件</button>
+        <button class="q-btn subtle" id="btn-pick-global" type="button" data-icon-start="folder" title="选择本地文件作为整卡附带参考">添加附件</button>
         <span class="q-footer-hint">Ctrl+V 粘贴附件 · Ctrl+Enter 提交</span>
       </div>
       <div class="q-footer-actions">
         <button class="q-btn" id="btn-attach" type="button" title="将当前回答引用到下一条消息，方便继续补充说明">引用到对话</button>
         <button class="q-btn primary" id="btn-submit" type="button">提交并发送</button>
       </div>
-    </div>
+    </footer>
 
     <div class="status-bar" id="status-bar" role="status" aria-live="polite" aria-atomic="true"></div>
   </div>
@@ -81,7 +81,7 @@
     </div>
   </dialog>
 
-  <div class="ctx-menu" id="ctx-menu" role="menu" tabindex="-1"></div>
+  <div class="ctx-menu" id="ctx-menu" data-liquid-glass="1" role="menu" tabindex="-1"></div>
 
   <script>
 /*__SHARED_JS__*/

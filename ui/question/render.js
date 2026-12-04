@@ -1048,16 +1048,16 @@ function render() {
     !showUnsaved &&
     Boolean(state.restorableEditDraft && state.restorableEditDraft.cardId === state.card.cardId);
   const showHeaderActions = settled || showCancelEdit;
-  elBtnRetry.style.display = settled && (!sent || showUnsaved) ? 'inline-block' : 'none';
+  elBtnRetry.style.display = settled && (!sent || showUnsaved) ? 'inline-flex' : 'none';
   elBtnRetry.textContent = showUnsaved ? '重试保存回执' : '重试发送';
   elTitle.textContent = state.card.title || '方案确认';
   syncQuestionProgressUi();
-  elBtnCancelEdit.style.display = showCancelEdit ? 'inline-block' : 'none';
+  elBtnCancelEdit.style.display = showCancelEdit ? 'inline-flex' : 'none';
   if (elBtnRestoreEdit) {
-    elBtnRestoreEdit.style.display = showRestoreEdit ? 'inline-block' : 'none';
+    elBtnRestoreEdit.style.display = showRestoreEdit ? 'inline-flex' : 'none';
   }
-  elBtnEditAnswer.style.display = settled ? 'inline-block' : 'none';
-  elBtnCopyAnswer.style.display = settled ? 'inline-block' : 'none';
+  elBtnEditAnswer.style.display = settled ? 'inline-flex' : 'none';
+  elBtnCopyAnswer.style.display = settled ? 'inline-flex' : 'none';
   elHeaderActions.style.display = showHeaderActions ? 'flex' : 'none';
   elHeaderActions.classList.toggle('is-hidden', !showHeaderActions);
 

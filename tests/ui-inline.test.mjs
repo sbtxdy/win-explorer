@@ -241,7 +241,7 @@ test('inline card restores keyboard focus to status filter chip after re-render'
   firstChk.checked = true;
   firstChk.dispatch('change');
   const btnClearCheck = env.elements.get('btn-clear-check');
-  assert.equal(btnClearCheck.style.display, 'inline-block');
+  assert.equal(btnClearCheck.style.display, 'inline-flex');
   btnClearCheck.focus();
   btnClearCheck.click();
   assert.equal(btnClearCheck.style.display, 'none');
@@ -263,7 +263,7 @@ test('inline card rescans artifacts mode even when empty and preserves refresh b
 
   const btnRefresh = env.elements.get('btn-refresh');
   const btnOpenDir = env.elements.get('btn-open-dir');
-  assert.equal(btnRefresh.style.display, 'inline-block');
+  assert.equal(btnRefresh.style.display, 'inline-flex');
   assert.match(btnRefresh.title, /最近 Antigravity 产出/);
 
   // 1) Refreshing empty artifacts mode calls refresh_inline_files({ mode: 'artifacts' }) and restores focus to btn-refresh.
@@ -1060,7 +1060,7 @@ test('inline card offers line-ref and Markdown link copy, shows status chips for
   env.emitWindowEvent('keydown', { key: 'ArrowUp' });
   env.emitWindowEvent('keydown', { key: ' ' });
   assert.equal(env.elements.get('btn-attach-all').textContent, '引用（已选 1）');
-  assert.equal(env.elements.get('btn-clear-check').style.display, 'inline-block');
+  assert.equal(env.elements.get('btn-clear-check').style.display, 'inline-flex');
 
   env.elements.get('btn-attach-all').click();
   const attachReq = env.posted.find((m) => m.method === 'ui/update-model-context');
@@ -1100,7 +1100,7 @@ test('inline capability race, status filter and refresh preserve user selections
   reply(env, env.posted[0].id, { hostCapabilities: { updateModelContext: {} } });
   await flush();
   const el = (id) => env.elements.get(id);
-  assert.equal(el('btn-attach-all').style.display, 'inline-block');
+  assert.equal(el('btn-attach-all').style.display, 'inline-flex');
   el('collapse-bar').click();
   const filterBtns = el('status-filters').querySelectorAll('button');
   assert.equal(filterBtns[0].textContent, '全部 (12)');

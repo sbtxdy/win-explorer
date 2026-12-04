@@ -17,7 +17,7 @@
   border-bottom: 1px solid var(--border-hairline);
 }
 
-.header:has(+ .subbar > .visible) {
+.header:has(+ .subbar > :where(.visible, [style*="flex"])) {
   border-bottom-color: transparent;
   padding-bottom: var(--space-1-5);
 }
@@ -196,7 +196,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1-5);
-  min-block-size: max(28px, var(--target-min));
+  min-block-size: var(--ctrl-min-h);
   font: inherit;
   font-size: var(--fs-sub);
   font-weight: var(--fw-medium);
@@ -253,7 +253,7 @@
 }
 
 .filter-input {
-  min-block-size: max(26px, var(--target-min));
+  min-block-size: var(--ctrl-min-h);
   padding-inline-start: calc(var(--space-6) + var(--space-1));
 }
 
@@ -300,7 +300,7 @@
   justify-content: center;
   gap: var(--space-1-5);
   width: 100%;
-  min-block-size: max(34px, var(--target-min));
+  min-block-size: var(--row-min-h-compact);
   border: none;
   border-top: 1px solid var(--border-hairline);
   background: var(--bg-primary);
@@ -367,7 +367,7 @@
     animation: inlineGroupExpand var(--motion-dur-enter-fast) var(--motion-ease-spring-crisp) both;
   }
 
-  .row-check:active {
+  .row-check:active::before {
     transform: scale(0.88);
     transition-duration: var(--motion-dur-press);
   }
@@ -393,30 +393,78 @@
 }
 
 .row-check {
-  width: 15px;
-  height: 15px;
-  margin: 0;
+  appearance: none;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: var(--target-min);
+  block-size: var(--target-min);
+  margin: -6px;
+  padding: 0;
+  border: none;
+  background: transparent;
   flex-shrink: 0;
   cursor: pointer;
-  opacity: 0.78;
+}
+
+.row-check::before {
+  content: "";
+  inline-size: 16px;
+  block-size: 16px;
+  border-radius: var(--radius-2xs);
+  border: 1.5px solid var(--border-control-strong);
+  background: var(--bg-primary);
   transition:
-    opacity var(--motion-dur-enter-fast) var(--motion-ease-out),
+    border-color var(--motion-dur-micro) var(--motion-ease-out),
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
     transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
+}
+
+.row-check::after {
+  content: "";
+  position: absolute;
+  inline-size: 10px;
+  block-size: 10px;
+  background-color: var(--text-on-solid);
+  mask: var(--icon-check) no-repeat center / contain;
+  opacity: 0;
+  transform: scale(0.5);
+  pointer-events: none;
+  forced-color-adjust: none;
+  transition:
+    opacity var(--motion-dur-micro) var(--motion-ease-out),
+    transform var(--motion-dur-spring-tactile) var(--motion-ease-spring-tactile);
+}
+
+.row-check:hover::before {
+  border-color: var(--ring-primary);
+}
+
+.row-check:checked::before {
+  border-color: var(--bg-primary-solid);
+  background: var(--bg-primary-solid);
+}
+
+.row-check:checked::after {
+  opacity: 1;
+  transform: scale(1);
 }
 
 @media (pointer: coarse) {
   .row-check {
-    width: 20px;
-    height: 20px;
+    margin: -12px;
   }
-}
 
-.row:hover .row-check,
-.row:focus-within .row-check,
-.row.selected .row-check,
-.row.checked .row-check,
-.row-check:checked {
-  opacity: 1;
+  .row-check::before {
+    inline-size: 20px;
+    block-size: 20px;
+  }
+
+  .row-check::after {
+    inline-size: 12px;
+    block-size: 12px;
+  }
 }
 
 .icon {
@@ -529,8 +577,10 @@
 }
 
 button.diffstat.is-clickable {
-  padding: 1px var(--space-1);
-  margin: -1px calc(var(--space-1) * -1);
+  min-block-size: var(--ctrl-min-h);
+  min-inline-size: var(--target-min);
+  padding: var(--space-0-5) var(--space-1-5);
+  margin: -4px calc(var(--space-1) * -1);
   border: none;
   border-radius: var(--radius-xs);
   background: transparent;
@@ -563,9 +613,9 @@ button.diffstat.is-clickable[aria-expanded="true"] {
 
 /* Concentric Inline Diff Panel */
 .diff-panel {
-  margin: var(--space-1) var(--space-2-5) var(--space-2) calc(var(--space-2-5) + 15px + var(--space-2-5));
+  margin: var(--space-1) var(--space-2-5) var(--space-2) calc(var(--space-2-5) + 16px + var(--space-2-5));
   border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-item);
   background: var(--bg-secondary);
   overflow: hidden;
   user-select: text;
@@ -610,7 +660,7 @@ button.diffstat.is-clickable[aria-expanded="true"] {
 }
 
 .diff-wrap-btn[aria-pressed="true"]:hover:not(:disabled) {
-  background: color-mix(in oklab, var(--bg-info) 82%, var(--ring-primary) 18%);
+  background: var(--bg-info-hover);
   color: var(--text-info);
 }
 
@@ -629,7 +679,7 @@ button.diffstat.is-clickable[aria-expanded="true"] {
   padding: var(--space-1) 0 var(--space-2);
   font-family: var(--font-mono-ui);
   font-size: var(--fs-caption);
-  line-height: 1.54;
+  line-height: var(--lh-code);
   background: var(--bg-primary);
 }
 
@@ -657,7 +707,6 @@ button.diffstat.is-clickable[aria-expanded="true"] {
   text-align: end;
   font-variant-numeric: tabular-nums;
   color: var(--text-tertiary);
-  opacity: 0.72;
   user-select: none;
 }
 
@@ -698,7 +747,7 @@ button.diffstat.is-clickable[aria-expanded="true"] {
 }
 
 .diff-line.add {
-  background: color-mix(in oklab, var(--bg-success) 72%, var(--bg-primary));
+  background: var(--diff-bg-add);
 }
 
 .diff-line.add .diff-code {
@@ -706,7 +755,7 @@ button.diffstat.is-clickable[aria-expanded="true"] {
 }
 
 .diff-line.del {
-  background: color-mix(in oklab, var(--bg-danger) 72%, var(--bg-primary));
+  background: var(--diff-bg-del);
 }
 
 .diff-line.del .diff-code {
@@ -744,7 +793,7 @@ button.diffstat.is-clickable[aria-expanded="true"] {
 .sub-path {
   font-family: var(--font-mono-ui);
   font-size: var(--fs-micro);
-  letter-spacing: 0;
+  letter-spacing: var(--ls-mono);
   color: var(--text-tertiary);
 }
 
@@ -752,7 +801,7 @@ button.diffstat.is-clickable[aria-expanded="true"] {
 .size {
   font-family: var(--font-mono-ui);
   font-size: var(--fs-caption);
-  letter-spacing: 0;
+  letter-spacing: var(--ls-mono);
   font-variant-numeric: tabular-nums;
   color: var(--text-tertiary);
   flex-shrink: 0;
@@ -845,5 +894,19 @@ button.diffstat.is-clickable[aria-expanded="true"] {
   .row.checked {
     outline: 2px solid Highlight;
     outline-offset: -2px;
+  }
+
+  .row-check::before {
+    border-color: ButtonText;
+    background: Canvas;
+  }
+
+  .row-check:checked::before {
+    border-color: Highlight;
+    background: Highlight;
+  }
+
+  .row-check:checked::after {
+    background-color: HighlightText;
   }
 }

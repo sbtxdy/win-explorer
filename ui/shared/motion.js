@@ -948,6 +948,7 @@ function attachZoomPanSurface(
     hudBtn = document.createElement('button');
     hudBtn.type = 'button';
     hudBtn.className = 'zoom-hud';
+    hudBtn.dataset.liquidGlass = '1';
     hudBtn.tabIndex = -1;
     hudBtn.inert = true;
     hudBtn.setAttribute('aria-hidden', 'true');
@@ -959,6 +960,7 @@ function attachZoomPanSurface(
       setZoom(1);
     });
     viewportEl.appendChild(hudBtn);
+    registerLiquidGlass(hudBtn);
   }
 
   function getBounds(s = scale) {
@@ -1491,9 +1493,154 @@ function attachHorizontalRubberBand(scrollEl) {
   };
 }
 
-// Auto-initialize zero-latency tactile press when loaded in a real document.
+// --- 9. Liquid Glass Surface Refraction Engine (80,000 CSS px² Circuit-Breaker) ---
+const GLASS_REFRACT_MAX_AREA = 80000;
+const liquidGlassElements = new Set();
+let liquidGlassObserver = null;
+let liquidGlassInitialized = false;
+
+function allowLiquidGlassRefraction() {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  return !(
+    window.matchMedia('(prefers-reduced-transparency: reduce)').matches ||
+    window.matchMedia('(prefers-contrast: more)').matches ||
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
+    window.matchMedia('(forced-colors: active)').matches
+  );
+}
+
+function ensureLiquidGlassFilterSvg() {
+  if (typeof document === 'undefined' || typeof document.createElementNS !== 'function') return;
+  if (typeof document.querySelector === 'function' && document.querySelector('svg[data-win-liquid-glass="1"]')) return;
+  const svgNs = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(svgNs, 'svg');
+  svg.id = 'win-liquid-glass-svg';
+  svg.dataset.winLiquidGlass = '1';
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('width', '0');
+  svg.setAttribute('height', '0');
+  svg.style.cssText = 'position:fixed;width:0;height:0;pointer-events:none;overflow:hidden;';
+
+  const defs = document.createElementNS(svgNs, 'defs');
+  const filter = document.createElementNS(svgNs, 'filter');
+  filter.id = 'win-liquid-glass';
+  filter.setAttribute('x', '0%');
+  filter.setAttribute('y', '0%');
+  filter.setAttribute('width', '100%');
+  filter.setAttribute('height', '100%');
+  filter.setAttribute('color-interpolation-filters', 'sRGB');
+
+  // Neutral #808080 center (~84%) prevents text warping; gentle bezel gradient refracts only the outer rim.
+  const bevelDataUri =
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'%3E" +
+    "%3Cdefs%3E%3ClinearGradient id='gx' x1='0%25' y1='0%25' x2='100%25' y2='0%25'%3E" +
+    "%3Cstop offset='0%25' stop-color='%23ff8080' stop-opacity='0.7'/%3E%3Cstop offset='8%25' stop-color='%23808080' stop-opacity='0'/%3E" +
+    "%3Cstop offset='92%25' stop-color='%23808080' stop-opacity='0'/%3E%3Cstop offset='100%25' stop-color='%23008080' stop-opacity='0.7'/%3E%3C/linearGradient%3E" +
+    "%3ClinearGradient id='gy' x1='0%25' y1='0%25' x2='0%25' y2='100%25'%3E" +
+    "%3Cstop offset='0%25' stop-color='%2380ff80' stop-opacity='0.7'/%3E%3Cstop offset='10%25' stop-color='%23808080' stop-opacity='0'/%3E" +
+    "%3Cstop offset='90%25' stop-color='%23808080' stop-opacity='0'/%3E%3Cstop offset='100%25' stop-color='%23800080' stop-opacity='0.7'/%3E%3C/linearGradient%3E%3C/defs%3E" +
+    "%3Crect width='100' height='100' fill='%23808080'/%3E" +
+    "%3Crect width='100' height='100' fill='url(%23gx)'/%3E" +
+    "%3Crect width='100' height='100' fill='url(%23gy)'/%3E%3C/svg%3E";
+
+  const feImage = document.createElementNS(svgNs, 'feImage');
+  feImage.setAttribute('href', bevelDataUri);
+  feImage.setAttribute('x', '0');
+  feImage.setAttribute('y', '0');
+  feImage.setAttribute('width', '100%');
+  feImage.setAttribute('height', '100%');
+  feImage.setAttribute('preserveAspectRatio', 'none');
+  feImage.setAttribute('result', 'bevelMap');
+
+  const feDisp = document.createElementNS(svgNs, 'feDisplacementMap');
+  feDisp.setAttribute('in', 'SourceGraphic');
+  feDisp.setAttribute('in2', 'bevelMap');
+  feDisp.setAttribute('scale', '4');
+  feDisp.setAttribute('xChannelSelector', 'R');
+  feDisp.setAttribute('yChannelSelector', 'G');
+
+  filter.appendChild(feImage);
+  filter.appendChild(feDisp);
+  defs.appendChild(filter);
+  svg.appendChild(defs);
+  const host = document.body || document.documentElement;
+  if (host && typeof host.appendChild === 'function') {
+    host.appendChild(svg);
+  }
+}
+
+function evaluateLiquidGlassElement(el) {
+  if (!el || !el.dataset) return;
+  if (el.isConnected === false) {
+    liquidGlassElements.delete(el);
+    return;
+  }
+  const rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+  const area = rect ? rect.width * rect.height : 0;
+  const allow = allowLiquidGlassRefraction();
+  el.dataset.glassRefract = allow && area > 0 && area <= GLASS_REFRACT_MAX_AREA ? 'on' : 'off';
+}
+
+function registerLiquidGlass(el) {
+  if (!el || !el.dataset) return;
+  if (!el.dataset.liquidGlass) el.dataset.liquidGlass = '1';
+  liquidGlassElements.add(el);
+  if (liquidGlassInitialized) {
+    if (liquidGlassObserver) liquidGlassObserver.observe(el);
+    evaluateLiquidGlassElement(el);
+  }
+}
+
+function initLiquidGlass() {
+  if (
+    typeof document === 'undefined' ||
+    typeof document.createElementNS !== 'function' ||
+    typeof ResizeObserver !== 'function' ||
+    typeof window === 'undefined' ||
+    typeof window.matchMedia !== 'function'
+  ) {
+    return;
+  }
+  ensureLiquidGlassFilterSvg();
+  if (!liquidGlassInitialized) {
+    liquidGlassInitialized = true;
+    liquidGlassObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry && entry.target) evaluateLiquidGlassElement(entry.target);
+      }
+    });
+    const refreshAll = () => {
+      for (const el of Array.from(liquidGlassElements)) {
+        evaluateLiquidGlassElement(el);
+      }
+    };
+    for (const mq of [
+      '(prefers-reduced-transparency: reduce)',
+      '(prefers-contrast: more)',
+      '(prefers-reduced-motion: reduce)',
+      '(forced-colors: active)',
+    ]) {
+      const mql = window.matchMedia(mq);
+      if (mql && typeof mql.addEventListener === 'function') {
+        mql.addEventListener('change', refreshAll);
+      }
+    }
+  }
+  if (typeof document.querySelectorAll === 'function') {
+    for (const el of document.querySelectorAll('[data-liquid-glass]')) {
+      registerLiquidGlass(el);
+    }
+  }
+}
+
+// Auto-initialize zero-latency tactile press & liquid glass when loaded in a real document.
 if (typeof document !== 'undefined') {
   initTactilePress(document);
+  if (document.readyState === 'loading' && typeof document.addEventListener === 'function') {
+    document.addEventListener('DOMContentLoaded', initLiquidGlass, { once: true });
+  } else {
+    initLiquidGlass();
+  }
 }
 
 window.WinExplorerMotion = {
@@ -1504,6 +1651,8 @@ window.WinExplorerMotion = {
   rubberBandOffset,
   stepSpring,
   initTactilePress,
+  initLiquidGlass,
+  registerLiquidGlass,
   moveSlidingIndicator,
   captureRects,
   playFlip,

@@ -683,7 +683,7 @@ function toggleDiff(item) {
         scrollContainer: elList,
         overlayHost: elCard,
         mode: 'clip-up',
-        radius: '10px',
+        radius: '8px',
         duration: window.WinExplorerMotion.MOTION_DURATIONS.exitBase,
       });
     }

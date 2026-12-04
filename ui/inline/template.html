@@ -12,7 +12,7 @@
 </head>
 <body>
   <div class="card" id="card">
-    <div class="header">
+    <header class="header">
       <div class="title-wrap">
         <h1 class="title" id="title">产出文件列表</h1>
         <span class="count-pill" id="count-pill" style="display:none;"></span>
@@ -26,7 +26,7 @@
         <button class="hdr-btn" id="btn-open-dir" type="button" data-icon-start="folder" style="display:none;"><span class="hdr-btn-scope">打开</span><span>目录</span></button>
         <button class="hdr-btn" id="btn-refresh" type="button" data-icon-start="refresh" title="重新检查文件是否存在、大小和修改时间 (F5)" style="display:none;"><span class="hdr-btn-scope">刷新</span></button>
       </div>
-    </div>
+    </header>
     <div class="subbar">
       <div class="status-filters" id="status-filters" style="display:none;" role="group" aria-label="按文件状态筛选"></div>
       <div class="filter-bar search-field" id="filter-bar" style="display:none;">
@@ -41,7 +41,7 @@
     <div class="status-bar" id="status-bar" role="status" aria-live="polite" aria-atomic="true"></div>
   </div>
 
-  <div class="ctx-menu" id="ctx-menu" role="menu" tabindex="-1"></div>
+  <div class="ctx-menu" id="ctx-menu" data-liquid-glass="1" role="menu" tabindex="-1"></div>
 
   <script>
 /*__SHARED_JS__*/

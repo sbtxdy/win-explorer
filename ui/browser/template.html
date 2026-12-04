@@ -12,7 +12,8 @@
 </head>
 <body>
   <div class="app" id="app">
-    <div class="header">
+    <header class="header">
+      <h1 class="sr-only">文件浏览器</h1>
       <div class="tabs" id="tabs" role="tablist" aria-label="浏览视图">
         <span class="tabs-indicator" id="tabs-indicator" aria-hidden="true"></span>
         <button class="tab-btn active" id="tab-dir" type="button" role="tab" aria-selected="true" tabindex="0">目录浏览</button>
@@ -24,7 +25,7 @@
         <button class="icon-btn ui-icon" id="btn-refresh" type="button" data-icon="refresh" title="刷新列表 (F5)" aria-label="刷新列表"></button>
         <button class="icon-btn ui-icon" id="btn-prefs" type="button" data-icon="settings" title="偏好设置" aria-label="偏好设置" aria-expanded="false" aria-controls="prefs-bar"></button>
       </div>
-    </div>
+    </header>
 
     <div class="roots-bar" id="roots-bar"></div>
 
@@ -35,27 +36,33 @@
       </label>
       <label class="prefs-label" for="sel-folder-dbl">
         双击文件夹：
-        <select class="select-sort" id="sel-folder-dbl">
-          <option value="enter">进入目录</option>
-          <option value="reveal">在资源管理器定位</option>
-        </select>
+        <span class="select-wrap">
+          <select class="select-sort" id="sel-folder-dbl">
+            <option value="enter">进入目录</option>
+            <option value="reveal">在资源管理器定位</option>
+          </select>
+        </span>
       </label>
       <label class="prefs-label" for="sel-terminal-app">
         终端引擎：
-        <select class="select-sort" id="sel-terminal-app">
-          <option value="auto">自动</option>
-          <option value="wt">Windows Terminal</option>
-          <option value="pwsh">PowerShell 7</option>
-          <option value="gitbash">Git Bash</option>
-          <option value="powershell">Windows PowerShell</option>
-        </select>
+        <span class="select-wrap">
+          <select class="select-sort" id="sel-terminal-app">
+            <option value="auto">自动</option>
+            <option value="wt">Windows Terminal</option>
+            <option value="pwsh">PowerShell 7</option>
+            <option value="gitbash">Git Bash</option>
+            <option value="powershell">Windows PowerShell</option>
+          </select>
+        </span>
       </label>
       <label class="prefs-label" id="wrap-wt-mode" for="sel-wt-mode">
         Terminal 窗口：
-        <select class="select-sort" id="sel-wt-mode">
-          <option value="new_tab">复用窗口新建标签页</option>
-          <option value="new_window">新建独立窗口</option>
-        </select>
+        <span class="select-wrap">
+          <select class="select-sort" id="sel-wt-mode">
+            <option value="new_tab">复用窗口新建标签页</option>
+            <option value="new_window">新建独立窗口</option>
+          </select>
+        </span>
       </label>
       <div class="prefs-maintenance">
         <button class="pill-btn" id="btn-clear-invalid-pins" style="display:none;" type="button"></button>
@@ -83,16 +90,18 @@
           <button class="search-field-clear ui-icon" id="btn-clear-search" type="button" style="display:none;" data-icon="close" aria-label="清除筛选"></button>
         </div>
         <button class="pill-btn toggle-btn" id="btn-recursive" type="button" aria-pressed="false" title="搜索时向下递归扫描最多 4 层子目录（2 秒超时保护）">含子目录</button>
-        <select class="select-sort" id="sel-sort" title="排序方式" aria-label="排序方式">
-          <option value="name:asc">名称 ↑</option>
-          <option value="name:desc">名称 ↓</option>
-          <option value="mtime:desc">最新修改 ↓</option>
-          <option value="mtime:asc">最早修改 ↑</option>
-          <option value="size:desc">大小 ↓</option>
-          <option value="size:asc">大小 ↑</option>
-          <option value="ext:asc">类型 ↑</option>
-          <option value="ext:desc">类型 ↓</option>
-        </select>
+        <span class="select-wrap">
+          <select class="select-sort" id="sel-sort" title="排序方式" aria-label="排序方式">
+            <option value="name:asc">名称 ↑</option>
+            <option value="name:desc">名称 ↓</option>
+            <option value="mtime:desc">最新修改 ↓</option>
+            <option value="mtime:asc">最早修改 ↑</option>
+            <option value="size:desc">大小 ↓</option>
+            <option value="size:asc">大小 ↑</option>
+            <option value="ext:asc">类型 ↑</option>
+            <option value="ext:desc">类型 ↓</option>
+          </select>
+        </span>
       </div>
       <div class="loading-bar" id="loading-bar" aria-hidden="true"></div>
     </div>
@@ -102,11 +111,11 @@
       <span id="count-text">0 项</span>
     </div>
 
-    <div class="list-container" id="list-container" role="tabpanel" aria-labelledby="tab-dir" tabindex="0">
+    <main class="list-container" id="list-container" role="tabpanel" aria-labelledby="tab-dir" tabindex="0">
       <div class="empty-state">正在连接文件浏览器服务…</div>
-    </div>
+    </main>
 
-    <div class="batch-bar" id="batch-bar" role="toolbar" focusgroup="toolbar wrap" aria-label="批量文件操作" aria-controls="list-container" style="display:none;">
+    <div class="batch-bar" id="batch-bar" data-liquid-glass="1" role="toolbar" focusgroup="toolbar wrap" aria-label="批量文件操作" aria-controls="list-container" style="display:none;">
       <span class="batch-count" id="batch-count">已选 0 项</span>
       <div class="batch-actions batch-main-group" role="group" aria-label="已选操作">
         <button class="pill-btn primary" id="btn-batch-attach" type="button" data-icon-start="quote">引用到对话</button>
@@ -120,7 +129,7 @@
       <span class="batch-sep" role="separator" aria-orientation="vertical"></span>
       <div class="batch-actions batch-ctrl-group" role="group" aria-label="选择控制">
         <button class="pill-btn" id="btn-batch-select-all" type="button">全选</button>
-        <button class="pill-btn" id="btn-batch-clear" type="button">取消</button>
+        <button class="pill-btn" id="btn-batch-clear" type="button">取消选择</button>
       </div>
     </div>
   </div>
@@ -164,12 +173,12 @@
     </div>
     <div class="action-dialog-foot win-modal-foot">
       <button class="pill-btn" id="btn-action-cancel" type="button">取消</button>
-      <button class="pill-btn primary" id="btn-action-confirm" type="button">确认</button>
+      <button class="pill-btn primary" id="btn-action-confirm" type="button">继续</button>
     </div>
   </dialog>
 
-  <div class="ctx-menu" id="ctx-menu" role="menu" tabindex="-1"></div>
-  <div class="toast" id="toast" popover="manual" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div class="ctx-menu" id="ctx-menu" data-liquid-glass="1" role="menu" tabindex="-1"></div>
+  <div class="toast" id="toast" data-liquid-glass="1" popover="manual" role="status" aria-live="polite" aria-atomic="true"></div>
 
   <script>
 /*__SHARED_JS__*/

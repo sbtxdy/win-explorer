@@ -88,7 +88,7 @@ html, body {
 }
 
 .tab-btn {
-  min-block-size: max(26px, var(--target-min));
+  min-block-size: var(--ctrl-min-h);
   padding: var(--space-1) var(--space-3);
   font-size: var(--fs-sub);
   letter-spacing: var(--ls-sub);
@@ -198,7 +198,7 @@ html, body {
 }
 
 .pill-btn.primary:hover:not(:disabled) {
-  background: color-mix(in oklab, var(--bg-info) 82%, var(--ring-primary) 18%);
+  background: var(--bg-info-hover);
   color: var(--text-info);
 }
 
@@ -209,7 +209,7 @@ html, body {
 }
 
 .pill-btn.danger-btn:hover:not(:disabled) {
-  background: color-mix(in oklab, var(--bg-danger) 82%, var(--text-danger) 18%);
+  background: var(--bg-danger-hover);
   color: var(--text-danger);
 }
 
@@ -247,7 +247,7 @@ html, body {
 }
 
 .icon-btn.active:hover:not(:disabled) {
-  background: color-mix(in oklab, var(--bg-info) 82%, var(--ring-primary) 18%);
+  background: var(--bg-info-hover);
   color: var(--text-info);
 }
 
@@ -307,8 +307,10 @@ html, body {
 .root-chip {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: var(--space-1);
-  min-block-size: max(26px, var(--target-min));
+  min-inline-size: var(--target-min);
+  min-block-size: var(--ctrl-min-h);
   padding: var(--space-1) var(--space-2-5);
   border: none;
   border-radius: var(--radius-pill);
@@ -356,7 +358,7 @@ html, body {
 }
 
 .root-chip.active:hover:not(.invalid) {
-  background: color-mix(in oklab, var(--bg-info) 85%, var(--ring-primary) 15%);
+  background: var(--bg-info-hover);
   color: var(--text-info);
 }
 
@@ -368,7 +370,6 @@ html, body {
 
 .root-chip.active .root-badge {
   color: inherit;
-  opacity: 0.82;
 }
 
 /* Collapsible Preferences Drawer (zero-reflow clip-path + sibling FLIP driven by WinExplorerMotion) */
@@ -380,7 +381,7 @@ html, body {
   flex-wrap: wrap;
   gap: var(--space-2-5) var(--space-4);
   padding: var(--prefs-pad-y) var(--prefs-pad-x);
-  background: color-mix(in oklab, var(--bg-tertiary) 45%, var(--bg-secondary));
+  background: var(--surface-subtle-chip);
   border-top: 1px solid var(--border-hairline);
   border-bottom: 1px solid var(--border-hairline);
   font-size: var(--fs-sub);
@@ -413,6 +414,7 @@ html, body {
   user-select: none;
 }
 
+.prefs-bar .select-wrap,
 .prefs-bar .select-sort {
   max-width: 100%;
 }
@@ -446,7 +448,12 @@ html, body {
     justify-content: flex-start;
   }
 
+  .prefs-bar .select-wrap {
+    min-width: 156px;
+  }
+
   .prefs-bar .select-sort {
+    width: 100%;
     min-width: 156px;
   }
 
@@ -572,7 +579,11 @@ html, body {
 }
 
 .crumb-btn {
-  min-block-size: max(22px, var(--target-min));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: var(--target-min);
+  min-block-size: var(--ctrl-min-h);
   border: none;
   background: transparent;
   color: var(--text-secondary);
@@ -666,10 +677,6 @@ html, body {
   border-radius: var(--radius-btn);
   border: 1px solid var(--border-hairline);
   background-color: var(--input-bg);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%238e8e93' stroke-width='1.55' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 6.4 8 9.8l3.5-3.4'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 7px center;
-  background-size: 12px 12px;
   color: var(--text-primary);
   font-family: inherit;
   font-size: var(--fs-sub);
@@ -711,7 +718,7 @@ html, body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  opacity: 0.78;
+  font-variant-numeric: tabular-nums;
 }
 
 #count-text {
@@ -738,6 +745,7 @@ html, body {
 }
 
 .file-row {
+  min-block-size: var(--row-min-h);
   padding: var(--space-1-5) var(--space-2-5);
 }
 
@@ -883,10 +891,17 @@ html, body {
     font-size: var(--fs-caption);
   }
 
-  .filter-row .select-sort {
+  .filter-row .select-wrap {
     flex: 1 1 auto;
+  }
+
+  .filter-row .select-wrap::after {
+    inset-inline-end: 5px;
+  }
+
+  .filter-row .select-sort {
+    width: 100%;
     padding: var(--space-1) var(--space-5) var(--space-1) var(--space-2);
-    background-position: right 5px center;
     font-size: var(--fs-caption);
   }
 }
@@ -956,11 +971,12 @@ html, body {
   gap: var(--space-2);
   margin: 0;
   padding: var(--space-2) var(--space-3);
+  --glass-blur-active: var(--glass-blur);
   border-radius: var(--radius-lg);
   border: 1px solid var(--glass-border);
   background: var(--glass-bg-elevated);
   backdrop-filter: var(--glass-blur);
-  box-shadow: var(--shadow-menu), var(--glass-highlight);
+  box-shadow: var(--shadow-menu), var(--glass-specular-rim);
   flex-shrink: 0;
   --pill-bg: var(--surface-pill);
   opacity: 0;
@@ -1019,7 +1035,7 @@ html, body {
 
 .batch-bar .pill-btn {
   min-inline-size: var(--target-min);
-  min-block-size: max(26px, var(--target-min));
+  min-block-size: var(--ctrl-min-h);
   padding: var(--space-1) var(--space-2-5);
   border-radius: var(--radius-xs);
   --icon-style-size: 12.5px;
@@ -1152,17 +1168,15 @@ html, body {
   padding: var(--space-1-5) var(--space-4);
   font-size: var(--fs-caption);
   letter-spacing: var(--ls-caption);
+  font-variant-numeric: tabular-nums;
   color: var(--text-warning);
   background: var(--bg-warning);
   border-bottom: 1px solid var(--border-hairline);
 }
 
 /* Sticky Liquid Glass Toolbars inside Quick Look Previewers */
-.ql-text-toolbar,
-.ql-pdf-toolbar,
 .ql-sqlite-toolbar,
-.ql-archive-toolbar,
-.ql-archive-entry-head {
+.ql-archive-toolbar {
   background: var(--bg-secondary);
   border-bottom: 1px solid var(--border-hairline);
 }
@@ -1172,6 +1186,8 @@ html, body {
 .ql-archive-entry-head {
   background: var(--glass-bg);
   backdrop-filter: var(--glass-blur-subtle);
+  border-bottom: none;
+  box-shadow: var(--shadow-glass-sticky);
 }
 
 .ql-text-toolbar {
@@ -1207,7 +1223,7 @@ html, body {
   margin: 0;
   padding: var(--space-3) var(--space-4);
   font-size: var(--fs-sub);
-  line-height: 1.56;
+  line-height: var(--lh-code);
   font-family: var(--font-mono-ui);
   color: var(--text-primary);
   white-space: pre-wrap;
@@ -1226,6 +1242,7 @@ html, body {
   font-size: var(--fs-sub);
   letter-spacing: var(--ls-sub);
   line-height: var(--lh-sub);
+  font-variant-numeric: tabular-nums;
 }
 
 /* PDF Quick Look */
@@ -1296,6 +1313,7 @@ html, body {
   padding: var(--space-1-5) var(--space-3);
   font-size: var(--fs-caption);
   letter-spacing: var(--ls-caption);
+  font-variant-numeric: tabular-nums;
   background: var(--bg-secondary);
   border-bottom: 1px solid var(--border-hairline);
   color: var(--text-secondary);
@@ -1370,6 +1388,11 @@ html, body {
   min-width: 0;
 }
 
+.ql-sqlite-select-wrap {
+  width: 100%;
+  max-width: 280px;
+}
+
 .ql-sqlite-select {
   width: 100%;
   max-width: 280px;
@@ -1414,7 +1437,7 @@ html, body {
   max-height: 140px;
   overflow: auto;
   font-size: var(--fs-caption);
-  line-height: 1.54;
+  line-height: var(--lh-code);
   font-family: var(--font-mono-ui);
   color: var(--text-primary);
   background: var(--bg-secondary);
@@ -1457,6 +1480,8 @@ html, body {
   z-index: 1;
   background: var(--glass-bg);
   backdrop-filter: var(--glass-blur-subtle);
+  border-bottom: none;
+  box-shadow: var(--shadow-glass-sticky);
   color: var(--text-primary);
   font-weight: var(--fw-semibold);
   text-wrap: balance;
@@ -1632,7 +1657,7 @@ html, body {
   align-items: center;
   gap: var(--space-2);
   width: 100%;
-  min-block-size: max(32px, var(--target-min));
+  min-block-size: var(--ctrl-min-h-lg);
   padding: var(--space-1-5) var(--space-2);
   border: none;
   border-radius: var(--radius-sm);
@@ -1739,7 +1764,7 @@ html, body {
 }
 
 .ql-archive-copy:hover {
-  background: color-mix(in oklab, var(--bg-info) 82%, var(--ring-primary) 18%);
+  background: var(--bg-info-hover);
   color: var(--text-info);
 }
 
@@ -1905,6 +1930,7 @@ html, body {
   font-size: var(--fs-sub);
   letter-spacing: var(--ls-sub);
   line-height: var(--lh-sub);
+  font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
   word-break: break-word;
   text-wrap: pretty;
@@ -1912,7 +1938,7 @@ html, body {
 
 .action-dialog-input {
   width: 100%;
-  min-block-size: max(32px, var(--target-min));
+  min-block-size: var(--ctrl-min-h-lg);
   padding: var(--space-1-5) var(--space-2-5);
   border-radius: var(--radius-btn);
   border: 1px solid var(--border-primary);
@@ -1933,7 +1959,7 @@ html, body {
 
 .action-dialog-input[aria-invalid="true"] {
   border-color: var(--text-danger);
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--text-danger) 15%, transparent);
+  box-shadow: 0 0 0 3px var(--focus-ring-danger);
 }
 
 .action-dialog-error {
@@ -1953,6 +1979,7 @@ html, body {
   border: 1px solid var(--border-hairline);
   font-size: var(--fs-sub);
   line-height: var(--lh-sub);
+  font-variant-numeric: tabular-nums;
   color: var(--text-primary);
   max-height: 150px;
   overflow-y: auto;
@@ -1981,11 +2008,13 @@ html, body {
   font-weight: var(--fw-medium);
   letter-spacing: var(--ls-sub);
   line-height: var(--lh-caption);
+  font-variant-numeric: tabular-nums;
   text-align: center;
+  --glass-blur-active: var(--glass-blur-subtle);
   background: var(--glass-bg-toast);
   backdrop-filter: var(--glass-blur-subtle);
   color: var(--toast-text);
-  box-shadow: var(--shadow-menu), var(--glass-highlight);
+  box-shadow: var(--shadow-menu), var(--glass-specular-rim);
   opacity: 0;
   pointer-events: none;
   transition-property: opacity, transform, display, overlay;
@@ -2030,11 +2059,16 @@ body:has(.batch-bar.is-open):not(:has(dialog[open])) .toast {
 
 .toast-action {
   appearance: none;
-  border: 1px solid color-mix(in oklab, var(--toast-action) 28%, transparent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: var(--ctrl-min-h);
+  min-inline-size: var(--target-min);
+  border: 1px solid var(--toast-action-border);
   border-radius: var(--radius-pill);
   padding: var(--space-0-5) var(--space-2);
   margin-inline-end: calc(var(--space-1-5) * -1);
-  background: color-mix(in oklab, black 22%, transparent);
+  background: var(--toast-action-bg);
   color: var(--toast-action);
   font-family: inherit;
   font-size: var(--fs-caption);
@@ -2051,18 +2085,18 @@ body:has(.batch-bar.is-open):not(:has(dialog[open])) .toast {
 }
 
 .toast-action:hover {
-  background: color-mix(in oklab, black 36%, transparent);
-  border-color: color-mix(in oklab, var(--toast-action) 46%, transparent);
+  background: var(--toast-action-bg-hover);
+  border-color: var(--toast-action-border-hover);
 }
 
 .toast.error .toast-action {
   color: var(--text-on-solid);
-  border-color: color-mix(in oklab, var(--text-on-solid) 30%, transparent);
-  background: color-mix(in oklab, black 20%, transparent);
+  border-color: var(--toast-dismiss-border);
+  background: var(--toast-dismiss-bg);
 }
 
 .toast.error .toast-action:hover {
-  background: color-mix(in oklab, black 32%, transparent);
+  background: var(--toast-dismiss-bg-hover);
 }
 
 @starting-style {
@@ -2093,12 +2127,31 @@ body:has(.batch-bar.is-open):not(:has(dialog[open])) .toast {
   border-color: transparent;
 }
 
+@media (prefers-contrast: more) {
+  .ql-text-toolbar,
+  .ql-pdf-toolbar,
+  .ql-archive-entry-head,
+  .ql-sqlite-table th {
+    border-bottom: 1px solid var(--border-hairline);
+    box-shadow: none;
+    backdrop-filter: none;
+  }
+}
+
 @media (forced-colors: active) {
   select.select-sort,
   select.ql-sqlite-select {
     appearance: auto;
-    background-image: none;
     padding-inline-end: var(--space-2);
+  }
+
+  .ql-text-toolbar,
+  .ql-pdf-toolbar,
+  .ql-archive-entry-head,
+  .ql-sqlite-table th {
+    border-bottom: 1px solid CanvasText;
+    box-shadow: none;
+    backdrop-filter: none;
   }
 
   .tabs-indicator,
@@ -2128,6 +2181,8 @@ body:has(.batch-bar.is-open):not(:has(dialog[open])) .toast {
   .icon-btn.active,
   .root-chip.active,
   .pill-btn.toggle-btn[aria-pressed="true"],
+  .ql-pdf-tab.active,
+  .ql-media-rate.active,
   .file-row.selected {
     outline: 2px solid Highlight;
     outline-offset: -2px;
