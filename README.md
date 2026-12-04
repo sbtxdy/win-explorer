@@ -78,7 +78,7 @@ npm run deploy:test
   - 自动去重（先去重再限 200 项）、计算公共祖先目录、超过 5 项默认折叠（展开后多状态自动显示带滑动下划线的状态筛选条，超 8 项开启 `Ctrl+F` 搜索过滤与空过滤一键重置），支持行复选框与键盘多选（`Space` / `Ctrl+A` / `Esc`），单文件自动去除冗余「全部」文案，顶部一键「引用」「复制文件（多文件 `CF_HDROP`）」「复制路径（含行号）」「打开目录」和「刷新」，窄容器（`<=420px`）自动紧凑化避免抖动。
   - 未标 `deleted` 但实际不存在的路径会在工具回执中附带缺失提醒；卡片内自动降级为「打开上级目录」；超短卡片（1–3 项）打开右键菜单时按需临时撑开 iframe 高度避免裁切。
 - **自定义右键上下文菜单**：
-  - 顶部横向快捷栏：`定位`（Win32 `SHOpenFolderAndSelectItems` 弹窗高亮置顶）/ `侧栏预览`（侧栏 `fileView`；全局视图内置 Quick Look 预览；失效链接自动隐藏）/ `打开`（目录在资源管理器打开；文件调用 `ShellExecuteW`，未关联自动弹「打开方式」）/ `终端`（支持偏好指定 Windows Terminal 新标签/新窗口、PowerShell 7、Git Bash、Windows PowerShell）
+  - 顶部横向快捷栏：`定位`（Win32 `SHOpenFolderAndSelectItems` 弹窗高亮置顶）/ `预览`（侧栏 `fileView`；全局视图内置 Quick Look 预览；失效链接自动隐藏）/ `打开`（目录在资源管理器打开；文件调用 `ShellExecuteW`，未关联自动弹「打开方式」）/ `终端`（支持偏好指定 Windows Terminal 新标签/新窗口、PowerShell 7、Git Bash、Windows PowerShell）；文件浏览器目录项另带 `进入` 快捷项
   - `复制完整路径` / `复制路径（含行号）` / `复制相对路径` / `复制 Markdown 链接`（浏览器剪贴板 + Windows 后端带重试 Unicode 剪贴板）
   - `复制文件`（单/多文件 Windows 原生 `CF_HDROP`，带占用重试，可直接 `Ctrl+V` 粘贴到微信/QQ/桌面）
   - `引用到当前对话`（串行队列防竞态，瞬时推送当前路径，避免与宿主输入框删除不同步）/ `新开对话分析此文件/目录`（`ui/message` `target: "new"` 后台新会话）
@@ -90,9 +90,9 @@ npm run deploy:test
   - 非阻塞式交互提问卡片：支持 1～5 题单选（`single`，选填题支持再次点击取消选中）/多选（`multi`）/自由文本（`text`）混排、多题头部实时作答进度（`已答 X / Y 题`）、选项说明 `hint`、选择题推荐项和文本题预填值均用 `recommended`，支持选填标记 `optional`。
   - 顶部支持可选 `files`「关联参考文件」栏（侧栏一键预览、图片自动加载缩略图并支持弹窗放大预览与 `Space` 关闭，缺失路径自动显示「不存在」徽标与「上级目录」按钮并提醒模型）。
   - 支持防抖自动草稿保存与跨重开恢复（严格保持单选题互斥，不恢复已放弃的「其他」内容）；每道选择题内置「其他：写下我的想法」输入框，支持**`Ctrl+V` 粘贴文件（`CF_HDROP`）/路径文本/截图**、**原生系统文件选择器多选本地文件**，移除附件提供可悬停暂停倒计时的「撤销」保护。
-  - 「提交并发送」收到宿主确认后显示绿色回执。「已附到输入框」「已复制」和投递失败各有对应提示，可重试发送。消息已发出但保存回执失败时，可单独重试保存。回执与草稿保存在 `${PLUGIN_DATA}/question-answers.json`，支持修改重填；取消修改一步生效且在回执头部持久化保留「恢复修改」入口。
+  - 「提交并发送」收到宿主确认后显示绿色回执。「已引用到对话 · 待发送」「已复制 · 待粘贴发送」和投递失败各有对应提示，可重试发送。消息已发出但保存回执失败时，可单独重试保存。回执与草稿保存在 `${PLUGIN_DATA}/question-answers.json`，支持修改重填；取消修改一步生效且在回执头部持久化保留「恢复修改」入口。
 - **统一原生视觉与克制动效体系**：
-  - 全套 1.45px 单色 CSS SVG 图标引擎，深度贴合 Antigravity 浅色/深色主题与 Windows 强制高对比度模式。
+  - 统一 Apple HIG 语义设计 Token、浮层 Liquid Glass 材质与全套 1.45px 单色 CSS SVG 图标引擎，深度贴合 Antigravity 浅色/深色主题与 Windows 强制高对比度模式。
   - 统一缓动与高阻尼弹簧动效 Token、顶层 `<dialog>` / 右键菜单 `@starting-style` + `transition-behavior: allow-discrete` 过渡、滑动胶囊/筛选指示条与 160ms 防闪烁加载进度条；仅动合成层属性，800 项长目录满帧运行，完整尊重系统「减少动态效果」。
 - **Win32 Shell API 静默预热常驻引擎**：
   - 初始化即后台异步预热 `-STA` PowerShell Helper，JS 侧串行队列防超时误杀、区分崩溃重建（`recycle`）与彻底关闭（`dispose`），全链路 Base64 UTF-8 通信，COM 对象全量显式释放；回收站操作基于原生 `IFileOperation` 静默无弹窗且绝不静默永久删除。
@@ -102,7 +102,7 @@ npm run deploy:test
 - `↑` / `↓`：上下选择文件（按住 `Shift` 连续多选）
 - `Ctrl + A` / `Esc`：全选 / 依次关闭设置抽屉、取消多选或清空搜索词
 - `Enter`：进入目录或定位选中文件
-- `Space`：打开或关闭内置 Quick Look 快速预览（图片缩放态按 `0` 复位，压缩包内按 `Backspace`/`Alt + ←` 返回上级）
+- `Space`：打开或关闭内置 Quick Look 快速预览（预览内支持 `Alt + ↑` / `Alt + ↓` 切换上/下一项、图片缩放态按 `0` 复位、PDF 按 `←` / `→` / `PageUp` / `PageDown` 翻页、压缩包内按 `Backspace` / `Alt + ←` 返回上级）
 - `F2`：内联重命名当前选中项（目录视图）
 - `Delete`：将选中项安全移入 Windows 回收站（目录视图）
 - `Ctrl + C`：复制选中项完整路径（支持多选）
@@ -117,7 +117,7 @@ npm run deploy:test
 
 ## 维护与开发
 
-开发约定、目录职责和验证流程以仓库根目录的 [`AGENTS.md`](./AGENTS.md) 为准，这里只列常用入口。
+开发约定和验证流程以仓库根目录的 [`AGENTS.md`](./AGENTS.md) 为准，目录结构与常用入口如下。
 
 ```text
 server/   MCP stdio 入口与路径、存储、预览、Git、Shell 等服务模块；tools/ 下按功能拆分 MCP 工具
