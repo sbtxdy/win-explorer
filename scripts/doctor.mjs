@@ -101,6 +101,67 @@ export function checkConfigAndRulesConsistency({
   };
 }
 
+function walkScriptFiles(dir, out = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) walkScriptFiles(full, out);
+    else if (ent.isFile() && (ent.name.endsWith('.mjs') || ent.name.endsWith('.js'))) out.push(full);
+  }
+  return out;
+}
+
+export function checkZeroExternalDependencies({ rootDir = PLUGIN_ROOT, pkg = null } = {}) {
+  const issues = [];
+  const resolvedPkg =
+    pkg || JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+
+  for (const field of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']) {
+    const bag = resolvedPkg?.[field];
+    if (bag && typeof bag === 'object' && !Array.isArray(bag)) {
+      const keys = Object.keys(bag);
+      if (keys.length > 0) {
+        issues.push(`package.json declares disallowed ${field}: ${keys.join(', ')}`);
+      }
+    }
+  }
+
+  const files = [
+    ...walkScriptFiles(path.join(rootDir, 'server')),
+    ...walkScriptFiles(path.join(rootDir, 'scripts')),
+  ];
+
+  const staticRe = /^\s*(?:import|export)\s+(?:[^;'"`]*?\s+from\s+)?(['"])([^'"]+)\1/gm;
+  const dynamicRe = /(?<![.$\w])(?:import|require)\s*\(\s*(['"])([^'"]+)\1\s*\)/g;
+
+  for (const absPath of files) {
+    const relPath = path.relative(rootDir, absPath).replace(/\\/g, '/');
+    const content = fs.readFileSync(absPath, 'utf8');
+    const seen = new Set();
+    const recordSpec = (spec) => {
+      if (spec.startsWith('node:') || spec.startsWith('./') || spec.startsWith('../')) return;
+      if (seen.has(spec)) return;
+      seen.add(spec);
+      issues.push(
+        `${relPath}: disallowed external import "${spec}" (only node:* and relative imports are permitted)`
+      );
+    };
+
+    for (const match of content.matchAll(staticRe)) {
+      recordSpec(match[2]);
+    }
+    for (const line of content.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('//') || trimmed.startsWith('*')) continue;
+      for (const match of line.matchAll(dynamicRe)) {
+        recordSpec(match[2]);
+      }
+    }
+  }
+
+  return { issues, scannedFiles: files.length };
+}
+
 export function checkPowerShellHelper({ rootDir = PLUGIN_ROOT, parseAst = IS_WIN } = {}) {
   const helperPath = path.join(rootDir, 'server', 'win-shell-helper.ps1');
   const buf = fs.readFileSync(helperPath);
@@ -168,6 +229,17 @@ export function runDoctor({ strict = false, skipPs = false, skipBuildCheck = fal
       process.stdout.write(
         `[OK] Config & rules aligned (${toolCount} MCP tools, ${modelVisibleCount} model-visible, ${eagerCount} eager)\n`
       );
+    }
+  } catch (err) {
+    errors.push(err instanceof Error ? err.message : String(err));
+  }
+
+  try {
+    const { issues, scannedFiles } = checkZeroExternalDependencies();
+    if (issues.length > 0) {
+      errors.push(...issues);
+    } else {
+      process.stdout.write(`[OK] Zero-dependency check passed (${scannedFiles} server/scripts modules)\n`);
     }
   } catch (err) {
     errors.push(err instanceof Error ? err.message : String(err));

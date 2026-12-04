@@ -7,7 +7,7 @@ import path from 'node:path';
 import { readImagePreviewDataUrl, readQuickLookPreview, validateWindowsEntryName } from '../server/file-preview.mjs';
 import { readDirectoryEntries } from '../server/fs-browse.mjs';
 import { buildInlineItems } from '../server/inline-card.mjs';
-import { resetRemoteProbeState } from '../server/paths.mjs';
+import { PLUGIN_ROOT, resetRemoteProbeState } from '../server/paths.mjs';
 import {
   PASTED_IMAGE_RECENT_GRACE_MS,
   inspectPastedImagesCache,
@@ -588,6 +588,29 @@ test('all MCP tool schemas pass recursive Gemini-compatible JSON Schema validati
   assert.match(inlineTool.inputSchema.properties.paths.description, /baseDir/);
   assert.match(inlineTool.inputSchema.properties.directory.description, /最近产出/);
   assert.match(inlineTool.description, /禁止空正文提前调用/);
+});
+
+test('eager MCP tool schemas and agent instruction files stay within context byte budgets', () => {
+  const mcpCfg = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'mcp_config.json'), 'utf8'));
+  const explorerTools = mcpCfg?.mcpServers?.explorer?.tools || {};
+  const eagerBytes = TOOLS
+    .filter((tool) => explorerTools[tool.name]?.eager)
+    .reduce(
+      (sum, tool) =>
+        sum +
+        Buffer.byteLength(
+          JSON.stringify({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema }),
+          'utf8'
+        ),
+      0
+    );
+  assert.ok(eagerBytes <= 3600, `eager MCP tool schemas grew to ${eagerBytes} bytes (budget <= 3600)`);
+
+  const rulesBytes = Buffer.byteLength(fs.readFileSync(path.join(PLUGIN_ROOT, 'rules', 'AGENTS.md'), 'utf8'), 'utf8');
+  assert.ok(rulesBytes <= 1600, `rules/AGENTS.md grew to ${rulesBytes} bytes (budget <= 1600)`);
+
+  const agentsBytes = Buffer.byteLength(fs.readFileSync(path.join(PLUGIN_ROOT, 'AGENTS.md'), 'utf8'), 'utf8');
+  assert.ok(agentsBytes <= 1500, `AGENTS.md grew to ${agentsBytes} bytes (budget <= 1500)`);
 });
 
 test('CF_HDROP clipboard files and all TOOLS path-probing tools stay async and bound offline UNC/network probes', async (t) => {

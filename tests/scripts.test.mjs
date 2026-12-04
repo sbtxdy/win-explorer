@@ -5,7 +5,7 @@ import path from 'node:path';
 import { validateDomIds, validateSharedExports, validateAppToolCalls } from '../scripts/build-ui.mjs';
 import { diffRuntimeSync } from '../scripts/check-sync.mjs';
 import { deployPlugin } from '../scripts/deploy.mjs';
-import { checkConfigAndRulesConsistency, runDoctor } from '../scripts/doctor.mjs';
+import { checkConfigAndRulesConsistency, checkZeroExternalDependencies, runDoctor } from '../scripts/doctor.mjs';
 import { PLUGIN_ROOT } from '../server/paths.mjs';
 import { TOOLS } from '../server/tools/index.mjs';
 import { useTempDir } from './helpers/fixtures.mjs';
@@ -194,4 +194,43 @@ test('deployment handles a locked installation root and rolls back a locked chil
   await install();
   assert.equal(diffRuntimeSync(PLUGIN_ROOT, dest).inSync, true);
   assert.equal(fs.existsSync(path.join(dest, 'legacy.js')), false);
+});
+
+test('doctor checkZeroExternalDependencies passes real repo and rejects external packages or imports', (t) => {
+  const realRes = checkZeroExternalDependencies();
+  assert.deepEqual(realRes.issues, []);
+  assert.ok(realRes.scannedFiles >= 25);
+
+  const tmpRoot = useTempDir(t, 'win-explorer-deps-');
+  fs.mkdirSync(path.join(tmpRoot, 'server'), { recursive: true });
+  fs.writeFileSync(
+    path.join(tmpRoot, 'package.json'),
+    JSON.stringify({
+      name: 'fixture',
+      dependencies: { lodash: '^4.0.0' },
+      devDependencies: { eslint: '^9.0.0' },
+    }),
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(tmpRoot, 'server', 'ok.mjs'),
+    "import fs from 'node:fs';\nimport './other.mjs';\n",
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(tmpRoot, 'server', 'bad.mjs'),
+    "import x from 'lodash';\n// import y from 'ignored-pkg';\nconst c = await import('chalk');\n",
+    'utf8'
+  );
+
+  const badRes = checkZeroExternalDependencies({ rootDir: tmpRoot });
+  assert.equal(badRes.scannedFiles, 2);
+  assert.ok(badRes.issues.some((msg) => msg.includes('dependencies') && msg.includes('lodash')));
+  assert.ok(badRes.issues.some((msg) => msg.includes('devDependencies') && msg.includes('eslint')));
+  assert.ok(badRes.issues.some((msg) => msg.includes('server/bad.mjs') && msg.includes('lodash')));
+  assert.ok(badRes.issues.some((msg) => msg.includes('server/bad.mjs') && msg.includes('chalk')));
+  assert.equal(
+    badRes.issues.some((msg) => msg.includes('node:fs') || msg.includes('./other.mjs') || msg.includes('ignored-pkg')),
+    false
+  );
 });
