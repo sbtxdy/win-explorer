@@ -154,8 +154,26 @@ function updateHintStrip() {
     : '双击进入文件夹 · Space 预览 · 右键更多操作';
 }
 
+const rootChipItems = new WeakMap();
+
+function buildRootChipSig(root) {
+  return [
+    normalizeUiPath(root?.path || ''),
+    root?.category || '',
+    root?.label || '',
+    root?.badge || '',
+  ].join('\u0001');
+}
+
 function renderTabsAndToolbar() {
   const isDirMode = state.mode === 'directory';
+  const pathRowWasVisible = el.pathRow.style.display !== 'none';
+  const motion = window.WinExplorerMotion;
+  const flipToolbar =
+    Boolean(state.hasPayload && motion && pathRowWasVisible !== isDirMode);
+  const toolbarTargets = [el.hintStrip, el.listContainer].filter(Boolean);
+  const prevToolbarRects = flipToolbar ? motion.captureRects(toolbarTargets) : null;
+
   el.tabDir.classList.toggle('active', isDirMode);
   el.tabDir.setAttribute('aria-selected', String(isDirMode));
   el.tabDir.tabIndex = isDirMode ? 0 : -1;
@@ -175,6 +193,58 @@ function renderTabsAndToolbar() {
   syncSortControls();
   syncTerminalPrefControls();
   syncTabsIndicator();
+  if (prevToolbarRects) {
+    motion.playFlip(prevToolbarRects, toolbarTargets, {
+      duration: isDirMode ? motion.MOTION_DURATIONS.enterBase : motion.MOTION_DURATIONS.exitBase,
+      easing: isDirMode ? motion.MOTION_EASINGS.springCrisp : motion.MOTION_EASINGS.exit,
+    });
+  }
+}
+
+function createRootChip(root) {
+  const isInvalid = root.category === 'pinned-invalid';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.dataset.path = root.path;
+  btn.dataset.rootSig = buildRootChipSig(root);
+  rootChipItems.set(btn, root);
+  const liveRoot = () => rootChipItems.get(btn) || root;
+  btn.className =
+    'root-chip' +
+    (isInvalid ? ' invalid' : '') +
+    (!isInvalid && state.mode === 'directory' && samePath(state.currentPath, root.path) ? ' active' : '');
+  if (isInvalid) {
+    btn.setAttribute('aria-disabled', 'true');
+  }
+  if (root.category === 'pinned') {
+    btn.dataset.iconStart = 'star';
+  }
+  btn.title = isInvalid
+    ? `${root.path} · 已失效（右键移除或在偏好设置中清理）`
+    : `${root.path}\n左键进入 · 右键管理收藏/打开终端`;
+
+  const labelSpan = document.createElement('span');
+  labelSpan.textContent = root.label;
+  btn.appendChild(labelSpan);
+
+  if (root.badge) {
+    const badge = document.createElement('span');
+    badge.className = 'root-badge';
+    badge.textContent = `· ${root.badge}`;
+    btn.appendChild(badge);
+  }
+
+  btn.addEventListener('click', () => {
+    const cur = liveRoot();
+    if (cur.category === 'pinned-invalid') return;
+    loadDirectory(cur.path);
+  });
+  btn.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openRootContextMenu(liveRoot(), btn, e.clientX, e.clientY);
+  });
+  return btn;
 }
 
 function renderRoots({ restoreChipFocus = false } = {}) {
@@ -190,53 +260,85 @@ function renderRoots({ restoreChipFocus = false } = {}) {
     }
   }
 
-  el.rootsBar.replaceChildren();
   const invalidCount = state.roots.filter((root) => root.category === 'pinned-invalid').length;
   el.btnClearInvalidPins.textContent = `清理失效收藏 (${invalidCount})`;
   el.btnClearInvalidPins.style.display = invalidCount ? 'inline-flex' : 'none';
   if (clearBtnWasFocused && !invalidCount) {
     focusPrefsFallback();
   }
-  for (const root of state.roots) {
-    const isInvalid = root.category === 'pinned-invalid';
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.dataset.path = root.path;
-    btn.className =
-      'root-chip' +
-      (isInvalid ? ' invalid' : '') +
-      (!isInvalid && state.mode === 'directory' && samePath(state.currentPath, root.path) ? ' active' : '');
-    if (isInvalid) {
-      btn.setAttribute('aria-disabled', 'true');
-    }
-    if (root.category === 'pinned') {
-      btn.dataset.iconStart = 'star';
-    }
-    btn.title = isInvalid
-      ? `${root.path} · 已失效（右键移除或在偏好设置中清理）`
-      : `${root.path}\n左键进入 · 右键管理收藏/打开终端`;
 
-    const labelSpan = document.createElement('span');
-    labelSpan.textContent = root.label;
-    btn.appendChild(labelSpan);
+  const existingChips = Array.from(el.rootsBar.querySelectorAll('.root-chip'));
+  const sameOrder =
+    existingChips.length === state.roots.length &&
+    state.roots.every((root, i) => existingChips[i].dataset?.rootSig === buildRootChipSig(root));
 
-    if (root.badge) {
-      const badge = document.createElement('span');
-      badge.className = 'root-badge';
-      badge.textContent = `· ${root.badge}`;
-      btn.appendChild(badge);
+  if (sameOrder) {
+    for (let i = 0; i < existingChips.length; i += 1) {
+      const root = state.roots[i];
+      const chip = existingChips[i];
+      rootChipItems.set(chip, root);
+      const isInvalid = root.category === 'pinned-invalid';
+      chip.classList.toggle(
+        'active',
+        !isInvalid && state.mode === 'directory' && samePath(state.currentPath, root.path)
+      );
+    }
+  } else {
+    const motion = window.WinExplorerMotion;
+    const prevChipRects = motion && existingChips.length > 0 ? motion.captureRects(existingChips) : null;
+    const oldBySig = new Map();
+    for (const chip of existingChips) {
+      const sig = chip.dataset?.rootSig || '';
+      if (!sig) continue;
+      let queue = oldBySig.get(sig);
+      if (!queue) {
+        queue = [];
+        oldBySig.set(sig, queue);
+      }
+      queue.push(chip);
     }
 
-    btn.addEventListener('click', () => {
-      if (isInvalid) return;
-      loadDirectory(root.path);
-    });
-    btn.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      openRootContextMenu(root, btn, e.clientX, e.clientY);
-    });
-    el.rootsBar.appendChild(btn);
+    const nextChips = [];
+    const matched = new Set();
+    const flipRects = new Map();
+    for (const root of state.roots) {
+      const sig = buildRootChipSig(root);
+      const queue = oldBySig.get(sig);
+      const reused = queue && queue.length > 0 ? queue.shift() : null;
+      if (reused) {
+        rootChipItems.set(reused, root);
+        const isInvalid = root.category === 'pinned-invalid';
+        reused.classList.toggle(
+          'active',
+          !isInvalid && state.mode === 'directory' && samePath(state.currentPath, root.path)
+        );
+        matched.add(reused);
+        const r = prevChipRects?.get(reused);
+        if (r) flipRects.set(reused, r);
+        nextChips.push(reused);
+      } else {
+        nextChips.push(createRootChip(root));
+      }
+    }
+
+    if (typeof el.rootsBar.insertBefore === 'function') {
+      for (const chip of existingChips) {
+        if (!matched.has(chip) && typeof chip.remove === 'function') chip.remove();
+      }
+      for (let i = 0; i < nextChips.length; i += 1) {
+        const cur = el.rootsBar.children?.[i] || null;
+        if (cur !== nextChips[i]) el.rootsBar.insertBefore(nextChips[i], cur);
+      }
+    } else {
+      el.rootsBar.replaceChildren(...nextChips);
+    }
+
+    if (motion && flipRects.size > 0) {
+      motion.playFlip(flipRects, null, {
+        duration: motion.MOTION_DURATIONS.enterFast,
+        easing: motion.MOTION_EASINGS.springCrisp,
+      });
+    }
   }
 
   if (restoreChipFocus && focusedRootIdx >= 0 && isFocusLost()) {
@@ -352,8 +454,21 @@ function renderBatchBar() {
   const focusInBatchBar = Boolean(
     activeEl && (el.batchBar.contains(activeEl) || getAllBatchButtons().includes(activeEl))
   );
+  const motion = window.WinExplorerMotion;
+  const toastVisible =
+    Boolean(el.toast) &&
+    (el.toast.classList.contains('show') ||
+      (typeof el.toast.matches === 'function' && el.toast.matches(':popover-open')));
+  const toastRects =
+    motion && wasVisible !== show && toastVisible ? motion.captureRects([el.toast]) : null;
   el.batchBar.classList.toggle('is-open', show);
   el.batchBar.style.display = show ? 'flex' : 'none';
+  if (toastRects) {
+    motion.playFlip(toastRects, [el.toast], {
+      duration: show ? motion.MOTION_DURATIONS.enterBase : motion.MOTION_DURATIONS.exitFast,
+      easing: show ? motion.MOTION_EASINGS.springCrisp : motion.MOTION_EASINGS.exit,
+    });
+  }
   if (!show) {
     lastBatchCount = 0;
     if (focusInBatchBar && typeof el.listContainer.focus === 'function') {
@@ -525,6 +640,7 @@ function renderQuickLookBody(preview, item, seq) {
 
   const extraParts = preview.width && preview.height ? [`${preview.width}×${preview.height}`] : [];
   renderQuickLookMeta(meta, extraParts);
+  consumeQuickLookDirEnter();
 }
 
 function openBrowserItemDefault(item, rowEl) {
@@ -701,6 +817,7 @@ function renderList() {
   const isDirMode = state.mode === 'directory';
   const items = getCurrentItems();
 
+  const countScope = `${state.mode}:${isDirMode ? normalizeUiPath(state.currentPath) : 'artifacts'}`;
   if (isDirMode) {
     const recPrefix = state.lastSearchRecursive ? '含子目录 · ' : '';
     const timeoutSuffix = state.lastSearchTimedOut ? '（已达 2s 上限）' : '';
@@ -710,6 +827,11 @@ function renderList() {
   } else {
     el.countText.textContent = `${items.length} 个最近产出`;
   }
+  if (lastListCountScope === countScope && lastListCountValue !== null && lastListCountValue !== items.length) {
+    pulseCount(el.countText, items.length - lastListCountValue);
+  }
+  lastListCountScope = countScope;
+  lastListCountValue = items.length;
 
   renderBatchBar();
   updateHintStrip();

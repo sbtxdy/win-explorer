@@ -101,8 +101,24 @@ let browserInitLoadSeq = 0;
 let toastTimer = null;
 let searchTimer = null;
 let pendingNavDirection = 'none';
+let pendingQuickLookDir = null;
+let lastQlNavIndex = null;
+let lastListCountScope = null;
+let lastListCountValue = null;
 let lastBatchCount = 0;
 let activeQuickLookZoomPan = null;
+
+function consumeQuickLookDirEnter(targetEl = el.qlBody?.firstElementChild) {
+  const dir = pendingQuickLookDir;
+  pendingQuickLookDir = null;
+  if (!dir || !targetEl || !window.WinExplorerMotion) return false;
+  targetEl.classList?.remove('ql-content-enter');
+  window.WinExplorerMotion.animateDirectionalEnter(targetEl, dir, {
+    distance: 12,
+    duration: window.WinExplorerMotion.MOTION_DURATIONS.enterFast,
+  });
+  return true;
+}
 
 function cleanupQuickLookZoomPan() {
   if (activeQuickLookZoomPan) {
@@ -857,7 +873,11 @@ function handleStructuredPayload(
   if (shouldScrollSelected && state.selectedPath) {
     selectItemByPath(state.selectedPath, true);
   }
-  if (navFocusedBeforeRender && isFocusLost() && !isAnyModalOpen()) {
+  if (
+    navFocusedBeforeRender &&
+    !isAnyModalOpen() &&
+    (isFocusLost() || (locationChanged && document.activeElement && el.rootsBar.contains(document.activeElement)))
+  ) {
     focusIfAvailable(el.listContainer);
   }
   if (sc.missingRequestedPath) {
@@ -1290,8 +1310,17 @@ function syncQuickLookNav() {
     : -1;
   const show = items.length > 1 && idx >= 0;
   el.qlNavGroup.style.display = show ? 'inline-flex' : 'none';
-  if (!show) return;
-  if (el.qlNavPos) el.qlNavPos.textContent = `${idx + 1} / ${items.length}`;
+  if (!show) {
+    lastQlNavIndex = null;
+    return;
+  }
+  if (el.qlNavPos) {
+    el.qlNavPos.textContent = `${idx + 1} / ${items.length}`;
+    if (lastQlNavIndex !== null && lastQlNavIndex !== idx) {
+      pulseCount(el.qlNavPos, idx - lastQlNavIndex);
+    }
+  }
+  lastQlNavIndex = idx;
   if (el.btnQlPrev) el.btnQlPrev.disabled = idx <= 0;
   if (el.btnQlNext) el.btnQlNext.disabled = idx >= items.length - 1;
 }
@@ -1305,12 +1334,13 @@ function stepQuickLookItem(delta) {
   if (nextIdx < 0 || nextIdx >= items.length) return false;
   const nextItem = items[nextIdx];
   selectItemByPath(nextItem.path, true);
-  openQuickLook(nextItem, null, { keepFocus: true });
+  openQuickLook(nextItem, null, { keepFocus: true, dir: delta > 0 ? 'forward' : 'back' });
   return true;
 }
 
-function openQuickLook(item, triggerEl = null, { keepFocus = false } = {}) {
+function openQuickLook(item, triggerEl = null, { keepFocus = false, dir = null } = {}) {
   if (!item || !item.path) return;
+  pendingQuickLookDir = dir || null;
   ctxMenu.close();
   cleanupActiveMediaPreview();
   cleanupQuickLookZoomPan();
@@ -1353,6 +1383,7 @@ function openQuickLook(item, triggerEl = null, { keepFocus = false } = {}) {
         const pdf = res?.structuredContent?.pdf;
         if (!pdf) {
           setEmptyMessage(el.qlBody, res?.content?.[0]?.text || '无法读取 PDF 预览', 'ql-placeholder');
+          consumeQuickLookDirEnter();
           return;
         }
         renderPdfQuickLook(item, pdf, res?.structuredContent?.meta || item);
@@ -1373,6 +1404,7 @@ function openQuickLook(item, triggerEl = null, { keepFocus = false } = {}) {
         const archive = res?.structuredContent?.archive;
         if (!archive) {
           setEmptyMessage(el.qlBody, res?.content?.[0]?.text || '无法读取压缩包目录', 'ql-placeholder');
+          consumeQuickLookDirEnter();
           return;
         }
         renderArchiveQuickLook(item, archive, res?.structuredContent?.meta || item);
@@ -1391,6 +1423,7 @@ function openQuickLook(item, triggerEl = null, { keepFocus = false } = {}) {
       const preview = res?.structuredContent?.preview;
       if (!preview) {
         setEmptyMessage(el.qlBody, '无法读取文件预览', 'ql-placeholder');
+        consumeQuickLookDirEnter();
         return;
       }
       renderQuickLookBody(preview, item, seq);

@@ -26,7 +26,9 @@ html, body {
 .ql-pdf-mode-group,
 .ql-media-rates {
   position: relative;
-  display: inline-flex;
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
   align-items: center;
   background: var(--bg-tertiary);
   border-radius: var(--radius-sm);
@@ -72,6 +74,10 @@ html, body {
 .ql-media-rate {
   position: relative;
   z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
   border: none;
   background: transparent;
   color: var(--text-secondary);
@@ -156,6 +162,7 @@ html, body {
     background-color var(--motion-dur-micro) var(--motion-ease-out),
     border-color var(--motion-dur-micro) var(--motion-ease-out),
     color var(--motion-dur-micro) var(--motion-ease-out),
+    opacity var(--motion-dur-enter-fast) var(--motion-ease-out),
     box-shadow var(--motion-dur-micro) var(--motion-ease-out),
     transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
@@ -982,7 +989,7 @@ html, body {
   opacity: 0;
   pointer-events: none;
   transition-property: opacity, transform, display;
-  transition-duration: var(--motion-dur-exit-base);
+  transition-duration: var(--motion-dur-exit-fast);
   transition-timing-function: var(--motion-ease-exit);
   transition-behavior: allow-discrete;
 }
@@ -1291,6 +1298,9 @@ html, body {
   font-family: var(--font-mono-ui);
   font-variant-numeric: tabular-nums;
   text-align: center;
+  transition:
+    border-color var(--motion-dur-micro) var(--motion-ease-out),
+    box-shadow var(--motion-dur-micro) var(--motion-ease-out);
 }
 
 .ql-pdf-page-input:focus {
@@ -1468,6 +1478,10 @@ html, body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.ql-sqlite-table td {
+  transition: background-color var(--motion-dur-micro) var(--motion-ease-out);
 }
 
 .ql-sqlite-table tbody tr:hover td {
@@ -1846,6 +1860,15 @@ html, body {
   color: var(--text-warning);
   background: var(--bg-warning);
   border-top: 1px solid var(--border-hairline);
+  opacity: 1;
+  transition: opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
+}
+
+@starting-style {
+  .ql-archive-copy,
+  .ql-media-error {
+    opacity: 0;
+  }
 }
 
 .ql-head-actions {
@@ -1969,6 +1992,14 @@ html, body {
   line-height: var(--lh-caption);
   color: var(--text-danger);
   word-break: break-word;
+  opacity: 1;
+  transition: opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
+}
+
+@starting-style {
+  .action-dialog-error {
+    opacity: 0;
+  }
 }
 
 .action-dialog-list {
@@ -1997,7 +2028,7 @@ html, body {
   inset: auto auto var(--space-3) 50%;
   margin: 0;
   border: 1px solid var(--toast-border);
-  transform: translateX(-50%);
+  translate: -50% 0;
   display: none;
   align-items: center;
   justify-content: center;
@@ -2100,23 +2131,23 @@ body:has(.batch-bar.is-open):not(:has(dialog[open])) .toast {
 }
 
 @starting-style {
-  .toast:popover-open {
+  .toast:is(:popover-open, .show) {
     opacity: 0;
   }
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .toast {
-    transform: translate3d(-50%, 10px, 0) scale(0.96);
+    transform: translate3d(0, 10px, 0) scale(0.96);
   }
 
   .toast:is(:popover-open, .show) {
-    transform: translate3d(-50%, 0, 0) scale(1);
+    transform: translate3d(0, 0, 0) scale(1);
   }
 
   @starting-style {
-    .toast:popover-open {
-      transform: translate3d(-50%, 10px, 0) scale(0.96);
+    .toast:is(:popover-open, .show) {
+      transform: translate3d(0, 10px, 0) scale(0.96);
     }
   }
 }

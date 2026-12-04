@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createBrowserSandbox } from './helpers/dom-sandbox.mjs';
+import { createBrowserSandbox, createPageSandbox } from './helpers/dom-sandbox.mjs';
+import { answerInitialize, emitToolResult, flush, getTarget, installManualTimers, reply } from './helpers/ui-host.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -561,4 +562,219 @@ test('hasActiveDownwardMotion and onDownwardMotionSettled track positive-Y FLIP/
   assert.equal(settledCount, 3);
 
   off();
+});
+
+test('spawnExitGhost and animateClipReveal resume from live computed clipPath/opacity on mid-flight interrupt', () => {
+  const { dom, motion, animations } = loadMotionModule({ withAnimations: true });
+  let liveClip = 'inset(0px 0px 68% 0px round 10px)';
+  let liveOpacity = '0.32';
+  dom.window.getComputedStyle = () => ({
+    opacity: liveOpacity,
+    transform: 'none',
+    clipPath: liveClip,
+    background: 'transparent',
+    borderRadius: '10px',
+    border: 'none',
+    boxShadow: 'none',
+    padding: '0px',
+  });
+
+  const overlayHost = dom.document.createElement('div');
+  overlayHost.getBoundingClientRect = () => ({ left: 0, top: 0, width: 500, height: 400 });
+  const list = dom.document.createElement('div');
+  list.getBoundingClientRect = () => ({ left: 0, top: 40, width: 500, height: 320 });
+  const panel = dom.document.createElement('div');
+  panel.getBoundingClientRect = () => ({ left: 20, top: 100, width: 460, height: 140 });
+  overlayHost.appendChild(list);
+  list.appendChild(panel);
+
+  const exitAnim = motion.spawnExitGhost(panel, {
+    key: 'live:a',
+    scrollContainer: list,
+    overlayHost,
+    radius: '10px',
+  });
+  assert.ok(exitAnim);
+
+  // Interrupt ghost exit with reveal: must start from live computed clip (68%) & opacity (0.32), not raw timing.progress (0.45).
+  const newPanel = dom.document.createElement('div');
+  newPanel.getBoundingClientRect = () => ({ left: 20, top: 100, width: 460, height: 140 });
+  const revealAnim = motion.animateClipReveal(newPanel, { key: 'live:a', radius: '10px' });
+  assert.equal(exitAnim.cancelled, true);
+  assert.equal(revealAnim.frames[0].clipPath, 'inset(0px 0px 68% 0px round 10px)');
+  assert.equal(revealAnim.frames[0].opacity, 0.32);
+
+  // Reverse interrupt reveal while live clip is at 22% / opacity 0.78 -> exit ghost must start from 22% & 0.78.
+  liveClip = 'inset(0px 0px 22% 0px round 10px)';
+  liveOpacity = '0.78';
+  const reverseExit = motion.spawnExitGhost(newPanel, {
+    key: 'live:a',
+    scrollContainer: list,
+    overlayHost,
+    radius: '10px',
+  });
+  assert.equal(revealAnim.cancelled, true);
+  assert.equal(reverseExit.frames[0].clipPath, 'inset(0px 0px 22% 0px round 10px)');
+  assert.equal(reverseExit.frames[0].opacity, 0.78);
+});
+
+test('attachZoomPanSurface supports two-pointer pinch-to-zoom, 2-to-1 pan handoff, rubber-band bounds, and rAF velocity preservation', () => {
+  const { dom, motion } = loadMotionModule();
+  const rafQueue = [];
+  let nextRafId = 1;
+  dom.window.requestAnimationFrame = (cb) => {
+    const id = nextRafId++;
+    rafQueue.push({ id, cb, cancelled: false });
+    return id;
+  };
+  dom.window.cancelAnimationFrame = (id) => {
+    const entry = rafQueue.find((r) => r.id === id);
+    if (entry) entry.cancelled = true;
+  };
+  dom.requestAnimationFrame = dom.window.requestAnimationFrame;
+  dom.cancelAnimationFrame = dom.window.cancelAnimationFrame;
+
+  let nowMs = 1000;
+  dom.performance = { now: () => nowMs };
+
+  const vp = dom.document.createElement('div');
+  vp.clientWidth = 400;
+  vp.clientHeight = 300;
+  vp.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 300 });
+  const img = dom.document.createElement('img');
+  img.offsetWidth = 300;
+  img.offsetHeight = 200;
+  vp.appendChild(img);
+
+  const ctrl = motion.attachZoomPanSurface(vp, img, { minScale: 1, maxScale: 4, toggleScale: 2 });
+
+  // Two-pointer pinch out (distance 100 -> 200 around center (200, 150)) scales to 2x.
+  vp.dispatch('pointerdown', { pointerId: 1, button: 0, clientX: 150, clientY: 150 });
+  vp.dispatch('pointerdown', { pointerId: 2, button: 0, clientX: 250, clientY: 150 });
+  vp.dispatch('pointermove', { pointerId: 1, clientX: 100, clientY: 150 });
+  vp.dispatch('pointermove', { pointerId: 2, clientX: 300, clientY: 150 });
+  assert.ok(ctrl.getState().scale > 1.8 && ctrl.getState().scale < 2.2, `expected ~2x pinch zoom, got ${ctrl.getState().scale}`);
+
+  // Lifting finger 2 leaves finger 1 for continuous pan without jump.
+  vp.dispatch('pointerup', { pointerId: 2, clientX: 300, clientY: 150 });
+  const txBeforeOneFingerPan = ctrl.getState().tx;
+  vp.dispatch('pointermove', { pointerId: 1, clientX: 140, clientY: 150 });
+  assert.ok(ctrl.getState().tx > txBeforeOneFingerPan, '2->1 finger handoff should pan smoothly rightward');
+  vp.dispatch('pointerup', { pointerId: 1, clientX: 140, clientY: 150 });
+
+  // Mid-flight setZoom with active rAF preserves running spring loop instead of crashing or snapping to target on first tick.
+  ctrl.setZoom(1, { immediate: true });
+  ctrl.setZoom(2.5);
+  assert.ok(rafQueue.length >= 1);
+  nowMs += 16;
+  rafQueue.find((r) => !r.cancelled)?.cb(nowMs);
+  const midScale = ctrl.getState().scale;
+  assert.ok(midScale > 1 && midScale < 2.5, `expected spring step mid-flight, got ${midScale}`);
+
+  // Interrupting mid-flight toward 3x continues cleanly without snapping backwards.
+  ctrl.setZoom(3.0);
+  nowMs += 16;
+  const activeRaf = rafQueue.filter((r) => !r.cancelled).at(-1);
+  activeRaf?.cb(nowMs);
+  assert.ok(ctrl.getState().scale >= midScale, 'interrupting zoom mid-flight must continue smoothly without velocity snap');
+
+  ctrl.destroy();
+  assert.equal(img.style.transform, '');
+});
+
+test('flashButtonCopied clears .is-copied via failsafe timeout when CSS animationend never fires', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  const { timers } = installManualTimers(env);
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  const btn = env.elements.get('btn-copy-all');
+  const { flashButtonCopied } = env.sandbox.window.WinExplorerUtils;
+  flashButtonCopied(btn);
+  assert.equal(btn.classList.contains('is-copied'), true);
+
+  const failsafe = timers.findLast((t) => !t.cleared && t.ms >= 1000);
+  assert.ok(failsafe, 'flashButtonCopied must arm a failsafe timeout');
+  failsafe.fn();
+  assert.equal(btn.classList.contains('is-copied'), false, 'failsafe timer must clear .is-copied when animationend never fires');
+});
+
+test('question file-chip and browser root-chip preserve untouched DOM node identity on incremental updates', async () => {
+  // 1) Question card keeps existing .file-chip DOM node identity when a second extra file is pasted.
+  const qEnv = createPageSandbox(getTarget('question'));
+  answerInitialize(qEnv, { message: {}, updateModelContext: {} });
+  await flush();
+  emitToolResult(qEnv, {
+    card: {
+      cardId: 'q_reuse_1',
+      title: '附件复用',
+      questions: [{ id: 'q1', prompt: '选择', type: 'single', options: [{ label: 'A', value: 'a' }] }],
+    },
+  });
+  qEnv.elements.get('btn-paste-global').dispatch('click');
+  const paste1 = qEnv.posted.findLast((m) => m.method === 'tools/call' && m.params?.name === 'read_clipboard_files');
+  reply(qEnv, paste1.id, {
+    structuredContent: {
+      kind: 'files',
+      items: [{ name: 'a.md', path: 'D:\\repo\\a.md', exists: true, isDirectory: false, ext: '.md' }],
+    },
+  });
+  await flush();
+  const chipBefore = qEnv.elements.get('extra-files-list').querySelector('.file-chip');
+  assert.ok(chipBefore);
+
+  qEnv.elements.get('btn-paste-global').dispatch('click');
+  const paste2 = qEnv.posted.findLast((m) => m.method === 'tools/call' && m.params?.name === 'read_clipboard_files');
+  reply(qEnv, paste2.id, {
+    structuredContent: {
+      kind: 'files',
+      items: [{ name: 'b.md', path: 'D:\\repo\\b.md', exists: true, isDirectory: false, ext: '.md' }],
+    },
+  });
+  await flush();
+  const chipsAfter = qEnv.elements.get('extra-files-list').querySelectorAll('.file-chip');
+  assert.equal(chipsAfter.length, 2);
+  assert.strictEqual(chipsAfter[0], chipBefore, 'untouched .file-chip must reuse exact DOM node');
+
+  // 2) Browser card reuses .root-chip buttons across directory changes when roots signature is unchanged.
+  const bEnv = createPageSandbox(getTarget('browser'));
+  answerInitialize(bEnv, { updateModelContext: {} });
+  await flush();
+  const roots = [
+    { name: 'C:', path: 'C:\\', category: 'drive', label: 'C:', badge: '磁盘' },
+    { name: 'repo', path: 'D:\\repo', category: 'pinned', label: 'repo', badge: '收藏' },
+  ];
+  emitToolResult(bEnv, {
+    mode: 'directory',
+    listing: { currentPath: 'D:\\repo', parentPath: 'D:\\', breadcrumbs: [], entries: [], totalCount: 0, truncated: false },
+    roots,
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: ['D:\\repo'] },
+  });
+  const rootBefore = bEnv.elements.get('roots-bar').querySelectorAll('.root-chip')[1];
+  emitToolResult(bEnv, {
+    mode: 'directory',
+    listing: { currentPath: 'D:\\repo\\sub', parentPath: 'D:\\repo', breadcrumbs: [], entries: [], totalCount: 0, truncated: false },
+    roots,
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: ['D:\\repo'] },
+  });
+  const rootAfter = bEnv.elements.get('roots-bar').querySelectorAll('.root-chip')[1];
+  assert.strictEqual(rootAfter, rootBefore, 'unchanged .root-chip must reuse DOM node across directory navigation');
+  assert.equal(rootAfter.classList.contains('active'), false);
+});
+
+test('CSS regression guards preserve reduced-motion, exit fade, segmented grid, and focus mask rules', () => {
+  const themeCss = fs.readFileSync(path.join(ROOT, 'ui/shared/theme.css'), 'utf8');
+  const questionCss = fs.readFileSync(path.join(ROOT, 'ui/question/question.css'), 'utf8');
+  const browserCss = fs.readFileSync(path.join(ROOT, 'ui/browser/browser.css'), 'utf8');
+
+  assert.match(themeCss, /:focus-visible\s*\{[^}]*mask:\s*none;/, 'scroll containers must clear edge mask on :focus-visible');
+  assert.match(
+    questionCss,
+    /\.q-opt-indicator::after\s*\{[^}]*background-color:\s*var\(--text-on-solid\);/,
+    '.q-opt-indicator::after must retain background-color so uncheck opacity/scale transition plays smoothly'
+  );
+  assert.match(questionCss, /@starting-style\s*\{[\s\S]*\.file-chip-thumb\.is-loaded\s*\{[^}]*opacity:\s*0;/);
+  assert.match(browserCss, /\.tabs,\s*\.ql-pdf-mode-group,\s*\.ql-media-rates\s*\{[^}]*display:\s*inline-grid;/);
+  assert.match(browserCss, /@starting-style\s*\{[\s\S]*\.toast:is\(:popover-open,\s*\.show\)/);
+  assert.match(browserCss, /\.toast\s*\{[^}]*translate:\s*-50%\s+0;/, '.toast must decouple horizontal centering via standalone translate so FLIP transform never jumps');
 });

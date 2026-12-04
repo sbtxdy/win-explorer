@@ -666,6 +666,10 @@ html[data-host-ready] body {
     animation-timeline: scroll(self inline);
     animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
   }
+
+  :where(.list, .list-container, .q-body, .roots-bar, .breadcrumbs):focus-visible {
+    mask: none;
+  }
 }
 
 @keyframes flashOk {
@@ -811,6 +815,7 @@ html[data-host-ready] body {
     border-color var(--motion-dur-micro) var(--motion-ease-out),
     background-color var(--motion-dur-micro) var(--motion-ease-out),
     box-shadow var(--motion-dur-micro) var(--motion-ease-out),
+    opacity var(--motion-dur-micro) var(--motion-ease-out),
     transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
@@ -1656,6 +1661,17 @@ dialog.win-modal[open]::backdrop {
   .actions,
   .row-actions {
     --row-actions-pad-left: var(--space-5);
+  }
+}
+
+:is(.empty, .empty-state, .ql-placeholder, .q-empty) {
+  opacity: 1;
+  transition: opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
+}
+
+@starting-style {
+  :is(.empty, .empty-state, .ql-placeholder, .q-empty) {
+    opacity: 0;
   }
 }
 

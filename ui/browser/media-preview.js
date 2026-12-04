@@ -181,6 +181,7 @@ function renderMediaQuickLook(media, item = null) {
   }
   activeMediaPreview = { node: mediaNode, objectUrl, token: media.token || null };
   el.qlBody.replaceChildren(wrap);
+  consumeQuickLookDirEnter(wrap);
   scheduleRaf(() => syncRateIndicator(true));
   renderQuickLookMeta(meta);
   mediaNode.setAttribute('src', objectUrl || media.url);
@@ -203,6 +204,7 @@ function openMediaQuickLook(item, seq) {
         const media = res?.structuredContent?.media;
         if (!media || (!media.url && typeof media.dataBase64 !== 'string')) {
           setEmptyMessage(el.qlBody, '无法准备音视频流式预览', 'ql-placeholder');
+          consumeQuickLookDirEnter();
           return;
         }
         renderMediaQuickLook(media, item);

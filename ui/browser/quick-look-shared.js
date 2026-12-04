@@ -111,5 +111,6 @@ function runQuickLookToolCall(item, seq, toolName, args, { onSuccess, errorPrefi
               },
             ];
       setEmptyMessage(el.qlBody, `${errorPrefix}：${err.message}`, 'ql-placeholder', retryAction, { icon: 'warn' });
+      if (typeof consumeQuickLookDirEnter === 'function') consumeQuickLookDirEnter();
     });
 }

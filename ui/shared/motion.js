@@ -432,6 +432,90 @@ function playFlip(
 const activeClipAnims = new WeakMap();
 const activeGhostEntries = new Map();
 
+function splitTopLevelWhitespace(text) {
+  const parts = [];
+  let cur = '';
+  let depth = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '(') depth += 1;
+    else if (ch === ')' && depth > 0) depth -= 1;
+    if (depth === 0 && /\s/.test(ch)) {
+      if (cur) {
+        parts.push(cur);
+        cur = '';
+      }
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur) parts.push(cur);
+  return parts;
+}
+
+function parseInsetBottomPct(clipPath, rectHeight) {
+  if (typeof clipPath !== 'string') return null;
+  const openIdx = clipPath.indexOf('inset(');
+  if (openIdx === -1) return null;
+  let depth = 0;
+  let endIdx = -1;
+  for (let i = openIdx + 5; i < clipPath.length; i += 1) {
+    if (clipPath[i] === '(') depth += 1;
+    else if (clipPath[i] === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        endIdx = i;
+        break;
+      }
+    }
+  }
+  if (endIdx === -1) return null;
+  const inner = clipPath.slice(openIdx + 6, endIdx).split(/\bround\b/i)[0].trim();
+  const tokens = splitTopLevelWhitespace(inner);
+  if (!tokens.length) return null;
+  const bottomToken = tokens.length >= 3 ? tokens[2] : tokens[0];
+  if (bottomToken === '0' || bottomToken === '0px' || bottomToken === '0%') return 0;
+  const pctMatch = bottomToken.match(/^(-?[0-9.]+)%$/);
+  if (pctMatch) return clamp(Number(pctMatch[1]), 0, 100);
+  const pxMatch = bottomToken.match(/^(-?[0-9.]+)px$/);
+  if (pxMatch && rectHeight > 0) return clamp((Number(pxMatch[1]) / rectHeight) * 100, 0, 100);
+  if (bottomToken.startsWith('calc(')) {
+    let pct = 0;
+    const pctMatches = bottomToken.matchAll(/([+-]?\s*[0-9.]+)%/g);
+    for (const m of pctMatches) pct += Number(m[1].replace(/\s+/g, ''));
+    const pxMatches = bottomToken.matchAll(/([+-]?\s*[0-9.]+)px/g);
+    if (rectHeight > 0) {
+      for (const m of pxMatches) pct += (Number(m[1].replace(/\s+/g, '')) / rectHeight) * 100;
+    }
+    return clamp(pct, 0, 100);
+  }
+  return null;
+}
+
+function readLiveClipState(el) {
+  if (!el || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+    return null;
+  }
+  const cs = window.getComputedStyle(el);
+  if (!cs || typeof cs.clipPath !== 'string') return null;
+  const rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+  const clipPct = parseInsetBottomPct(cs.clipPath, rect ? rect.height : 0);
+  if (clipPct === null) return null;
+  const op = parseFloat(cs.opacity);
+  const opacity = Number.isFinite(op) ? clamp(op, 0, 1) : 1;
+  let offsetY = 0;
+  if (cs.transform && cs.transform !== 'none') {
+    const m = cs.transform.match(/^matrix\(([^)]+)\)$/);
+    if (m) {
+      const vals = m[1].split(',').map(Number);
+      if (vals.length === 6 && Number.isFinite(vals[5])) {
+        offsetY = vals[5];
+      }
+    }
+  }
+  return { clipPct, opacity, offsetY };
+}
+
 function ensureGhostOverlayHost(overlayHost) {
   if (!overlayHost || typeof document === 'undefined' || typeof document.createElement !== 'function') {
     return null;
@@ -458,6 +542,7 @@ function clearExitGhost(key) {
   const entry = activeGhostEntries.get(key);
   if (!entry) return null;
   activeGhostEntries.delete(key);
+  const live = readLiveClipState(entry.clone);
   let progress = null;
   try {
     const timing = entry.anim && entry.anim.effect && typeof entry.anim.effect.getComputedTiming === 'function'
@@ -477,7 +562,8 @@ function clearExitGhost(key) {
   if (entry.shell && typeof entry.shell.remove === 'function') {
     entry.shell.remove();
   }
-  return progress;
+  if (progress === null && !live) return null;
+  return { progress, live };
 }
 
 function stripCloneInteractivity(rootNode, origNode) {
@@ -544,7 +630,8 @@ function spawnExitGhost(
   if (!layer) return null;
 
   if (key) clearExitGhost(key);
-  // If interrupting a mid-flight reveal on this element, capture live progress so exit resumes smoothly.
+  // Read live computed clip/opacity/offset before cancelling so spring mid-flight interrupts stay seamless.
+  const liveReveal = activeClipAnims.has(el) ? readLiveClipState(el) : null;
   const interruptedReveal = cancelTrackedAnimation(activeClipAnims, el);
 
   const shell = document.createElement('div');
@@ -579,9 +666,21 @@ function spawnExitGhost(
   shell.appendChild(clone);
   layer.appendChild(shell);
 
-  const startOpacity = interruptedReveal !== null ? Number(clamp(interruptedReveal, 0.05, 1).toFixed(2)) : 1;
-  const startClipPct = interruptedReveal !== null ? Math.round((1 - interruptedReveal) * 100) : 0;
-  const startOffsetY = interruptedReveal !== null ? Number((-4 * (1 - interruptedReveal)).toFixed(2)) : 0;
+  const startOpacity = liveReveal
+    ? Number(clamp(liveReveal.opacity, 0.05, 1).toFixed(2))
+    : interruptedReveal !== null
+      ? Number(clamp(interruptedReveal, 0.05, 1).toFixed(2))
+      : 1;
+  const startClipPct = liveReveal
+    ? Math.round(liveReveal.clipPct)
+    : interruptedReveal !== null
+      ? Math.round((1 - interruptedReveal) * 100)
+      : 0;
+  const startOffsetY = liveReveal
+    ? Number(liveReveal.offsetY.toFixed(2))
+    : interruptedReveal !== null
+      ? Number((-4 * (1 - interruptedReveal)).toFixed(2))
+      : 0;
 
   let frames;
   if (mode === 'chip-pop') {
@@ -606,7 +705,7 @@ function spawnExitGhost(
   }
 
   const anim = clone.animate(frames, { duration, easing, fill: 'forwards' });
-  const entry = { shell, anim };
+  const entry = { shell, clone, anim };
   if (key) activeGhostEntries.set(key, entry);
 
   const cleanup = () => {
@@ -637,7 +736,7 @@ function animateClipReveal(
     if (key) clearExitGhost(key);
     return null;
   }
-  const interruptedProgress = key ? clearExitGhost(key) : null;
+  const interruptedGhost = key ? clearExitGhost(key) : null;
   cancelTrackedAnimation(activeClipAnims, el);
 
   if (prefersReducedMotion()) {
@@ -648,10 +747,24 @@ function animateClipReveal(
     return trackAnimation(activeClipAnims, el, anim);
   }
 
-  // If interrupting a mid-flight collapse, resume seamlessly from live visual coverage.
-  const startClipPct = interruptedProgress !== null ? Math.round(interruptedProgress * 100) : 100;
-  const startOpacity = interruptedProgress !== null ? Number((1 - interruptedProgress).toFixed(2)) : 0;
-  const startY = interruptedProgress !== null ? Number((offsetY * interruptedProgress).toFixed(2)) : offsetY;
+  // If interrupting a mid-flight collapse, resume seamlessly from live visual coverage (or linear fallback).
+  const liveGhost = interruptedGhost?.live || null;
+  const interruptedProgress = interruptedGhost?.progress ?? null;
+  const startClipPct = liveGhost
+    ? Math.round(liveGhost.clipPct)
+    : interruptedProgress !== null
+      ? Math.round(interruptedProgress * 100)
+      : 100;
+  const startOpacity = liveGhost
+    ? Number(clamp(liveGhost.opacity, 0, 1).toFixed(2))
+    : interruptedProgress !== null
+      ? Number((1 - interruptedProgress).toFixed(2))
+      : 0;
+  const startY = liveGhost
+    ? Number(liveGhost.offsetY.toFixed(2))
+    : interruptedProgress !== null
+      ? Number((offsetY * interruptedProgress).toFixed(2))
+      : offsetY;
 
   const anim = el.animate(
     [
@@ -662,7 +775,7 @@ function animateClipReveal(
       },
       {
         opacity: 1,
-        clipPath: `inset(0px 0px 0px 0px round ${radius})`,
+        clipPath: `inset(0px 0px 0% 0px round ${radius})`,
         transform: 'translate3d(0, 0, 0)',
       },
     ],
@@ -939,6 +1052,14 @@ function attachZoomPanSurface(
   let dragMoved = false;
   let suppressClick = false;
   const samples = [];
+  const activePointers = new Map();
+  let pinching = false;
+  let pinchStartDist = 0;
+  let pinchStartScale = 1;
+  let pinchOriginTx = 0;
+  let pinchOriginTy = 0;
+  let pinchStartMidX = 0;
+  let pinchStartMidY = 0;
 
   viewportEl.classList.add('zoom-pan-viewport');
   contentEl.classList.add('zoom-pan-content');
@@ -1155,16 +1276,35 @@ function attachZoomPanSurface(
     };
   }
 
+  function getPinchGeometry() {
+    const pts = Array.from(activePointers.values());
+    const p1 = pts[0];
+    const p2 = pts[1];
+    return {
+      dist: Math.max(1, Math.hypot(p2.clientX - p1.clientX, p2.clientY - p1.clientY)),
+      midX: (p1.clientX + p2.clientX) * 0.5,
+      midY: (p1.clientY + p2.clientY) * 0.5,
+    };
+  }
+
   function setZoom(nextScale, { anchor = null, immediate = false } = {}) {
     const clamped = clamp(nextScale, minScale, maxScale);
     const nextPos = clamped <= 1.001 ? { x: 0, y: 0 } : computeAnchoredTranslation(clamped, anchor);
+    const preserveVelocity = Boolean(rafId && !immediate && !prefersReducedMotion());
     stopLoop();
     dragging = false;
     dragPointerId = null;
-    vs = 0;
-    vx = 0;
-    vy = 0;
+    pinching = false;
+    activePointers.clear();
+    if (!preserveVelocity) {
+      vs = 0;
+      vx = 0;
+      vy = 0;
+    }
     if (immediate || prefersReducedMotion() || typeof requestAnimationFrame !== 'function') {
+      vs = 0;
+      vx = 0;
+      vy = 0;
       scale = clamped;
       tx = nextPos.x;
       ty = nextPos.y;
@@ -1202,28 +1342,103 @@ function attachZoomPanSurface(
     vx = 0;
     vy = 0;
 
+    const ptrId = typeof e.pointerId === 'number' ? e.pointerId : null;
+    if (ptrId !== null) {
+      activePointers.set(ptrId, { clientX: e.clientX, clientY: e.clientY });
+      if (typeof viewportEl.setPointerCapture === 'function') {
+        try {
+          viewportEl.setPointerCapture(ptrId);
+        } catch {
+          // Ignore capture errors on synthetic events.
+        }
+      }
+    }
+
+    if (activePointers.size >= 2) {
+      dragging = false;
+      dragPointerId = null;
+      pinching = true;
+      dragMoved = true;
+      const geom = getPinchGeometry();
+      pinchStartDist = geom.dist;
+      pinchStartScale = scale;
+      pinchOriginTx = tx;
+      pinchOriginTy = ty;
+      pinchStartMidX = geom.midX;
+      pinchStartMidY = geom.midY;
+      samples.length = 0;
+      samples.push({ x: tx, y: ty, t: motionNow() });
+      applyTransform();
+      return;
+    }
+
     dragging = true;
     dragMoved = false;
-    dragPointerId = typeof e.pointerId === 'number' ? e.pointerId : null;
+    dragPointerId = ptrId;
     dragStartX = e.clientX;
     dragStartY = e.clientY;
     dragOriginTx = tx;
     dragOriginTy = ty;
     samples.length = 0;
     samples.push({ x: tx, y: ty, t: motionNow() });
-    if (typeof viewportEl.setPointerCapture === 'function' && dragPointerId !== null) {
-      try {
-        viewportEl.setPointerCapture(dragPointerId);
-      } catch {
-        // Ignore capture errors on synthetic events.
-      }
-    }
     applyTransform();
   };
 
   const onPointerMove = (e) => {
-    if (!dragging || !e) return;
-    if (dragPointerId !== null && typeof e.pointerId === 'number' && e.pointerId !== dragPointerId) return;
+    if (!e) return;
+    const ptrId = typeof e.pointerId === 'number' ? e.pointerId : null;
+    if (ptrId !== null && activePointers.has(ptrId)) {
+      activePointers.set(ptrId, { clientX: e.clientX, clientY: e.clientY });
+    }
+
+    if (pinching && activePointers.size >= 2) {
+      const { dist, midX, midY } = getPinchGeometry();
+      const rawScale = pinchStartScale * (dist / Math.max(1, pinchStartDist));
+      let nextScale;
+      if (prefersReducedMotion()) {
+        nextScale = clamp(rawScale, minScale, maxScale);
+      } else if (rawScale < minScale) {
+        nextScale = Math.max(minScale * 0.85, minScale - rubberBandOffset(minScale - rawScale, minScale * 0.45));
+      } else if (rawScale > maxScale) {
+        nextScale = Math.min(maxScale * 1.15, maxScale + rubberBandOffset(rawScale - maxScale, maxScale * 0.45));
+      } else {
+        nextScale = rawScale;
+      }
+
+      const vpRect = typeof viewportEl.getBoundingClientRect === 'function'
+        ? viewportEl.getBoundingClientRect()
+        : { left: 0, top: 0, width: viewportEl.clientWidth || 1, height: viewportEl.clientHeight || 1 };
+      const ox0 = pinchStartMidX - (vpRect.left + vpRect.width * 0.5);
+      const oy0 = pinchStartMidY - (vpRect.top + vpRect.height * 0.5);
+      const ratio = nextScale / Math.max(0.01, pinchStartScale);
+      const rawTx = ox0 - (ox0 - pinchOriginTx) * ratio + (midX - pinchStartMidX);
+      const rawTy = oy0 - (oy0 - pinchOriginTy) * ratio + (midY - pinchStartMidY);
+      const { vpW, vpH, maxTx, maxTy } = getBounds(nextScale);
+
+      scale = nextScale;
+      if (prefersReducedMotion()) {
+        tx = clamp(rawTx, -maxTx, maxTx);
+        ty = clamp(rawTy, -maxTy, maxTy);
+      } else {
+        tx = Math.abs(rawTx) > maxTx
+          ? Math.sign(rawTx) * (maxTx + rubberBandOffset(Math.abs(rawTx) - maxTx, vpW * 0.45))
+          : rawTx;
+        ty = Math.abs(rawTy) > maxTy
+          ? Math.sign(rawTy) * (maxTy + rubberBandOffset(Math.abs(rawTy) - maxTy, vpH * 0.45))
+          : rawTy;
+      }
+
+      const now = motionNow();
+      samples.push({ x: tx, y: ty, t: now });
+      while (samples.length > 6 && now - samples[0].t > 90) {
+        samples.shift();
+      }
+      applyTransform();
+      return;
+    }
+
+    if (!dragging) return;
+    if (dragPointerId !== null && ptrId !== null && ptrId !== dragPointerId) return;
     const dx = e.clientX - dragStartX;
     const dy = e.clientY - dragStartY;
     if (!dragMoved && Math.hypot(dx, dy) >= 5) {
@@ -1258,15 +1473,68 @@ function attachZoomPanSurface(
   };
 
   const onPointerUp = (e) => {
-    if (!dragging) return;
-    if (dragPointerId !== null && e && typeof e.pointerId === 'number' && e.pointerId !== dragPointerId) return;
-    if (typeof viewportEl.releasePointerCapture === 'function' && dragPointerId !== null) {
-      try {
-        viewportEl.releasePointerCapture(dragPointerId);
-      } catch {
-        // Ignore release errors.
+    const ptrId = e && typeof e.pointerId === 'number' ? e.pointerId : null;
+    if (ptrId !== null) {
+      activePointers.delete(ptrId);
+      if (typeof viewportEl.releasePointerCapture === 'function') {
+        try {
+          viewportEl.releasePointerCapture(ptrId);
+        } catch {
+          // Ignore release errors.
+        }
       }
     }
+
+    if (pinching) {
+      suppressClick = true;
+      setTimeout(() => {
+        suppressClick = false;
+      }, 0);
+      if (activePointers.size === 1) {
+        const [remId, remPos] = activePointers.entries().next().value;
+        pinching = false;
+        dragging = true;
+        dragMoved = true;
+        dragPointerId = remId;
+        dragStartX = remPos.clientX;
+        dragStartY = remPos.clientY;
+        dragOriginTx = tx;
+        dragOriginTy = ty;
+        samples.length = 0;
+        samples.push({ x: tx, y: ty, t: motionNow() });
+        applyTransform();
+        return;
+      }
+      if (activePointers.size >= 2) {
+        const geom = getPinchGeometry();
+        pinchStartDist = geom.dist;
+        pinchStartScale = scale;
+        pinchOriginTx = tx;
+        pinchOriginTy = ty;
+        pinchStartMidX = geom.midX;
+        pinchStartMidY = geom.midY;
+        return;
+      }
+      pinching = false;
+      dragging = false;
+      dragPointerId = null;
+      const { maxTx, maxTy } = getBounds(clamp(scale, minScale, maxScale));
+      if (prefersReducedMotion() || typeof requestAnimationFrame !== 'function') {
+        scale = clamp(scale, minScale, maxScale);
+        const clampedBounds = getBounds(scale);
+        tx = clamp(tx, -clampedBounds.maxTx, clampedBounds.maxTx);
+        ty = clamp(ty, -clampedBounds.maxTy, clampedBounds.maxTy);
+        applyTransform();
+      } else if (scale < minScale || scale > maxScale || Math.abs(tx) > maxTx || Math.abs(ty) > maxTy) {
+        startLoop();
+      } else {
+        applyTransform();
+      }
+      return;
+    }
+
+    if (!dragging) return;
+    if (dragPointerId !== null && ptrId !== null && ptrId !== dragPointerId) return;
     const wasMoved = dragMoved;
     dragging = false;
     dragPointerId = null;
@@ -1289,10 +1557,11 @@ function attachZoomPanSurface(
       }
       const { maxTx, maxTy } = getBounds(scale);
       if (prefersReducedMotion()) {
+        scale = clamp(scale, minScale, maxScale);
         tx = clamp(tx, -maxTx, maxTx);
         ty = clamp(ty, -maxTy, maxTy);
         applyTransform();
-      } else if (Math.abs(tx) > maxTx || Math.abs(ty) > maxTy || Math.hypot(vx, vy) > 12) {
+      } else if (scale < minScale || scale > maxScale || Math.abs(tx) > maxTx || Math.abs(ty) > maxTy || Math.hypot(vx, vy) > 12) {
         startLoop();
       } else {
         applyTransform();
@@ -1349,6 +1618,9 @@ function attachZoomPanSurface(
     getState: () => ({ scale, tx, ty, zoomed: scale > 1.02 }),
     destroy() {
       stopLoop();
+      activePointers.clear();
+      pinching = false;
+      dragging = false;
       if (typeof viewportEl.removeEventListener === 'function') {
         viewportEl.removeEventListener('pointerdown', onPointerDown);
         viewportEl.removeEventListener('pointermove', onPointerMove);

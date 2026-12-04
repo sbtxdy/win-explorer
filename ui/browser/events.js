@@ -552,6 +552,8 @@ function bindToolbarEvents() {
   });
   el.quickLookDialog.addEventListener('close', () => {
     quickLookReqSeq += 1;
+    pendingQuickLookDir = null;
+    lastQlNavIndex = null;
     cleanupActiveMediaPreview();
     cleanupQuickLookZoomPan();
     window.WinExplorerMotion?.clearExitGhost('sqlite-schema');

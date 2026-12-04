@@ -1,10 +1,27 @@
+function buildChipSig(fileItem, { removable = false, onRemove = null } = {}) {
+  const exists = fileItem?.exists !== false;
+  const pathKey = normalizeUiPath(fileItem?.path || '');
+  return [
+    pathKey,
+    exists ? '1' : '0',
+    fileItem?.isBrokenLink ? '1' : '0',
+    fileItem?.fileUri || '',
+    fileItem?.note || '',
+    fileItem?.relativePath || fileItem?.name || '',
+    removable && typeof onRemove === 'function' ? '1' : '0',
+    rpc.canPreview() ? '1' : '0',
+  ].join('\u0001');
+}
+
 function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
   const exists = fileItem.exists !== false;
   const isImg = exists && !fileItem.isBrokenLink && isImageFile(fileItem);
   const chip = document.createElement('div');
   chip.className = 'file-chip';
   chip.dataset.pathKey = normalizeUiPath(fileItem.path);
+  chip.dataset.chipSig = buildChipSig(fileItem, { removable, onRemove });
   fileChipItems.set(chip, fileItem);
+  const liveItem = () => fileChipItems.get(chip) || fileItem;
   chip.title = isImg
     ? `${fileItem.path}\n点击预览放大查看 · 双击在资源管理器定位 · 右键更多操作`
     : `${fileItem.path}\n双击在资源管理器定位 · 右键更多操作`;
@@ -28,7 +45,7 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
     thumbBtn.appendChild(thumbImg);
     thumbBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      openImageLightbox(fileItem, thumbBtn);
+      openImageLightbox(liveItem(), thumbBtn);
     });
     chip.appendChild(thumbBtn);
     ensureImageThumb(fileItem, thumbImg);
@@ -65,7 +82,10 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
         label: '上级目录',
         title: `打开所在目录：${fileItem.parentDir}`,
         ariaLabel: named('上级目录'),
-        onClick: () => actions.openFolder(fileItem.parentDir, chip),
+        onClick: () => {
+          const cur = liveItem();
+          actions.openFolder(cur.parentDir, chip);
+        },
       }));
     }
   } else if (isImg) {
@@ -74,7 +94,7 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
       label: '预览',
       title: '点击放大查看图片',
       ariaLabel: named('预览'),
-      onClick: (btn) => openImageLightbox(fileItem, btn),
+      onClick: (btn) => openImageLightbox(liveItem(), btn),
     }));
   } else if (!fileItem.isDirectory && !fileItem.isBrokenLink && rpc.canPreview() && fileItem.fileUri) {
     chip.appendChild(createActionButton({
@@ -82,14 +102,14 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
       label: '预览',
       title: '在侧栏直接预览',
       ariaLabel: named('预览'),
-      onClick: () => actions.previewInAuxPane(fileItem, chip),
+      onClick: () => actions.previewInAuxPane(liveItem(), chip),
     }));
   } else {
     chip.appendChild(createActionButton({
       className: 'file-chip-btn',
       label: '定位',
       ariaLabel: named('定位'),
-      onClick: () => openItemDefault(fileItem, chip, actions),
+      onClick: () => openItemDefault(liveItem(), chip, actions),
     }));
   }
 
@@ -98,7 +118,7 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
       className: 'file-chip-btn remove ui-icon',
       title: '移除此附件',
       ariaLabel: targetName ? `移除附件 ${targetName}` : '移除此附件',
-      onClick: () => onRemove(fileItem),
+      onClick: () => onRemove(liveItem()),
     });
     btnRm.dataset.icon = 'close';
     btnRm.disabled = state.submitting || state.pasting || state.picking;
@@ -108,7 +128,7 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
   chip.addEventListener('dblclick', (e) => {
     if (e.target?.closest?.('button')) return;
     e.preventDefault();
-    openItemDefault(fileItem, chip, actions);
+    openItemDefault(liveItem(), chip, actions);
   });
 
   if (!chip.querySelector('button')) {
@@ -118,7 +138,7 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
   chip.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    openItemContextMenu({ ctxMenu, rpc, actions, item: fileItem, rowEl: chip, clientX: e.clientX, clientY: e.clientY });
+    openItemContextMenu({ ctxMenu, rpc, actions, item: liveItem(), rowEl: chip, clientX: e.clientX, clientY: e.clientY });
   });
 
   return chip;
@@ -197,48 +217,94 @@ function removeAttachmentWithUndo(target, { questionId = null } = {}) {
   });
 }
 
-function replaceChipsWithFlip(listEl, files, chipOptions, scrollContainer = null) {
+function replaceChipsWithFlip(listEl, files, chipOptions, scrollContainer = null, { skipExitGhost = false } = {}) {
   const motion = window.WinExplorerMotion;
   const oldChips = typeof listEl.querySelectorAll === 'function'
     ? Array.from(listEl.querySelectorAll('.file-chip'))
     : [];
-  const nextKeys = new Set((files || []).map((f) => normalizeUiPath(f?.path || '')));
-  const prevRectsByKey = new Map();
+  const nextList = Array.isArray(files) ? files : [];
+  const nextKeys = new Set(nextList.map((f) => normalizeUiPath(f?.path || '')));
+  const activeEl = document.activeElement;
+  const activeChip =
+    activeEl &&
+    typeof listEl.contains === 'function' &&
+    listEl.contains(activeEl) &&
+    typeof activeEl.closest === 'function'
+      ? activeEl.closest('.file-chip')
+      : null;
 
-  if (motion && oldChips.length > 0) {
-    const captured = motion.captureRects(oldChips);
-    for (const chip of oldChips) {
-      const key = chip.dataset?.pathKey || '';
-      if (!key) continue;
-      if (!nextKeys.has(key)) {
-        motion.spawnExitGhost(chip, {
-          key: `q-chip:${key}`,
-          scrollContainer: scrollContainer || elCard,
-          overlayHost: elCard,
-          mode: 'chip-pop',
-          radius: '8px',
-          duration: motion.MOTION_DURATIONS.exitFast,
-        });
-      } else {
-        const rect = captured.get(chip);
-        if (rect) prevRectsByKey.set(key, rect);
+  const captured = motion && oldChips.length > 0 ? motion.captureRects(oldChips) : null;
+  const oldQueueBySig = new Map();
+  for (const chip of oldChips) {
+    const sig = chip.dataset?.chipSig || '';
+    if (!sig) continue;
+    let queue = oldQueueBySig.get(sig);
+    if (!queue) {
+      queue = [];
+      oldQueueBySig.set(sig, queue);
+    }
+    queue.push(chip);
+  }
+
+  const nextNodes = [];
+  const matchedSet = new Set();
+  const prevRects = new Map();
+  for (const f of nextList) {
+    const key = normalizeUiPath(f?.path || '');
+    const sig = buildChipSig(f, chipOptions);
+    const queue = oldQueueBySig.get(sig);
+    const reused = queue && queue.length > 0 ? queue.shift() : null;
+    if (reused) {
+      fileChipItems.set(reused, f);
+      matchedSet.add(reused);
+      const rect = captured?.get(reused);
+      if (rect) prevRects.set(reused, rect);
+      nextNodes.push(reused);
+    } else {
+      if (motion && key) motion.clearExitGhost(`q-chip:${key}`);
+      nextNodes.push(createFileChip(f, chipOptions));
+    }
+  }
+
+  const canInsertBefore = typeof listEl.insertBefore === 'function';
+  for (const chip of oldChips) {
+    if (matchedSet.has(chip)) continue;
+    const key = chip.dataset?.pathKey || '';
+    if (!skipExitGhost && motion && key && !nextKeys.has(key)) {
+      motion.spawnExitGhost(chip, {
+        key: `q-chip:${key}`,
+        scrollContainer: scrollContainer || elCard,
+        overlayHost: elCard,
+        mode: 'chip-pop',
+        radius: '8px',
+        duration: motion.MOTION_DURATIONS.exitFast,
+      });
+    }
+    if (canInsertBefore && typeof chip.remove === 'function') {
+      chip.remove();
+    }
+  }
+
+  if (canInsertBefore) {
+    for (let i = 0; i < nextNodes.length; i += 1) {
+      const node = nextNodes[i];
+      const curAtIdx = listEl.children?.[i] || null;
+      if (curAtIdx !== node) {
+        listEl.insertBefore(node, curAtIdx);
       }
     }
+  } else {
+    listEl.replaceChildren(...nextNodes);
   }
 
-  const frag = document.createDocumentFragment();
-  for (const f of files) {
-    frag.appendChild(createFileChip(f, chipOptions));
-  }
-  listEl.replaceChildren(frag);
-
-  if (motion && prevRectsByKey.size > 0 && typeof listEl.querySelectorAll === 'function') {
-    const remapped = new Map();
-    for (const chip of listEl.querySelectorAll('.file-chip')) {
-      const prevRect = prevRectsByKey.get(chip.dataset?.pathKey || '');
-      if (prevRect) remapped.set(chip, prevRect);
+  if (activeChip && matchedSet.has(activeChip) && document.activeElement !== activeEl) {
+    if (typeof activeEl?.focus === 'function') {
+      activeEl.focus({ preventScroll: true });
     }
-    motion.playFlip(remapped, null, {
+  }
+
+  if (motion && prevRects.size > 0) {
+    motion.playFlip(prevRects, null, {
       duration: motion.MOTION_DURATIONS.enterFast,
       easing: motion.MOTION_EASINGS.springCrisp,
     });
@@ -501,6 +567,7 @@ function applyQuestionInvalidState(block, isInvalid, { animate = false, flipSibl
   if (isInvalid) {
     if (!errEl) {
       withQuestionBlocksFlip(animate && flipSiblings, { exit: false }, () => {
+        motion?.clearExitGhost(`q-err:${block.dataset?.qid || errId}`);
         errEl = document.createElement('div');
         errEl.className = 'q-error-msg';
         errEl.dataset.iconStart = 'warn';
@@ -1005,9 +1072,36 @@ function syncQuestionProgressUi() {
 
 function renderFileChipBar(listEl, barEl, files, chipOptions) {
   const visible = files.length > 0;
-  replaceChipsWithFlip(listEl, files, chipOptions, barEl);
+  const wasVisible = barEl.style.display === 'flex' && !barEl.classList.contains('is-hidden');
+  const motion = window.WinExplorerMotion;
+  const animateBar = barEl === elExtraBar && Boolean(motion && state.renderedEditCardId && wasVisible !== visible);
+  const footerRects = animateBar && elFooter ? motion.captureRects([elFooter]) : null;
+  if (animateBar && !visible) {
+    motion.spawnExitGhost(barEl, {
+      key: 'q-extra-bar',
+      overlayHost: elCard,
+      mode: 'fade-up',
+      duration: motion.MOTION_DURATIONS.exitFast,
+    });
+  }
+  replaceChipsWithFlip(listEl, files, chipOptions, barEl, {
+    skipExitGhost: animateBar && !visible,
+  });
   barEl.style.display = visible ? 'flex' : 'none';
   barEl.classList.toggle('is-hidden', !visible);
+  if (animateBar && visible) {
+    motion.clearExitGhost('q-extra-bar');
+    motion.animateDirectionalEnter(barEl, 'up', {
+      distance: 6,
+      duration: motion.MOTION_DURATIONS.enterFast,
+    });
+  }
+  if (footerRects && elFooter) {
+    motion.playFlip(footerRects, [elFooter], {
+      duration: visible ? motion.MOTION_DURATIONS.enterFast : motion.MOTION_DURATIONS.exitFast,
+      easing: visible ? motion.MOTION_EASINGS.springCrisp : motion.MOTION_EASINGS.exit,
+    });
+  }
 }
 
 function render() {
@@ -1123,6 +1217,7 @@ function render() {
         duration: window.WinExplorerMotion.MOTION_DURATIONS.enterBase,
       });
     }
+    window.WinExplorerMotion?.clearExitGhost('q-extra-bar');
     elExtraBar.style.display = 'none';
     elExtraBar.classList.add('is-hidden');
     elFooter.style.display = 'none';

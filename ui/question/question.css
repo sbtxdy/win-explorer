@@ -149,6 +149,14 @@
   border-bottom: 1px solid var(--border-hairline);
   overflow-wrap: anywhere;
   text-wrap: pretty;
+  opacity: 1;
+  transition: opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
+}
+
+@starting-style {
+  .q-subtitle {
+    opacity: 0;
+  }
 }
 
 /* Reference & Extra Files Strip */
@@ -296,6 +304,12 @@
 
 .file-chip-thumb.is-loaded {
   opacity: 1;
+}
+
+@starting-style {
+  .file-chip-thumb.is-loaded {
+    opacity: 0;
+  }
 }
 
 .file-chip-thumb-icon {
@@ -609,7 +623,7 @@
   content: "";
   width: 11px;
   height: 11px;
-  background-color: transparent;
+  background-color: var(--text-on-solid);
   mask: var(--icon-check) no-repeat center / contain;
   pointer-events: none;
   forced-color-adjust: none;
@@ -621,7 +635,6 @@
 }
 
 .q-opt.selected .q-opt-indicator::after {
-  background-color: var(--text-on-solid);
   opacity: 1;
   transform: scale(1);
   transition:
@@ -645,6 +658,10 @@
 
   .q-opt.selected .q-opt-indicator::after {
     transition: opacity var(--motion-dur-micro) var(--motion-ease-out);
+  }
+
+  .q-opt[data-pressed="true"] .q-opt-indicator {
+    filter: var(--reduced-press-filter);
   }
 }
 
@@ -800,6 +817,16 @@
   font-variant-numeric: tabular-nums;
   color: var(--text-tertiary);
   white-space: nowrap;
+  opacity: 1;
+  transition:
+    color var(--motion-dur-micro) var(--motion-ease-out),
+    opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
+}
+
+@starting-style {
+  .q-char-count {
+    opacity: 0;
+  }
 }
 
 .q-char-count.is-over {
@@ -1150,6 +1177,8 @@
   margin-top: var(--space-1-5);
   text-align: center;
   word-break: break-word;
+  opacity: 1;
+  transition: opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
 }
 
 .img-lightbox-loading.error {
@@ -1175,6 +1204,17 @@
   font-variant-numeric: tabular-nums;
   color: var(--text-info);
   overflow-wrap: anywhere;
+  opacity: 1;
+  transition:
+    color var(--motion-dur-micro) var(--motion-ease-out),
+    opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
+}
+
+@starting-style {
+  .img-lightbox-loading,
+  .img-lightbox-status:not(:empty) {
+    opacity: 0;
+  }
 }
 
 .img-lightbox-status:empty {

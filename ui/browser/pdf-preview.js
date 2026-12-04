@@ -417,5 +417,6 @@ function renderPdfQuickLook(item, pdf, meta) {
   syncToolbar({ immediateIndicator: true });
   renderCurrentMode('none');
   el.qlBody.replaceChildren(view);
+  consumeQuickLookDirEnter(view);
   scheduleRaf(() => syncModeIndicator(true));
 }

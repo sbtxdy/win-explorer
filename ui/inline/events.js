@@ -7,7 +7,7 @@ function clearInlineCheckedSelection() {
     state.checkedPaths.delete(k);
   }
   state.lastCheckedAnchorPath = null;
-  render();
+  syncInlineCheckedUi();
   if (prevChecked.size > 0) {
     showStatus(`已取消 ${prevChecked.size} 项选择`, false, {
       actionLabel: '撤销',
@@ -19,7 +19,7 @@ function clearInlineCheckedSelection() {
         if (prevAnchor && visibleKeys.has(normalizeUiPath(prevAnchor))) {
           state.lastCheckedAnchorPath = prevAnchor;
         }
-        render();
+        syncInlineCheckedUi();
       },
     });
   }
@@ -72,8 +72,32 @@ elCollapseBar.addEventListener('click', () => {
   state.collapsed = !state.collapsed;
   if (expanding) {
     pendingExpandRevealFrom = limit;
+    if (window.WinExplorerMotion) {
+      for (let i = 0; i < 6; i += 1) {
+        window.WinExplorerMotion.clearExitGhost(`inline-collapse-row:${i}`);
+      }
+    }
   } else {
     pendingExpandRevealFrom = -1;
+    if (window.WinExplorerMotion) {
+      const listRect = typeof elList.getBoundingClientRect === 'function' ? elList.getBoundingClientRect() : null;
+      const rows = Array.from(elList.querySelectorAll('.row'));
+      let ghostCount = 0;
+      for (let i = limit; i < rows.length && ghostCount < 6; i += 1) {
+        const rowEl = rows[i];
+        const r = typeof rowEl.getBoundingClientRect === 'function' ? rowEl.getBoundingClientRect() : null;
+        if (listRect && r && r.bottom > listRect.top && r.top < listRect.bottom) {
+          window.WinExplorerMotion.spawnExitGhost(rowEl, {
+            key: `inline-collapse-row:${ghostCount}`,
+            scrollContainer: elList,
+            overlayHost: elCard,
+            mode: 'fade-up',
+            duration: window.WinExplorerMotion.MOTION_DURATIONS.exitFast,
+          });
+          ghostCount += 1;
+        }
+      }
+    }
     prevFilterQuery = state.filterQuery;
     prevStatusFilter = state.statusFilter;
     prevForceShowFilter = state.forceShowFilter;
@@ -248,7 +272,7 @@ window.addEventListener('keydown', (e) => {
       clearInlineCheckedSelection();
     } else {
       state.checkedPaths = new Set(visibleItems.map((it) => normalizeUiPath(it.path)));
-      render();
+      syncInlineCheckedUi();
       announceAria(`已全选 ${visibleItems.length} 项`);
     }
     return;
@@ -305,7 +329,7 @@ window.addEventListener('keydown', (e) => {
     if (isInteractiveControlTarget(target, { includeInput: true, includeAnchors: false })) return;
     e.preventDefault();
     toggleCheckedPath(selectedItem.path);
-    render();
+    syncInlineCheckedUi();
     return;
   }
 });

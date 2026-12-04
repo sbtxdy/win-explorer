@@ -445,6 +445,12 @@ function renderArchiveQuickLook(item, archive, meta) {
           wrap.appendChild(notice);
           wrap.appendChild(actRow);
           content.replaceChildren(wrap);
+          if (window.WinExplorerMotion) {
+            window.WinExplorerMotion.animateDirectionalEnter(wrap, 'forward', {
+              distance: 12,
+              duration: window.WinExplorerMotion.MOTION_DURATIONS.enterFast,
+            });
+          }
           back.focus();
           return;
         }
@@ -518,6 +524,7 @@ function renderArchiveQuickLook(item, archive, meta) {
   renderCrumbs();
   renderList('none');
   el.qlBody.replaceChildren(view);
+  consumeQuickLookDirEnter(view);
 }
 
 function renderArchiveEntryPreview({ item, archivePath, entry, content, renderList }) {
@@ -597,30 +604,29 @@ function renderArchiveEntryPreview({ item, archivePath, entry, content, renderLi
           src: result.dataUrl,
           alt: archiveEntryBaseName(entry.entryPath) || '图片预览',
         }).controller;
-        return;
-      }
-
-      if (result.kind === 'text') {
+      } else if (result.kind === 'text') {
         appendCodePreview(bodyWrap, result.text || '（空条目）', {
           truncNote: result.truncated ? `条目较大（${formatSize(entry.size)}），仅预览部分内容` : '',
         });
         copyBtn.dataset.text = result.text || '';
         copyBtn.style.display = 'inline-flex';
-        return;
-      }
-
-      if (result.kind === 'binary') {
+      } else if (result.kind === 'binary') {
         const info = document.createElement('div');
         info.className = 'ql-placeholder';
         info.textContent = result.reason || '该条目为二进制内容，暂不支持内置预览，请使用系统默认程序打开';
         bodyWrap.appendChild(info);
-        return;
+      } else {
+        const info = document.createElement('div');
+        info.className = 'ql-placeholder';
+        info.textContent = result.error || res?.content?.[0]?.text || '无法读取该条目内容';
+        bodyWrap.appendChild(info);
       }
 
-      const info = document.createElement('div');
-      info.className = 'ql-placeholder';
-      info.textContent = result.error || res?.content?.[0]?.text || '无法读取该条目内容';
-      bodyWrap.appendChild(info);
+      if (window.WinExplorerMotion) {
+        window.WinExplorerMotion.animateDirectionalEnter(bodyWrap, 'fade', {
+          duration: window.WinExplorerMotion.MOTION_DURATIONS.enterFast,
+        });
+      }
     })
     .catch((err) => {
       if (seq !== archiveEntryReqSeq || state.quickLookItem !== item) return;

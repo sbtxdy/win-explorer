@@ -24,6 +24,57 @@ function syncFilterIndicator(opts = {}) {
 }
 
 function renderStatusFilters(showFilter) {
+  const wasVisible = elStatusFilters.classList.contains('visible');
+  const { counts, visible: hasFilterableStatuses } = showFilter
+    ? getStatusFilterStats()
+    : { counts: new Map(), visible: false };
+  const visible = showFilter && hasFilterableStatuses;
+  if (!visible && state.statusFilter !== null) {
+    state.statusFilter = null;
+  }
+  elStatusFilters.style.display = visible ? 'flex' : 'none';
+  elStatusFilters.classList.toggle('visible', visible);
+  if (!visible) {
+    delete elStatusFilters.dataset.filterSig;
+    elStatusFilters.classList.remove('has-indicator');
+    const indicator = elStatusFilters.querySelector('.filter-indicator');
+    for (const child of Array.from(elStatusFilters.children)) {
+      if (child !== indicator) child.remove();
+    }
+    return;
+  }
+
+  const specs = [
+    {
+      key: '__all__',
+      isAll: true,
+      label: '',
+      statusKey: '',
+      text: `全部 (${state.items.length})`,
+      pressed: state.statusFilter === null,
+    },
+  ];
+  for (const [label, { count, key }] of counts) {
+    specs.push({
+      key: `status:${label}`,
+      isAll: false,
+      label,
+      statusKey: key,
+      text: `${label} (${count})`,
+      pressed: state.statusFilter === label,
+    });
+  }
+
+  const sig = specs.map((s) => `${s.key}=${s.text}`).join('\u0001');
+  const existingChips = Array.from(elStatusFilters.querySelectorAll('.filter-chip'));
+  if (elStatusFilters.dataset.filterSig === sig && existingChips.length === specs.length) {
+    for (let i = 0; i < existingChips.length; i += 1) {
+      existingChips[i].setAttribute('aria-pressed', String(specs[i].pressed));
+    }
+    syncFilterIndicator({ immediate: !wasVisible });
+    return;
+  }
+
   const activeEl = document.activeElement;
   const focusedFilter =
     activeEl && elStatusFilters.contains(activeEl) && activeEl.classList.contains('filter-chip')
@@ -37,68 +88,48 @@ function renderStatusFilters(showFilter) {
   for (const child of Array.from(elStatusFilters.children)) {
     if (child !== indicator) child.remove();
   }
-  const { counts, visible: hasFilterableStatuses } = showFilter
-    ? getStatusFilterStats()
-    : { counts: new Map(), visible: false };
-  const visible = showFilter && hasFilterableStatuses;
-  if (!visible && state.statusFilter !== null) {
-    state.statusFilter = null;
-  }
-  elStatusFilters.style.display = visible ? 'flex' : 'none';
-  elStatusFilters.classList.toggle('visible', visible);
-  if (!visible) {
-    elStatusFilters.classList.remove('has-indicator');
-    return;
-  }
-
   if (!elStatusFilters.contains(indicator)) {
     elStatusFilters.appendChild(indicator);
   }
 
-  const appendChip = (text, pressed, { isAll = false, label = '', statusKey = '' }, onClick) => {
+  elStatusFilters.dataset.filterSig = sig;
+  let allChip = null;
+  let restoredChip = null;
+  for (const spec of specs) {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'filter-chip';
-    if (!isAll && statusKey) {
+    if (!spec.isAll && spec.statusKey) {
       const dot = document.createElement('span');
-      dot.className = `status-dot ${statusKey}`;
+      dot.className = `status-dot ${spec.statusKey}`;
       dot.setAttribute('aria-hidden', 'true');
       button.appendChild(dot);
       const labelEl = document.createElement('span');
-      labelEl.textContent = text;
+      labelEl.textContent = spec.text;
       button.appendChild(labelEl);
     } else {
-      button.textContent = text;
+      button.textContent = spec.text;
     }
-    button.dataset.filterAll = String(isAll);
-    if (!isAll) button.dataset.filterLabel = label;
-    button.setAttribute('aria-pressed', String(pressed));
-    button.addEventListener('click', onClick);
-    elStatusFilters.appendChild(button);
-    return button;
-  };
-
-  const allChip = appendChip(`全部 (${state.items.length})`, state.statusFilter === null, { isAll: true }, () => {
-    if (state.statusFilter === null) return;
-    state.statusFilter = null;
-    render();
-  });
-  let restoredChip = focusedFilter?.isAll ? allChip : null;
-  for (const [label, { count, key }] of counts) {
-    const chip = appendChip(
-      `${label} (${count})`,
-      state.statusFilter === label,
-      { label, statusKey: key },
-      () => {
-        state.statusFilter = state.statusFilter === label ? null : label;
-        render();
+    button.dataset.filterAll = String(spec.isAll);
+    if (!spec.isAll) button.dataset.filterLabel = spec.label;
+    button.setAttribute('aria-pressed', String(spec.pressed));
+    button.addEventListener('click', () => {
+      if (spec.isAll) {
+        if (state.statusFilter === null) return;
+        state.statusFilter = null;
+      } else {
+        state.statusFilter = state.statusFilter === spec.label ? null : spec.label;
       }
-    );
-    if (focusedFilter && !focusedFilter.isAll && focusedFilter.label === label) {
-      restoredChip = chip;
+      render();
+    });
+    elStatusFilters.appendChild(button);
+    if (spec.isAll) allChip = button;
+    if (focusedFilter) {
+      if (spec.isAll && focusedFilter.isAll) restoredChip = button;
+      else if (!spec.isAll && !focusedFilter.isAll && focusedFilter.label === spec.label) restoredChip = button;
     }
   }
-  syncFilterIndicator();
+  syncFilterIndicator({ immediate: !wasVisible });
   if (focusedFilter) {
     const target = restoredChip || allChip;
     if (target && typeof target.focus === 'function') {
@@ -187,7 +218,7 @@ function createInlineRow(item) {
     } else {
       toggleCheckedPath(item.path);
     }
-    render();
+    syncInlineCheckedUi();
   });
   row.appendChild(check);
 
@@ -332,13 +363,13 @@ function createInlineRow(item) {
       e.preventDefault();
       const desired = !state.checkedPaths.has(normalizeUiPath(item.path));
       applyInlineRangeCheck(item.path, desired);
-      render();
+      syncInlineCheckedUi();
       return;
     }
     if (e.ctrlKey || e.metaKey) {
       toggleCheckedPath(item.path);
       state.selectedPath = item.path;
-      render();
+      syncInlineCheckedUi();
       return;
     }
     selectInlineRowByPath(item.path, false);
@@ -502,21 +533,8 @@ function setScopedButtonLabel(btn, visibleLabel, scopeSuffix = '') {
   btn.replaceChildren(...parts);
 }
 
-function render() {
-  ctxMenu.close();
-  const prevScrollTop = typeof elList.scrollTop === 'number' ? elList.scrollTop : 0;
-  const listFocusSnapshot = captureListFocus(elList, '.row', { checkClass: 'row-check' });
-
-  const {
-    totalAll,
-    limit,
-    hasOverflow,
-    filtered,
-    showFilter,
-    showStatusFilter,
-    visibleItems,
-    visibleCheckedItems,
-  } = computeViewState();
+function syncInlineHeaderAndCounts(viewState) {
+  const { totalAll, filtered, visibleCheckedItems } = viewState;
   const checkedItems = visibleCheckedItems;
   const checkedCount = checkedItems.length;
   const actionScope = checkedCount > 0 ? checkedItems : filtered;
@@ -552,11 +570,20 @@ function render() {
     elCountPill.style.display = 'inline-block';
     if (checkedCount !== lastCheckedCount && (checkedCount > 0 || lastCheckedCount > 0)) {
       pulseCount(elCountPill, checkedCount - lastCheckedCount);
+    } else if (
+      checkedCount === 0 &&
+      lastFilteredCount !== null &&
+      lastFilteredCount !== filtered.length
+    ) {
+      pulseCount(elCountPill, filtered.length - lastFilteredCount);
     }
+    lastFilteredCount = filtered.length;
   } else {
     elCountPill.title = '';
     elCountPill.style.display = 'none';
+    lastFilteredCount = 0;
   }
+
   if (elGitSummary) {
     let totalAdded = 0;
     let totalDeleted = 0;
@@ -567,32 +594,56 @@ function render() {
       }
     }
     if (totalAdded > 0 || totalDeleted > 0) {
-      const frag = document.createDocumentFragment();
-      if (totalAdded > 0) {
-        const a = document.createElement('span');
-        a.className = 'add';
-        a.textContent = `+${totalAdded}`;
-        frag.appendChild(a);
+      const gitKey = `${totalAdded}:${totalDeleted}`;
+      const totalSum = totalAdded + totalDeleted;
+      if (gitKey !== lastGitTotalsKey) {
+        const frag = document.createDocumentFragment();
+        if (totalAdded > 0) {
+          const a = document.createElement('span');
+          a.className = 'add';
+          a.textContent = `+${totalAdded}`;
+          frag.appendChild(a);
+        }
+        if (totalDeleted > 0) {
+          const d = document.createElement('span');
+          d.className = 'del';
+          d.textContent = `−${totalDeleted}`;
+          frag.appendChild(d);
+        }
+        elGitSummary.replaceChildren(frag);
+        elGitSummary.style.display = 'inline-flex';
+        elGitSummary.title = `当前列表合计新增 ${totalAdded} 行，删除 ${totalDeleted} 行`;
+        if (lastGitTotalsKey !== null) {
+          pulseCount(elGitSummary, totalSum - lastGitTotalSum);
+        }
+        lastGitTotalsKey = gitKey;
+        lastGitTotalSum = totalSum;
+      } else {
+        elGitSummary.style.display = 'inline-flex';
       }
-      if (totalDeleted > 0) {
-        const d = document.createElement('span');
-        d.className = 'del';
-        d.textContent = `−${totalDeleted}`;
-        frag.appendChild(d);
-      }
-      elGitSummary.replaceChildren(frag);
-      elGitSummary.style.display = 'inline-flex';
-      elGitSummary.title = `当前列表合计新增 ${totalAdded} 行，删除 ${totalDeleted} 行`;
     } else {
       elGitSummary.replaceChildren();
       elGitSummary.style.display = 'none';
+      lastGitTotalsKey = null;
+      lastGitTotalSum = 0;
     }
   }
+
   const checkedVisibilityChanged = (checkedCount > 0) !== (lastCheckedCount > 0);
   const hdrFlipBtns = [elBtnAttachAll, elBtnCopyFiles, elBtnCopyAll, elBtnDir, elBtnRefresh];
   const prevHdrRects = checkedVisibilityChanged && window.WinExplorerMotion
     ? window.WinExplorerMotion.captureRects(hdrFlipBtns)
     : null;
+  if (checkedCount === 0 && lastCheckedCount > 0 && elBtnClearCheck.style.display !== 'none' && window.WinExplorerMotion) {
+    window.WinExplorerMotion.spawnExitGhost(elBtnClearCheck, {
+      key: 'inline-clear-check',
+      overlayHost: elCard,
+      mode: 'chip-pop',
+      duration: window.WinExplorerMotion.MOTION_DURATIONS.exitFast,
+    });
+  } else if (checkedCount > 0 && lastCheckedCount === 0 && window.WinExplorerMotion) {
+    window.WinExplorerMotion.clearExitGhost('inline-clear-check');
+  }
   lastCheckedCount = checkedCount;
 
   const isSingleUnchecked = totalAll === 1 && checkedCount === 0 && !isFiltered;
@@ -620,9 +671,92 @@ function render() {
       easing: window.WinExplorerMotion.MOTION_EASINGS.springCrisp,
     });
   }
+}
+
+function syncInlineCheckedUi() {
+  const viewState = computeViewState();
+  const rows = Array.from(elList.querySelectorAll('.row'));
+  if (rows.length !== viewState.visibleItems.length) {
+    render();
+    return;
+  }
+  for (let i = 0; i < rows.length; i += 1) {
+    if (!samePath(rows[i].dataset?.path, viewState.visibleItems[i]?.path)) {
+      render();
+      return;
+    }
+  }
+  const activeEl = document.activeElement;
+  const focusedActionRow =
+    activeEl &&
+    elList.contains(activeEl) &&
+    typeof activeEl.closest === 'function' &&
+    activeEl.closest('.actions')
+      ? activeEl.closest('.row')
+      : null;
+  ctxMenu.close();
+  syncInlineHeaderAndCounts(viewState);
+  for (const row of rows) {
+    const key = normalizeUiPath(row.dataset?.path);
+    const isChecked = state.checkedPaths.has(key);
+    const isSelected = samePath(state.selectedPath, row.dataset?.path);
+    row.classList.toggle('checked', isChecked);
+    row.classList.toggle('selected', isSelected);
+    if (isSelected) row.setAttribute('aria-current', 'true');
+    else row.removeAttribute('aria-current');
+    const chk = row.querySelector('.row-check');
+    if (chk) chk.checked = isChecked;
+  }
+  const hasChecked = viewState.visibleCheckedItems.length > 0;
+  syncInlineRowActionTabIndex(hasChecked);
+  if (focusedActionRow) {
+    const stillVisible =
+      !hasChecked &&
+      (typeof activeEl.checkVisibility !== 'function' || activeEl.checkVisibility());
+    if (!stillVisible) {
+      const checkEl = focusedActionRow.querySelector('.row-check');
+      focusIfAvailable(checkEl) || focusIfAvailable(elList);
+    }
+  }
+  reportSize();
+}
+
+function render() {
+  ctxMenu.close();
+  const prevScrollTop = typeof elList.scrollTop === 'number' ? elList.scrollTop : 0;
+  const listFocusSnapshot = captureListFocus(elList, '.row', { checkClass: 'row-check' });
+
+  const viewState = computeViewState();
+  const {
+    totalAll,
+    limit,
+    hasOverflow,
+    filtered,
+    showFilter,
+    showStatusFilter,
+    visibleItems,
+    visibleCheckedItems,
+  } = viewState;
+  const checkedCount = visibleCheckedItems.length;
+  const { canRescanDir, canRescanArtifacts, canRescanGit } = getRescanCapabilities();
+
+  syncInlineHeaderAndCounts(viewState);
   const focusInFilterBar = Boolean(
     document.activeElement && elFilterBar.contains(document.activeElement)
   );
+  const subbarWasOpen = elStatusFilters.classList.contains('visible') || elFilterBar.classList.contains('visible');
+  const statusWillShow = showStatusFilter && getStatusFilterStats().visible;
+  const subbarWillOpen = showFilter || statusWillShow;
+  const subbarFlipTargets = [elList];
+  const prevSubbarRects =
+    state.hasPayload &&
+    subbarWasOpen !== subbarWillOpen &&
+    !pendingDiffMotion &&
+    !pendingCollapseFlipRects &&
+    window.WinExplorerMotion
+      ? window.WinExplorerMotion.captureRects(subbarFlipTargets)
+      : null;
+
   elFilterBar.style.display = showFilter ? 'flex' : 'none';
   elFilterBar.classList.toggle('visible', showFilter);
   if (!showFilter && focusInFilterBar) {
@@ -630,6 +764,17 @@ function render() {
   }
 
   renderStatusFilters(showStatusFilter);
+
+  if (prevSubbarRects && window.WinExplorerMotion) {
+    window.WinExplorerMotion.playFlip(prevSubbarRects, subbarFlipTargets, {
+      duration: subbarWillOpen
+        ? window.WinExplorerMotion.MOTION_DURATIONS.enterBase
+        : window.WinExplorerMotion.MOTION_DURATIONS.exitBase,
+      easing: subbarWillOpen
+        ? window.WinExplorerMotion.MOTION_EASINGS.springCrisp
+        : window.WinExplorerMotion.MOTION_EASINGS.exit,
+    });
+  }
 
   const revealFrom = pendingExpandRevealFrom;
   pendingExpandRevealFrom = -1;

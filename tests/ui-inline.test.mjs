@@ -210,7 +210,7 @@ test('inline card restores keyboard focus to status filter chip after re-render'
   addedChipBefore.click();
   const addedChipAfter = filters.querySelectorAll('.filter-chip').find((b) => b.textContent.startsWith('新增'));
   assert.ok(addedChipAfter);
-  assert.notStrictEqual(addedChipAfter, addedChipBefore);
+  assert.strictEqual(addedChipAfter, addedChipBefore, 'toggling status filter chip must reuse DOM node so press/transition is preserved');
   assert.equal(addedChipAfter.getAttribute('aria-pressed'), 'true');
   assert.strictEqual(
     env.sandbox.document.activeElement,
@@ -1085,7 +1085,7 @@ test('inline checkbox focus survives re-render', async () => {
   assert.strictEqual(env.sandbox.document.activeElement, firstCheck);
   firstCheck.dispatch('change');
   const reRenderedCheck = env.elements.get('list').querySelector('.row-check');
-  assert.notStrictEqual(reRenderedCheck, firstCheck);
+  assert.strictEqual(reRenderedCheck, firstCheck, 'toggling checkbox must update in-place without recreating input DOM');
   assert.strictEqual(env.sandbox.document.activeElement, reRenderedCheck, 'checkbox focus must survive re-render');
 });
 

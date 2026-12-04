@@ -343,37 +343,38 @@ function flashButtonCopied(btnEl) {
   }
 
   replayAnimClass(btnEl, 'is-copied');
+  const holdMs = window.WinExplorerMotion?.MOTION_DURATIONS?.copiedHold || 1150;
+  const fallbackMs = holdMs + 120;
   const anim = typeof btnEl.getAnimations === 'function'
     ? btnEl.getAnimations().find((a) => a.animationName === 'uiCopiedHold')
     : null;
   if (anim && anim.finished && typeof anim.finished.then === 'function') {
     let active = true;
+    let fallbackTimer = null;
     const cancel = () => {
       active = false;
+      clearTimeout(fallbackTimer);
       if (copiedBtnCleanups.get(btnEl) === cancel) {
         copiedBtnCleanups.delete(btnEl);
       }
     };
+    const settle = () => {
+      if (!active) return;
+      cancel();
+      btnEl.classList.remove('is-copied');
+    };
+    fallbackTimer = setTimeout(settle, fallbackMs);
     copiedBtnCleanups.set(btnEl, cancel);
-    anim.finished.then(
-      () => {
-        if (!active) return;
-        cancel();
-        btnEl.classList.remove('is-copied');
-      },
-      () => {
-        if (!active) return;
-        cancel();
-        btnEl.classList.remove('is-copied');
-      }
-    );
-  } else if (typeof btnEl.addEventListener === 'function') {
+    anim.finished.then(settle, settle);
+  } else {
+    let fallbackTimer = null;
     const onDone = (e) => {
       if (e && e.target && e.target !== btnEl) return;
       cleanup();
       btnEl.classList.remove('is-copied');
     };
     const cleanup = () => {
+      clearTimeout(fallbackTimer);
       if (typeof btnEl.removeEventListener === 'function') {
         btnEl.removeEventListener('animationend', onDone);
         btnEl.removeEventListener('animationcancel', onDone);
@@ -382,8 +383,14 @@ function flashButtonCopied(btnEl) {
         copiedBtnCleanups.delete(btnEl);
       }
     };
-    btnEl.addEventListener('animationend', onDone);
-    btnEl.addEventListener('animationcancel', onDone);
+    fallbackTimer = setTimeout(() => {
+      cleanup();
+      btnEl.classList.remove('is-copied');
+    }, fallbackMs);
+    if (typeof btnEl.addEventListener === 'function') {
+      btnEl.addEventListener('animationend', onDone);
+      btnEl.addEventListener('animationcancel', onDone);
+    }
     copiedBtnCleanups.set(btnEl, cleanup);
   }
 }

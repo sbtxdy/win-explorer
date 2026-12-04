@@ -363,6 +363,12 @@
     transition-timing-function: var(--motion-ease-press);
   }
 
+  button.diffstat.is-clickable:is([data-pressed="true"], :active) {
+    transform: scale(0.965);
+    transition-duration: var(--motion-dur-press);
+    transition-timing-function: var(--motion-ease-press);
+  }
+
   .row.row-reveal {
     animation: inlineGroupExpand var(--motion-dur-enter-fast) var(--motion-ease-spring-crisp) both;
   }
@@ -370,6 +376,19 @@
   .row-check:active::before {
     transform: scale(0.88);
     transition-duration: var(--motion-dur-press);
+  }
+
+  #btn-clear-check {
+    transition-property: color, border-color, background-color, box-shadow, opacity, transform;
+    transition-duration: var(--motion-dur-micro), var(--motion-dur-micro), var(--motion-dur-micro), var(--motion-dur-micro), var(--motion-dur-enter-fast), var(--motion-dur-enter-fast);
+    transition-timing-function: var(--motion-ease-out), var(--motion-ease-out), var(--motion-ease-out), var(--motion-ease-out), var(--motion-ease-out), var(--motion-ease-spring-snappy);
+  }
+
+  @starting-style {
+    #btn-clear-check {
+      opacity: 0;
+      transform: scale(0.92);
+    }
   }
 }
 
@@ -382,7 +401,32 @@
     transition: opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
   }
 
-  :where(.filter-chip, .collapse-bar):is([data-pressed="true"], :active) {
+  .row-check::after {
+    transform: scale(1);
+    transition: opacity var(--motion-dur-exit-fast) var(--motion-ease-out);
+  }
+
+  .row-check:checked::after {
+    transition: opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
+  }
+
+  #btn-clear-check {
+    transition:
+      color var(--motion-dur-micro) var(--motion-ease-out),
+      border-color var(--motion-dur-micro) var(--motion-ease-out),
+      background-color var(--motion-dur-micro) var(--motion-ease-out),
+      box-shadow var(--motion-dur-micro) var(--motion-ease-out),
+      opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
+  }
+
+  @starting-style {
+    #btn-clear-check {
+      opacity: 0;
+    }
+  }
+
+  .row-check:active::before,
+  :where(.filter-chip, .collapse-bar, button.diffstat.is-clickable):is([data-pressed="true"], :active) {
     filter: var(--reduced-press-filter);
   }
 }
@@ -585,6 +629,9 @@ button.diffstat.is-clickable {
   border-radius: var(--radius-xs);
   background: transparent;
   cursor: pointer;
+  transition:
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 button.diffstat.is-clickable:hover {

@@ -999,8 +999,10 @@ test('browser action dialog shows inline validation errors, Quick Look promotes 
   await flush();
   assert.deepEqual(popoverOps, ['show', 'hide', 'show']);
 
-  // Firing the toast dismissal timer hides the popover cleanly.
-  timers.at(-1).fn();
+  // Firing the toast dismissal timer hides the popover cleanly (skip shorter copied-button failsafe timers).
+  const toastDismissTimer = timers.findLast((t) => !t.cleared && t.ms >= 1800);
+  assert.ok(toastDismissTimer, 'toast auto-dismiss timer must be scheduled');
+  toastDismissTimer.fn();
   assert.equal(popoverOpen, false);
   env.elements.get('btn-ql-close').click();
 

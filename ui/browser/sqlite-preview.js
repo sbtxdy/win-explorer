@@ -31,12 +31,14 @@ function renderSqliteQuickLook(item, payload, viewState) {
     notice.textContent = payload.fallback.message;
     el.qlBody.replaceChildren(notice);
     renderQuickLookMeta(meta);
+    consumeQuickLookDirEnter(notice);
     return;
   }
 
   if (!sqlite || !Array.isArray(sqlite.tables)) {
     setEmptyMessage(el.qlBody, '无法读取 SQLite 数据库预览', 'ql-placeholder');
     renderQuickLookMeta(meta);
+    consumeQuickLookDirEnter();
     return;
   }
 
@@ -51,6 +53,7 @@ function renderSqliteQuickLook(item, payload, viewState) {
     wrap.appendChild(empty);
     el.qlBody.replaceChildren(wrap);
     renderQuickLookMeta(meta, ['0 张表']);
+    consumeQuickLookDirEnter(wrap);
     return;
   }
 
@@ -286,6 +289,7 @@ function renderSqliteQuickLook(item, payload, viewState) {
     ? `显示前 ${sqlite.tables.length} 张表/视图`
     : `${sqlite.tables.length} 张表/视图`;
   renderQuickLookMeta(meta, [tableCountLabel, `${sqlite.columns.length} 列`]);
+  if (isInitialRender) consumeQuickLookDirEnter(wrap);
 }
 
 function setSqliteNavDisabled(disabled) {
@@ -368,6 +372,7 @@ function showSqliteContentError(message, { item = null, viewState = null, reques
 }
 
 async function loadSqlitePage(item, viewState, seq = ++quickLookReqSeq, request = null) {
+  window.WinExplorerMotion?.clearExitGhost('sqlite-schema');
   const req = request
     ? {
         table: typeof request.table === 'string' && request.table.length > 0 ? request.table : null,
