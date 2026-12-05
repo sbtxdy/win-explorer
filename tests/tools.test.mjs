@@ -623,11 +623,11 @@ test('eager MCP tool schemas and agent instruction files stay within context byt
 
   const rulesText = fs.readFileSync(path.join(PLUGIN_ROOT, 'rules', 'AGENTS.md'), 'utf8');
   const rulesBytes = Buffer.byteLength(rulesText, 'utf8');
-  assert.ok(rulesBytes <= 1600, `rules/AGENTS.md grew to ${rulesBytes} bytes (budget <= 1600)`);
+  assert.ok(rulesBytes <= 1100, `rules/AGENTS.md grew to ${rulesBytes} bytes (budget <= 1100)`);
   assert.ok(rulesText.includes('`enter_plan_mode`'));
 
   const agentsBytes = Buffer.byteLength(fs.readFileSync(path.join(PLUGIN_ROOT, 'AGENTS.md'), 'utf8'), 'utf8');
-  assert.ok(agentsBytes <= 1500, `AGENTS.md grew to ${agentsBytes} bytes (budget <= 1500)`);
+  assert.ok(agentsBytes <= 750, `AGENTS.md grew to ${agentsBytes} bytes (budget <= 750)`);
 });
 
 test('CF_HDROP clipboard files and all TOOLS path-probing tools stay async and bound offline UNC/network probes', async (t) => {
