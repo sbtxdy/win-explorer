@@ -75,7 +75,7 @@ npm run deploy:test
 - **消息流内嵌文件卡片（`show_files_inline`）**：
   - 支持 `paths` 极简路径列表、`items: [{ path, status, note, line }]` 富状态条目（`added`/`modified`/`deleted`/`renamed`/`generated`/`exported`）、可选 `baseDir` 基准目录，以及 `directory` 目录快照模式（刷新时重扫目录最新文件）。卡片会在路径旁显示 `#L10-L20` / `:45` 等行号，也可用 `items[].line` 指定起始行。
   - **Git 改动集成**：传 `git`（仓库或子目录路径）且不传 `paths`/`items` 时直接列出工作区改动（新增/修改/删除/重命名/未跟踪/冲突，备注区分「已暂存」「未暂存」「部分暂存」），可选 `gitBase`（如 `HEAD~3`、`main...HEAD`）对比提交范围；普通 `paths`/`items` 落在仓库内且未给 `status` 时自动补 git 状态。行尾显示 `+N −M` 增删行数，行内「差异」按钮、右键「查看 git 差异」或 `D` 键在卡片内展开红绿 diff（暂存/未暂存分段，单段上限 2000 行），默认开启自动换行并支持头部按钮或 `W` 键持久切换横向滚动，`Esc` 渐进收起差异/清除筛选；刷新会重读 git 列表并同步已展开的差异。只读调用 `git status/diff`（`GIT_OPTIONAL_LOCKS=0`，8s 超时），比较基准做格式校验防参数注入。
-  - 自动去重（先去重再限 200 项）、计算公共祖先目录、超过 5 项默认折叠（展开后多状态自动显示带滑动下划线的状态筛选条，超 8 项开启 `Ctrl+F` 搜索过滤与空过滤一键重置），支持行复选框与键盘多选（`Space` / `Ctrl+A` / `Esc`），单文件自动去除冗余「全部」文案，顶部一键「引用」「复制文件（多文件 `CF_HDROP`）」「复制路径（含行号）」「打开目录」和「刷新」，窄容器（`<=420px`）自动紧凑化避免抖动。
+  - 自动去重（先去重再限 200 项）、计算公共祖先目录、超过 5 项默认折叠（展开后多状态自动显示带滑动下划线的状态筛选条，超 8 项开启 `Ctrl+F` 搜索过滤与空过滤一键重置），多目录列表支持顶部「分组」按钮或 `G` 键切换**按目录分组 / 树状折叠视图**（含整组三态勾选与组内 Git 增删行数汇总），支持行复选框与键盘多选（`Space` / `Ctrl+A` / `Esc`），单文件自动去除冗余「全部」文案，顶部一键「引用」「复制文件（多文件 `CF_HDROP`）」「复制路径（含行号）」「打开目录」和「刷新」，窄容器（`<=420px`）自动紧凑化避免抖动。
   - 未标 `deleted` 但实际不存在的路径会在工具回执中附带缺失提醒；卡片内自动降级为「打开上级目录」；超短卡片（1–3 项）打开右键菜单时按需临时撑开 iframe 高度避免裁切。
 - **自定义右键上下文菜单**：
   - 顶部横向快捷栏：`定位`（Win32 `SHOpenFolderAndSelectItems` 弹窗高亮置顶）/ `预览`（侧栏 `fileView`；全局视图内置 Quick Look 预览；失效链接自动隐藏）/ `打开`（目录在资源管理器打开；文件调用 `ShellExecuteW`，未关联自动弹「打开方式」）/ `终端`（支持偏好指定 Windows Terminal 新标签/新窗口、PowerShell 7、Git Bash、Windows PowerShell）；文件浏览器目录项另带 `进入` 快捷项
@@ -84,7 +84,7 @@ npm run deploy:test
   - `引用到当前对话`（串行队列防竞态，瞬时推送当前路径，避免与宿主输入框删除不同步）/ `新开对话分析此文件/目录`（`ui/message` `target: "new"` 后台新会话）
 - **侧边栏 / 全局文件浏览器（`open_explorer_browser`）**：
   - 支持前进/后退目录历史（`Alt+←` / `Alt+→`，失败不污染历史指针）、点击面包屑空白区快速编辑路径、无阻塞 Windows 盘符探测（`GetLogicalDrives` + `GetDriveTypeW` + 卷标显示，离线网络盘与 UNC 路径不卡主线程）、不可读默认目录自动回退、递归子目录搜索（`Ctrl+F`，最多 4 层、2s 超时保护）、排序与终端引擎持久化偏好。
-  - 支持零布局偏移悬浮式多选批量操作栏（`Ctrl+Click` / `Shift+Click` / `Ctrl+A`，支持 `focusgroup` 及 roving tabindex 键盘导航）、内置零依赖多格式 Quick Look 预览（图片拖拽缩放与缩放胶囊 `0` 键复位、每段最多 128 KB 的大文本按需续读与一键复制、Windows WinRT 原生分页 PDF 渲染与文本提取、Node 20 兼容的子进程隔离只读 SQLite 表浏览器、ZIP/ZIP64/TAR/TAR.GZ 及 `tar.exe` 兜底的压缩包浏览与条目提取且支持 `Backspace`/`Alt+←` 返回、小体积内联与大体积单端口 HTTP Range 音视频播放、目录统计，`Space` 快捷开关）、轻量可逆文件操作（自动避让重名的新建文件夹、`F2` 内联重命名、`Delete` 经原生 Win32 `IFileOperation` + `FOFX_RECYCLEONDELETE` 安全移入回收站并拦截网络/UNC 路径）。
+  - 支持零布局偏移悬浮式多选批量操作栏（`Ctrl+Click` / `Shift+Click` / `Ctrl+A`，支持 `focusgroup` 及 roving tabindex 键盘导航）、内置零依赖多格式 Quick Look 预览（图片拖拽缩放与缩放胶囊 `0` 键复位、每段最多 128 KB 的大文本按需续读与一键复制、**Markdown 纯 DOM 渲染与源码切换**、**HTML 断网隔离沙箱渲染（自动同步浅/深色主题变量以兼容 Generative UI 产出，支持交互脚本开关与源码切换）**、Windows WinRT 原生分页 PDF 渲染与文本提取、Node 20 兼容的子进程隔离只读 SQLite 表浏览器、ZIP/ZIP64/TAR/TAR.GZ 及 `tar.exe` 兜底的压缩包浏览与条目提取且支持 `Backspace`/`Alt+←` 返回、小体积内联与大体积单端口 HTTP Range 音视频播放、目录统计，`Space` 快捷开关）、轻量可逆文件操作（自动避让重名的新建文件夹、`F2` 内联重命名、`Delete` 经原生 Win32 `IFileOperation` + `FOFX_RECYCLEONDELETE` 安全移入回收站并拦截网络/UNC 路径）。
   - 偏好设置抽屉支持 `Esc` 关闭、一键清理已失效的本地目录收藏（断开盘符与网络收藏会保留）以及查看/清理未被引用的提问临时截图缓存。
 - **消息流内嵌提问卡片（`ask_card`）**：
   - 非阻塞式交互提问卡片：支持 1～5 题单选（`single`，选填题支持再次点击取消选中）/多选（`multi`）/自由文本（`text`）混排、多题头部实时作答进度（`已答 X / Y 题`）、选项说明 `hint`、选择题推荐项和文本题预填值均用 `recommended`，支持选填标记 `optional`。
