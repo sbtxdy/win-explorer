@@ -2,10 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { validateDomIds, validateSharedExports, validateAppToolCalls } from '../scripts/build-ui.mjs';
+import { validateDomIds, validateSharedExports, validateAppToolCalls, validateUiSourceCoverage } from '../scripts/build-ui.mjs';
 import { diffRuntimeSync } from '../scripts/check-sync.mjs';
 import { deployPlugin } from '../scripts/deploy.mjs';
-import { checkConfigAndRulesConsistency, checkZeroExternalDependencies, runDoctor } from '../scripts/doctor.mjs';
+import {
+  checkConfigAndRulesConsistency,
+  checkMarkdownLinks,
+  checkZeroExternalDependencies,
+  runDoctor,
+} from '../scripts/doctor.mjs';
 import { PLUGIN_ROOT } from '../server/paths.mjs';
 import { TOOLS } from '../server/tools/index.mjs';
 import { useTempDir } from './helpers/fixtures.mjs';
@@ -233,4 +238,65 @@ test('doctor checkZeroExternalDependencies passes real repo and rejects external
     badRes.issues.some((msg) => msg.includes('node:fs') || msg.includes('./other.mjs') || msg.includes('ignored-pkg')),
     false
   );
+
+  fs.mkdirSync(path.join(tmpRoot, 'tests'), { recursive: true });
+  fs.mkdirSync(path.join(tmpRoot, 'ui', 'inline'), { recursive: true });
+  fs.writeFileSync(
+    path.join(tmpRoot, 'tests', 'bad.test.mjs'),
+    "import { expect } from 'vitest';\nconst fake = \"await import('not-real')\";\n",
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(tmpRoot, 'ui', 'inline', 'template.html'),
+    '<script src="https://cdn.example.com/polyfill.js"></script>\n',
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(tmpRoot, 'ui', 'inline', 'inline.css'),
+    '@import url("https://cdn.example.com/reset.css");\n',
+    'utf8'
+  );
+  const fullBad = checkZeroExternalDependencies({ rootDir: tmpRoot });
+  assert.ok(fullBad.issues.some((msg) => msg.includes('tests/bad.test.mjs') && msg.includes('vitest')));
+  assert.equal(fullBad.issues.some((msg) => msg.includes('not-real')), false);
+  assert.ok(fullBad.issues.some((msg) => msg.includes('ui/inline/template.html') && msg.includes('polyfill.js')));
+  assert.ok(fullBad.issues.some((msg) => msg.includes('ui/inline/inline.css') && msg.includes('reset.css')));
+});
+
+test('validateUiSourceCoverage, rules lazy-tool signatures, and checkMarkdownLinks pass real repo and catch drift', (t) => {
+  validateUiSourceCoverage();
+  const realLinks = checkMarkdownLinks();
+  assert.deepEqual(realLinks.issues, []);
+  assert.equal(realLinks.scannedFiles, 3);
+
+  const tmpRoot = useTempDir(t, 'win-explorer-guards-');
+  fs.mkdirSync(path.join(tmpRoot, 'ui', 'shared'), { recursive: true });
+  fs.writeFileSync(path.join(tmpRoot, 'ui', 'shared', 'orphan.js'), 'function unused() {}\n', 'utf8');
+  assert.throws(
+    () => validateUiSourceCoverage(tmpRoot, []),
+    /Unreferenced UI source file[\s\S]*ui\/shared\/orphan\.js/
+  );
+
+  const driftRes = checkConfigAndRulesConsistency({
+    rulesText: [
+      '使用 `show_files_inline`、`ask_card`。',
+      '- `open_explorer_browser`: `{ path: string, mode?: "directory"|"bogus", ghost?: boolean }`',
+      '- `reveal_in_explorer`: `{ path?: string }`',
+    ].join('\n'),
+  });
+  assert.ok(driftRes.issues.some((msg) => msg.includes('open_explorer_browser.path') && msg.includes('optional')));
+  assert.ok(driftRes.issues.some((msg) => msg.includes('open_explorer_browser.mode') && msg.includes('enum')));
+  assert.ok(driftRes.issues.some((msg) => msg.includes('unknown parameter "ghost"')));
+  assert.ok(driftRes.issues.some((msg) => msg.includes('reveal_in_explorer.path') && msg.includes('required')));
+
+  fs.writeFileSync(
+    path.join(tmpRoot, 'README.md'),
+    '# 标题\n\n[ok](#标题) [bad-anchor](#不存在) [bad-file](./missing.md)\n<img src="./missing.png" />\n',
+    'utf8'
+  );
+  const badLinks = checkMarkdownLinks({ rootDir: tmpRoot, files: ['README.md'] });
+  assert.ok(badLinks.issues.some((msg) => msg.includes('#不存在')));
+  assert.ok(badLinks.issues.some((msg) => msg.includes('./missing.md')));
+  assert.ok(badLinks.issues.some((msg) => msg.includes('./missing.png')));
+  assert.equal(badLinks.issues.some((msg) => msg.includes('#标题')), false);
 });

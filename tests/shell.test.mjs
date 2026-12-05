@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { PLUGIN_ROOT } from '../server/paths.mjs';
 import {
   WinShellWorker,
   collectFallbackDriveLetters,
@@ -537,4 +539,18 @@ test('getWindowsDrivesFast skips busy winShell sendQueue and clipboard actions l
     winShell.sendQueue = prevQueue;
     winShell.activeSendCount = prevActiveCount;
   }
+});
+
+test('server/shell.mjs depends directly on win-shell-helper.ps1 (-STA) with no non-PS fallback chain', () => {
+  const defaultWorker = new WinShellWorker();
+  assert.equal(defaultWorker.command, 'powershell.exe');
+  assert.ok(defaultWorker.args.includes('-STA'), 'WinShellWorker must launch Windows PowerShell in -STA mode');
+  assert.equal(path.basename(defaultWorker.scriptPath), 'win-shell-helper.ps1');
+
+  const shellSrc = fs.readFileSync(path.join(PLUGIN_ROOT, 'server', 'shell.mjs'), 'utf8');
+  assert.equal(
+    /\b(?:explorer|cmd|rundll32|clip|wscript|cscript)\.exe\b/i.test(shellSrc),
+    false,
+    'server/shell.mjs depends directly on server/win-shell-helper.ps1 (-STA); do not restore non-PS fallback chains'
+  );
 });

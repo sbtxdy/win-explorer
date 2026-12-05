@@ -94,6 +94,41 @@ export function extractTemplateIds(templateHtml) {
   return ids;
 }
 
+function walkUiFiles(dir, out = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) walkUiFiles(full, out);
+    else if (ent.isFile() && /\.(?:html|css|js)$/i.test(ent.name)) out.push(full);
+  }
+  return out;
+}
+
+export function validateUiSourceCoverage(rootDir = ROOT, targets = TARGETS) {
+  const referenced = new Set();
+  for (const target of targets) {
+    for (const rel of [
+      target.template,
+      target.sharedCss,
+      target.pageCss,
+      ...(target.sharedScripts || []),
+      ...(target.pageScripts || []),
+    ]) {
+      if (rel) referenced.add(rel.replace(/\\/g, '/'));
+    }
+  }
+  const orphaned = [];
+  for (const absPath of walkUiFiles(path.join(rootDir, 'ui'))) {
+    const rel = path.relative(rootDir, absPath).replace(/\\/g, '/');
+    if (!referenced.has(rel)) orphaned.push(rel);
+  }
+  if (orphaned.length > 0) {
+    throw new Error(
+      `Unreferenced UI source file(s) under ui/ (register in scripts/build-ui.mjs TARGETS or remove):\n- ${orphaned.join('\n- ')}`
+    );
+  }
+}
+
 export function validateDomIds(templateHtml, scriptEntries, label) {
   const templateIds = extractTemplateIds(templateHtml);
   const missing = [];
@@ -238,6 +273,7 @@ function assembleHtml({ template, sharedCss, pageCss, sharedScripts, pageScripts
 
 export function buildAll({ checkOnly = false } = {}) {
   const version = getSyncedVersion();
+  validateUiSourceCoverage();
   const results = [];
   for (const target of TARGETS) {
     const html = assembleHtml({ ...target, version });
