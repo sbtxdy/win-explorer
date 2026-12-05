@@ -53,6 +53,7 @@ const TOOL_PATH_POLICY = {
   list_archive_entries: { pathMode: 'literal-only', remoteMode: 'direct' },
   read_archive_entry: { pathMode: 'literal-only', remoteMode: 'direct' },
   prepare_media_stream: { pathMode: 'literal-only', remoteMode: 'direct' },
+  prepare_html_preview: { pathMode: 'literal-only', remoteMode: 'direct' },
   get_git_diff: { pathMode: 'literal-only', remoteMode: 'direct' },
   open_folder_in_explorer: { pathMode: 'literal-only', remoteMode: 'direct' },
   open_in_system: { pathMode: 'literal-only', remoteMode: 'direct' },
@@ -641,6 +642,10 @@ test('CF_HDROP clipboard files and all TOOLS path-probing tools stay async and b
         mediaRegisterCalls += 1;
         throw new Error('mediaServer.registerFile must not run on unreachable offline paths');
       },
+      registerHtmlFile: async () => {
+        mediaRegisterCalls += 1;
+        throw new Error('mediaServer.registerHtmlFile must not run on unreachable offline paths');
+      },
       revokeToken: () => false,
     },
   });
@@ -896,6 +901,14 @@ test('CF_HDROP clipboard files and all TOOLS path-probing tools stay async and b
       check: (res) => {
         assert.equal(res.isError, true);
         assert.match(res.content[0].text, /音视频文件不存在/);
+      },
+    },
+    {
+      tool: 'prepare_html_preview',
+      run: () => h.handle('prepare_html_preview', { path: 'Z:\\offline\\widget.html' }),
+      check: (res) => {
+        assert.equal(res.isError, true);
+        assert.match(res.content[0].text, /HTML 文件不存在/);
       },
     },
     {
@@ -1876,6 +1889,10 @@ test('all TOOLS enforce their classified literalOnly vs suffix-stripping path co
         mediaRegisterCalls += 1;
         return { kind: 'video', url: 'http://127.0.0.1:1/x', token: 'tok', mime: 'video/mp4' };
       },
+      registerHtmlFile: async () => {
+        mediaRegisterCalls += 1;
+        return { kind: 'html', url: 'http://127.0.0.1:1/h', token: 'htok', mime: 'text/html; charset=utf-8', allowScripts: false, theme: 'light' };
+      },
       revokeToken: () => false,
     },
   });
@@ -1892,6 +1909,7 @@ test('all TOOLS enforce their classified literalOnly vs suffix-stripping path co
   const siblingDb = path.join(tmpDir, 'data.sqlite');
   const siblingZip = path.join(tmpDir, 'pack.zip');
   const siblingMp4 = path.join(tmpDir, 'clip.mp4');
+  const siblingHtml = path.join(tmpDir, 'page.html');
   fs.writeFileSync(siblingFile, 'hello sibling\nline 2', 'utf8');
   fs.mkdirSync(siblingDir);
   fs.writeFileSync(siblingPng, ONE_PX_PNG);
@@ -1899,6 +1917,7 @@ test('all TOOLS enforce their classified literalOnly vs suffix-stripping path co
   fs.writeFileSync(siblingDb, 'SQLite format 3\0', 'ascii');
   fs.writeFileSync(siblingZip, 'PK\x05\x06' + '\0'.repeat(18), 'latin1');
   fs.writeFileSync(siblingMp4, Buffer.from('00000018667479706d703432', 'hex'));
+  fs.writeFileSync(siblingHtml, '<h1>hi</h1>', 'utf8');
 
   // Real literal #L1 / #L1-L5 files alongside a base file (Windows permits '#' in filenames).
   const realBase = path.join(tmpDir, 'real.txt');
@@ -2047,6 +2066,7 @@ test('all TOOLS enforce their classified literalOnly vs suffix-stripping path co
     ['list_archive_entries', (s) => ({ path: `${siblingZip}${s}` })],
     ['read_archive_entry', (s) => ({ path: `${siblingZip}${s}`, entryPath: 'a.txt' })],
     ['prepare_media_stream', (s) => ({ path: `${siblingMp4}${s}` })],
+    ['prepare_html_preview', (s) => ({ path: `${siblingHtml}${s}` })],
     ['open_folder_in_explorer', (s) => ({ path: `${siblingDir}${s}` })],
     ['open_in_system', (s) => ({ path: `${siblingFile}${s}` })],
     ['open_terminal', (s) => ({ path: `${siblingDir}${s}` })],

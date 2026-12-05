@@ -8,10 +8,14 @@ import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { TARGETS } from '../scripts/build-ui.mjs';
 import {
+  MAX_HTML_PREVIEW_BYTES,
+  buildHtmlPreviewCsp,
   createMediaServer,
   getMediaKind,
   getMediaMimeType,
+  injectHtmlThemeShim,
   isAllowedOrigin,
+  isHtmlExt,
   isMediaExt,
   parseByteRange,
   resolveMediaResourceCsp,
@@ -441,10 +445,12 @@ test('prepare_media_stream and revoke_media_stream tools are app-only and serve 
 
     const appRead = await srv.request('resources/read', { uri: APP_URI });
     const appDomains = appRead.result.contents[0]._meta.ui.csp?.resourceDomains;
+    const appFrames = appRead.result.contents[0]._meta.ui.csp?.frameDomains;
     assert.equal(Array.isArray(appDomains), true);
     assert.equal(appDomains.length, 1);
     assert.match(appDomains[0], /^http:\/\/127\.0\.0\.1:\d+$/, 'CSP must bind an exact single port, never wildcard :*');
     assert.doesNotThrow(() => new URL(appDomains[0]), 'CSP resourceDomain must be a valid URL');
+    assert.deepEqual(appFrames, appDomains, 'CSP frameDomains must bind the same single-port origin for sandboxed HTML Quick Look');
     const inlineRead = await srv.request('resources/read', { uri: INLINE_URI });
     assert.equal(inlineRead.result.contents[0]._meta.ui.csp, undefined);
 
@@ -873,6 +879,95 @@ test('idle restart enforces single-port CSP lock on registerFile and allows port
     if (blocker) {
       await new Promise((resolve) => blocker.close(() => resolve()));
     }
+    srv.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('HTML sandbox preview enforces extension whitelist, CSP headers, route isolation, theme shim, and MCP tool boundary', async () => {
+  assert.equal(isHtmlExt('.html'), true);
+  assert.equal(isHtmlExt('HTM'), true);
+  assert.equal(isHtmlExt('.svg'), false);
+  assert.equal(isHtmlExt('.txt'), false);
+  assert.equal(isHtmlExt('.mp4'), false);
+
+  const staticCsp = buildHtmlPreviewCsp({ allowScripts: false });
+  assert.equal(staticCsp.includes('script-src'), false);
+  assert.ok(staticCsp.includes("connect-src 'none'"));
+  assert.ok(staticCsp.includes("frame-src 'none'"));
+  assert.ok(staticCsp.includes("form-action 'none'"));
+
+  const scriptCsp = buildHtmlPreviewCsp({ allowScripts: true });
+  assert.ok(scriptCsp.includes('https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js'));
+  assert.ok(scriptCsp.includes("connect-src 'none'"));
+  assert.ok(scriptCsp.includes("object-src 'none'"));
+
+  // Theme shim skips commented <html> tags, <script> string literals, and quoted '>' attributes safely.
+  const shimmed = injectHtmlThemeShim('<!-- <html> -->\n<!DOCTYPE html><html data-expr="a>b"><head><title>x</title></head><body>$&</body></html>', 'dark');
+  assert.ok(shimmed.includes('<html data-expr="a>b" class="dark">'));
+  assert.ok(shimmed.includes('data-win-explorer-theme-shim="1"'));
+  assert.ok(shimmed.includes('--card: #1c1c1e'));
+  assert.ok(shimmed.includes('<body>$&</body>'));
+
+  const fragment = '<script>const tpl = "<!DOCTYPE html><html><head></head></html>";</script><div>hi</div>';
+  const shimmedFrag = injectHtmlThemeShim(fragment, 'light');
+  assert.ok(shimmedFrag.startsWith('<style data-win-explorer-theme-shim="1">'));
+  assert.ok(shimmedFrag.includes('const tpl = "<!DOCTYPE html><html><head></head></html>";'), 'must never rewrite HTML tags inside <script> literals');
+
+  const tmpDir = makeTempDir('win-explorer-html-srv-');
+  const htmlPath = path.join(tmpDir, 'widget.html');
+  const mediaPath = path.join(tmpDir, 'clip.mp4');
+  const txtPath = path.join(tmpDir, 'secret.txt');
+  const oversizedPath = path.join(tmpDir, 'huge.html');
+  fs.writeFileSync(htmlPath, '<!DOCTYPE html><html><head></head><body><h1>Hello</h1></body></html>', 'utf8');
+  fs.writeFileSync(mediaPath, Buffer.from('mp4-bytes'));
+  fs.writeFileSync(txtPath, 'top-secret', 'utf8');
+  fs.writeFileSync(oversizedPath, Buffer.alloc(MAX_HTML_PREVIEW_BYTES + 16, 0x20));
+
+  const srv = createMediaServer({ idleTimeoutMs: 60 });
+  try {
+    // Rejecting non-HTML or oversized HTML must not start listener.
+    await assert.rejects(() => srv.registerHtmlFile(txtPath), /不支持的 HTML 预览格式/);
+    await assert.rejects(() => srv.registerHtmlFile(oversizedPath), /超过 4 MB/);
+    assert.equal(srv.isListening(), false);
+
+    // Register static HTML preview and media preview to verify strict route isolation.
+    const staticReg = await srv.registerHtmlFile(htmlPath, { allowScripts: false, theme: 'light' });
+    const scriptReg = await srv.registerHtmlFile(htmlPath, { allowScripts: true, theme: 'dark' });
+    const mediaReg = await srv.registerFile(mediaPath);
+
+    const staticRes = await httpRequest(staticReg.url);
+    assert.equal(staticRes.status, 200);
+    assert.equal(staticRes.headers['content-type'], 'text/html; charset=utf-8');
+    assert.equal(staticRes.headers['x-content-type-options'], 'nosniff');
+    assert.equal(staticRes.headers['content-security-policy'].includes('script-src'), false);
+    assert.ok(staticRes.headers['permissions-policy'].includes('camera=()'));
+    assert.ok(staticRes.body.toString('utf8').includes('<html class="light">'));
+
+    const scriptRes = await httpRequest(scriptReg.url);
+    assert.equal(scriptRes.status, 200);
+    assert.ok(scriptRes.headers['content-security-policy'].includes('tailwindcss.min.js'));
+    assert.ok(scriptRes.body.toString('utf8').includes('<html class="dark">'));
+
+    // Cross-route token replay must return 404.
+    const crossHtmlOnMedia = await httpRequest(`${staticReg.origin}/media/${staticReg.token}/widget.html`);
+    const crossMediaOnHtml = await httpRequest(`${mediaReg.origin}/html/${mediaReg.token}/clip.mp4`);
+    assert.equal(crossHtmlOnMedia.status, 404);
+    assert.equal(crossMediaOnHtml.status, 404);
+
+    // Tool harness check: prepare_html_preview is app-only and revoke_media_stream invalidates its token.
+    const toolSchema = TOOLS.find((t) => t.name === 'prepare_html_preview');
+    assert.deepEqual(toolSchema?._meta?.ui?.visibility, ['app']);
+    const harness = createToolHarness(tmpDir, { mediaServer: srv, drives: SAMPLE_DRIVES });
+    const prepRes = await harness.handle('prepare_html_preview', { path: htmlPath, allowScripts: true, theme: 'dark' });
+    assert.equal(prepRes.isError, undefined);
+    assert.equal(prepRes.structuredContent.html.allowScripts, true);
+    assert.equal((await httpRequest(prepRes.structuredContent.html.url)).status, 200);
+
+    const revRes = await harness.handle('revoke_media_stream', { token: prepRes.structuredContent.html.token });
+    assert.equal(revRes.structuredContent.revoked, true);
+    assert.equal((await httpRequest(prepRes.structuredContent.html.url)).status, 404);
+  } finally {
     srv.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

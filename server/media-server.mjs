@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import { win32 as path } from 'node:path';
 import { SYMLINK_TARGET_TIMEOUT_MS, TIMEOUT_SENTINEL, runRemoteIo } from './paths.mjs';
-import { openReadHandle, resolveRealPathSafe } from './preview-common.mjs';
+import { decodeTextChunk, detectUtf16Bom, openReadHandle, resolveRealPathSafe } from './preview-common.mjs';
 
 const SECURITY_HEADERS = {
   'Cache-Control': 'private, no-store',
@@ -38,6 +38,16 @@ export const AUDIO_MIME_MAP = new Map([
 
 export const MEDIA_MIME_MAP = new Map([...VIDEO_MIME_MAP, ...AUDIO_MIME_MAP]);
 
+export const HTML_MIME_MAP = new Map([
+  ['.html', 'text/html; charset=utf-8'],
+  ['.htm', 'text/html; charset=utf-8'],
+]);
+
+export const MAX_HTML_PREVIEW_BYTES = 4 * 1024 * 1024;
+const GSTATIC_TAILWIND_SRC = 'https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js';
+const HTML_PERMISSIONS_POLICY =
+  'camera=(), geolocation=(), microphone=(), usb=(), bluetooth=(), payment=(), display-capture=()';
+
 const DEFAULT_MAX_ENTRIES = 64;
 const DEFAULT_TTL_MS = 30 * 60 * 1000;
 const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
@@ -52,6 +62,242 @@ function normalizeExt(ext) {
 export function isMediaExt(ext) {
   const key = normalizeExt(ext);
   return Boolean(key) && MEDIA_MIME_MAP.has(key);
+}
+
+export function isHtmlExt(ext) {
+  const key = normalizeExt(ext);
+  return Boolean(key) && HTML_MIME_MAP.has(key);
+}
+
+export function buildHtmlPreviewCsp({ allowScripts = false } = {}) {
+  if (allowScripts) {
+    return [
+      "default-src 'none'",
+      `script-src 'unsafe-inline' ${GSTATIC_TAILWIND_SRC}`,
+      "style-src 'unsafe-inline'",
+      'img-src data: blob:',
+      'font-src data:',
+      'media-src data: blob:',
+      "connect-src 'none'",
+      "frame-src 'none'",
+      "object-src 'none'",
+      "base-uri 'none'",
+      "form-action 'none'",
+    ].join('; ');
+  }
+  return [
+    "default-src 'none'",
+    "style-src 'unsafe-inline'",
+    'img-src data: blob:',
+    'font-src data:',
+    'media-src data: blob:',
+    "connect-src 'none'",
+    "frame-src 'none'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+  ].join('; ');
+}
+
+function buildHtmlThemeStyle(theme) {
+  const isDark = theme === 'dark';
+  const vars = isDark
+    ? [
+        'color-scheme: dark',
+        '--background: #141416',
+        '--content: #141416',
+        '--card: #1c1c1e',
+        '--sidebar: #1c1c1e',
+        '--card-border: rgba(255, 255, 255, 0.12)',
+        '--border: rgba(255, 255, 255, 0.14)',
+        '--foreground: #f5f5f7',
+        '--muted-foreground: #a1a1a6',
+        '--placeholder: #7c7c82',
+        '--code-foreground: #f5f5f7',
+        '--primary: #4da3ff',
+        '--primary-foreground: #0b1220',
+        '--secondary: #2c2c2e',
+        '--secondary-foreground: #f5f5f7',
+        '--accent: #14263d',
+        '--link: #58a6ff',
+        '--success: #4ade80',
+        '--warning: #fbbf24',
+        '--error: #f87171',
+        '--chart-1: #60a5fa',
+        '--chart-2: #4ade80',
+        '--chart-3: #fbbf24',
+        '--chart-4: #c084fc',
+        '--chart-5: #fb7185',
+        '--chart-6: #22d3ee',
+      ]
+    : [
+        'color-scheme: light',
+        '--background: #ffffff',
+        '--content: #ffffff',
+        '--card: #f5f5f7',
+        '--sidebar: #f5f5f7',
+        '--card-border: rgba(0, 0, 0, 0.1)',
+        '--border: rgba(0, 0, 0, 0.12)',
+        '--foreground: #1d1d1f',
+        '--muted-foreground: #6e6e73',
+        '--placeholder: #8e8e93',
+        '--code-foreground: #1d1d1f',
+        '--primary: #0a66ff',
+        '--primary-foreground: #ffffff',
+        '--secondary: #e8e8ed',
+        '--secondary-foreground: #1d1d1f',
+        '--accent: #ebf3fe',
+        '--link: #0a66ff',
+        '--success: #16a34a',
+        '--warning: #d97706',
+        '--error: #dc2626',
+        '--chart-1: #2563eb',
+        '--chart-2: #16a34a',
+        '--chart-3: #d97706',
+        '--chart-4: #9333ea',
+        '--chart-5: #e11d48',
+        '--chart-6: #0891b2',
+      ];
+  return (
+    `<style data-win-explorer-theme-shim="1">` +
+    `:root{${vars.join(';')};}` +
+    `:where(html){background:var(--background);color:var(--foreground);}` +
+    `:where(body){margin:0;padding:12px 16px;color:var(--foreground);background:var(--background);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:14px;line-height:1.5;}` +
+    `</style>`
+  );
+}
+
+function findTagClose(html, start) {
+  const len = html.length;
+  let quote = '';
+  for (let i = start; i < len; i += 1) {
+    const ch = html[i];
+    if (quote) {
+      if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '>') {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function scanHtmlInsertionPoints(html) {
+  const len = html.length;
+  let doctype = null;
+  let htmlTag = null;
+  let headTag = null;
+  let i = 0;
+
+  while (i < len) {
+    const lt = html.indexOf('<', i);
+    if (lt < 0) break;
+
+    if (html.startsWith('<!--', lt)) {
+      const end = html.indexOf('-->', lt + 4);
+      if (end < 0) break;
+      i = end + 3;
+      continue;
+    }
+
+    const next = html[lt + 1] || '';
+    if (next === '!') {
+      const close = findTagClose(html, lt + 2);
+      if (close < 0) break;
+      const raw = html.slice(lt, close + 1);
+      if (!doctype && /^<!doctype\b/i.test(raw)) {
+        doctype = { start: lt, end: close + 1, raw };
+      }
+      i = close + 1;
+      continue;
+    }
+
+    if (next === '/' || next === '?') {
+      const close = findTagClose(html, lt + 2);
+      if (close < 0) break;
+      i = close + 1;
+      continue;
+    }
+
+    if (!/[a-zA-Z]/.test(next)) {
+      i = lt + 1;
+      continue;
+    }
+
+    let nameEnd = lt + 1;
+    while (nameEnd < len && /[a-zA-Z0-9:-]/.test(html[nameEnd])) {
+      nameEnd += 1;
+    }
+    const tagName = html.slice(lt + 1, nameEnd).toLowerCase();
+    const close = findTagClose(html, nameEnd);
+    if (close < 0) break;
+    const raw = html.slice(lt, close + 1);
+    const selfClosing = raw.endsWith('/>');
+
+    if (tagName === 'html' && !htmlTag) {
+      htmlTag = { start: lt, end: close + 1, raw };
+    } else if (tagName === 'head' && !headTag) {
+      headTag = { start: lt, end: close + 1, raw };
+      break;
+    } else if (tagName === 'body') {
+      break;
+    } else if (!selfClosing && (tagName === 'script' || tagName === 'style' || tagName === 'textarea' || tagName === 'title')) {
+      const closeRe = new RegExp(`</${tagName}\\s*>`, 'ig');
+      closeRe.lastIndex = close + 1;
+      const endMatch = closeRe.exec(html);
+      if (!endMatch) break;
+      i = endMatch.index + endMatch[0].length;
+      continue;
+    }
+
+    i = close + 1;
+  }
+
+  return { doctype, htmlTag, headTag };
+}
+
+export function injectHtmlThemeShim(rawHtml, theme = 'light') {
+  const html = typeof rawHtml === 'string' ? rawHtml : '';
+  const themeClass = theme === 'dark' ? 'dark' : 'light';
+  const styleTag = buildHtmlThemeStyle(themeClass);
+  let out = html;
+
+  let { doctype, htmlTag, headTag } = scanHtmlInsertionPoints(out);
+  if (htmlTag) {
+    let nextTag = htmlTag.raw;
+    const classAttr = /\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(nextTag);
+    if (classAttr) {
+      const existing = classAttr[1] ?? classAttr[2] ?? '';
+      const tokens = existing.split(/\s+/).filter(Boolean);
+      if (!tokens.includes('light') && !tokens.includes('dark')) {
+        const quote = classAttr[1] !== undefined ? '"' : "'";
+        const updated = `class=${quote}${[...tokens, themeClass].join(' ')}${quote}`;
+        nextTag = nextTag.slice(0, classAttr.index) + updated + nextTag.slice(classAttr.index + classAttr[0].length);
+      }
+    } else {
+      nextTag = `${nextTag.slice(0, -1)} class="${themeClass}">`;
+    }
+    const delta = nextTag.length - htmlTag.raw.length;
+    out = out.slice(0, htmlTag.start) + nextTag + out.slice(htmlTag.end);
+    htmlTag = { start: htmlTag.start, end: htmlTag.end + delta, raw: nextTag };
+    if (headTag && headTag.start >= htmlTag.start) {
+      headTag = { start: headTag.start + delta, end: headTag.end + delta, raw: headTag.raw };
+    }
+  }
+
+  if (headTag) {
+    return `${out.slice(0, headTag.end)}\n${styleTag}\n${out.slice(headTag.end)}`;
+  }
+  if (htmlTag) {
+    return `${out.slice(0, htmlTag.end)}\n${styleTag}\n${out.slice(htmlTag.end)}`;
+  }
+  if (doctype) {
+    return `${out.slice(0, doctype.end)}\n${styleTag}\n${out.slice(doctype.end)}`;
+  }
+  return `${styleTag}\n${out}`;
 }
 
 export function getMediaKind(filePath) {
@@ -138,11 +384,16 @@ function resolveMediaTarget(
   });
 }
 
+export function buildMediaResourceCsp(origin) {
+  if (!origin) return null;
+  return { resourceDomains: [origin], frameDomains: [origin] };
+}
+
 export async function resolveMediaResourceCsp(mediaServer, onError = null) {
   if (!mediaServer || typeof mediaServer.ensureStarted !== 'function') return null;
   try {
     const mediaOrigin = await mediaServer.ensureStarted({ lockForCsp: true });
-    return mediaOrigin ? { resourceDomains: [mediaOrigin] } : null;
+    return buildMediaResourceCsp(mediaOrigin);
   } catch (err) {
     if (typeof onError === 'function') onError(err);
     return null;
@@ -295,26 +546,32 @@ export function createMediaServer({
       return;
     }
 
-    const match = /^\/media\/([0-9a-f]{32,64})(?:\/|$)/i.exec(pathname);
+    const match = /^\/(media|html)\/([0-9a-f]{32,64})(?:\/|$)/i.exec(pathname);
     if (!match) {
       sendStatus(req, res, 404, {}, 'Not Found');
       return;
     }
 
-    const token = match[1].toLowerCase();
+    const routeKind = match[1].toLowerCase();
+    const token = match[2].toLowerCase();
     const item = tokens.get(token);
     if (!item || item.expiresAt <= Date.now()) {
       if (item) {
         tokens.delete(token);
         maybeScheduleIdleClose();
       }
-      sendStatus(req, res, 404, {}, 'Media token expired or not found');
+      sendStatus(req, res, 404, {}, 'Preview token expired or not found');
+      return;
+    }
+    const itemRouteKind = item.routeKind || 'media';
+    if (itemRouteKind !== routeKind) {
+      sendStatus(req, res, 404, {}, 'Not Found');
       return;
     }
 
     const targetCheck = await resolveMediaTarget(item.filePath, {
       knownDrives: item.knownDrives,
-      isRemote: item.isRemote,
+      isRemote: item.pathIsRemote,
       remoteTimeoutMs: item.remoteTimeoutMs,
       realpath,
     });
@@ -324,6 +581,81 @@ export function createMediaServer({
     }
     const resolvedTarget = targetCheck.realPath || item.filePath;
     const effectiveRemote = Boolean(item.isRemote || targetCheck.isRemote);
+    if (routeKind === 'html') {
+      if (!isHtmlExt(path.extname(item.filePath)) || !isHtmlExt(path.extname(resolvedTarget))) {
+        tokens.delete(token);
+        maybeScheduleIdleClose();
+        sendStatus(req, res, 403, {}, 'Unsupported HTML preview type');
+        return;
+      }
+      const targetPath = targetCheck.isSymlink || targetCheck.isRemote || typeof realpath === 'function'
+        ? resolvedTarget
+        : item.filePath;
+      const timeoutMs = effectiveRemote && item.remoteTimeoutMs > 0 ? item.remoteTimeoutMs : 0;
+      let stat;
+      try {
+        stat = timeoutMs > 0
+          ? await runRemoteIo(targetPath, timeoutMs, () => fs.promises.stat(targetPath))
+          : await fs.promises.stat(targetPath);
+      } catch {
+        sendStatus(req, res, 404, {}, 'File unavailable');
+        return;
+      }
+      if (stat === TIMEOUT_SENTINEL) {
+        sendStatus(req, res, 504, {}, 'Gateway Timeout');
+        return;
+      }
+      if (!stat || typeof stat.size !== 'number' || !stat.isFile()) {
+        sendStatus(req, res, 404, {}, 'Not Found');
+        return;
+      }
+      if (stat.size > MAX_HTML_PREVIEW_BYTES) {
+        sendStatus(req, res, 413, {}, 'HTML file exceeds preview size limit');
+        return;
+      }
+      let rawBuf;
+      try {
+        rawBuf = timeoutMs > 0
+          ? await runRemoteIo(targetPath, timeoutMs, () => fs.promises.readFile(targetPath))
+          : await fs.promises.readFile(targetPath);
+      } catch {
+        sendStatus(req, res, 404, {}, 'File unavailable');
+        return;
+      }
+      if (rawBuf === TIMEOUT_SENTINEL) {
+        sendStatus(req, res, 504, {}, 'Gateway Timeout');
+        return;
+      }
+      if (rawBuf.length > MAX_HTML_PREVIEW_BYTES) {
+        sendStatus(req, res, 413, {}, 'HTML file exceeds preview size limit');
+        return;
+      }
+      const encoding = detectUtf16Bom(rawBuf);
+      const decoded = decodeTextChunk(rawBuf, encoding, 0, false);
+      if (!decoded) {
+        sendStatus(req, res, 415, {}, 'Unsupported HTML encoding');
+        return;
+      }
+      const bodyText = injectHtmlThemeShim(decoded.text, item.theme);
+      const bodyBuf = Buffer.from(bodyText, 'utf8');
+      const htmlHeaders = {
+        ...SECURITY_HEADERS,
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Length': String(bodyBuf.length),
+        'Content-Security-Policy': buildHtmlPreviewCsp({ allowScripts: item.allowScripts }),
+        'Permissions-Policy': HTML_PERMISSIONS_POLICY,
+      };
+      if (!res.writableEnded) {
+        res.writeHead(200, htmlHeaders);
+        if (method === 'HEAD') {
+          res.end();
+        } else {
+          res.end(bodyBuf);
+        }
+      }
+      return;
+    }
+
     if (!isMediaExt(path.extname(item.filePath)) || !isMediaExt(path.extname(resolvedTarget))) {
       tokens.delete(token);
       maybeScheduleIdleClose();
@@ -636,10 +968,12 @@ export function createMediaServer({
     pruneEntries(now);
     const token = crypto.randomBytes(24).toString('hex');
     tokens.set(token, {
+      routeKind: 'media',
       filePath,
       mime: resolvedMime,
       kind: resolvedKind,
       knownDrives: Array.isArray(knownDrives) ? knownDrives : [],
+      pathIsRemote: typeof isRemote === 'boolean' ? isRemote : undefined,
       isRemote: effectiveRemote,
       remoteTimeoutMs: effectiveTimeoutMs,
       expiresAt: now + ttlMs,
@@ -653,6 +987,80 @@ export function createMediaServer({
       mime: resolvedMime,
       origin: resolvedOrigin,
       url: `${resolvedOrigin}/media/${token}/${encodedName}`,
+    };
+  }
+
+  async function registerHtmlFile(
+    filePath,
+    { allowScripts = false, theme = 'light', isRemote = undefined, remoteTimeoutMs = 0, knownDrives = [] } = {}
+  ) {
+    if (!isHtmlExt(path.extname(String(filePath || '')))) {
+      throw new Error(`不支持的 HTML 预览格式：${path.extname(String(filePath || '')) || filePath}`);
+    }
+    const targetCheck = await resolveMediaTarget(filePath, {
+      knownDrives,
+      isRemote,
+      remoteTimeoutMs,
+      realpath,
+    });
+    if (targetCheck.timedOut) {
+      throw new Error('解析 HTML 符号链接目标超时');
+    }
+    const resolvedPath = targetCheck.realPath || filePath;
+    if (!isHtmlExt(path.extname(resolvedPath))) {
+      throw new Error(`符号链接指向不支持的 HTML 预览格式：${path.extname(String(resolvedPath || '')) || resolvedPath}`);
+    }
+    const effectiveRemote = Boolean(isRemote || targetCheck.isRemote);
+    const effectiveTimeoutMs = Number.isFinite(Number(remoteTimeoutMs)) ? Number(remoteTimeoutMs) : 0;
+    const timeoutMs = effectiveRemote && effectiveTimeoutMs > 0 ? effectiveTimeoutMs : 0;
+    let stat;
+    try {
+      stat = timeoutMs > 0
+        ? await runRemoteIo(resolvedPath, timeoutMs, () => fs.promises.stat(resolvedPath))
+        : await fs.promises.stat(resolvedPath);
+    } catch {
+      throw new Error('无法读取 HTML 文件');
+    }
+    if (stat === TIMEOUT_SENTINEL) {
+      throw new Error('读取 HTML 文件超时');
+    }
+    if (!stat || !stat.isFile()) {
+      throw new Error('目标不是有效的 HTML 文件');
+    }
+    if (stat.size > MAX_HTML_PREVIEW_BYTES) {
+      throw new Error('HTML 文件超过 4 MB 渲染预览上限，请切换源码视图或使用默认程序打开');
+    }
+
+    const resolvedOrigin = await ensureStarted();
+    const now = Date.now();
+    pruneEntries(now);
+    const token = crypto.randomBytes(24).toString('hex');
+    const normalizedTheme = theme === 'dark' ? 'dark' : 'light';
+    const scriptsEnabled = Boolean(allowScripts);
+    tokens.set(token, {
+      routeKind: 'html',
+      filePath,
+      mime: 'text/html; charset=utf-8',
+      kind: 'html',
+      allowScripts: scriptsEnabled,
+      theme: normalizedTheme,
+      knownDrives: Array.isArray(knownDrives) ? knownDrives : [],
+      pathIsRemote: typeof isRemote === 'boolean' ? isRemote : undefined,
+      isRemote: effectiveRemote,
+      remoteTimeoutMs: effectiveTimeoutMs,
+      expiresAt: now + ttlMs,
+    });
+    clearIdleTimer();
+    scheduleNextExpiryCheck();
+    const encodedName = encodeURIComponent(path.basename(filePath) || 'preview.html');
+    return {
+      token,
+      kind: 'html',
+      mime: 'text/html; charset=utf-8',
+      allowScripts: scriptsEnabled,
+      theme: normalizedTheme,
+      origin: resolvedOrigin,
+      url: `${resolvedOrigin}/html/${token}/${encodedName}`,
     };
   }
 
@@ -684,6 +1092,7 @@ export function createMediaServer({
   return {
     ensureStarted,
     registerFile,
+    registerHtmlFile,
     revokeToken,
     isListening,
     getOrigin,

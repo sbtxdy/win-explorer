@@ -4299,3 +4299,228 @@ test('browser UX upgrades: pre-block non-recycle trash, folder warning, rename k
   assert.equal(el('action-dialog').open, false, 'network path must never open misleading recycle confirmation dialog');
   assert.match(el('toast').textContent, /网络驱动器不支持安全移入回收站/);
 });
+
+test('browser Quick Look renders Markdown safely with source toggle & continuation, and previews HTML in isolated sandbox', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {}, openLinks: {} }, { theme: 'light' });
+  await flush();
+
+  const mdItem = { name: 'guide.md', path: 'D:\\docs\\guide.md', isDirectory: false, size: 420, mtimeMs: 1000, ext: '.md' };
+  const htmlItem = { name: 'widget.html', path: 'D:\\docs\\widget.html', isDirectory: false, size: 1024, mtimeMs: 1001, ext: '.html' };
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\docs',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'docs', path: 'D:\\docs' }],
+      entries: [mdItem, htmlItem],
+      totalCount: 2,
+      truncated: false,
+    },
+    roots: [{ label: 'D:', path: 'D:\\', category: 'drive', badge: '磁盘' }],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+
+  // 1) Open Markdown Quick Look -> defaults to pure-DOM rendered view with safe links and continuation sync.
+  const rows = el('list-container').querySelectorAll('.file-row');
+  rows[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ', target: el('list-container'), preventDefault() {} });
+  const mdReq = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  assert.equal(mdReq.params.arguments.path, mdItem.path);
+  reply(env, mdReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'text',
+        meta: mdItem,
+        text: [
+          '---',
+          'name: demo',
+          '---',
+          '# 标题一',
+          '',
+          '> [!TIP] 提示文本',
+          '',
+          '- [x] 完成任务',
+          '  1. 混合有序子项',
+          '- [安全链接](https://example.com) 与 [恶意链接](javascript:alert(1))',
+          '',
+          `${'['.repeat(6000)}${'*'.repeat(6000)}`,
+          '',
+          '| 列A | 列B |',
+          '| --- | ---: |',
+          '| 值1 | `code` |',
+          '',
+          '```js',
+          'const x = 1;',
+          '```',
+        ].join('\n'),
+        truncated: true,
+        lineCount: 16,
+        bytesRead: 200,
+        nextCursor: '200:utf-8:sig',
+      },
+    },
+  });
+  await flush();
+
+  const mdView = el('ql-body').querySelector('.ql-md-view');
+  const mdCode = el('ql-body').querySelector('.ql-code');
+  assert.ok(mdView, 'Markdown Quick Look should render .ql-md-view by default');
+  assert.equal(mdCode.style.display, 'none', 'Source view should start hidden');
+  assert.equal(mdView.querySelector('h1')?.textContent, '标题一');
+  assert.ok(mdView.querySelector('.ql-md-frontmatter'), 'YAML frontmatter should collapse into details');
+  assert.ok(mdView.querySelector('.ql-md-alert.is-tip'), 'GitHub alert blockquote should be styled');
+  assert.ok(mdView.querySelector('.ql-md-task-box.is-checked'), 'Task checkbox item should render');
+  assert.equal(mdView.querySelector('.ql-md-task ol li')?.textContent, '混合有序子项', 'Mixed nested ordered sub-list inside task item should render');
+  assert.ok(mdView.querySelector('.ql-md-table'), 'GFM table should render');
+  assert.equal(mdView.querySelector('.ql-md-code-lang')?.textContent, 'js');
+
+  const links = mdView.querySelectorAll('a.ql-md-link');
+  assert.equal(links.length, 1, 'javascript: links must NOT render as clickable <a> anchors');
+  assert.equal(links[0].getAttribute('href'), 'https://example.com/');
+  assert.equal(mdView.querySelector('.ql-md-link-plain')?.textContent, '恶意链接');
+
+  // Clicking a safe https link invokes host ui/open-link.
+  links[0].click();
+  const openLinkReq = env.posted.find((m) => m.method === 'ui/open-link');
+  assert.equal(openLinkReq?.params?.url, 'https://example.com/');
+
+  // Continuation button appends to both rendered Markdown and source views.
+  const nextBtn = el('ql-body').querySelector('.ql-text-next');
+  nextBtn.click();
+  const contReq = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  assert.equal(contReq.params.arguments.cursor, '200:utf-8:sig');
+  reply(env, contReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'text',
+        meta: mdItem,
+        text: '\n\n## 续读章节',
+        truncated: false,
+        lineCount: 2,
+        bytesRead: 420,
+        nextCursor: null,
+      },
+    },
+  });
+  await flush();
+  assert.equal(mdView.querySelector('h2')?.textContent, '续读章节');
+
+  // Toggle to Source tab.
+  const mdTabs = el('ql-body').querySelectorAll('.ql-doc-tab');
+  mdTabs.find((b) => b.dataset.docMode === 'source').click();
+  assert.equal(mdView.style.display, 'none');
+  assert.equal(mdCode.style.display, 'block');
+  assert.ok(mdCode.textContent.includes('## 续读章节'));
+  el('btn-ql-close').click();
+
+  // 2) Open HTML Quick Look in directory mode -> defaults to static sandbox (allowScripts: false).
+  rows[1].dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ', target: el('list-container'), preventDefault() {} });
+  const htmlReq1 = env.posted.filter((m) => m.params?.name === 'prepare_html_preview').at(-1);
+  assert.equal(htmlReq1.params.arguments.path, htmlItem.path);
+  assert.equal(htmlReq1.params.arguments.allowScripts, false);
+  assert.equal(htmlReq1.params.arguments.theme, 'light');
+  reply(env, htmlReq1.id, {
+    structuredContent: {
+      ok: true,
+      html: {
+        url: 'http://127.0.0.1:42001/html/tok1/widget.html',
+        token: 'tok1',
+        allowScripts: false,
+        theme: 'light',
+        meta: htmlItem,
+      },
+    },
+  });
+  await flush();
+
+  const frame1 = el('ql-body').querySelector('iframe.ql-html-frame');
+  assert.ok(frame1);
+  assert.equal(frame1.getAttribute('sandbox'), '');
+  assert.equal(frame1.getAttribute('src'), 'http://127.0.0.1:42001/html/tok1/widget.html');
+
+  // Toggle interactive scripts -> revokes tok1 and requests allowScripts: true with sandbox="allow-scripts" (never allow-same-origin).
+  const scriptBtn = el('ql-body').querySelector('.ql-html-script-toggle');
+  scriptBtn.click();
+  const revokeTok1 = env.posted.find((m) => m.params?.name === 'revoke_media_stream' && m.params?.arguments?.token === 'tok1');
+  assert.ok(revokeTok1, 'toggling scripts must revoke previous HTML token');
+  reply(env, revokeTok1.id, { structuredContent: { ok: true, revoked: true } });
+  const htmlReq2 = env.posted.filter((m) => m.params?.name === 'prepare_html_preview').at(-1);
+  assert.equal(htmlReq2.params.arguments.allowScripts, true);
+  reply(env, htmlReq2.id, {
+    structuredContent: {
+      ok: true,
+      html: {
+        url: 'http://127.0.0.1:42001/html/tok2/widget.html',
+        token: 'tok2',
+        allowScripts: true,
+        theme: 'light',
+        meta: htmlItem,
+      },
+    },
+  });
+  await flush();
+  const frame2 = el('ql-body').querySelector('iframe.ql-html-frame');
+  assert.equal(frame2.getAttribute('sandbox'), 'allow-scripts');
+
+  // Host theme change syncs HTML preview to dark theme automatically.
+  emitHostContext(env, { theme: 'dark' });
+  const revokeTok2 = env.posted.find((m) => m.params?.name === 'revoke_media_stream' && m.params?.arguments?.token === 'tok2');
+  assert.ok(revokeTok2, 'theme sync reload must revoke previous HTML token');
+  reply(env, revokeTok2.id, { structuredContent: { ok: true, revoked: true } });
+  const htmlReqDark = env.posted.filter((m) => m.params?.name === 'prepare_html_preview').at(-1);
+  assert.equal(htmlReqDark.params.arguments.theme, 'dark');
+  reply(env, htmlReqDark.id, {
+    structuredContent: {
+      ok: true,
+      html: {
+        url: 'http://127.0.0.1:42001/html/tok3/widget.html',
+        token: 'tok3',
+        allowScripts: true,
+        theme: 'dark',
+        meta: htmlItem,
+      },
+    },
+  });
+  await flush();
+
+  // Switch to Source tab -> lazy-fetches preview_file_content.
+  const htmlTabs = el('ql-body').querySelectorAll('.ql-doc-tab');
+  htmlTabs.find((b) => b.dataset.docMode === 'source').click();
+  const htmlSrcReq = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  assert.equal(htmlSrcReq.params.arguments.path, htmlItem.path);
+  reply(env, htmlSrcReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: { kind: 'text', meta: htmlItem, text: '<h1>Hi</h1>', truncated: false, lineCount: 1, bytesRead: 11, nextCursor: null },
+    },
+  });
+  await flush();
+  assert.ok(el('ql-body').querySelector('.ql-html-source .ql-code')?.textContent.includes('<h1>Hi</h1>'));
+
+  // Closing Quick Look clears iframe src and revokes tok3.
+  const frame3 = el('ql-body').querySelector('iframe.ql-html-frame');
+  el('btn-ql-close').click();
+  await flush();
+  assert.equal(frame3.getAttribute('src'), null);
+  assert.ok(env.posted.some((m) => m.params?.name === 'revoke_media_stream' && m.params?.arguments?.token === 'tok3'));
+
+  // 3) In artifacts mode (Generative UI outputs), HTML Quick Look defaults to allowScripts: true.
+  emitToolResult(env, {
+    mode: 'artifacts',
+    artifacts: {
+      items: [{ name: 'gen-ui.html', path: 'C:\\brain\\conv1\\gen-ui.html', relativePath: 'gen-ui.html', conversationId: 'conv1', isDirectory: false, size: 900, mtimeMs: 2000, ext: '.html' }],
+    },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  const artRow = el('list-container').querySelector('.file-row');
+  artRow.dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ', target: el('list-container'), preventDefault() {} });
+  const artHtmlReq = env.posted.filter((m) => m.params?.name === 'prepare_html_preview').at(-1);
+  assert.equal(artHtmlReq.params.arguments.allowScripts, true, 'artifacts mode should enable sandboxed scripts by default');
+});

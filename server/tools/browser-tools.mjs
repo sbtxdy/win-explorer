@@ -5,7 +5,7 @@ import { MAX_PDF_RENDER_BYTES, inspectPdfFile } from '../pdf-inspect.mjs';
 import { resolveRealPathSafe } from '../preview-common.mjs';
 import { inspectSqliteFile } from '../sqlite-inspect.mjs';
 import { listArchiveFile, readArchiveEntryFile } from '../archive-inspect.mjs';
-import { getMediaKind, isMediaExt } from '../media-server.mjs';
+import { MAX_HTML_PREVIEW_BYTES, getMediaKind, isHtmlExt, isMediaExt } from '../media-server.mjs';
 import {
   findDriveByPath,
   getRemoteProbeTimeoutMs,
@@ -646,6 +646,54 @@ async function handlePrepareMediaStream(args, { shell, mediaServer }) {
   };
 }
 
+async function handlePrepareHtmlPreview(args, { shell, mediaServer }) {
+  const check = await requireExistingFile(args.path, {
+    shell,
+    notFoundPrefix: 'HTML 文件不存在',
+    dirError: '目标不是有效的 HTML 文件',
+    brokenLinkError: '目标不是有效的 HTML 文件',
+  });
+  if (!check.ok) return check.error;
+  const ext = check.meta?.ext || path.extname(check.targetPath).toLowerCase();
+  if (!isHtmlExt(ext)) {
+    return errorResult(`不支持的 HTML 预览格式：${ext || '未知扩展名'}`);
+  }
+  if (check.meta && typeof check.meta.size === 'number' && check.meta.size > MAX_HTML_PREVIEW_BYTES) {
+    return errorResult('HTML 文件超过 4 MB 渲染预览上限，请切换源码视图或使用默认程序打开');
+  }
+  if (!mediaServer || typeof mediaServer.registerHtmlFile !== 'function') {
+    return errorResult('当前环境不支持沙箱 HTML 渲染预览');
+  }
+  const isRemote = isRemoteOrNetworkPath(check.targetPath, check.knownDrives);
+  const allowScripts = args.allowScripts === true;
+  const theme = args.theme === 'dark' ? 'dark' : 'light';
+  let registered;
+  try {
+    registered = await mediaServer.registerHtmlFile(check.targetPath, {
+      allowScripts,
+      theme,
+      isRemote,
+      remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+      knownDrives: check.knownDrives,
+    });
+  } catch (err) {
+    return errorResult(`准备 HTML 渲染预览失败：${err instanceof Error ? err.message : String(err)}`);
+  }
+  return {
+    content: [{ type: 'text', text: `已准备 HTML 渲染预览：${check.meta.name}` }],
+    structuredContent: {
+      ok: true,
+      html: {
+        url: registered.url,
+        token: registered.token,
+        allowScripts: registered.allowScripts,
+        theme: registered.theme,
+        meta: check.meta,
+      },
+    },
+  };
+}
+
 async function handleRevokeMediaStream(args, { mediaServer }) {
   const token = typeof args.token === 'string' ? args.token.trim() : '';
   if (!token) {
@@ -959,6 +1007,24 @@ export const BROWSER_TOOLS = [
       _meta: { ui: { visibility: ['app'] } },
     },
     handler: handlePrepareMediaStream,
+  },
+  {
+    schema: {
+      name: 'prepare_html_preview',
+      title: '准备沙箱 HTML 渲染预览',
+      description: '为白名单 HTML 文件签发严格 CSP 与沙箱隔离的本地预览链接，仅供文件浏览器 Quick Look 使用。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          allowScripts: { type: 'boolean', description: '是否启用沙箱内交互脚本（仍禁用外联与同源访问）' },
+          theme: { type: 'string', enum: ['light', 'dark'], description: '同步宿主主题的默认配色模式' },
+        },
+        required: ['path'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handlePrepareHtmlPreview,
   },
   {
     schema: {

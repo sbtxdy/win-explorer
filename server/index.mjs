@@ -32,7 +32,7 @@ import {
   winShell,
 } from './shell.mjs';
 import { createBrowserService } from './fs-browse.mjs';
-import { createMediaServer, resolveMediaResourceCsp } from './media-server.mjs';
+import { buildMediaResourceCsp, createMediaServer, resolveMediaResourceCsp } from './media-server.mjs';
 import { TOOLS, createToolHandler } from './tools/index.mjs';
 import { errorResult } from './tools/common.mjs';
 
@@ -220,7 +220,7 @@ async function handleMessage(msg) {
 
     if (method === 'resources/list') {
       const currentOrigin = mediaServer.getOrigin();
-      const appCsp = currentOrigin ? { resourceDomains: [currentOrigin] } : null;
+      const appCsp = buildMediaResourceCsp(currentOrigin);
       sendResponse(id, {
         resources: RESOURCE_CATALOG.map((r) => ({
           uri: r.uri,

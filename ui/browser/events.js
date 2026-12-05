@@ -540,7 +540,7 @@ function bindToolbarEvents() {
     if (e.key === ' ' && !e.repeat && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
       if (e.target !== el.quickLookDialog) {
         const tag = ((e.target && e.target.tagName) || '').toUpperCase();
-        if (tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'VIDEO' || tag === 'AUDIO') return;
+        if (tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'VIDEO' || tag === 'AUDIO' || tag === 'IFRAME' || tag === 'SUMMARY' || tag === 'DETAILS') return;
         if (el.qlBody && typeof el.qlBody.contains === 'function' && el.qlBody.contains(e.target)) {
           if (el.qlBody.scrollHeight > el.qlBody.clientHeight) return;
         }
@@ -555,6 +555,7 @@ function bindToolbarEvents() {
     pendingQuickLookDir = null;
     lastQlNavIndex = null;
     cleanupActiveMediaPreview();
+    cleanupActiveHtmlPreview();
     cleanupQuickLookZoomPan();
     window.WinExplorerMotion?.clearExitGhost('sqlite-schema');
     state.quickLookItem = null;

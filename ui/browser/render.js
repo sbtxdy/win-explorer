@@ -502,7 +502,11 @@ function renderBatchBar() {
   if (layoutChanged) reportBrowserSize();
 }
 
-function renderQuickLookText(container, preview, item, seq) {
+function renderQuickLookText(container, preview, item, seq, { forcePlain = false } = {}) {
+  if (!forcePlain && isMarkdownQuickLookItem(item)) {
+    renderMarkdownQuickLook(container, preview, item, seq);
+    return;
+  }
   const pre = document.createElement('pre');
   pre.className = 'ql-code ql-content-enter';
   const code = document.createElement('code');

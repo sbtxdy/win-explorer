@@ -135,7 +135,7 @@ function readElementAttr(el, attrName) {
 }
 
 function matchesSimpleSelector(el, token) {
-  if (!el || !token) return false;
+  if (!el || !el.tagName || !token) return false;
   let rest = token.trim();
   if (!rest) return false;
   if (rest === '*') return true;
@@ -322,6 +322,7 @@ export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
     title: '',
     placeholder: '',
     checked: false,
+    indeterminate: false,
     dataset: {},
     style,
     scrollTop: 0,
@@ -333,6 +334,12 @@ export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
     isConnected: true,
     parentElement: null,
     children,
+    get lastElementChild() {
+      for (let i = children.length - 1; i >= 0; i -= 1) {
+        if (children[i] && children[i].tagName) return children[i];
+      }
+      return null;
+    },
     get value() {
       if (!hasExplicitValue && el.tagName === 'SELECT') {
         const firstOpt = children.find((ch) => ch.tagName === 'OPTION');
@@ -841,6 +848,7 @@ export function createBrowserSandbox(
       querySelector: (selector) => bodyEl.querySelector(selector),
       querySelectorAll: (selector) => bodyEl.querySelectorAll(selector),
       createElement: (tag) => makeFakeElement(tag, '', focusControl),
+      createTextNode: (text) => ({ nodeType: 3, textContent: String(text ?? ''), parentElement: null, children: [] }),
       createDocumentFragment: () => ({ _isFragment: true, children: [], appendChild(c) { this.children.push(c); } }),
       addEventListener(type, fn, options) {
         if (!docListeners.has(type)) docListeners.set(type, []);

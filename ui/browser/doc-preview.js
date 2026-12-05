@@ -1,0 +1,1025 @@
+// Quick Look previewers for Markdown (pure DOM, zero innerHTML) and HTML (sandboxed local iframe).
+
+const DOC_HTML_EXTS = new Set(['.html', '.htm']);
+const DOC_MARKDOWN_EXTS = new Set(['.md', '.markdown', '.mkd']);
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp|bmp);base64,[a-z0-9+/=\s]+$/i;
+const GITHUB_ALERT_TYPES = new Map([
+  ['NOTE', { cls: 'note', label: 'NOTE' }],
+  ['TIP', { cls: 'tip', label: 'TIP' }],
+  ['IMPORTANT', { cls: 'important', label: 'IMPORTANT' }],
+  ['WARNING', { cls: 'warning', label: 'WARNING' }],
+  ['CAUTION', { cls: 'caution', label: 'CAUTION' }],
+]);
+
+let activeHtmlPreview = null;
+
+function isHtmlQuickLookItem(item) {
+  if (!item || item.isDirectory || item.isBrokenLink) return false;
+  return DOC_HTML_EXTS.has(getQuickLookItemExt(item));
+}
+
+function isMarkdownQuickLookItem(item) {
+  if (!item || item.isDirectory || item.isBrokenLink) return false;
+  return DOC_MARKDOWN_EXTS.has(getQuickLookItemExt(item));
+}
+
+function getActiveBrowserTheme() {
+  const attr = document.documentElement?.getAttribute?.('data-theme');
+  if (attr === 'dark' || attr === 'light') return attr;
+  if (typeof window.matchMedia === 'function') {
+    try {
+      if (window.matchMedia('(prefers-color-scheme: dark)').matches) return 'dark';
+    } catch {
+      // Ignore matchMedia errors in headless sandboxes.
+    }
+  }
+  return 'light';
+}
+
+function cleanupActiveHtmlPreview() {
+  if (!activeHtmlPreview) return;
+  const { iframe, token } = activeHtmlPreview;
+  activeHtmlPreview = null;
+  if (token) {
+    try {
+      rpc.callServerTool('revoke_media_stream', { token }, { priority: 'low' }).catch(() => {});
+    } catch {
+      // Ignore revoke errors during teardown.
+    }
+  }
+  if (iframe && typeof iframe.removeAttribute === 'function') {
+    try {
+      iframe.removeAttribute('src');
+    } catch {
+      // Ignore detached iframe cleanup errors.
+    }
+  }
+}
+
+function syncHtmlQuickLookTheme() {
+  if (!activeHtmlPreview || !el.quickLookDialog?.open) return;
+  const nextTheme = getActiveBrowserTheme();
+  if (activeHtmlPreview.theme === nextTheme) return;
+  if (typeof activeHtmlPreview.reloadForTheme === 'function') {
+    activeHtmlPreview.reloadForTheme(nextTheme);
+  }
+}
+
+function createDocModeSwitch(initialMode, onChange) {
+  const group = document.createElement('div');
+  group.className = 'ql-doc-mode-group';
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-label', '预览模式');
+
+  const indicator = document.createElement('span');
+  indicator.className = 'ql-doc-mode-indicator';
+  indicator.setAttribute('aria-hidden', 'true');
+  group.appendChild(indicator);
+
+  const btnRender = document.createElement('button');
+  btnRender.type = 'button';
+  btnRender.className = 'ql-doc-tab';
+  btnRender.dataset.docMode = 'render';
+  btnRender.textContent = '渲染';
+
+  const btnSource = document.createElement('button');
+  btnSource.type = 'button';
+  btnSource.className = 'ql-doc-tab';
+  btnSource.dataset.docMode = 'source';
+  btnSource.textContent = '源码';
+
+  group.appendChild(btnRender);
+  group.appendChild(btnSource);
+
+  let mode = initialMode === 'source' ? 'source' : 'render';
+  const sync = (immediate = false) => {
+    const isRender = mode === 'render';
+    btnRender.classList.toggle('active', isRender);
+    btnRender.setAttribute('aria-pressed', String(isRender));
+    btnSource.classList.toggle('active', !isRender);
+    btnSource.setAttribute('aria-pressed', String(!isRender));
+    positionSlidingIndicator(group, indicator, isRender ? btnRender : btnSource, {
+      mode: 'translate',
+      immediate,
+    });
+  };
+
+  const setMode = (nextMode, { notify = true, immediate = false } = {}) => {
+    const normalized = nextMode === 'source' ? 'source' : 'render';
+    if (normalized === mode) return;
+    mode = normalized;
+    sync(immediate);
+    if (notify && typeof onChange === 'function') onChange(mode);
+  };
+
+  btnRender.addEventListener('click', () => setMode('render'));
+  btnSource.addEventListener('click', () => setMode('source'));
+
+  return {
+    el: group,
+    btnRender,
+    btnSource,
+    getMode: () => mode,
+    setMode,
+    sync,
+  };
+}
+
+function safeExternalUrl(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return null;
+  if (typeof URL === 'function') {
+    try {
+      const parsed = new URL(trimmed);
+      const proto = parsed.protocol.toLowerCase();
+      if (proto === 'http:' || proto === 'https:' || proto === 'mailto:') {
+        return parsed.href;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+  if (/^https?:\/\/[^\s<>]+$/i.test(trimmed)) {
+    return /^https?:\/\/[^/?#]+$/i.test(trimmed) ? `${trimmed}/` : trimmed;
+  }
+  if (/^mailto:[^\s<>]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
+function handleMarkdownLinkClick(href) {
+  const caps = rpc.getHostCapabilities();
+  if ((href.startsWith('http://') || href.startsWith('https://')) && caps && caps.openLinks) {
+    rpc.sendRequest('ui/open-link', { url: href }).catch(() => {
+      actions.copyText(href, '已复制链接地址');
+    });
+    return;
+  }
+  actions.copyText(href, '已复制链接地址');
+}
+
+function findUnescapedDelimiter(text, delim, startIdx) {
+  let idx = startIdx;
+  while (idx < text.length) {
+    const pos = text.indexOf(delim, idx);
+    if (pos < 0) return -1;
+    let slashes = 0;
+    for (let k = pos - 1; k >= startIdx && text[k] === '\\'; k -= 1) {
+      slashes += 1;
+    }
+    if (slashes % 2 === 0) return pos;
+    idx = pos + 1;
+  }
+  return -1;
+}
+
+function buildBracketMatchMap(text) {
+  if (!text.includes('[') || !text.includes(']')) return null;
+  const map = new Map();
+  const stack = [];
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '\\') {
+      i += 1;
+      continue;
+    }
+    if (ch === '[') {
+      stack.push(i);
+    } else if (ch === ']' && stack.length > 0) {
+      map.set(stack.pop(), i);
+    }
+  }
+  return map;
+}
+
+function parseMarkdownParenTarget(text, openParenIdx) {
+  if (text[openParenIdx] !== '(') return null;
+  let i = openParenIdx + 1;
+  while (i < text.length && /\s/.test(text[i])) i += 1;
+  let url = '';
+  if (text[i] === '<') {
+    const gt = text.indexOf('>', i + 1);
+    if (gt < 0) return null;
+    url = text.slice(i + 1, gt);
+    i = gt + 1;
+  } else {
+    let depth = 0;
+    const start = i;
+    while (i < text.length) {
+      const ch = text[i];
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === '(') depth += 1;
+      else if (ch === ')') {
+        if (depth === 0) break;
+        depth -= 1;
+      } else if (/\s/.test(ch) && depth === 0) {
+        break;
+      }
+      i += 1;
+    }
+    url = text.slice(start, i);
+  }
+  while (i < text.length && /\s/.test(text[i])) i += 1;
+  // Optional quoted title before closing parenthesis.
+  if (text[i] === '"' || text[i] === "'") {
+    const quote = text[i];
+    const endQuote = findUnescapedDelimiter(text, quote, i + 1);
+    if (endQuote < 0) return null;
+    i = endQuote + 1;
+    while (i < text.length && /\s/.test(text[i])) i += 1;
+  }
+  if (text[i] !== ')') return null;
+  return { url: url.trim(), endIdx: i };
+}
+
+function appendMarkdownInline(parent, rawText, depth = 0) {
+  const text = String(rawText || '');
+  if (!text) return;
+  if (depth > 8) {
+    parent.appendChild(document.createTextNode(text));
+    return;
+  }
+  let buf = '';
+  const flushBuf = () => {
+    if (!buf) return;
+    parent.appendChild(document.createTextNode(buf));
+    buf = '';
+  };
+
+  let i = 0;
+  const len = text.length;
+  const deadDelims = new Set();
+  const bracketMatches = buildBracketMatchMap(text);
+  while (i < len) {
+    const ch = text[i];
+
+    // Backslash escape for punctuation.
+    if (ch === '\\' && i + 1 < len && /[\\`*_{}[\]()#+\-.!|~>]/.test(text[i + 1])) {
+      buf += text[i + 1];
+      i += 2;
+      continue;
+    }
+
+    // Inline code span: `...` or ``...``
+    if (ch === '`') {
+      let ticks = 1;
+      while (i + ticks < len && text[i + ticks] === '`') ticks += 1;
+      const delim = '`'.repeat(ticks);
+      const deadKey = `code:${ticks}`;
+      if (!deadDelims.has(deadKey)) {
+        const close = text.indexOf(delim, i + ticks);
+        if (close > i + ticks) {
+          flushBuf();
+          let inner = text.slice(i + ticks, close);
+          if (inner.length >= 2 && inner.startsWith(' ') && inner.endsWith(' ') && inner.trim()) {
+            inner = inner.slice(1, -1);
+          }
+          const codeEl = document.createElement('code');
+          codeEl.textContent = inner;
+          parent.appendChild(codeEl);
+          i = close + ticks;
+          continue;
+        }
+        deadDelims.add(deadKey);
+      }
+      buf += delim;
+      i += ticks;
+      continue;
+    }
+
+    // Image: ![alt](src)
+    if (ch === '!' && text[i + 1] === '[' && bracketMatches) {
+      const closeBracket = bracketMatches.get(i + 1);
+      if (closeBracket !== undefined && closeBracket > i + 1 && text[closeBracket + 1] === '(') {
+        const parsedTarget = parseMarkdownParenTarget(text, closeBracket + 1);
+        if (parsedTarget) {
+          flushBuf();
+          const alt = text.slice(i + 2, closeBracket).trim();
+          const src = parsedTarget.url;
+          if (SAFE_DATA_IMAGE_RE.test(src)) {
+            const img = document.createElement('img');
+            img.className = 'ql-md-img';
+            img.setAttribute('src', src);
+            img.setAttribute('alt', alt || '图片');
+            parent.appendChild(img);
+          } else {
+            const chip = document.createElement('span');
+            chip.className = 'ql-md-img-chip';
+            chip.textContent = alt ? `[图片: ${alt}]` : '[图片]';
+            if (src) chip.title = src;
+            parent.appendChild(chip);
+          }
+          i = parsedTarget.endIdx + 1;
+          continue;
+        }
+      }
+    }
+
+    // Link: [label](href)
+    if (ch === '[' && bracketMatches) {
+      const closeBracket = bracketMatches.get(i);
+      if (closeBracket !== undefined && closeBracket > i && text[closeBracket + 1] === '(') {
+        const parsedTarget = parseMarkdownParenTarget(text, closeBracket + 1);
+        if (parsedTarget) {
+          flushBuf();
+          const label = text.slice(i + 1, closeBracket);
+          const safeHref = safeExternalUrl(parsedTarget.url);
+          if (safeHref) {
+            const a = document.createElement('a');
+            a.className = 'ql-md-link';
+            a.setAttribute('href', safeHref);
+            a.setAttribute('rel', 'noopener noreferrer');
+            a.title = safeHref;
+            appendMarkdownInline(a, label || safeHref, depth + 1);
+            a.addEventListener('click', (e) => {
+              e.preventDefault();
+              handleMarkdownLinkClick(safeHref);
+            });
+            parent.appendChild(a);
+          } else {
+            const span = document.createElement('span');
+            span.className = 'ql-md-link-plain';
+            if (parsedTarget.url) span.title = parsedTarget.url;
+            appendMarkdownInline(span, label || parsedTarget.url, depth + 1);
+            parent.appendChild(span);
+          }
+          i = parsedTarget.endIdx + 1;
+          continue;
+        }
+      }
+    }
+
+    // Bold (** or __) and strikethrough (~~)
+    const pair = text.slice(i, i + 2);
+    if ((pair === '**' || pair === '__' || pair === '~~') && !deadDelims.has(pair)) {
+      const close = findUnescapedDelimiter(text, pair, i + 2);
+      if (close > i + 2) {
+        const inner = text.slice(i + 2, close);
+        if (inner.trim()) {
+          flushBuf();
+          const tag = pair === '~~' ? 'del' : 'strong';
+          const node = document.createElement(tag);
+          appendMarkdownInline(node, inner, depth + 1);
+          parent.appendChild(node);
+          i = close + 2;
+          continue;
+        }
+      } else if (close < 0) {
+        deadDelims.add(pair);
+      }
+    }
+
+    // Italic (* or _)
+    if ((ch === '*' || ch === '_') && text[i + 1] !== ch && text[i + 1] !== ' ' && !deadDelims.has(ch)) {
+      const prev = i > 0 ? text[i - 1] : '';
+      const validUnderscoreStart = ch !== '_' || !/[a-zA-Z0-9]/.test(prev);
+      if (validUnderscoreStart) {
+        const close = findUnescapedDelimiter(text, ch, i + 1);
+        const afterClose = close >= 0 && close + 1 < len ? text[close + 1] : '';
+        const validUnderscoreEnd = ch !== '_' || !/[a-zA-Z0-9]/.test(afterClose);
+        if (close > i + 1 && text[close - 1] !== ' ' && validUnderscoreEnd) {
+          flushBuf();
+          const em = document.createElement('em');
+          appendMarkdownInline(em, text.slice(i + 1, close), depth + 1);
+          parent.appendChild(em);
+          i = close + 1;
+          continue;
+        }
+        if (close < 0) {
+          deadDelims.add(ch);
+        }
+      }
+    }
+
+    buf += ch;
+    i += 1;
+  }
+  flushBuf();
+}
+
+function splitMarkdownTableRow(line) {
+  let trimmed = line.trim();
+  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith('|') && !trimmed.endsWith('\\|')) trimmed = trimmed.slice(0, -1);
+  const cells = [];
+  let cur = '';
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+    if (ch === '\\' && trimmed[i + 1] === '|') {
+      cur += '|';
+      i += 1;
+      continue;
+    }
+    if (ch === '|') {
+      cells.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function parseMarkdownTableAligns(sepLine) {
+  if (!sepLine || !sepLine.includes('-')) return null;
+  const raw = splitMarkdownTableRow(sepLine);
+  if (!raw.length) return null;
+  const aligns = [];
+  for (const cell of raw) {
+    if (!/^:?-{3,}:?$/.test(cell)) return null;
+    const left = cell.startsWith(':');
+    const right = cell.endsWith(':');
+    aligns.push(left && right ? 'center' : right ? 'right' : left ? 'left' : '');
+  }
+  return aligns;
+}
+
+function isMarkdownHorizontalRule(line) {
+  return /^\s*(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$/.test(line);
+}
+
+function isMarkdownBlockStarter(lines, idx) {
+  const line = lines[idx];
+  if (line === undefined) return true;
+  if (!line.trim()) return true;
+  if (/^\s{0,3}(`{3,}|~{3,})/.test(line)) return true;
+  if (/^\s{0,3}#{1,6}(?:\s|$)/.test(line)) return true;
+  if (/^\s{0,3}>/.test(line)) return true;
+  if (isMarkdownHorizontalRule(line)) return true;
+  if (/^\s{0,3}(?:[-*+]|\d{1,9}[.)])\s+/.test(line)) return true;
+  if (line.includes('|') && idx + 1 < lines.length && parseMarkdownTableAligns(lines[idx + 1])) return true;
+  return false;
+}
+
+function createMarkdownCodeBlock(lang, codeText) {
+  const wrap = document.createElement('div');
+  wrap.className = 'ql-md-code-wrap';
+
+  const head = document.createElement('div');
+  head.className = 'ql-md-code-head';
+  const langSpan = document.createElement('span');
+  langSpan.className = 'ql-md-code-lang';
+  langSpan.textContent = lang || 'text';
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'mini-btn ql-md-code-copy';
+  copyBtn.textContent = '复制';
+  copyBtn.addEventListener('click', async () => {
+    if (await actions.copyText(codeText, '已复制代码块')) {
+      flashButtonCopied(copyBtn);
+    }
+  });
+  head.appendChild(langSpan);
+  head.appendChild(copyBtn);
+  wrap.appendChild(head);
+
+  const pre = document.createElement('pre');
+  pre.className = 'ql-md-pre';
+  const code = document.createElement('code');
+  code.textContent = codeText;
+  pre.appendChild(code);
+  wrap.appendChild(pre);
+  return wrap;
+}
+
+function renderMarkdownBlocks(container, lines, startIdx = 0, depth = 0) {
+  let i = startIdx;
+  const total = lines.length;
+
+  while (i < total) {
+    const line = lines[i];
+    if (!line.trim()) {
+      i += 1;
+      continue;
+    }
+
+    // YAML Frontmatter at the very top of the document.
+    if (depth === 0 && i === 0 && line.trim() === '---') {
+      let endIdx = -1;
+      for (let j = 1; j < Math.min(total, 60); j += 1) {
+        if (lines[j].trim() === '---' || lines[j].trim() === '...') {
+          endIdx = j;
+          break;
+        }
+      }
+      if (endIdx > 1) {
+        const fmLines = lines.slice(1, endIdx);
+        const hasKv = fmLines.some((l) => /^[a-zA-Z0-9_-]+\s*:/.test(l.trim()));
+        if (hasKv) {
+          const details = document.createElement('details');
+          details.className = 'ql-md-frontmatter';
+          const summary = document.createElement('summary');
+          summary.textContent = `文档属性 (${fmLines.length} 行)`;
+          const pre = document.createElement('pre');
+          pre.textContent = fmLines.join('\n');
+          details.appendChild(summary);
+          details.appendChild(pre);
+          container.appendChild(details);
+          i = endIdx + 1;
+          continue;
+        }
+      }
+    }
+
+    // Fenced code block.
+    const fenceMatch = /^\s{0,3}(`{3,}|~{3,})\s*([^\s`~]*).*$/.exec(line);
+    if (fenceMatch) {
+      const fenceChar = fenceMatch[1][0];
+      const fenceLen = fenceMatch[1].length;
+      const lang = fenceMatch[2] || '';
+      const codeLines = [];
+      i += 1;
+      const closeRe = new RegExp(`^\\s{0,3}${fenceChar}{${fenceLen},}\\s*$`);
+      while (i < total && !closeRe.test(lines[i])) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < total) i += 1;
+      container.appendChild(createMarkdownCodeBlock(lang, codeLines.join('\n')));
+      continue;
+    }
+
+    // Heading (# .. ######).
+    const headMatch = /^\s{0,3}(#{1,6})(?:\s+(.*?))?\s*#*\s*$/.exec(line);
+    if (headMatch) {
+      const level = headMatch[1].length;
+      const h = document.createElement(`h${level}`);
+      appendMarkdownInline(h, headMatch[2] || '');
+      container.appendChild(h);
+      i += 1;
+      continue;
+    }
+
+    // Horizontal rule.
+    if (isMarkdownHorizontalRule(line)) {
+      container.appendChild(document.createElement('hr'));
+      i += 1;
+      continue;
+    }
+
+    // Blockquote / GitHub Alert.
+    if (/^\s{0,3}>/.test(line)) {
+      const quoteLines = [];
+      while (i < total && (/^\s{0,3}>/.test(lines[i]) || (lines[i].trim() && !isMarkdownBlockStarter(lines, i)))) {
+        quoteLines.push(lines[i].replace(/^\s{0,3}>\s?/, ''));
+        i += 1;
+      }
+      const bq = document.createElement('blockquote');
+      const alertMatch = /^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i.exec(quoteLines[0] || '');
+      if (alertMatch) {
+        const alertMeta = GITHUB_ALERT_TYPES.get(alertMatch[1].toUpperCase());
+        bq.className = `ql-md-alert is-${alertMeta.cls}`;
+        const titleEl = document.createElement('div');
+        titleEl.className = 'ql-md-alert-title';
+        titleEl.textContent = alertMeta.label;
+        bq.appendChild(titleEl);
+        const restLines = alertMatch[2] ? [alertMatch[2], ...quoteLines.slice(1)] : quoteLines.slice(1);
+        if (depth < 4) renderMarkdownBlocks(bq, restLines, 0, depth + 1);
+      } else if (depth < 4) {
+        renderMarkdownBlocks(bq, quoteLines, 0, depth + 1);
+      } else {
+        const p = document.createElement('p');
+        p.textContent = quoteLines.join('\n');
+        bq.appendChild(p);
+      }
+      container.appendChild(bq);
+      continue;
+    }
+
+    // GFM Table.
+    if (line.includes('|') && i + 1 < total) {
+      const aligns = parseMarkdownTableAligns(lines[i + 1]);
+      if (aligns) {
+        const headerCells = splitMarkdownTableRow(line);
+        const tableWrap = document.createElement('div');
+        tableWrap.className = 'ql-md-table-wrap';
+        const table = document.createElement('table');
+        table.className = 'ql-md-table';
+        const thead = document.createElement('thead');
+        const headRow = document.createElement('tr');
+        const colCount = Math.max(headerCells.length, aligns.length);
+        for (let c = 0; c < colCount; c += 1) {
+          const th = document.createElement('th');
+          if (aligns[c]) th.style.textAlign = aligns[c];
+          appendMarkdownInline(th, headerCells[c] || '');
+          headRow.appendChild(th);
+        }
+        thead.appendChild(headRow);
+        table.appendChild(thead);
+
+        const tbody = document.createElement('tbody');
+        i += 2;
+        while (i < total && lines[i].trim() && lines[i].includes('|')) {
+          const cells = splitMarkdownTableRow(lines[i]);
+          const tr = document.createElement('tr');
+          for (let c = 0; c < colCount; c += 1) {
+            const td = document.createElement('td');
+            if (aligns[c]) td.style.textAlign = aligns[c];
+            appendMarkdownInline(td, cells[c] || '');
+            tr.appendChild(td);
+          }
+          tbody.appendChild(tr);
+          i += 1;
+        }
+        table.appendChild(tbody);
+        tableWrap.appendChild(table);
+        container.appendChild(tableWrap);
+        continue;
+      }
+    }
+
+    // Unordered / Ordered list.
+    const listMatch = /^(\s*)(?:([-*+])|(\d{1,9})[.)])\s+(.*)$/.exec(line);
+    if (listMatch) {
+      const ordered = Boolean(listMatch[3]);
+      const baseIndent = listMatch[1].length;
+      const listEl = document.createElement(ordered ? 'ol' : 'ul');
+      if (ordered && Number(listMatch[3]) > 1) {
+        listEl.setAttribute('start', String(Number(listMatch[3])));
+      }
+      while (i < total) {
+        const curLine = lines[i];
+        const anyList = /^(\s*)(?:([-*+])|(\d{1,9})[.)])\s+(.*)$/.exec(curLine);
+        if (!anyList) break;
+        const curIndent = anyList[1].length;
+        if (curIndent < baseIndent) break;
+        if (curIndent > baseIndent) {
+          // Nested sub-list (allows mixed ordered/unordered nesting) attached to previous li.
+          const lastLi = listEl.lastElementChild;
+          const subLines = [];
+          const subIndent = curIndent;
+          while (i < total && (lines[i].trim() === '' || /^(\s*)/.exec(lines[i])[1].length >= subIndent)) {
+            if (!lines[i].trim() && (i + 1 >= total || /^(\s*)/.exec(lines[i + 1])[1].length < subIndent)) break;
+            subLines.push(lines[i].slice(subIndent));
+            i += 1;
+          }
+          if (lastLi) {
+            if (depth < 4) {
+              renderMarkdownBlocks(lastLi, subLines, 0, depth + 1);
+            } else {
+              const p = document.createElement('p');
+              p.textContent = subLines.join('\n');
+              lastLi.appendChild(p);
+            }
+          }
+          continue;
+        }
+        const curOrdered = Boolean(anyList[3]);
+        if (curOrdered !== ordered) break;
+        const li = document.createElement('li');
+        let itemText = anyList[4];
+        i += 1;
+        while (i < total && lines[i].trim() && !isMarkdownBlockStarter(lines, i)) {
+          itemText += `\n${lines[i].trim()}`;
+          i += 1;
+        }
+        const taskMatch = /^\[([ xX])\]\s+(.*)$/s.exec(itemText);
+        if (!ordered && taskMatch) {
+          li.className = 'ql-md-task';
+          const box = document.createElement('span');
+          const checked = taskMatch[1].toLowerCase() === 'x';
+          box.className = `ql-md-task-box${checked ? ' is-checked' : ''}`;
+          box.setAttribute('aria-hidden', 'true');
+          box.textContent = checked ? '✓' : '';
+          li.appendChild(box);
+          const span = document.createElement('span');
+          span.className = 'ql-md-task-text';
+          appendMarkdownInline(span, taskMatch[2]);
+          li.appendChild(span);
+        } else {
+          appendMarkdownInline(li, itemText);
+        }
+        listEl.appendChild(li);
+      }
+      container.appendChild(listEl);
+      continue;
+    }
+
+    // Paragraph (join contiguous non-block lines).
+    const paraLines = [line.trim()];
+    i += 1;
+    while (i < total && lines[i].trim() && !isMarkdownBlockStarter(lines, i)) {
+      paraLines.push(lines[i].trim());
+      i += 1;
+    }
+    const p = document.createElement('p');
+    paraLines.forEach((pLine, idx) => {
+      if (idx > 0) p.appendChild(document.createElement('br'));
+      appendMarkdownInline(p, pLine);
+    });
+    container.appendChild(p);
+  }
+}
+
+function renderMarkdownInto(container, rawMarkdown) {
+  container.replaceChildren();
+  const normalized = String(rawMarkdown || '').replace(/\r\n?/g, '\n');
+  if (!normalized.trim()) {
+    const empty = document.createElement('div');
+    empty.className = 'ql-placeholder';
+    empty.textContent = '（空文件）';
+    container.appendChild(empty);
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  renderMarkdownBlocks(frag, normalized.split('\n'), 0, 0);
+  container.appendChild(frag);
+}
+
+function renderMarkdownQuickLook(container, preview, item, seq) {
+  let fullText = typeof preview.text === 'string' ? preview.text : '';
+  const hasTextContent = Boolean(fullText);
+
+  const mdStage = document.createElement('article');
+  mdStage.className = 'ql-md-view ql-content-enter';
+  renderMarkdownInto(mdStage, fullText);
+
+  const pre = document.createElement('pre');
+  pre.className = 'ql-code';
+  pre.style.display = 'none';
+  const code = document.createElement('code');
+  const appendSourceText = (text) => {
+    const segment = document.createElement('span');
+    segment.textContent = text;
+    code.appendChild(segment);
+  };
+  appendSourceText(fullText || (preview.truncated ? '' : '（空文件）'));
+  pre.appendChild(code);
+
+  const toolbar = document.createElement('div');
+  toolbar.className = 'ql-text-toolbar ql-doc-toolbar';
+
+  const modeSwitch = createDocModeSwitch('render', (nextMode) => {
+    const isRender = nextMode === 'render';
+    mdStage.style.display = isRender ? 'block' : 'none';
+    pre.style.display = isRender ? 'none' : 'block';
+  });
+  toolbar.appendChild(modeSwitch.el);
+
+  let cursor = preview.nextCursor;
+  const formatProgress = (page) => page.nextCursor
+    ? `已读取 ${formatSize(page.bytesRead)} / ${formatSize(page.meta?.size)}`
+    : '已读到文件末尾';
+
+  if (preview.truncated && cursor && item) {
+    const nextBtn = document.createElement('button');
+    nextBtn.className = 'pill-btn ql-text-next';
+    nextBtn.type = 'button';
+    nextBtn.textContent = '读取下一段';
+    const status = document.createElement('span');
+    status.className = 'ql-text-status';
+    status.setAttribute('role', 'status');
+    status.textContent = formatProgress(preview);
+    toolbar.appendChild(nextBtn);
+    toolbar.appendChild(status);
+
+    let pending = false;
+    nextBtn.addEventListener('click', async () => {
+      if (!cursor || pending) return;
+      pending = true;
+      nextBtn.setAttribute('aria-disabled', 'true');
+      status.textContent = '正在读取下一段…';
+      const isCurrent = () => seq === quickLookReqSeq && state.quickLookItem === item && el.quickLookDialog.open;
+      try {
+        const res = await rpc.callServerTool('preview_file_content', { path: item.path, cursor });
+        if (!isCurrent()) return;
+        const page = res?.structuredContent?.preview;
+        if (page?.kind !== 'text' || typeof page.text !== 'string' || page.nextCursor === cursor) {
+          throw new Error(page?.reason || res?.content?.find((part) => part.type === 'text')?.text || '无法读取后续内容');
+        }
+        fullText += page.text;
+        appendSourceText(page.text);
+        renderMarkdownInto(mdStage, fullText);
+        cursor = page.nextCursor;
+        status.textContent = formatProgress(page);
+      } catch (err) {
+        if (!isCurrent()) return;
+        status.textContent = `读取失败：${err.message}`;
+      } finally {
+        pending = false;
+        if (isCurrent()) {
+          if (cursor) {
+            nextBtn.removeAttribute('aria-disabled');
+          } else {
+            const wasFocused = document.activeElement === nextBtn;
+            nextBtn.style.display = 'none';
+            nextBtn.disabled = true;
+            if ((wasFocused || isFocusLost()) && el.quickLookDialog.open) {
+              const copyBtnEl = toolbar.querySelector('.ql-text-copy');
+              if (!focusIfAvailable(copyBtnEl)) focusIfAvailable(el.quickLookDialog);
+            }
+          }
+        }
+      }
+    });
+  } else if (preview.truncated) {
+    const status = document.createElement('span');
+    status.className = 'ql-text-status';
+    status.textContent = `文件较大（${formatSize(preview.meta?.size)}），仅预览前 128 KB（约 ${preview.lineCount} 行）`;
+    toolbar.appendChild(status);
+  } else if (typeof preview.lineCount === 'number' && preview.lineCount > 0) {
+    const status = document.createElement('span');
+    status.className = 'ql-text-status';
+    status.textContent = `共 ${preview.lineCount} 行`;
+    toolbar.appendChild(status);
+  }
+
+  if (hasTextContent) {
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'pill-btn ql-text-copy';
+    copyBtn.dataset.iconStart = 'copy';
+    copyBtn.textContent = '复制内容';
+    copyBtn.addEventListener('click', async () => {
+      if (!fullText) return;
+      const ok = await actions.copyText(fullText, '已复制 Markdown 原文');
+      if (ok) flashButtonCopied(copyBtn);
+    });
+    toolbar.appendChild(copyBtn);
+  }
+
+  container.appendChild(toolbar);
+  container.appendChild(mdStage);
+  container.appendChild(pre);
+  scheduleRaf(() => modeSwitch.sync(true));
+}
+
+function openHtmlQuickLook(item, seq) {
+  cleanupActiveHtmlPreview();
+  // Enable sandboxed scripts by default for Antigravity artifacts (e.g. Generative UI widgets);
+  // default to zero-script static sandbox for arbitrary local HTML files.
+  let allowScripts = state.mode === 'artifacts';
+  let currentTheme = getActiveBrowserTheme();
+  let htmlLoadSeq = 0;
+  let sourceLoaded = false;
+  let sourceLoading = false;
+
+  const isCurrent = () => seq === quickLookReqSeq && state.quickLookItem === item && el.quickLookDialog.open;
+
+  const wrap = document.createElement('div');
+  wrap.className = 'ql-html-wrap ql-content-enter';
+
+  const toolbar = document.createElement('div');
+  toolbar.className = 'ql-text-toolbar ql-doc-toolbar ql-html-toolbar';
+
+  const renderStage = document.createElement('div');
+  renderStage.className = 'ql-html-stage';
+
+  const sourceStage = document.createElement('div');
+  sourceStage.className = 'ql-html-source';
+  sourceStage.style.display = 'none';
+
+  const scriptBtn = document.createElement('button');
+  scriptBtn.type = 'button';
+  scriptBtn.className = 'pill-btn ql-html-script-toggle';
+
+  const statusText = document.createElement('span');
+  statusText.className = 'ql-text-status ql-doc-status';
+  statusText.setAttribute('role', 'status');
+
+  const syncScriptControls = () => {
+    scriptBtn.setAttribute('aria-pressed', String(allowScripts));
+    scriptBtn.classList.toggle('active', allowScripts);
+    scriptBtn.textContent = allowScripts ? '交互脚本：开' : '交互脚本：关';
+    scriptBtn.title = allowScripts
+      ? '当前允许在无同源隔离沙箱中运行内联与内置样式脚本，禁止数据外联（点击切换为纯静态）'
+      : '当前为纯静态安全沙箱，不执行脚本（点击允许沙箱交互脚本）';
+    statusText.textContent = allowScripts ? '沙箱隔离 · 禁数据外联' : '纯静态沙箱 · 已禁脚本';
+  };
+
+  const ensureSourceLoaded = () => {
+    if (sourceLoaded || sourceLoading) return;
+    sourceLoading = true;
+    setEmptyMessage(sourceStage, '正在读取源码…', 'ql-placeholder');
+    rpc.callServerTool('preview_file_content', { path: item.path })
+      .then((res) => {
+        if (!isCurrent()) return;
+        sourceLoading = false;
+        const preview = res?.structuredContent?.preview;
+        if (!preview || preview.kind !== 'text') {
+          setEmptyMessage(sourceStage, preview?.reason || '无法读取 HTML 源码', 'ql-placeholder');
+          return;
+        }
+        sourceLoaded = true;
+        sourceStage.replaceChildren();
+        renderQuickLookText(sourceStage, preview, item, seq, { forcePlain: true });
+      })
+      .catch((err) => {
+        if (!isCurrent()) return;
+        sourceLoading = false;
+        setEmptyMessage(sourceStage, `读取源码失败：${err.message}`, 'ql-placeholder', [
+          { label: '重试', className: 'pill-btn primary', onClick: ensureSourceLoaded },
+        ], { icon: 'warn' });
+      });
+  };
+
+  const modeSwitch = createDocModeSwitch('render', (nextMode) => {
+    const isRender = nextMode === 'render';
+    const activeEl = document.activeElement;
+    const hidingFocusedEl = Boolean(
+      activeEl && (isRender ? sourceStage.contains(activeEl) : renderStage.contains(activeEl))
+    );
+    renderStage.style.display = isRender ? 'flex' : 'none';
+    sourceStage.style.display = isRender ? 'none' : 'block';
+    scriptBtn.style.display = isRender ? 'inline-flex' : 'none';
+    statusText.style.display = isRender ? 'inline' : 'none';
+    if (hidingFocusedEl) {
+      if (!focusIfAvailable(isRender ? modeSwitch.btnRender : modeSwitch.btnSource)) {
+        focusIfAvailable(el.quickLookDialog);
+      }
+    }
+    if (!isRender) ensureSourceLoaded();
+  });
+
+  toolbar.appendChild(modeSwitch.el);
+  toolbar.appendChild(scriptBtn);
+  toolbar.appendChild(statusText);
+  syncScriptControls();
+
+  wrap.appendChild(toolbar);
+  wrap.appendChild(renderStage);
+  wrap.appendChild(sourceStage);
+
+  setQuickLookHeader(item.name || item.path || 'HTML 预览', item.ext || '.html');
+  renderQuickLookMeta(item);
+  el.qlBody.replaceChildren(wrap);
+  consumeQuickLookDirEnter(wrap);
+  scheduleRaf(() => modeSwitch.sync(true));
+
+  const loadSandboxFrame = (nextAllowScripts = allowScripts, nextTheme = currentTheme) => {
+    allowScripts = Boolean(nextAllowScripts);
+    currentTheme = nextTheme === 'dark' ? 'dark' : 'light';
+    syncScriptControls();
+    cleanupActiveHtmlPreview();
+
+    const myLoad = ++htmlLoadSeq;
+    setEmptyMessage(renderStage, '正在准备安全沙箱预览…', 'ql-placeholder');
+
+    rpc.callServerTool('prepare_html_preview', {
+      path: item.path,
+      allowScripts,
+      theme: currentTheme,
+    })
+      .then((res) => {
+        const html = res?.structuredContent?.html;
+        if (!isCurrent() || myLoad !== htmlLoadSeq) {
+          if (html?.token) {
+            rpc.callServerTool('revoke_media_stream', { token: html.token }, { priority: 'low' }).catch(() => {});
+          }
+          return;
+        }
+        if (!html || !html.url) {
+          setEmptyMessage(renderStage, '无法准备 HTML 渲染预览', 'ql-placeholder', [
+            { label: '查看源码', className: 'pill-btn primary', onClick: () => modeSwitch.setMode('source') },
+          ]);
+          return;
+        }
+        if (html.meta) {
+          setQuickLookHeader(html.meta.name || item.name || 'HTML 预览', html.meta.ext || '.html');
+          renderQuickLookMeta(html.meta);
+        }
+
+        const iframe = document.createElement('iframe');
+        iframe.className = 'ql-html-frame';
+        // Never grant allow-same-origin, allow-popups, allow-forms, or allow-top-navigation.
+        iframe.setAttribute('sandbox', html.allowScripts ? 'allow-scripts' : '');
+        iframe.setAttribute('referrerpolicy', 'no-referrer');
+        iframe.setAttribute('title', `${html.meta?.name || item.name || 'HTML'} 沙箱预览`);
+        iframe.setAttribute('src', html.url);
+
+        activeHtmlPreview = {
+          iframe,
+          token: html.token || null,
+          theme: html.theme || currentTheme,
+          reloadForTheme: (updatedTheme) => {
+            if (!isCurrent()) return;
+            loadSandboxFrame(allowScripts, updatedTheme);
+          },
+        };
+        renderStage.replaceChildren(iframe);
+      })
+      .catch((err) => {
+        if (!isCurrent() || myLoad !== htmlLoadSeq) return;
+        setEmptyMessage(renderStage, `HTML 渲染预览失败：${err.message}`, 'ql-placeholder', [
+          { label: '查看源码', className: 'pill-btn primary', onClick: () => modeSwitch.setMode('source') },
+          {
+            label: '默认程序打开',
+            className: 'pill-btn',
+            onClick: () => actions.openDefault(item.path),
+          },
+        ], { icon: 'warn' });
+      });
+  };
+
+  scriptBtn.addEventListener('click', () => {
+    loadSandboxFrame(!allowScripts, currentTheme);
+  });
+
+  loadSandboxFrame(allowScripts, currentTheme);
+}

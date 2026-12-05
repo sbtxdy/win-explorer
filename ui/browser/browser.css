@@ -21,9 +21,10 @@ html, body {
   border-bottom: none;
 }
 
-/* Apple Segmented Controls (.tabs, .ql-pdf-mode-group, .ql-media-rates) */
+/* Apple Segmented Controls (.tabs, .ql-pdf-mode-group, .ql-doc-mode-group, .ql-media-rates) */
 .tabs,
 .ql-pdf-mode-group,
+.ql-doc-mode-group,
 .ql-media-rates {
   position: relative;
   display: inline-grid;
@@ -42,6 +43,7 @@ html, body {
 
 .tabs-indicator,
 .ql-pdf-mode-indicator,
+.ql-doc-mode-indicator,
 .ql-media-rate-indicator {
   position: absolute;
   top: var(--space-0-5);
@@ -65,12 +67,14 @@ html, body {
 
 .tabs.has-indicator .tabs-indicator,
 .ql-pdf-mode-group.has-indicator .ql-pdf-mode-indicator,
+.ql-doc-mode-group.has-indicator .ql-doc-mode-indicator,
 .ql-media-rates.has-indicator .ql-media-rate-indicator {
   opacity: 1;
 }
 
 .tab-btn,
 .ql-pdf-tab,
+.ql-doc-tab,
 .ql-media-rate {
   position: relative;
   z-index: 1;
@@ -104,12 +108,14 @@ html, body {
 
 .tab-btn:hover:not(.active),
 .ql-pdf-tab:hover,
+.ql-doc-tab:hover,
 .ql-media-rate:hover:not(.active) {
   color: var(--text-primary);
 }
 
 .tab-btn.active,
 .ql-pdf-tab.active,
+.ql-doc-tab.active,
 .ql-media-rate.active {
   background: var(--surface-elevated);
   color: var(--text-primary);
@@ -123,6 +129,7 @@ html, body {
 
 .tabs.has-indicator .tab-btn.active,
 .ql-pdf-mode-group.has-indicator .ql-pdf-tab.active,
+.ql-doc-mode-group.has-indicator .ql-doc-tab.active,
 .ql-media-rates.has-indicator .ql-media-rate.active {
   background: transparent;
   box-shadow: none;
@@ -287,11 +294,12 @@ html, body {
 @media (prefers-reduced-motion: reduce) {
   .tabs-indicator,
   .ql-pdf-mode-indicator,
+  .ql-doc-mode-indicator,
   .ql-media-rate-indicator {
     transition: opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
   }
 
-  :where(.icon-btn, .pill-btn, .tab-btn, .root-chip:not(.invalid), .crumb-btn, .ql-pdf-tab, .ql-sqlite-btn, .ql-archive-crumb, .ql-media-rate, .toast-action):is([data-pressed="true"], :active):not(:disabled) {
+  :where(.icon-btn, .pill-btn, .tab-btn, .root-chip:not(.invalid), .crumb-btn, .ql-pdf-tab, .ql-doc-tab, .ql-sqlite-btn, .ql-archive-crumb, .ql-media-rate, .toast-action):is([data-pressed="true"], :active):not(:disabled) {
     filter: var(--reduced-press-filter);
   }
 }
@@ -1235,6 +1243,322 @@ html, body {
   color: var(--text-primary);
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+/* HTML & Markdown Quick Look */
+.ql-doc-tab {
+  appearance: none;
+  min-block-size: var(--ctrl-min-h-sm);
+  font-size: var(--fs-caption);
+  letter-spacing: var(--ls-caption);
+  padding: var(--space-1) var(--space-2-5);
+}
+
+.ql-doc-toolbar {
+  z-index: 2;
+}
+
+.ql-doc-status {
+  margin-inline-start: auto;
+}
+
+.ql-html-wrap {
+  display: flex;
+  flex-direction: column;
+  min-height: 360px;
+}
+
+.ql-html-script-toggle[aria-pressed="true"] {
+  color: var(--text-info);
+  background: var(--bg-info);
+  font-weight: var(--fw-semibold);
+}
+
+.ql-html-stage {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 360px;
+  background: var(--bg-primary);
+}
+
+.ql-html-frame {
+  display: block;
+  width: 100%;
+  height: clamp(360px, 64vh, 620px);
+  border: none;
+  background: var(--bg-primary);
+}
+
+.ql-html-source .ql-text-toolbar {
+  position: static;
+  background: var(--bg-secondary);
+  backdrop-filter: none;
+  box-shadow: none;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.ql-md-view {
+  padding: var(--space-4);
+  color: var(--text-primary);
+  font-size: var(--fs-body);
+  line-height: 1.62;
+  word-break: break-word;
+  user-select: text;
+}
+
+.ql-md-view > :first-child {
+  margin-top: 0;
+}
+
+.ql-md-view > :last-child {
+  margin-bottom: 0;
+}
+
+.ql-md-view h1,
+.ql-md-view h2,
+.ql-md-view h3,
+.ql-md-view h4,
+.ql-md-view h5,
+.ql-md-view h6 {
+  margin: 1.1em 0 0.45em;
+  font-weight: var(--fw-semibold);
+  line-height: 1.3;
+  color: var(--text-primary);
+}
+
+.ql-md-view h1 {
+  font-size: 1.35em;
+  padding-bottom: var(--space-1-5);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.ql-md-view h2 {
+  font-size: 1.18em;
+  padding-bottom: var(--space-1);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.ql-md-view h3 { font-size: 1.06em; }
+.ql-md-view h4,
+.ql-md-view h5,
+.ql-md-view h6 { font-size: 0.96em; color: var(--text-secondary); }
+
+.ql-md-view p {
+  margin: 0.55em 0;
+}
+
+.ql-md-view ul,
+.ql-md-view ol {
+  margin: 0.5em 0;
+  padding-inline-start: 1.5em;
+}
+
+.ql-md-view li {
+  margin: 0.22em 0;
+}
+
+.ql-md-view li.ql-md-task {
+  list-style: none;
+  margin-inline-start: -1.35em;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-1-5);
+}
+
+.ql-md-task-text {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.ql-md-view li.ql-md-task > :is(ul, ol) {
+  flex-basis: 100%;
+  margin: var(--space-1) 0 0;
+}
+
+.ql-md-task-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  margin-top: 0.25em;
+  border-radius: var(--radius-2xs);
+  border: 1.5px solid var(--border-control-strong);
+  font-size: 10px;
+  line-height: 1;
+  color: var(--text-on-solid);
+}
+
+.ql-md-task-box.is-checked {
+  border-color: var(--bg-primary-solid);
+  background: var(--bg-primary-solid);
+}
+
+.ql-md-view code {
+  font-family: var(--font-mono-ui);
+  font-size: 0.9em;
+  padding: 0.12em 0.35em;
+  border-radius: var(--radius-2xs);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+}
+
+.ql-md-code-wrap {
+  margin: 0.75em 0;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  overflow: hidden;
+}
+
+.ql-md-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2-5);
+  border-bottom: 1px solid var(--border-hairline);
+  font-size: var(--fs-caption);
+  color: var(--text-tertiary);
+}
+
+.ql-md-code-lang {
+  font-family: var(--font-mono-ui);
+  text-transform: lowercase;
+}
+
+.ql-md-pre {
+  margin: 0;
+  padding: var(--space-2-5) var(--space-3);
+  overflow-x: auto;
+  background: var(--bg-primary);
+  font-family: var(--font-mono-ui);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-code);
+}
+
+.ql-md-pre code {
+  padding: 0;
+  background: transparent;
+  font-size: inherit;
+}
+
+.ql-md-view blockquote {
+  margin: 0.7em 0;
+  padding: var(--space-1-5) var(--space-3);
+  border-inline-start: 3px solid var(--border-primary);
+  background: var(--bg-secondary);
+  border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
+  color: var(--text-secondary);
+}
+
+.ql-md-alert-title {
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-semibold);
+  letter-spacing: 0.04em;
+  margin-bottom: var(--space-1);
+}
+
+.ql-md-view blockquote.ql-md-alert.is-note { border-inline-start-color: var(--text-info); background: var(--bg-info); }
+.ql-md-view blockquote.ql-md-alert.is-note .ql-md-alert-title { color: var(--text-info); }
+.ql-md-view blockquote.ql-md-alert.is-tip { border-inline-start-color: var(--text-success); background: var(--bg-success); }
+.ql-md-view blockquote.ql-md-alert.is-tip .ql-md-alert-title { color: var(--text-success); }
+.ql-md-view blockquote.ql-md-alert.is-important { border-inline-start-color: var(--ring-primary); background: var(--bg-info); }
+.ql-md-view blockquote.ql-md-alert.is-important .ql-md-alert-title { color: var(--ring-primary); }
+.ql-md-view blockquote.ql-md-alert.is-warning { border-inline-start-color: var(--text-warning); background: var(--bg-warning); }
+.ql-md-view blockquote.ql-md-alert.is-warning .ql-md-alert-title { color: var(--text-warning); }
+.ql-md-view blockquote.ql-md-alert.is-caution { border-inline-start-color: var(--text-danger); background: var(--bg-danger); }
+.ql-md-view blockquote.ql-md-alert.is-caution .ql-md-alert-title { color: var(--text-danger); }
+
+.ql-md-view hr {
+  border: none;
+  border-top: 1px solid var(--border-hairline);
+  margin: 1em 0;
+}
+
+.ql-md-table-wrap {
+  margin: 0.75em 0;
+  overflow-x: auto;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+}
+
+.ql-md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-sub);
+}
+
+.ql-md-table th,
+.ql-md-table td {
+  padding: var(--space-1-5) var(--space-2-5);
+  border-bottom: 1px solid var(--border-hairline);
+  text-align: start;
+}
+
+.ql-md-table th {
+  background: var(--bg-secondary);
+  font-weight: var(--fw-semibold);
+}
+
+.ql-md-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.ql-md-link {
+  color: var(--text-info);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.ql-md-link-plain {
+  color: var(--text-secondary);
+  text-decoration: underline dotted;
+}
+
+.ql-md-img {
+  max-width: 100%;
+  border-radius: var(--radius-sm);
+  margin: var(--space-1) 0;
+}
+
+.ql-md-img-chip {
+  display: inline-block;
+  padding: 0 var(--space-1-5);
+  border-radius: var(--radius-xs);
+  background: var(--surface-pill);
+  color: var(--text-secondary);
+  font-size: var(--fs-caption);
+  font-family: var(--font-mono-ui);
+}
+
+.ql-md-frontmatter {
+  margin-bottom: var(--space-3);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+  font-size: var(--fs-caption);
+}
+
+.ql-md-frontmatter summary {
+  padding: var(--space-1-5) var(--space-2-5);
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.ql-md-frontmatter pre {
+  margin: 0;
+  padding: var(--space-2) var(--space-2-5);
+  border-top: 1px solid var(--border-hairline);
+  font-family: var(--font-mono-ui);
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-x: auto;
 }
 
 .ql-placeholder {
@@ -2187,6 +2511,7 @@ body:has(.batch-bar.is-open):not(:has(dialog[open])) .toast {
 
   .tabs-indicator,
   .ql-pdf-mode-indicator,
+  .ql-doc-mode-indicator,
   .ql-media-rate-indicator {
     display: none;
   }
@@ -2213,6 +2538,8 @@ body:has(.batch-bar.is-open):not(:has(dialog[open])) .toast {
   .root-chip.active,
   .pill-btn.toggle-btn[aria-pressed="true"],
   .ql-pdf-tab.active,
+  .ql-doc-tab.active,
+  .ql-html-script-toggle[aria-pressed="true"],
   .ql-media-rate.active,
   .file-row.selected {
     outline: 2px solid Highlight;

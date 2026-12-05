@@ -559,11 +559,13 @@ const rpc = window.WinExplorerRpc.createBridge({
   },
   onHostContext: () => {
     reportBrowserSize();
+    syncHtmlQuickLookTheme();
   },
 });
 
 rpc.onTeardown(() => {
   cleanupActiveMediaPreview();
+  cleanupActiveHtmlPreview();
   cleanupQuickLookZoomPan();
   resetPdfQuickLookState();
   cancelSearchTimer();
@@ -1343,6 +1345,7 @@ function openQuickLook(item, triggerEl = null, { keepFocus = false, dir = null }
   pendingQuickLookDir = dir || null;
   ctxMenu.close();
   cleanupActiveMediaPreview();
+  cleanupActiveHtmlPreview();
   cleanupQuickLookZoomPan();
   window.WinExplorerMotion?.clearExitGhost('sqlite-schema');
   const wasOpen = Boolean(el.quickLookDialog.open);
@@ -1415,6 +1418,10 @@ function openQuickLook(item, triggerEl = null, { keepFocus = false, dir = null }
 
   if (isMediaQuickLookItem(item)) {
     openMediaQuickLook(item, seq);
+    return;
+  }
+  if (isHtmlQuickLookItem(item)) {
+    openHtmlQuickLook(item, seq);
     return;
   }
   runQuickLookToolCall(item, seq, 'preview_file_content', { path: item.path }, {
