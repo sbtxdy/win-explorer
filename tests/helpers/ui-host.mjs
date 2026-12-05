@@ -6,6 +6,9 @@ export const flush = () => new Promise((resolve) => setImmediate(resolve));
 export const getTarget = (name) => TARGETS.find((target) => target.name === name);
 
 export function reply(env, id, result) {
+  if (arguments.length > 3) {
+    throw new TypeError('reply() takes 3 arguments (env, id, result); use replyError(env, id, error) for RPC errors');
+  }
   env.emitWindowMessage({ jsonrpc: '2.0', id, result });
 }
 

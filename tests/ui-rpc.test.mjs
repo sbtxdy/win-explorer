@@ -1563,3 +1563,10 @@ test('shared actions dedupe in-flight spawns, show delayed pending status, unify
   assert.equal(enterBtn?.icon, 'folder');
   assert.equal(openBtn?.icon, 'external');
 });
+
+test('ui-host reply() rejects extra error argument to prevent silent misuse instead of replyError()', () => {
+  assert.throws(
+    () => reply({ emitWindowMessage() {} }, 1, null, { message: 'boom' }),
+    /replyError/
+  );
+});
