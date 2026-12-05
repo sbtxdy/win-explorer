@@ -72,13 +72,15 @@ test('resolveRealPathSafe handles explicit/auto remote detection, local junction
     assert.equal(junctionRes.ok, true);
     assert.equal(junctionRes.isRemote, false);
     assert.equal(junctionRes.isSymlink, true);
-    assert.equal(junctionRes.realPath.toLowerCase(), fs.realpathSync(realDir).toLowerCase());
+    // fs.promises.realpath uses GetFinalPathNameByHandleW on Windows (expanding 8.3 short names like RUNNER~1),
+    // so compare against fs.realpathSync.native rather than JS-only fs.realpathSync.
+    assert.equal(junctionRes.realPath.toLowerCase(), fs.realpathSync.native(realDir).toLowerCase());
 
     const throughJunctionFile = path.join(junctionDir, 'note.txt');
     const nestedRes = await resolveRealPathSafe(throughJunctionFile, { knownDrives: SAMPLE_DRIVES });
     assert.equal(nestedRes.ok, true);
     assert.equal(nestedRes.isRemote, false);
-    assert.equal(nestedRes.realPath.toLowerCase(), fs.realpathSync(localFile).toLowerCase());
+    assert.equal(nestedRes.realPath.toLowerCase(), fs.realpathSync.native(localFile).toLowerCase());
   }
 
   // 4. Local symlink/junction resolving to remote UNC via injected realpath reports isRemote: true.

@@ -298,6 +298,13 @@ test('media server returns 504 on remote stat/open timeout via runRemoteIo', asy
   const tmpDir = makeTempDir('win-explorer-media-remote-');
   const audioPath = path.join(tmpDir, 'track.mp3');
   fs.writeFileSync(audioPath, Buffer.from('ID3-test-audio-bytes'));
+  // Media server resolves realpath before stat/open on remote targets, expanding Windows 8.3 temp paths (e.g. RUNNER~1).
+  const realAudioPath = fs.realpathSync.native(audioPath);
+  const isTargetAudio = (p) => {
+    if (typeof p !== 'string') return false;
+    const lower = p.toLowerCase();
+    return lower === audioPath.toLowerCase() || lower === realAudioPath.toLowerCase();
+  };
 
   const origStat = fs.promises.stat;
   const origOpen = fs.promises.open;
@@ -308,7 +315,7 @@ test('media server returns 504 on remote stat/open timeout via runRemoteIo', asy
 
     // 1. Slow stat -> 504.
     fs.promises.stat = async (p, ...rest) => {
-      if (p === audioPath) {
+      if (isTargetAudio(p)) {
         await new Promise((r) => setTimeout(r, 200));
       }
       return origStat.call(fs.promises, p, ...rest);
@@ -321,7 +328,7 @@ test('media server returns 504 on remote stat/open timeout via runRemoteIo', asy
     resetRemoteProbeState();
     let closedLeaked = false;
     fs.promises.open = async (p, ...rest) => {
-      if (p === audioPath) {
+      if (isTargetAudio(p)) {
         await new Promise((r) => setTimeout(r, 120));
         return {
           close: async () => {
