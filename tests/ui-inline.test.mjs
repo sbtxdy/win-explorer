@@ -2091,3 +2091,138 @@ test('inline UX upgrades: clickable diffstat, Shift+Click range check, collapse/
   ctrlAUndo.click();
   assert.equal(el('count-pill').textContent, '已选 7 / 7');
 });
+
+test('inline card groups multi-directory files with collapsible tree, tri-state group checks, git sums, and G shortcut', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  // Single-directory payload hides the group toggle button.
+  emitToolResult(env, {
+    title: 'Single dir',
+    sourceDir: 'D:\\repo',
+    maxVisible: 5,
+    items: [
+      { name: 'a.js', path: 'D:\\repo\\a.js', relativePath: 'a.js', exists: true, isDirectory: false, size: 10 },
+      { name: 'b.js', path: 'D:\\repo\\b.js', relativePath: 'b.js', exists: true, isDirectory: false, size: 20 },
+    ],
+  });
+  assert.equal(el('btn-group-dir').style.display, 'none');
+
+  // Multi-directory collapsed payload shows group toggle; clicking it auto-expands and groups by directory.
+  const multiItems = [
+    { name: 'README.md', path: 'D:\\repo\\README.md', relativePath: 'README.md', exists: true, isDirectory: false, size: 50, git: { added: 3, deleted: 1 } },
+    { name: 'index.mjs', path: 'D:\\repo\\server\\index.mjs', relativePath: 'server\\index.mjs', exists: true, isDirectory: false, size: 120, git: { added: 10, deleted: 2 } },
+    { name: 'media.mjs', path: 'D:\\repo\\server\\media.mjs', relativePath: 'server\\media.mjs', exists: true, isDirectory: false, size: 220, note: '新增路由', git: { added: 25, deleted: 4 } },
+    { name: 'render.js', path: 'D:\\repo\\ui\\inline\\render.js', relativePath: 'ui\\inline\\render.js', exists: true, isDirectory: false, size: 300, location: 'L42', git: { added: 8, deleted: 0 } },
+    { name: 'events.js', path: 'D:\\repo\\ui\\inline\\events.js', relativePath: 'ui\\inline\\events.js', exists: true, isDirectory: false, size: 180 },
+    { name: 'state.js', path: 'D:\\repo\\ui\\inline\\state.js', relativePath: 'ui\\inline\\state.js', exists: true, isDirectory: false, size: 190 },
+  ];
+  emitToolResult(env, {
+    title: 'Multi dir',
+    sourceDir: 'D:\\repo',
+    sourceMode: 'git',
+    git: { root: 'D:\\repo', scope: 'D:\\repo', branch: 'main' },
+    maxVisible: 5,
+    items: multiItems,
+  });
+
+  const btnGroup = el('btn-group-dir');
+  assert.equal(btnGroup.style.display, 'inline-flex');
+  assert.equal(btnGroup.getAttribute('aria-pressed'), 'false');
+  assert.equal(el('list').querySelectorAll('.row').length, 5, 'starts collapsed to maxVisible=5');
+
+  btnGroup.click();
+  assert.equal(btnGroup.getAttribute('aria-pressed'), 'true');
+  const groups = el('list').querySelectorAll('.dir-group');
+  assert.equal(groups.length, 3);
+  assert.deepEqual(
+    groups.map((g) => g.querySelector('.dir-group-name')?.textContent),
+    ['根目录', 'server/', 'ui/inline/']
+  );
+  assert.deepEqual(
+    groups.map((g) => g.querySelector('.dir-group-count')?.textContent),
+    ['1', '2', '3']
+  );
+  // Server group aggregates git +35 -6.
+  assert.equal(groups[1].querySelector('.dir-group-git .add')?.textContent, '+35');
+  assert.equal(groups[1].querySelector('.dir-group-git .del')?.textContent, '−6');
+  // Grouped row omits redundant directory prefix when no note/location exists, and keeps note/location when present.
+  const serverRows = groups[1].querySelectorAll('.row');
+  assert.equal(serverRows[0].querySelector('.sub'), null);
+  assert.equal(serverRows[1].querySelector('.sub')?.textContent, '新增路由');
+  assert.equal(groups[2].querySelectorAll('.row')[0].querySelector('.sub')?.textContent, ':L42');
+
+  // Tri-state group checkbox: check 1 of 2 items in server/ -> indeterminate; click group checkbox -> checks all; click again -> clears.
+  const serverGroupCheck = groups[1].querySelector('.group-check');
+  serverRows[0].querySelector('.row-check').dispatch('change');
+  assert.equal(serverGroupCheck.checked, false);
+  assert.equal(serverGroupCheck.indeterminate, true);
+  assert.equal(el('count-pill').textContent, '已选 1 / 6');
+
+  serverGroupCheck.dispatch('change');
+  assert.equal(serverGroupCheck.checked, true);
+  assert.equal(serverGroupCheck.indeterminate, false);
+  assert.equal(el('count-pill').textContent, '已选 2 / 6');
+
+  serverGroupCheck.dispatch('change');
+  assert.equal(serverGroupCheck.checked, false);
+  assert.equal(serverGroupCheck.indeterminate, false);
+  assert.equal(el('count-pill').textContent, '共 6 个');
+
+  // Collapse server/ group -> hides its rows and ArrowDown skips straight from README.md to ui/inline/render.js.
+  const serverToggle = groups[1].querySelector('.dir-group-toggle');
+  serverToggle.click();
+  const updatedGroups = el('list').querySelectorAll('.dir-group');
+  assert.equal(updatedGroups[1].classList.contains('is-collapsed'), true);
+  assert.equal(updatedGroups[1].querySelector('.dir-group-toggle')?.getAttribute('aria-expanded'), 'false');
+  assert.equal(el('list').querySelectorAll('.row').length, 4);
+
+  env.emitWindowEvent('keydown', { key: 'ArrowDown', target: el('list'), preventDefault() {} });
+  assert.equal(el('list').querySelector('.row.selected')?.dataset.path, 'D:\\repo\\README.md');
+  env.emitWindowEvent('keydown', { key: 'ArrowDown', target: el('list'), preventDefault() {} });
+  assert.equal(el('list').querySelector('.row.selected')?.dataset.path, 'D:\\repo\\ui\\inline\\render.js');
+
+  // Keyboard G toggles back to flat list with status notice.
+  env.emitWindowEvent('keydown', { key: 'g', target: el('list'), preventDefault() {} });
+  assert.equal(btnGroup.getAttribute('aria-pressed'), 'false');
+  assert.equal(el('list').querySelectorAll('.dir-group').length, 0);
+  assert.equal(el('list').querySelectorAll('.row').length, 6);
+  assert.match(el('status-bar').textContent, /平铺列表/);
+
+  // Hidden diff inside a collapsed directory group must NOT swallow Escape or trigger immediate get_git_diff on refresh.
+  btnGroup.click();
+  const srvGroupForDiff = el('list').querySelectorAll('.dir-group').find((g) => g.dataset.groupKey === 'server');
+  srvGroupForDiff.querySelector('.dir-group-toggle').click(); // expand server/
+  const srvFirstRow = el('list').querySelectorAll('.dir-group').find((g) => g.dataset.groupKey === 'server').querySelector('.row');
+  srvFirstRow.querySelector('button.diffstat').click();
+  const openDiffReq = env.posted.filter((m) => m.params?.name === 'get_git_diff').at(-1);
+  assert.equal(openDiffReq?.params?.arguments?.path, 'D:\\repo\\server\\index.mjs');
+  reply(env, openDiffReq.id, {
+    structuredContent: {
+      sections: [{ label: '未暂存', added: 1, deleted: 0, binary: false, hunks: [{ header: '@@ -1 +1 @@', lines: [{ t: '+', o: null, n: 1, s: 'ok' }] }] }],
+    },
+  });
+  await flush();
+  assert.ok(el('list').querySelector('.diff-panel'));
+
+  // Collapse server/ group so its diff is hidden, then set a filter query and press Escape -> clears filter instead of closing hidden diff.
+  el('list').querySelectorAll('.dir-group').find((g) => g.dataset.groupKey === 'server').querySelector('.dir-group-toggle').click();
+  assert.equal(el('list').querySelector('.diff-panel'), null);
+  el('filter-input').value = 'README';
+  el('filter-input').dispatch('input');
+  env.emitWindowEvent('keydown', { key: 'Escape', target: el('list'), preventDefault() {} });
+  assert.equal(el('filter-input').value, '', 'Escape must clear active filter instead of targeting diff hidden in collapsed group');
+
+  // Refresh while server/ is collapsed defers get_git_diff until the group is expanded again.
+  const diffCountBeforeRefresh = env.posted.filter((m) => m.params?.name === 'get_git_diff').length;
+  el('btn-refresh').click();
+  const refreshReq = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
+  reply(env, refreshReq.id, { structuredContent: { mode: 'git', items: multiItems } });
+  await flush();
+  assert.equal(env.posted.filter((m) => m.params?.name === 'get_git_diff').length, diffCountBeforeRefresh, 'hidden collapsed-group diff must stay stale until revealed');
+
+  el('list').querySelectorAll('.dir-group').find((g) => g.dataset.groupKey === 'server').querySelector('.dir-group-toggle').click();
+  assert.equal(env.posted.filter((m) => m.params?.name === 'get_git_diff').length, diffCountBeforeRefresh + 1, 'expanding collapsed group reloads stale diff');
+});

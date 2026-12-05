@@ -61,6 +61,8 @@ const state = {
   gitBase: null,
   diffs: new Map(),
   diffWrap: true,
+  groupByDir: false,
+  collapsedGroups: new Set(),
   disposed: false,
 };
 
@@ -71,6 +73,7 @@ const elBtnClearCheck = document.getElementById('btn-clear-check');
 const elBtnAttachAll = document.getElementById('btn-attach-all');
 const elBtnCopyFiles = document.getElementById('btn-copy-files');
 const elBtnCopyAll = document.getElementById('btn-copy-all');
+const elBtnGroupDir = document.getElementById('btn-group-dir');
 const elBtnDir = document.getElementById('btn-open-dir');
 const elBtnRefresh = document.getElementById('btn-refresh');
 const elStatusFilters = document.getElementById('status-filters');
@@ -258,6 +261,8 @@ function applyPayload(sc, signature = getInlinePayloadSignature(sc)) {
   state.selectedPath = null;
   state.lastCheckedAnchorPath = null;
   state.checkedPaths.clear();
+  state.groupByDir = false;
+  state.collapsedGroups.clear();
   resetInlineFilters();
   state.collapsed = state.items.length > state.maxVisible;
   elList.scrollTop = 0;
@@ -366,15 +371,15 @@ function toggleCheckedPath(targetPath) {
 }
 
 function applyInlineRangeCheck(targetPath, desiredChecked) {
-  const { visibleItems } = computeViewState();
-  const targetIdx = visibleItems.findIndex((it) => samePath(it.path, targetPath));
+  const { renderedItems } = computeViewState();
+  const targetIdx = renderedItems.findIndex((it) => samePath(it.path, targetPath));
   if (targetIdx < 0) {
     toggleCheckedPath(targetPath);
     return;
   }
   const anchorPath = state.lastCheckedAnchorPath || state.selectedPath;
   const anchorIdx = anchorPath
-    ? visibleItems.findIndex((it) => samePath(it.path, anchorPath))
+    ? renderedItems.findIndex((it) => samePath(it.path, anchorPath))
     : -1;
   if (anchorIdx < 0) {
     const key = normalizeUiPath(targetPath);
@@ -389,7 +394,7 @@ function applyInlineRangeCheck(targetPath, desiredChecked) {
   const from = Math.min(anchorIdx, targetIdx);
   const to = Math.max(anchorIdx, targetIdx);
   for (let i = from; i <= to; i += 1) {
-    const key = normalizeUiPath(visibleItems[i].path);
+    const key = normalizeUiPath(renderedItems[i].path);
     if (!key) continue;
     if (desiredChecked) state.checkedPaths.add(key);
     else state.checkedPaths.delete(key);
@@ -427,6 +432,91 @@ function selectInlineRowByPath(targetPath, scrollIntoView = false) {
   return matchedRow;
 }
 
+function getInlineItemGroupMeta(item) {
+  const raw = String(item?.subLabel || item?.relativePath || item?.path || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/\/+$/, '');
+  const slashIdx = raw.lastIndexOf('/');
+  if (slashIdx >= 0) {
+    const rawDir = slashIdx === 0 ? '/' : raw.slice(0, slashIdx);
+    const normalizedDir = /^[a-zA-Z]:$/.test(rawDir) ? `${rawDir}/` : rawDir;
+    if (!normalizedDir || normalizedDir === '.') {
+      return { key: '.', label: '根目录', isRoot: true };
+    }
+    return {
+      key: normalizedDir.toLowerCase(),
+      label: normalizedDir.endsWith('/') ? normalizedDir : `${normalizedDir}/`,
+      isRoot: false,
+    };
+  }
+  if (item?.parentDir && state.sourceDir && !samePath(item.parentDir, state.sourceDir)) {
+    const parentNorm = String(item.parentDir).trim().replace(/\\/g, '/').replace(/\/+$/, '');
+    if (parentNorm) {
+      return {
+        key: parentNorm.toLowerCase(),
+        label: parentNorm.endsWith('/') ? parentNorm : `${parentNorm}/`,
+        isRoot: false,
+      };
+    }
+  }
+  return { key: '.', label: '根目录', isRoot: true };
+}
+
+function buildInlineDirGroups(items) {
+  const groups = [];
+  const byKey = new Map();
+  for (const item of items || []) {
+    const meta = getInlineItemGroupMeta(item);
+    let group = byKey.get(meta.key);
+    if (!group) {
+      group = {
+        key: meta.key,
+        label: meta.label,
+        isRoot: meta.isRoot,
+        items: [],
+        added: 0,
+        deleted: 0,
+        conflictCount: 0,
+      };
+      byKey.set(meta.key, group);
+      groups.push(group);
+    }
+    group.items.push(item);
+    if (item?.git && !item.git.binary) {
+      if (item.git.added > 0) group.added += item.git.added;
+      if (item.git.deleted > 0) group.deleted += item.git.deleted;
+    }
+    if (item?.status?.key === 'conflict') {
+      group.conflictCount += 1;
+    }
+  }
+  return groups;
+}
+
+function pruneCollapsedGroups(items) {
+  if (!state.collapsedGroups.size) return;
+  const keep = new Set(buildInlineDirGroups(items).map((g) => g.key));
+  for (const key of [...state.collapsedGroups]) {
+    if (!keep.has(key)) state.collapsedGroups.delete(key);
+  }
+}
+
+function toggleInlineGroupByDir({ notifyStatus = false } = {}) {
+  const allGroups = buildInlineDirGroups(state.items);
+  if (allGroups.length < 2) return false;
+  const nextGrouped = !state.groupByDir;
+  state.groupByDir = nextGrouped;
+  if (nextGrouped && state.collapsed && state.items.length > (state.maxVisible || 5)) {
+    state.collapsed = false;
+  }
+  render();
+  const msg = nextGrouped ? '已切换为按目录分组视图' : '已切换为平铺列表视图';
+  announceAria(msg);
+  if (notifyStatus) showStatus(msg);
+  return true;
+}
+
 function computeViewState() {
   const totalAll = state.items.length;
   const limit = state.maxVisible || 5;
@@ -435,14 +525,37 @@ function computeViewState() {
     state.collapsed = false;
   }
   reconcileStatusFilter();
+  const hasMultipleDirs = buildInlineDirGroups(state.items).length >= 2;
+  if (!hasMultipleDirs && state.groupByDir) {
+    state.groupByDir = false;
+    state.collapsedGroups.clear();
+  }
   const filtered = getFilteredItems();
   const showFilter = totalAll > 0 && !state.collapsed && (totalAll > 8 || Boolean(state.filterQuery) || state.forceShowFilter);
   const showStatusFilter = !state.collapsed;
   const visibleItems = hasOverflow && state.collapsed ? filtered.slice(0, limit) : filtered;
+  const grouped = Boolean(state.groupByDir && hasMultipleDirs);
+  const dirGroups = grouped ? buildInlineDirGroups(visibleItems) : [];
+  const renderedItems = grouped
+    ? dirGroups.flatMap((group) => (state.collapsedGroups.has(group.key) ? [] : group.items))
+    : visibleItems;
   const visibleCheckedItems = state.checkedPaths.size
     ? visibleItems.filter((item) => state.checkedPaths.has(normalizeUiPath(item.path)))
     : [];
-  return { totalAll, limit, hasOverflow, filtered, showFilter, showStatusFilter, visibleItems, visibleCheckedItems };
+  return {
+    totalAll,
+    limit,
+    hasOverflow,
+    hasMultipleDirs,
+    grouped,
+    dirGroups,
+    filtered,
+    showFilter,
+    showStatusFilter,
+    visibleItems,
+    renderedItems,
+    visibleCheckedItems,
+  };
 }
 
 function getRescanCapabilities() {
@@ -504,6 +617,7 @@ async function refreshFiles() {
       if (state.lastCheckedAnchorPath && !presentKeys.has(normalizeUiPath(state.lastCheckedAnchorPath))) {
         state.lastCheckedAnchorPath = null;
       }
+      pruneCollapsedGroups(state.items);
       reconcileStatusFilter();
       render();
       reloadOpenDiffs();
@@ -704,8 +818,8 @@ function toggleDiff(item) {
 }
 
 function reloadOpenDiffs() {
-  const { visibleItems } = computeViewState();
-  const visibleByKey = new Map(visibleItems.map((it) => [diffKey(it), it]));
+  const { renderedItems } = computeViewState();
+  const visibleByKey = new Map(renderedItems.map((it) => [diffKey(it), it]));
   for (const [key, entry] of [...state.diffs.entries()]) {
     const item = state.items.find((it) => diffKey(it) === key);
     if (!canShowDiff(item)) {

@@ -171,7 +171,7 @@ function renderCollapseBar(hasOverflow, totalAll, limit) {
     : `收起列表（仅显示前 ${limit} ${totalUnit}）`;
 }
 
-function createInlineRow(item) {
+function createInlineRow(item, { grouped = false } = {}) {
   const exists = item.exists !== false;
   const broken = Boolean(item.isBrokenLink);
   const canOpenParent = !exists && item.parentDir && item.parentExists !== false;
@@ -298,30 +298,59 @@ function createInlineRow(item) {
   }
   main.appendChild(nameLine);
 
-  const sub = document.createElement('div');
-  sub.className = 'sub';
   const displayPath = item.subLabel || item.relativePath || item.path;
   const reference = item.location ? `${displayPath}:${item.location}` : displayPath;
-  if (item.note) {
-    const noteEl = document.createElement('span');
-    noteEl.textContent = item.note;
-    const sepEl = document.createElement('span');
-    sepEl.textContent = ' · ';
-    const pathEl = document.createElement('span');
-    pathEl.className = 'sub-path';
-    pathEl.textContent = reference;
-    sub.appendChild(noteEl);
-    sub.appendChild(sepEl);
-    sub.appendChild(pathEl);
-    sub.title = `${item.note} · ${reference}`;
-  } else {
-    const pathEl = document.createElement('span');
-    pathEl.className = 'sub-path';
-    pathEl.textContent = reference;
-    sub.appendChild(pathEl);
-    sub.title = reference;
+  const groupedSubText = item.note
+    ? (item.location ? `${item.note} · :${item.location}` : item.note)
+    : (item.location ? `:${item.location}` : '');
+  if (!grouped) {
+    const sub = document.createElement('div');
+    sub.className = 'sub';
+    if (item.note) {
+      const noteEl = document.createElement('span');
+      noteEl.textContent = item.note;
+      const sepEl = document.createElement('span');
+      sepEl.textContent = ' · ';
+      const pathEl = document.createElement('span');
+      pathEl.className = 'sub-path';
+      pathEl.textContent = reference;
+      sub.appendChild(noteEl);
+      sub.appendChild(sepEl);
+      sub.appendChild(pathEl);
+      sub.title = `${item.note} · ${reference}`;
+    } else {
+      const pathEl = document.createElement('span');
+      pathEl.className = 'sub-path';
+      pathEl.textContent = reference;
+      sub.appendChild(pathEl);
+      sub.title = reference;
+    }
+    main.appendChild(sub);
+  } else if (groupedSubText) {
+    const sub = document.createElement('div');
+    sub.className = 'sub';
+    if (item.note) {
+      const noteEl = document.createElement('span');
+      noteEl.textContent = item.note;
+      sub.appendChild(noteEl);
+      if (item.location) {
+        const sepEl = document.createElement('span');
+        sepEl.textContent = ' · ';
+        const locEl = document.createElement('span');
+        locEl.className = 'sub-path';
+        locEl.textContent = `:${item.location}`;
+        sub.appendChild(sepEl);
+        sub.appendChild(locEl);
+      }
+    } else {
+      const locEl = document.createElement('span');
+      locEl.className = 'sub-path';
+      locEl.textContent = `:${item.location}`;
+      sub.appendChild(locEl);
+    }
+    sub.title = item.note ? `${item.note} · ${reference}` : reference;
+    main.appendChild(sub);
   }
-  main.appendChild(sub);
   row.appendChild(main);
 
   if (exists && !broken && item.mtimeMs) {
@@ -533,8 +562,151 @@ function setScopedButtonLabel(btn, visibleLabel, scopeSuffix = '') {
   btn.replaceChildren(...parts);
 }
 
+function syncDirGroupCheckboxes(dirGroups) {
+  if (!Array.isArray(dirGroups) || !dirGroups.length) return;
+  const groupMap = new Map(dirGroups.map((g) => [g.key, g]));
+  for (const section of elList.querySelectorAll('.dir-group')) {
+    const group = groupMap.get(section.dataset?.groupKey);
+    if (!group) continue;
+    const chk = section.querySelector('.group-check');
+    if (!chk) continue;
+    let checkedInGroup = 0;
+    for (const item of group.items) {
+      if (state.checkedPaths.has(normalizeUiPath(item.path))) checkedInGroup += 1;
+    }
+    chk.checked = checkedInGroup === group.items.length && group.items.length > 0;
+    chk.indeterminate = checkedInGroup > 0 && checkedInGroup < group.items.length;
+    section.classList.toggle('has-checked', checkedInGroup > 0);
+  }
+}
+
+function createDirGroupSection(group, { onRenderItem }) {
+  const isCollapsed = state.collapsedGroups.has(group.key);
+  let checkedInGroup = 0;
+  for (const item of group.items) {
+    if (state.checkedPaths.has(normalizeUiPath(item.path))) checkedInGroup += 1;
+  }
+  const allChecked = checkedInGroup === group.items.length && group.items.length > 0;
+  const someChecked = checkedInGroup > 0 && checkedInGroup < group.items.length;
+
+  const section = document.createElement('section');
+  section.className =
+    'dir-group' +
+    (isCollapsed ? ' is-collapsed' : '') +
+    (checkedInGroup > 0 ? ' has-checked' : '');
+  section.dataset.groupKey = group.key;
+  section.setAttribute('aria-label', `目录 ${group.label}，共 ${group.items.length} 项`);
+
+  const head = document.createElement('div');
+  head.className = 'dir-group-head';
+
+  const groupCheck = document.createElement('input');
+  groupCheck.type = 'checkbox';
+  groupCheck.className = 'row-check group-check';
+  groupCheck.checked = allChecked;
+  groupCheck.indeterminate = someChecked;
+  groupCheck.title = `勾选或取消目录 ${group.label} 下的全部 ${group.items.length} 项`;
+  groupCheck.setAttribute('aria-label', `勾选目录 ${group.label} 下的全部 ${group.items.length} 项`);
+  groupCheck.addEventListener('click', (e) => {
+    e.stopPropagation();
+  });
+  groupCheck.addEventListener('change', () => {
+    const shouldCheck = !group.items.every((it) => state.checkedPaths.has(normalizeUiPath(it.path)));
+    for (const item of group.items) {
+      const k = normalizeUiPath(item.path);
+      if (!k) continue;
+      if (shouldCheck) state.checkedPaths.add(k);
+      else state.checkedPaths.delete(k);
+    }
+    state.lastCheckedAnchorPath = group.items[group.items.length - 1]?.path || null;
+    syncInlineCheckedUi();
+  });
+  head.appendChild(groupCheck);
+
+  const toggleBtn = document.createElement('button');
+  toggleBtn.type = 'button';
+  toggleBtn.className = 'dir-group-toggle';
+  toggleBtn.dataset.groupKey = group.key;
+  toggleBtn.setAttribute('aria-expanded', String(!isCollapsed));
+  toggleBtn.title = group.isRoot && state.sourceDir
+    ? `${state.sourceDir}（点击${isCollapsed ? '展开' : '折叠'}）`
+    : `${group.label}（点击${isCollapsed ? '展开' : '折叠'}）`;
+
+  const chev = document.createElement('span');
+  chev.className = 'ui-icon dir-group-chevron';
+  chev.dataset.icon = 'chevron-d';
+  chev.setAttribute('aria-hidden', 'true');
+  toggleBtn.appendChild(chev);
+
+  const folderIcon = document.createElement('span');
+  folderIcon.className = 'ui-icon dir-group-folder';
+  folderIcon.dataset.icon = 'folder';
+  folderIcon.setAttribute('aria-hidden', 'true');
+  toggleBtn.appendChild(folderIcon);
+
+  const nameSpan = document.createElement('span');
+  nameSpan.className = 'dir-group-name';
+  nameSpan.textContent = group.label;
+  toggleBtn.appendChild(nameSpan);
+
+  const countSpan = document.createElement('span');
+  countSpan.className = 'dir-group-count';
+  countSpan.textContent = `${group.items.length}`;
+  toggleBtn.appendChild(countSpan);
+
+  if (group.conflictCount > 0) {
+    const conflictSpan = document.createElement('span');
+    conflictSpan.className = 'dir-group-conflict';
+    conflictSpan.textContent = `${group.conflictCount} 冲突`;
+    toggleBtn.appendChild(conflictSpan);
+  }
+
+  if (group.added > 0 || group.deleted > 0) {
+    const gitSpan = document.createElement('span');
+    gitSpan.className = 'dir-group-git';
+    if (group.added > 0) {
+      const a = document.createElement('span');
+      a.className = 'add';
+      a.textContent = `+${group.added}`;
+      gitSpan.appendChild(a);
+    }
+    if (group.deleted > 0) {
+      const d = document.createElement('span');
+      d.className = 'del';
+      d.textContent = `−${group.deleted}`;
+      gitSpan.appendChild(d);
+    }
+    toggleBtn.appendChild(gitSpan);
+  }
+
+  toggleBtn.addEventListener('click', () => {
+    ctxMenu.close();
+    if (state.collapsedGroups.has(group.key)) {
+      state.collapsedGroups.delete(group.key);
+    } else {
+      state.collapsedGroups.add(group.key);
+    }
+    render();
+    announceAria(`${state.collapsedGroups.has(group.key) ? '已折叠' : '已展开'}目录 ${group.label}`);
+  });
+
+  head.appendChild(toggleBtn);
+  section.appendChild(head);
+
+  if (!isCollapsed) {
+    const body = document.createElement('div');
+    body.className = 'dir-group-body';
+    for (const item of group.items) {
+      onRenderItem(body, item);
+    }
+    section.appendChild(body);
+  }
+
+  return section;
+}
+
 function syncInlineHeaderAndCounts(viewState) {
-  const { totalAll, filtered, visibleCheckedItems } = viewState;
+  const { totalAll, filtered, visibleCheckedItems, hasMultipleDirs, grouped } = viewState;
   const checkedItems = visibleCheckedItems;
   const checkedCount = checkedItems.length;
   const actionScope = checkedCount > 0 ? checkedItems : filtered;
@@ -630,7 +802,7 @@ function syncInlineHeaderAndCounts(viewState) {
   }
 
   const checkedVisibilityChanged = (checkedCount > 0) !== (lastCheckedCount > 0);
-  const hdrFlipBtns = [elBtnAttachAll, elBtnCopyFiles, elBtnCopyAll, elBtnDir, elBtnRefresh];
+  const hdrFlipBtns = [elBtnAttachAll, elBtnCopyFiles, elBtnCopyAll, elBtnGroupDir, elBtnDir, elBtnRefresh];
   const prevHdrRects = checkedVisibilityChanged && window.WinExplorerMotion
     ? window.WinExplorerMotion.captureRects(hdrFlipBtns)
     : null;
@@ -655,6 +827,9 @@ function syncInlineHeaderAndCounts(viewState) {
   elBtnCopyFiles.style.display = existingScope.length > 0 ? 'inline-flex' : 'none';
   setScopedButtonLabel(elBtnCopyAll, '复制路径', checkedCount > 0 ? `（已选 ${checkedCount}）` : (isSingleUnchecked ? '' : `（${scopeLabel}）`));
   elBtnCopyAll.style.display = actionScope.length > 0 ? 'inline-flex' : 'none';
+  elBtnGroupDir.style.display = hasMultipleDirs ? 'inline-flex' : 'none';
+  elBtnGroupDir.setAttribute('aria-pressed', String(grouped));
+  elBtnGroupDir.title = grouped ? '当前为按目录分组视图（点击切换为平铺列表，快捷键 G）' : '按目录分组折叠展示文件 (G)';
   elBtnRefresh.style.display = totalAll || canRescanDir || canRescanArtifacts || canRescanGit ? 'inline-flex' : 'none';
   elBtnRefresh.title = canRescanGit
     ? '重新读取 git 改动列表与行数统计'
@@ -676,12 +851,12 @@ function syncInlineHeaderAndCounts(viewState) {
 function syncInlineCheckedUi() {
   const viewState = computeViewState();
   const rows = Array.from(elList.querySelectorAll('.row'));
-  if (rows.length !== viewState.visibleItems.length) {
+  if (rows.length !== viewState.renderedItems.length) {
     render();
     return;
   }
   for (let i = 0; i < rows.length; i += 1) {
-    if (!samePath(rows[i].dataset?.path, viewState.visibleItems[i]?.path)) {
+    if (!samePath(rows[i].dataset?.path, viewState.renderedItems[i]?.path)) {
       render();
       return;
     }
@@ -707,6 +882,9 @@ function syncInlineCheckedUi() {
     const chk = row.querySelector('.row-check');
     if (chk) chk.checked = isChecked;
   }
+  if (viewState.grouped) {
+    syncDirGroupCheckboxes(viewState.dirGroups);
+  }
   const hasChecked = viewState.visibleCheckedItems.length > 0;
   syncInlineRowActionTabIndex(hasChecked);
   if (focusedActionRow) {
@@ -724,6 +902,15 @@ function syncInlineCheckedUi() {
 function render() {
   ctxMenu.close();
   const prevScrollTop = typeof elList.scrollTop === 'number' ? elList.scrollTop : 0;
+  const activeBeforeRender = document.activeElement;
+  const focusedGroupControl =
+    activeBeforeRender && elList.contains(activeBeforeRender) && typeof activeBeforeRender.closest === 'function'
+      ? activeBeforeRender.closest('.dir-group-toggle')
+        ? { kind: 'toggle', key: activeBeforeRender.closest('.dir-group')?.dataset?.groupKey || '' }
+        : activeBeforeRender.closest('.group-check')
+          ? { kind: 'check', key: activeBeforeRender.closest('.dir-group')?.dataset?.groupKey || '' }
+          : null
+      : null;
   const listFocusSnapshot = captureListFocus(elList, '.row', { checkClass: 'row-check' });
 
   const viewState = computeViewState();
@@ -731,6 +918,8 @@ function render() {
     totalAll,
     limit,
     hasOverflow,
+    grouped,
+    dirGroups,
     filtered,
     showFilter,
     showStatusFilter,
@@ -834,12 +1023,15 @@ function render() {
   const frag = document.createDocumentFragment();
   let revealPanelEl = null;
   const staleVisibleDiffItems = [];
-  visibleItems.forEach((item, idx) => {
-    const row = createInlineRow(item);
-    if (revealFrom >= 0 && idx >= revealFrom && idx - revealFrom < 16) {
+  let renderedRowIdx = 0;
+
+  const appendItemWithDiff = (targetParent, item, isGroupedRow) => {
+    const row = createInlineRow(item, { grouped: isGroupedRow });
+    if (revealFrom >= 0 && renderedRowIdx >= revealFrom && renderedRowIdx - revealFrom < 16) {
       row.classList.add('row-reveal');
     }
-    frag.appendChild(row);
+    renderedRowIdx += 1;
+    targetParent.appendChild(row);
     const key = normalizeUiPath(item.path);
     let diffEntry = state.diffs.get(key);
     if (diffEntry && canShowDiff(item)) {
@@ -854,9 +1046,21 @@ function render() {
       if (diffMotion && diffMotion.revealKey === key) {
         revealPanelEl = panelEl;
       }
-      frag.appendChild(panelEl);
+      targetParent.appendChild(panelEl);
     }
-  });
+  };
+
+  elList.classList.toggle('is-grouped', grouped);
+  if (grouped) {
+    for (const group of dirGroups) {
+      const section = createDirGroupSection(group, {
+        onRenderItem: (body, item) => appendItemWithDiff(body, item, true),
+      });
+      frag.appendChild(section);
+    }
+  } else {
+    visibleItems.forEach((item) => appendItemWithDiff(frag, item, false));
+  }
   elList.replaceChildren(frag);
   syncInlineRowActionTabIndex(checkedCount > 0);
   elList.scrollTop = prevScrollTop;
@@ -893,6 +1097,15 @@ function render() {
     });
   }
 
+  if (focusedGroupControl && focusedGroupControl.key) {
+    const targetGroup = Array.from(elList.querySelectorAll('.dir-group')).find(
+      (g) => g.dataset?.groupKey === focusedGroupControl.key
+    );
+    const restoreBtn = targetGroup?.querySelector(
+      focusedGroupControl.kind === 'check' ? '.group-check' : '.dir-group-toggle'
+    );
+    if (restoreBtn) focusIfAvailable(restoreBtn);
+  }
   restoreListFocus(elList, listFocusSnapshot, {
     rowSelector: '.row',
     actionSelector: '.actions button',

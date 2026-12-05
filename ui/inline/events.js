@@ -59,6 +59,10 @@ elBtnDir.addEventListener('click', () => {
   if (state.sourceDir) actions.openFolder(state.sourceDir);
 });
 
+elBtnGroupDir.addEventListener('click', () => {
+  toggleInlineGroupByDir();
+});
+
 elCollapseBar.addEventListener('click', () => {
   const limit = state.maxVisible || 5;
   if (state.items.length <= limit) return;
@@ -202,15 +206,15 @@ window.addEventListener('keydown', (e) => {
       return;
     }
     if (state.diffs.size > 0) {
-      const { visibleItems } = computeViewState();
+      const { renderedItems } = computeViewState();
       const selectedDiffItem = state.selectedPath
-        ? visibleItems.find((it) => samePath(it.path, state.selectedPath) && canShowDiff(it) && state.diffs.has(diffKey(it)))
+        ? renderedItems.find((it) => samePath(it.path, state.selectedPath) && canShowDiff(it) && state.diffs.has(diffKey(it)))
         : null;
       const openKeys = Array.from(state.diffs.keys());
       let fallbackDiffItem = selectedDiffItem;
       if (!fallbackDiffItem) {
         for (let i = openKeys.length - 1; i >= 0; i -= 1) {
-          const match = visibleItems.find((it) => diffKey(it) === openKeys[i] && canShowDiff(it));
+          const match = renderedItems.find((it) => diffKey(it) === openKeys[i] && canShowDiff(it));
           if (match) {
             fallbackDiffItem = match;
             break;
@@ -232,6 +236,13 @@ window.addEventListener('keydown', (e) => {
     }
   }
 
+  if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'g') {
+    if (toggleInlineGroupByDir({ notifyStatus: true })) {
+      e.preventDefault();
+      return;
+    }
+  }
+
   if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'w') {
     if (elList.querySelector('.diff-wrap-btn')) {
       e.preventDefault();
@@ -240,8 +251,8 @@ window.addEventListener('keydown', (e) => {
     }
   }
 
-  const { visibleItems, visibleCheckedItems } = computeViewState();
-  const curIdx = visibleItems.findIndex((it) => samePath(it.path, state.selectedPath));
+  const { visibleItems, renderedItems, visibleCheckedItems } = computeViewState();
+  const curIdx = renderedItems.findIndex((it) => samePath(it.path, state.selectedPath));
 
   if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'c') {
     const selText = window.getSelection ? window.getSelection().toString() : '';
@@ -253,7 +264,7 @@ window.addEventListener('keydown', (e) => {
         actions.copyText(text, `已复制 ${checked.length} 条完整路径`);
       } else if (curIdx >= 0) {
         e.preventDefault();
-        const selectedItem = visibleItems[curIdx];
+        const selectedItem = renderedItems[curIdx];
         actions.copyText(
           formatItemRef(selectedItem),
           selectedItem.location ? '已复制路径（含行号）' : '已复制完整路径'
@@ -278,14 +289,16 @@ window.addEventListener('keydown', (e) => {
     return;
   }
 
+  if (!renderedItems.length) return;
+
   if (!e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
     e.preventDefault();
     const next = e.key === 'ArrowDown'
-      ? (curIdx < 0 ? 0 : Math.min(visibleItems.length - 1, curIdx + 1))
+      ? (curIdx < 0 ? 0 : Math.min(renderedItems.length - 1, curIdx + 1))
       : (curIdx <= 0 ? 0 : curIdx - 1);
-    selectInlineRowByPath(visibleItems[next].path, true);
+    selectInlineRowByPath(renderedItems[next].path, true);
     if (document.activeElement !== elList) focusIfAvailable(elList);
-    announceInlineRowSelection(visibleItems[next], next, visibleItems.length);
+    announceInlineRowSelection(renderedItems[next], next, renderedItems.length);
     return;
   }
 
@@ -293,9 +306,9 @@ window.addEventListener('keydown', (e) => {
     const focusedRow = closestShortcutTarget(e, '.row');
     const focusedItem =
       focusedRow && elList.contains(focusedRow)
-        ? visibleItems.find((it) => samePath(it.path, focusedRow.dataset?.path))
+        ? renderedItems.find((it) => samePath(it.path, focusedRow.dataset?.path))
         : null;
-    const menuItem = focusedItem || (curIdx >= 0 ? visibleItems[curIdx] : null);
+    const menuItem = focusedItem || (curIdx >= 0 ? renderedItems[curIdx] : null);
     const menuRow = focusedItem ? focusedRow : (curIdx >= 0 ? elList.querySelector('.row.selected') : null);
     if (menuItem && menuRow) {
       e.preventDefault();
@@ -309,7 +322,7 @@ window.addEventListener('keydown', (e) => {
   }
 
   if (curIdx < 0) return;
-  const selectedItem = visibleItems[curIdx];
+  const selectedItem = renderedItems[curIdx];
   const selectedRow = elList.querySelector('.row.selected');
 
   if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'd' && canShowDiff(selectedItem)) {
