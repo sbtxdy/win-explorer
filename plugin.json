@@ -2,7 +2,7 @@
   "name": "win-explorer",
   "displayName": "文件浏览器",
   "description": "专为 Windows 深度适配的 Antigravity 文件浏览器与交互卡片插件：支持消息流内嵌文件卡片（双击置顶定位/右键菜单/批量复制本体/多文件引用/侧栏预览）、交互式提问卡片（单多选+文本/参考文件预览/Ctrl+V 粘贴本地文件与截图/修改重填）以及侧边栏文件浏览器。",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "在消息里展示最近生成的 Antigravity 产出文件卡片",
