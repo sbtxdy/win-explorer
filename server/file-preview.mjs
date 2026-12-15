@@ -41,6 +41,24 @@ const NON_GDI_IMAGE_EXTS = new Set(['.svg', '.gif', '.webp', '.ico']);
 const IMAGE_TOO_LARGE_ERROR = '图片体积过大，请使用侧栏或默认程序查看';
 const CLOUD_PLACEHOLDER_ERROR = '该文件为 OneDrive 仅联机占位文件，未下载到本地，请先在资源管理器中下载后再预览';
 const REMOTE_IMAGE_TIMEOUT_ERROR = '读取网络图片超时，请稍后重试或用默认程序查看';
+const REMOTE_HTML_TIMEOUT_ERROR = '读取网络 HTML 文件超时，请稍后重试或用默认程序打开';
+const HTML_TOO_LARGE_ERROR = 'HTML 文件超过 512 KiB 内嵌渲染预览上限，请切换源码视图或使用默认程序打开';
+const HTML_EXTS = new Set(['.html', '.htm']);
+const GSTATIC_TAILWIND_SRC = 'https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js';
+
+export const MAX_HTML_PREVIEW_BYTES = 512 * 1024;
+export const MAX_HTML_SRCDOC_JSON_BYTES = 768 * 1024;
+
+async function checkCloudPlaceholder(ioTarget, { shell = null, effectiveRemote = false } = {}) {
+  if (effectiveRemote || !shell || typeof shell.isCloudPlaceholder !== 'function') {
+    return false;
+  }
+  try {
+    return Boolean(await shell.isCloudPlaceholder(ioTarget));
+  } catch {
+    return false;
+  }
+}
 
 export function isImageExt(ext) {
   return IMAGE_MIME_MAP.has(String(ext || '').toLowerCase());
@@ -143,9 +161,7 @@ async function readImageFileBounded(
       size: totalRead,
     };
   } catch (err) {
-    if (/CLOUD_PLACEHOLDER/i.test(err?.message || '')) {
-      return { ok: false, error: CLOUD_PLACEHOLDER_ERROR };
-    }
+    // OneDrive cloud placeholder check runs before direct read (or inside makeImageThumb).
     return { ok: false, error: `读取图片失败：${err.message}` };
   } finally {
     await closeHandle(handle, timedOutIo);
@@ -241,6 +257,10 @@ export async function readImagePreviewDataUrl(
 
   if (meta.size > directReadCap) {
     return { ok: false, error: sizeExceededError };
+  }
+
+  if (await checkCloudPlaceholder(ioTarget, { shell, effectiveRemote })) {
+    return { ok: false, error: CLOUD_PLACEHOLDER_ERROR };
   }
 
   const bounded = await readImageFileBounded(ioTarget, mime, {
@@ -371,10 +391,30 @@ export async function readQuickLookPreview(
     return binaryPreview(meta, BINARY_FILE_REASON);
   }
 
+  let effectiveRemote = Boolean(remote);
+  let ioTarget = meta.path;
+  if (!effectiveRemote) {
+    const rp = await resolveRealPathSafe(meta.path, {
+      knownDrives,
+      knownIsSymlink: typeof meta.isSymlink === 'boolean' ? meta.isSymlink : undefined,
+      timeoutMs: SYMLINK_TARGET_TIMEOUT_MS,
+      remoteTimeoutMs,
+    });
+    if (rp.timedOut) {
+      return binaryPreview(meta, REMOTE_READ_TIMEOUT_REASON);
+    }
+    effectiveRemote = Boolean(rp.isRemote);
+    ioTarget = rp.isSymlink || rp.isRemote ? (rp.realPath || meta.path) : meta.path;
+  }
+  const ioTimeoutMs = effectiveRemote && remoteTimeoutMs > 0 ? remoteTimeoutMs : 0;
+  if (await checkCloudPlaceholder(ioTarget, { shell, effectiveRemote })) {
+    return binaryPreview(meta, CLOUD_PLACEHOLDER_ERROR);
+  }
+
   let handle;
   let timedOutIo = false;
   try {
-    const opened = await openReadHandle(meta.path, timeoutMs);
+    const opened = await openReadHandle(ioTarget, ioTimeoutMs);
     if (opened === TIMEOUT_SENTINEL) {
       timedOutIo = true;
       return binaryPreview(meta, REMOTE_READ_TIMEOUT_REASON);
@@ -384,7 +424,7 @@ export async function readQuickLookPreview(
     const buf = Buffer.allocUnsafe(readLen);
     let bytesRead = 0;
     if (readLen > 0) {
-      const readRes = await readHandleAt(handle, meta.path, timeoutMs, buf, 0, readLen, offset);
+      const readRes = await readHandleAt(handle, ioTarget, ioTimeoutMs, buf, 0, readLen, offset);
       if (readRes === TIMEOUT_SENTINEL) {
         timedOutIo = true;
         return binaryPreview(meta, REMOTE_READ_TIMEOUT_REASON);
@@ -419,4 +459,442 @@ export async function readQuickLookPreview(
   } finally {
     await closeHandle(handle, timedOutIo);
   }
+}
+
+export function isHtmlExt(ext) {
+  if (typeof ext !== 'string' || !ext) return false;
+  const trimmed = ext.trim().toLowerCase();
+  if (!trimmed) return false;
+  const key = trimmed.startsWith('.') ? trimmed : `.${trimmed}`;
+  return HTML_EXTS.has(key);
+}
+
+export function buildHtmlPreviewCsp({ allowScripts = false } = {}) {
+  if (allowScripts) {
+    return [
+      "default-src 'none'",
+      `script-src 'unsafe-inline' ${GSTATIC_TAILWIND_SRC}`,
+      "style-src 'unsafe-inline'",
+      'img-src data: blob:',
+      'font-src data:',
+      'media-src data: blob:',
+      "connect-src 'none'",
+      "frame-src 'none'",
+      "object-src 'none'",
+      "base-uri 'none'",
+      "form-action 'none'",
+    ].join('; ');
+  }
+  return [
+    "default-src 'none'",
+    "style-src 'unsafe-inline'",
+    'img-src data: blob:',
+    'font-src data:',
+    'media-src data: blob:',
+    "connect-src 'none'",
+    "frame-src 'none'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+  ].join('; ');
+}
+
+function buildHtmlThemeStyle(theme) {
+  const isDark = theme === 'dark';
+  const vars = isDark
+    ? [
+        'color-scheme: dark',
+        '--background: #141416',
+        '--content: #141416',
+        '--card: #1c1c1e',
+        '--sidebar: #1c1c1e',
+        '--card-border: rgba(255, 255, 255, 0.12)',
+        '--border: rgba(255, 255, 255, 0.14)',
+        '--foreground: #f5f5f7',
+        '--muted-foreground: #a1a1a6',
+        '--placeholder: #7c7c82',
+        '--code-foreground: #f5f5f7',
+        '--primary: #4da3ff',
+        '--primary-foreground: #0b1220',
+        '--secondary: #2c2c2e',
+        '--secondary-foreground: #f5f5f7',
+        '--accent: #14263d',
+        '--link: #58a6ff',
+        '--success: #4ade80',
+        '--warning: #fbbf24',
+        '--error: #f87171',
+        '--chart-1: #60a5fa',
+        '--chart-2: #4ade80',
+        '--chart-3: #fbbf24',
+        '--chart-4: #c084fc',
+        '--chart-5: #fb7185',
+        '--chart-6: #22d3ee',
+      ]
+    : [
+        'color-scheme: light',
+        '--background: #ffffff',
+        '--content: #ffffff',
+        '--card: #f5f5f7',
+        '--sidebar: #f5f5f7',
+        '--card-border: rgba(0, 0, 0, 0.1)',
+        '--border: rgba(0, 0, 0, 0.12)',
+        '--foreground: #1d1d1f',
+        '--muted-foreground: #6e6e73',
+        '--placeholder: #8e8e93',
+        '--code-foreground: #1d1d1f',
+        '--primary: #0a66ff',
+        '--primary-foreground: #ffffff',
+        '--secondary: #e8e8ed',
+        '--secondary-foreground: #1d1d1f',
+        '--accent: #ebf3fe',
+        '--link: #0a66ff',
+        '--success: #16a34a',
+        '--warning: #d97706',
+        '--error: #dc2626',
+        '--chart-1: #2563eb',
+        '--chart-2: #16a34a',
+        '--chart-3: #d97706',
+        '--chart-4: #9333ea',
+        '--chart-5: #e11d48',
+        '--chart-6: #0891b2',
+      ];
+  return (
+    `<style data-win-explorer-theme-shim="1">` +
+    `:root{${vars.join(';')};}` +
+    `:where(html){background:var(--background);color:var(--foreground);}` +
+    `:where(body){margin:0;padding:12px 16px;color:var(--foreground);background:var(--background);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:14px;line-height:1.5;}` +
+    `</style>`
+  );
+}
+
+function findHtmlCommentEnd(html, lt) {
+  // HTML5 abrupt closing of empty comments: <!--> and <!--->
+  if (html.startsWith('<!-->', lt)) return lt + 5;
+  if (html.startsWith('<!--->', lt)) return lt + 6;
+  const bodyStart = lt + 4;
+  const normalEnd = html.indexOf('-->', bodyStart);
+  const bangEnd = html.indexOf('--!>', bodyStart);
+  if (normalEnd >= 0 && (bangEnd < 0 || normalEnd < bangEnd)) return normalEnd + 3;
+  if (bangEnd >= 0) return bangEnd + 4;
+  return -1;
+}
+
+function findStartTagClose(html, start) {
+  const len = html.length;
+  let i = start;
+  while (i < len) {
+    while (i < len && /[\s/]/.test(html[i])) i += 1;
+    if (i >= len) return -1;
+    if (html[i] === '>') return i;
+    // In HTML5, quotes only delimit attribute values after '=', never inside attribute names.
+    while (i < len && !/[\s=>]/.test(html[i])) i += 1;
+    while (i < len && /\s/.test(html[i])) i += 1;
+    if (i < len && html[i] === '=') {
+      i += 1;
+      while (i < len && /\s/.test(html[i])) i += 1;
+      if (i >= len) return -1;
+      const ch = html[i];
+      if (ch === '"' || ch === "'") {
+        const closeQuote = html.indexOf(ch, i + 1);
+        if (closeQuote < 0) return -1;
+        i = closeQuote + 1;
+      } else {
+        while (i < len && !/[\s>]/.test(html[i])) i += 1;
+      }
+    }
+  }
+  return -1;
+}
+
+function findHtmlClassAttr(tagRaw) {
+  const len = tagRaw.length;
+  let i = 5; // skip '<html'
+  while (i < len - 1) {
+    while (i < len - 1 && /[\s/]/.test(tagRaw[i])) i += 1;
+    if (i >= len - 1 || tagRaw[i] === '>') break;
+    const attrStart = i;
+    while (i < len - 1 && !/[\s=>/]/.test(tagRaw[i])) i += 1;
+    const name = tagRaw.slice(attrStart, i).toLowerCase();
+    while (i < len - 1 && /\s/.test(tagRaw[i])) i += 1;
+    let value = '';
+    let quote = '"';
+    if (i < len - 1 && tagRaw[i] === '=') {
+      i += 1;
+      while (i < len - 1 && /\s/.test(tagRaw[i])) i += 1;
+      if (i < len - 1 && (tagRaw[i] === '"' || tagRaw[i] === "'")) {
+        quote = tagRaw[i];
+        const valStart = i + 1;
+        const closeQuote = tagRaw.indexOf(quote, valStart);
+        if (closeQuote < 0 || closeQuote >= len - 1) break;
+        value = tagRaw.slice(valStart, closeQuote);
+        i = closeQuote + 1;
+      } else {
+        const valStart = i;
+        while (i < len - 1 && !/[\s>]/.test(tagRaw[i])) i += 1;
+        value = tagRaw.slice(valStart, i);
+      }
+    }
+    if (name === 'class') {
+      return { start: attrStart, end: i, quote, value };
+    }
+  }
+  return null;
+}
+
+function scanHtmlInsertionPoints(html) {
+  const len = html.length;
+  let doctype = null;
+  let htmlTag = null;
+  let headTag = null;
+  let i = 0;
+
+  while (i < len) {
+    const lt = html.indexOf('<', i);
+    // Any non-whitespace text implicitly opens <body> in HTML5, so stop before it.
+    if (lt < 0 || /\S/.test(html.slice(i, lt))) break;
+
+    if (html.startsWith('<!--', lt)) {
+      const end = findHtmlCommentEnd(html, lt);
+      if (end < 0) break;
+      i = end;
+      continue;
+    }
+
+    const next = html[lt + 1] || '';
+    if (next === '!') {
+      // HTML5 DOCTYPE and bogus comments always close at the first raw '>'.
+      const close = html.indexOf('>', lt + 2);
+      if (close < 0) break;
+      const raw = html.slice(lt, close + 1);
+      if (!doctype && !htmlTag && /^<!doctype(?:\s|>)/i.test(raw)) {
+        doctype = { start: lt, end: close + 1, raw };
+      }
+      i = close + 1;
+      continue;
+    }
+
+    if (next === '?') {
+      // Processing instructions are bogus comments in HTML5 and close at the first raw '>'.
+      const close = html.indexOf('>', lt + 2);
+      if (close < 0) break;
+      i = close + 1;
+      continue;
+    }
+
+    if (next === '/' || !/[a-zA-Z]/.test(next)) {
+      // Unexpected closing tag or literal '<' (text) before <head>: stop so <meta CSP> precedes it.
+      break;
+    }
+
+    let nameEnd = lt + 1;
+    while (nameEnd < len && /[a-zA-Z0-9:-]/.test(html[nameEnd])) {
+      nameEnd += 1;
+    }
+    const afterName = html[nameEnd] || '';
+    if (afterName && !/[\s/>]/.test(afterName)) break;
+    const tagName = html.slice(lt + 1, nameEnd).toLowerCase();
+    const close = findStartTagClose(html, nameEnd);
+    if (close < 0) break;
+    const raw = html.slice(lt, close + 1);
+    const selfClosing = raw.endsWith('/>');
+
+    if (tagName === 'html' && !htmlTag && !selfClosing) {
+      htmlTag = { start: lt, end: close + 1, raw };
+    } else if (tagName === 'head' && !headTag && !selfClosing) {
+      headTag = { start: lt, end: close + 1, raw };
+      break;
+    } else {
+      // Stop before any other element (<script>, <link>, <style>, <body>, etc.) so <meta CSP> always precedes it.
+      break;
+    }
+
+    i = close + 1;
+  }
+
+  return { doctype, htmlTag, headTag };
+}
+
+export function injectHtmlPreviewHead(rawHtml, { allowScripts = false, theme = 'light' } = {}) {
+  const html = typeof rawHtml === 'string' ? rawHtml : '';
+  const themeClass = theme === 'dark' ? 'dark' : 'light';
+  const csp = buildHtmlPreviewCsp({ allowScripts: Boolean(allowScripts) });
+  const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${csp}">`;
+  const styleTag = buildHtmlThemeStyle(themeClass);
+  const injectedHead = `${cspMeta}\n${styleTag}`;
+  let out = html;
+
+  let { doctype, htmlTag, headTag } = scanHtmlInsertionPoints(out);
+  if (htmlTag) {
+    let nextTag = htmlTag.raw;
+    const classAttr = findHtmlClassAttr(nextTag);
+    if (classAttr) {
+      const tokens = classAttr.value.split(/\s+/).filter(Boolean);
+      if (!tokens.includes('light') && !tokens.includes('dark')) {
+        const updated = `class=${classAttr.quote}${[...tokens, themeClass].join(' ')}${classAttr.quote}`;
+        nextTag = nextTag.slice(0, classAttr.start) + updated + nextTag.slice(classAttr.end);
+      }
+    } else {
+      nextTag = `${nextTag.slice(0, -1)} class="${themeClass}">`;
+    }
+    const delta = nextTag.length - htmlTag.raw.length;
+    out = out.slice(0, htmlTag.start) + nextTag + out.slice(htmlTag.end);
+    htmlTag = { start: htmlTag.start, end: htmlTag.end + delta, raw: nextTag };
+    if (headTag && headTag.start >= htmlTag.start) {
+      headTag = { start: headTag.start + delta, end: headTag.end + delta, raw: headTag.raw };
+    }
+  }
+
+  if (headTag) {
+    return `${out.slice(0, headTag.end)}\n${injectedHead}\n${out.slice(headTag.end)}`;
+  }
+  if (htmlTag) {
+    return `${out.slice(0, htmlTag.end)}\n${injectedHead}\n${out.slice(htmlTag.end)}`;
+  }
+  if (doctype) {
+    return `${out.slice(0, doctype.end)}\n${injectedHead}\n${out.slice(doctype.end)}`;
+  }
+  return `${injectedHead}\n${out}`;
+}
+
+export async function readHtmlPreview(
+  targetPath,
+  {
+    allowScripts = false,
+    theme = 'light',
+    shell = null,
+    knownDrives = [],
+    remoteTimeoutMs = REMOTE_ACTION_TIMEOUT_MS,
+    prefetchedMeta = null,
+  } = {}
+) {
+  if (typeof targetPath !== 'string' || !targetPath.trim()) {
+    return { ok: false, error: 'HTML 文件路径无效' };
+  }
+  const probeTimeoutMs = getRemoteProbeTimeoutMs(targetPath, knownDrives, remoteTimeoutMs);
+  const remote = isRemoteOrNetworkPath(targetPath, knownDrives);
+  const meta = hasPrefetchedMeta(prefetchedMeta, { requireExt: true })
+    ? prefetchedMeta
+    : await inspectFilePathAsync(targetPath, { timeoutMs: probeTimeoutMs });
+  if (!meta.exists) {
+    return { ok: false, error: `HTML 文件不存在：${targetPath}` };
+  }
+  if (meta.isDirectory || meta.isBrokenLink) {
+    return { ok: false, error: '目标不是有效的 HTML 文件' };
+  }
+  const ext = meta.ext || path.extname(meta.path || targetPath).toLowerCase();
+  if (!isHtmlExt(ext)) {
+    return { ok: false, error: `不支持的 HTML 预览格式：${ext || '未知扩展名'}` };
+  }
+  if (meta.size > MAX_HTML_PREVIEW_BYTES) {
+    return { ok: false, error: HTML_TOO_LARGE_ERROR };
+  }
+
+  const fileTarget = meta.path || targetPath;
+  const rp = await resolveRealPathSafe(fileTarget, {
+    knownDrives,
+    isRemote: remote ? true : undefined,
+    knownIsSymlink: typeof meta.isSymlink === 'boolean' ? meta.isSymlink : undefined,
+    timeoutMs: SYMLINK_TARGET_TIMEOUT_MS,
+    remoteTimeoutMs,
+  });
+  if (rp.timedOut) {
+    return { ok: false, error: REMOTE_HTML_TIMEOUT_ERROR };
+  }
+  const effectiveRemote = Boolean(remote || rp.isRemote);
+  const resolvedPath = rp.realPath || fileTarget;
+  const ioTarget = rp.isSymlink || rp.isRemote ? resolvedPath : fileTarget;
+  if (!isHtmlExt(path.extname(resolvedPath)) || !isHtmlExt(path.extname(ioTarget))) {
+    const badTarget = !isHtmlExt(path.extname(resolvedPath)) ? resolvedPath : ioTarget;
+    return {
+      ok: false,
+      error: `符号链接指向不支持的 HTML 预览格式：${path.extname(String(badTarget || '')) || badTarget}`,
+    };
+  }
+
+  const ioTimeoutMs = effectiveRemote && remoteTimeoutMs > 0 ? remoteTimeoutMs : 0;
+  if (await checkCloudPlaceholder(ioTarget, { shell, effectiveRemote })) {
+    return { ok: false, error: CLOUD_PLACEHOLDER_ERROR };
+  }
+
+  let handle = null;
+  let timedOutIo = false;
+  let rawBuf;
+  try {
+    const opened = await openReadHandle(ioTarget, ioTimeoutMs);
+    if (opened === TIMEOUT_SENTINEL) {
+      timedOutIo = true;
+      return { ok: false, error: REMOTE_HTML_TIMEOUT_ERROR };
+    }
+    handle = opened;
+    const liveStat = ioTimeoutMs > 0
+      ? await runRemoteIo(ioTarget, ioTimeoutMs, () => handle.stat())
+      : await handle.stat();
+    if (liveStat === TIMEOUT_SENTINEL) {
+      timedOutIo = true;
+      return { ok: false, error: REMOTE_HTML_TIMEOUT_ERROR };
+    }
+    if (!liveStat || typeof liveStat.isFile !== 'function' || !liveStat.isFile()) {
+      return { ok: false, error: '目标不是有效的 HTML 文件' };
+    }
+    const liveSize = Number.isFinite(liveStat.size) ? liveStat.size : 0;
+    if (liveSize > MAX_HTML_PREVIEW_BYTES) {
+      return { ok: false, error: HTML_TOO_LARGE_ERROR };
+    }
+    const buf = Buffer.allocUnsafe(MAX_HTML_PREVIEW_BYTES + 1);
+    let totalRead = 0;
+    while (totalRead <= MAX_HTML_PREVIEW_BYTES) {
+      const readRes = await readHandleAt(
+        handle,
+        ioTarget,
+        ioTimeoutMs,
+        buf,
+        totalRead,
+        MAX_HTML_PREVIEW_BYTES + 1 - totalRead,
+        totalRead
+      );
+      if (readRes === TIMEOUT_SENTINEL) {
+        timedOutIo = true;
+        return { ok: false, error: REMOTE_HTML_TIMEOUT_ERROR };
+      }
+      const n = readRes?.bytesRead || 0;
+      if (n <= 0) break;
+      totalRead += n;
+    }
+    if (totalRead > MAX_HTML_PREVIEW_BYTES) {
+      return { ok: false, error: HTML_TOO_LARGE_ERROR };
+    }
+    rawBuf = buf.subarray(0, totalRead);
+  } catch (err) {
+    return { ok: false, error: `读取 HTML 文件失败：${err.code || err.message}` };
+  } finally {
+    await closeHandle(handle, timedOutIo);
+  }
+
+  const encoding = detectUtf16Bom(rawBuf);
+  const decoded = decodeTextChunk(rawBuf, encoding, 0, false, {
+    maxBinaryCheckBytes: rawBuf.length,
+  });
+  if (!decoded) {
+    return { ok: false, error: '文件内容疑似二进制数据或编码不受支持，已拒绝 HTML 渲染预览' };
+  }
+
+  const scriptsEnabled = Boolean(allowScripts);
+  const normalizedTheme = theme === 'dark' ? 'dark' : 'light';
+  const srcdoc = injectHtmlPreviewHead(decoded.text, {
+    allowScripts: scriptsEnabled,
+    theme: normalizedTheme,
+  });
+  if (Buffer.byteLength(JSON.stringify(srcdoc), 'utf8') > MAX_HTML_SRCDOC_JSON_BYTES) {
+    return { ok: false, error: HTML_TOO_LARGE_ERROR };
+  }
+
+  return {
+    ok: true,
+    html: {
+      srcdoc,
+      allowScripts: scriptsEnabled,
+      theme: normalizedTheme,
+      meta,
+    },
+  };
 }

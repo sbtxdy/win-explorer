@@ -564,10 +564,8 @@ const rpc = window.WinExplorerRpc.createBridge({
 });
 
 rpc.onTeardown(() => {
-  cleanupActiveMediaPreview();
   cleanupActiveHtmlPreview();
   cleanupQuickLookZoomPan();
-  resetPdfQuickLookState();
   cancelSearchTimer();
   clearTimeout(toastTimer);
   if (layoutTransitionSizeRaf && typeof cancelAnimationFrame === 'function') {
@@ -1345,10 +1343,8 @@ function openQuickLook(item, triggerEl = null, { keepFocus = false, dir = null }
   if (!item || !item.path) return;
   pendingQuickLookDir = dir || null;
   ctxMenu.close();
-  cleanupActiveMediaPreview();
   cleanupActiveHtmlPreview();
   cleanupQuickLookZoomPan();
-  window.WinExplorerMotion?.clearExitGhost('sqlite-schema');
   const wasOpen = Boolean(el.quickLookDialog.open);
   state.quickLookItem = item;
   setQuickLookHeader(item.name || item.path, item.ext || '');
@@ -1356,11 +1352,7 @@ function openQuickLook(item, triggerEl = null, { keepFocus = false, dir = null }
   el.qlBody.replaceChildren();
   const loading = document.createElement('div');
   loading.className = 'ql-placeholder';
-  loading.textContent = isSqliteQuickLookItem(item)
-    ? '正在只读解析 SQLite 数据库…'
-    : isMediaQuickLookItem(item)
-      ? '正在准备音视频流式预览…'
-      : '正在加载预览…';
+  loading.textContent = '正在加载预览…';
   el.qlBody.appendChild(loading);
   el.qlMeta.textContent = item.path;
   el.btnQlAux.style.display = !item.isDirectory && item.fileUri && rpc.canPreview() ? 'inline-flex' : 'none';
@@ -1378,49 +1370,6 @@ function openQuickLook(item, triggerEl = null, { keepFocus = false, dir = null }
   }
 
   const seq = ++quickLookReqSeq;
-  resetPdfQuickLookState();
-  resetArchiveQuickLookState();
-  if (isPdfQuickLookItem(item)) {
-    runQuickLookToolCall(item, seq, 'inspect_pdf_file', { path: item.path }, {
-      errorPrefix: '读取 PDF 预览失败',
-      onSuccess: (res) => {
-        const pdf = res?.structuredContent?.pdf;
-        if (!pdf) {
-          setEmptyMessage(el.qlBody, res?.content?.[0]?.text || '无法读取 PDF 预览', 'ql-placeholder');
-          consumeQuickLookDirEnter();
-          return;
-        }
-        renderPdfQuickLook(item, pdf, res?.structuredContent?.meta || item);
-      },
-    });
-    return;
-  }
-
-  if (isSqliteQuickLookItem(item)) {
-    openSqliteQuickLook(item, seq);
-    return;
-  }
-
-  if (isArchiveQuickLookItem(item)) {
-    runQuickLookToolCall(item, seq, 'list_archive_entries', { path: item.path }, {
-      errorPrefix: '读取压缩包目录失败',
-      onSuccess: (res) => {
-        const archive = res?.structuredContent?.archive;
-        if (!archive) {
-          setEmptyMessage(el.qlBody, res?.content?.[0]?.text || '无法读取压缩包目录', 'ql-placeholder');
-          consumeQuickLookDirEnter();
-          return;
-        }
-        renderArchiveQuickLook(item, archive, res?.structuredContent?.meta || item);
-      },
-    });
-    return;
-  }
-
-  if (isMediaQuickLookItem(item)) {
-    openMediaQuickLook(item, seq);
-    return;
-  }
   if (isHtmlQuickLookItem(item)) {
     openHtmlQuickLook(item, seq);
     return;

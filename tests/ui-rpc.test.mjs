@@ -1275,7 +1275,7 @@ test('validateToolCallAgainstSchema accepts valid MCP calls and blocks unknown t
     { ok: true, errors: [] }
   );
   assert.deepEqual(
-    validateToolCallAgainstSchema('render_pdf_page', { path: 'D:\\repo\\doc.pdf', pageIndex: 0, maxDim: 1400 }),
+    validateToolCallAgainstSchema('get_image_preview', { path: 'D:\\repo\\shot.png', maxDim: 160 }),
     { ok: true, errors: [] }
   );
 
@@ -1294,7 +1294,7 @@ test('validateToolCallAgainstSchema accepts valid MCP calls and blocks unknown t
   assert.equal(wrongStr.ok, false);
   assert.match(wrongStr.errors.join('; '), /expected string/);
 
-  const wrongInt = validateToolCallAgainstSchema('render_pdf_page', { path: 'D:\\repo\\doc.pdf', pageIndex: 1.5 });
+  const wrongInt = validateToolCallAgainstSchema('get_image_preview', { path: 'D:\\repo\\shot.png', maxDim: 1.5 });
   assert.equal(wrongInt.ok, false);
   assert.match(wrongInt.errors.join('; '), /expected integer/);
 

@@ -385,10 +385,6 @@ test('JS motion callers avoid hardcoded numeric durations and overlay dock avoid
     'ui/browser/render.js',
     'ui/browser/events.js',
     'ui/browser/quick-look-shared.js',
-    'ui/browser/pdf-preview.js',
-    'ui/browser/sqlite-preview.js',
-    'ui/browser/archive-preview.js',
-    'ui/browser/media-preview.js',
     'ui/question/state.js',
     'ui/question/render.js',
     'ui/question/events.js',
@@ -774,7 +770,7 @@ test('CSS regression guards preserve reduced-motion, exit fade, segmented grid, 
     '.q-opt-indicator::after must retain background-color so uncheck opacity/scale transition plays smoothly'
   );
   assert.match(questionCss, /@starting-style\s*\{[\s\S]*\.file-chip-thumb\.is-loaded\s*\{[^}]*opacity:\s*0;/);
-  assert.match(browserCss, /\.tabs,\s*\.ql-pdf-mode-group,\s*\.ql-doc-mode-group,\s*\.ql-media-rates\s*\{[^}]*display:\s*inline-grid;/);
+  assert.match(browserCss, /\.tabs,\s*\.ql-doc-mode-group\s*\{[^}]*display:\s*inline-grid;/);
   assert.match(browserCss, /@starting-style\s*\{[\s\S]*\.toast:is\(:popover-open,\s*\.show\)/);
   assert.match(browserCss, /\.toast\s*\{[^}]*translate:\s*-50%\s+0;/, '.toast must decouple horizontal centering via standalone translate so FLIP transform never jumps');
 });

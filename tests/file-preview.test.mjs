@@ -3,10 +3,17 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  MAX_HTML_PREVIEW_BYTES,
+  MAX_HTML_SRCDOC_JSON_BYTES,
+  buildHtmlPreviewCsp,
+  injectHtmlPreviewHead,
+  isHtmlExt,
+  readHtmlPreview,
   readImagePreviewDataUrl,
   readQuickLookPreview,
   validateWindowsEntryName,
 } from '../server/file-preview.mjs';
+import { isBinaryExt } from '../server/preview-common.mjs';
 import { resetRemoteProbeState } from '../server/paths.mjs';
 import { useTempDir } from './helpers/fixtures.mjs';
 import { SAMPLE_DRIVES } from './helpers/tool-harness.mjs';
@@ -714,4 +721,376 @@ test('readQuickLookPreview preserves UTF-8 cursor pagination across stray bad by
   assert.equal(p2.preview.kind, 'text');
   assert.equal(p2.preview.truncated, false);
   assert.equal(p2.preview.text, '第二页纯正中文内容保持UTF8游标正常续读\n');
+});
+
+test('OneDrive placeholder guard blocks direct reads for small images, webp, text, HTML, and symlink targets', async (t) => {
+  const tmpDir = useTempDir(t, 'win-explorer-cloud-guard-');
+  const smallPng = path.join(tmpDir, 'small.png');
+  const midWebp = path.join(tmpDir, 'photo.webp');
+  const noteTxt = path.join(tmpDir, 'note.txt');
+  const pageHtml = path.join(tmpDir, 'page.html');
+  const linkTxt = path.join(tmpDir, 'link-to-cloud.txt');
+  const linkImg = path.join(tmpDir, 'link-to-cloud.png');
+  const linkHtml = path.join(tmpDir, 'link-to-cloud.html');
+  const realCloudTxt = path.join(tmpDir, 'real-cloud.txt');
+  const realCloudImg = path.join(tmpDir, 'real-cloud.png');
+  const realCloudHtml = path.join(tmpDir, 'real-cloud.html');
+
+  fs.writeFileSync(smallPng, Buffer.alloc(16 * 1024, 0x89));
+  fs.writeFileSync(midWebp, Buffer.alloc(300 * 1024, 0x52));
+  fs.writeFileSync(noteTxt, 'hello cloud note\n', 'utf8');
+  fs.writeFileSync(pageHtml, '<!DOCTYPE html><html><body>hi</body></html>', 'utf8');
+  fs.writeFileSync(linkTxt, 'placeholder-link', 'utf8');
+  fs.writeFileSync(linkImg, Buffer.alloc(8 * 1024, 0x89));
+  fs.writeFileSync(linkHtml, '<h1>link</h1>', 'utf8');
+  fs.writeFileSync(realCloudTxt, 'real cloud text', 'utf8');
+  fs.writeFileSync(realCloudImg, Buffer.alloc(8 * 1024, 0x89));
+  fs.writeFileSync(realCloudHtml, '<h1>real cloud html</h1>', 'utf8');
+
+  const cloudTargets = new Set([
+    smallPng.toLowerCase(),
+    midWebp.toLowerCase(),
+    noteTxt.toLowerCase(),
+    pageHtml.toLowerCase(),
+    realCloudTxt.toLowerCase(),
+    realCloudImg.toLowerCase(),
+    realCloudHtml.toLowerCase(),
+  ]);
+
+  const symlinkMap = new Map([
+    [linkTxt.toLowerCase(), realCloudTxt],
+    [linkImg.toLowerCase(), realCloudImg],
+    [linkHtml.toLowerCase(), realCloudHtml],
+  ]);
+
+  const origOpen = fs.promises.open;
+  const origLstat = fs.promises.lstat;
+  const origStat = fs.promises.stat;
+  const origReadlink = fs.promises.readlink;
+  const origRealpath = fs.promises.realpath;
+  const openedPaths = [];
+  t.mock.method(fs.promises, 'open', async (p, ...rest) => {
+    openedPaths.push(String(p));
+    return origOpen.call(fs.promises, p, ...rest);
+  });
+  t.mock.method(fs.promises, 'lstat', async (p, ...rest) => {
+    const mapped = symlinkMap.get(String(p).toLowerCase());
+    if (mapped) {
+      const st = await origLstat.call(fs.promises, mapped, ...rest);
+      return {
+        isSymbolicLink: () => true,
+        isDirectory: () => false,
+        size: st.size,
+        mtimeMs: st.mtimeMs,
+      };
+    }
+    return origLstat.call(fs.promises, p, ...rest);
+  });
+  t.mock.method(fs.promises, 'stat', async (p, ...rest) => {
+    const mapped = symlinkMap.get(String(p).toLowerCase());
+    if (mapped) return origStat.call(fs.promises, mapped, ...rest);
+    return origStat.call(fs.promises, p, ...rest);
+  });
+  t.mock.method(fs.promises, 'readlink', async (p, ...rest) => {
+    const mapped = symlinkMap.get(String(p).toLowerCase());
+    if (mapped) return mapped;
+    return origReadlink.call(fs.promises, p, ...rest);
+  });
+  t.mock.method(fs.promises, 'realpath', async (p, ...rest) => {
+    const mapped = symlinkMap.get(String(p).toLowerCase());
+    if (mapped) return mapped;
+    return origRealpath.call(fs.promises, p, ...rest);
+  });
+
+  const probedTargets = [];
+  let gdiCalls = 0;
+  const cloudShell = {
+    isCloudPlaceholder: async (p) => {
+      probedTargets.push(String(p));
+      return cloudTargets.has(String(p).toLowerCase());
+    },
+    makeImageThumb: async () => {
+      gdiCalls += 1;
+      return { dataUrl: 'data:image/png;base64,AAAA', width: 1, height: 1 };
+    },
+  };
+
+  // 1) Small PNG (<= 512 KiB full & <= 200 KiB thumb) blocked before direct read.
+  const pngFull = await readImagePreviewDataUrl(smallPng, { maxDim: 1200, shell: cloudShell });
+  assert.equal(pngFull.ok, false);
+  assert.match(pngFull.error, /OneDrive.*占位/);
+  const pngThumb = await readImagePreviewDataUrl(smallPng, { maxDim: 256, shell: cloudShell });
+  assert.equal(pngThumb.ok, false);
+  assert.match(pngThumb.error, /OneDrive.*占位/);
+
+  // 2) <= 700 KiB .webp blocked before direct read.
+  const webpRes = await readImagePreviewDataUrl(midWebp, { maxDim: 1200, shell: cloudShell });
+  assert.equal(webpRes.ok, false);
+  assert.match(webpRes.error, /OneDrive.*占位/);
+
+  // 3) Text file blocked in readQuickLookPreview.
+  const txtRes = await readQuickLookPreview(noteTxt, { shell: cloudShell });
+  assert.equal(txtRes.ok, true);
+  assert.equal(txtRes.preview.kind, 'binary');
+  assert.match(txtRes.preview.reason, /OneDrive.*占位/);
+
+  // 4) HTML file blocked in readHtmlPreview.
+  const htmlRes = await readHtmlPreview(pageHtml, { shell: cloudShell });
+  assert.equal(htmlRes.ok, false);
+  assert.match(htmlRes.error, /OneDrive.*占位/);
+
+  // 5) Local symlinks pointing to cloud placeholder files dereference before checking placeholder.
+  const linkTxtRes = await readQuickLookPreview(linkTxt, { shell: cloudShell });
+  assert.equal(linkTxtRes.ok, true);
+  assert.equal(linkTxtRes.preview.kind, 'binary');
+  assert.match(linkTxtRes.preview.reason, /OneDrive.*占位/);
+
+  const linkImgRes = await readImagePreviewDataUrl(linkImg, { maxDim: 1200, shell: cloudShell });
+  assert.equal(linkImgRes.ok, false);
+  assert.match(linkImgRes.error, /OneDrive.*占位/);
+
+  const linkHtmlRes = await readHtmlPreview(linkHtml, { shell: cloudShell });
+  assert.equal(linkHtmlRes.ok, false);
+  assert.match(linkHtmlRes.error, /OneDrive.*占位/);
+
+  assert.equal(openedPaths.length, 0, 'OneDrive cloud placeholder interception must never open file contents');
+  assert.equal(gdiCalls, 0);
+  assert.ok(probedTargets.some((p) => p.toLowerCase() === realCloudTxt.toLowerCase()));
+  assert.ok(probedTargets.some((p) => p.toLowerCase() === realCloudImg.toLowerCase()));
+  assert.ok(probedTargets.some((p) => p.toLowerCase() === realCloudHtml.toLowerCase()));
+
+  // 6) Fail-open when shell.isCloudPlaceholder throws, and remote paths bypass local placeholder check.
+  const throwingShell = {
+    isCloudPlaceholder: async () => {
+      throw new Error('helper unavailable');
+    },
+  };
+  const failOpenTxt = await readQuickLookPreview(noteTxt, { shell: throwingShell });
+  assert.equal(failOpenTxt.ok, true);
+  assert.equal(failOpenTxt.preview.kind, 'text');
+  assert.equal(failOpenTxt.preview.text, 'hello cloud note\n');
+
+  const failOpenHtml = await readHtmlPreview(pageHtml, { shell: throwingShell });
+  assert.equal(failOpenHtml.ok, true);
+  assert.ok(failOpenHtml.html.srcdoc.includes('<body>hi</body>'));
+
+  let remotePlaceholderCalls = 0;
+  const remoteCheckShell = {
+    isCloudPlaceholder: async () => {
+      remotePlaceholderCalls += 1;
+      return true;
+    },
+  };
+  const remoteImgRes = await readImagePreviewDataUrl(smallPng, {
+    maxDim: 1200,
+    isRemote: true,
+    shell: remoteCheckShell,
+  });
+  assert.equal(remoteImgRes.ok, true);
+  assert.equal(remotePlaceholderCalls, 0, 'remote paths must not call local isCloudPlaceholder');
+
+  // 7) Newly added binary extensions short-circuit as binary in readQuickLookPreview without opening disk.
+  const addedBinaryExts = [
+    '.db', '.db3', '.sqlite-wal', '.sqlite-shm', '.sqlite3-wal', '.sqlite3-shm',
+    '.cbz', '.xpi', '.tbz2', '.txz', '.ogv', '.oga',
+  ];
+  openedPaths.length = 0;
+  for (const ext of addedBinaryExts) {
+    assert.equal(isBinaryExt(ext), true, `expected ${ext} in BINARY_EXTS`);
+    const binFile = path.join(tmpDir, `sample${ext}`);
+    fs.writeFileSync(binFile, 'plain ascii bytes', 'utf8');
+    const r = await readQuickLookPreview(binFile);
+    assert.equal(r.ok, true);
+    assert.equal(r.preview.kind, 'binary', `${ext} must short-circuit as binary preview`);
+  }
+  assert.equal(openedPaths.length, 0, 'binary extensions must not open file handle');
+
+  // 8) GDI+ fallback to direct read (e.g. .bmp or makeImageThumb returning null) still checks isCloudPlaceholder before opening disk.
+  const cloudBmp = path.join(tmpDir, 'cloud-fallback.bmp');
+  fs.writeFileSync(cloudBmp, Buffer.from('BM' + '\x00'.repeat(64), 'latin1'));
+  openedPaths.length = 0;
+  let fallbackGdiCalls = 0;
+  const fallbackShell = {
+    makeImageThumb: async () => {
+      fallbackGdiCalls += 1;
+      return null;
+    },
+    isCloudPlaceholder: async (p) => String(p).toLowerCase() === cloudBmp.toLowerCase(),
+  };
+  const bmpRes = await readImagePreviewDataUrl(cloudBmp, { maxDim: 1200, shell: fallbackShell });
+  assert.equal(fallbackGdiCalls, 1);
+  assert.equal(bmpRes.ok, false);
+  assert.match(bmpRes.error, /OneDrive.*占位/);
+  assert.equal(openedPaths.length, 0, 'GDI+ fallback must check isCloudPlaceholder before direct open');
+});
+
+test('injectHtmlPreviewHead and readHtmlPreview enforce CSP, theme shim, data-class safety, size caps, encoding, and symlink ext checks', async (t) => {
+  assert.equal(isHtmlExt('.html'), true);
+  assert.equal(isHtmlExt('HTM'), true);
+  assert.equal(isHtmlExt('.svg'), false);
+  assert.equal(isHtmlExt('.txt'), false);
+  assert.equal(isHtmlExt(''), false);
+
+  const staticCsp = buildHtmlPreviewCsp({ allowScripts: false });
+  assert.equal(staticCsp.includes('script-src'), false);
+  assert.ok(staticCsp.includes("default-src 'none'"));
+  assert.ok(staticCsp.includes("connect-src 'none'"));
+  assert.ok(staticCsp.includes("frame-src 'none'"));
+  assert.ok(staticCsp.includes("object-src 'none'"));
+  assert.ok(staticCsp.includes("base-uri 'none'"));
+  assert.ok(staticCsp.includes("form-action 'none'"));
+
+  const scriptCsp = buildHtmlPreviewCsp({ allowScripts: true });
+  assert.ok(scriptCsp.includes("script-src 'unsafe-inline' https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"));
+  assert.ok(scriptCsp.includes("connect-src 'none'"));
+
+  // Theme shim & CSP meta order, quoted '>' attr, '$&' body, and data-class preservation.
+  const rawHtml =
+    '<!-- <html> -->\n<!DOCTYPE html><html data-class="dark" data-expr="a>b"><head><link rel="stylesheet" href="a.css"><script>window.x=1</script></head><body>$&</body></html>';
+  const injectedLight = injectHtmlPreviewHead(rawHtml, { allowScripts: false, theme: 'light' });
+  assert.ok(injectedLight.includes('<html data-class="dark" data-expr="a>b" class="light">'), 'must not mistake data-class for class');
+  const cspIdx = injectedLight.indexOf('<meta http-equiv="Content-Security-Policy"');
+  const styleIdx = injectedLight.indexOf('<style data-win-explorer-theme-shim="1">');
+  const linkIdx = injectedLight.indexOf('<link rel="stylesheet"');
+  const scriptIdx = injectedLight.indexOf('<script>window.x=1</script>');
+  assert.ok(cspIdx > 0 && styleIdx > cspIdx && linkIdx > styleIdx && scriptIdx > styleIdx);
+  assert.ok(injectedLight.includes('--card: #f5f5f7'));
+  assert.ok(injectedLight.includes('<body>$&</body>'));
+
+  // Existing class alongside data-class preserves whitespace and both attributes cleanly.
+  const bothAttrs = injectHtmlPreviewHead(
+    '<!DOCTYPE html><html data-class="keep" class="app-root"><head></head><body>ok</body></html>',
+    { allowScripts: true, theme: 'dark' }
+  );
+  assert.ok(bothAttrs.includes('<html data-class="keep" class="app-root dark">'));
+  assert.ok(bothAttrs.includes('--card: #1c1c1e'));
+  assert.ok(bothAttrs.includes('tailwindcss.min.js'));
+
+  // Script-leading fragment: CSP meta must precede <script> and never rewrite tags inside script strings.
+  const fragment = '<script>const tpl = "<!DOCTYPE html><html><head></head></html>";</script><head></head><div>hi</div>';
+  const injectedFrag = injectHtmlPreviewHead(fragment, { allowScripts: false, theme: 'light' });
+  assert.ok(injectedFrag.startsWith('<meta http-equiv="Content-Security-Policy"'));
+  assert.ok(injectedFrag.indexOf('<meta http-equiv="Content-Security-Policy"') < injectedFrag.indexOf('<script>'));
+  assert.ok(injectedFrag.includes('const tpl = "<!DOCTYPE html><html><head></head></html>";'));
+
+  // Adversarial malformed preambles must NEVER push <meta CSP> into <body> or after attacker tags.
+  const adversarialPayloads = [
+    ['leading non-whitespace text', 'x<head><script src="https://www.gstatic.com/evil.js"></script></head>', 'x<head>'],
+    ['abrupt comment <!-->', '<!--><img src="https://www.gstatic.com/x"><!-- --><head></head>', '<img'],
+    ['abrupt comment <!--->', '<!---><script>evil()</script><!-- --><head></head>', '<script>'],
+    ['bang comment --!>', '<!-- --!><script>evil()</script><!-- --><head></head>', '<script>'],
+    ['bogus doctype quote', '<!doctype html " ><script>evil()</script> "><head></head>', '<script>'],
+    ['bogus PI quote', '<?xml a="><script>evil()</script> "><head></head>', '<script>'],
+    ['stray closing tag quote', '</" ><script>evil()</script> "><head></head>', '<script>'],
+    ['stray < non-letter', '<1><head><script>evil()</script></head>', '<1>'],
+    ['stray quote in html attr name', '<html "><script>evil()</script> "><head></head>', '<script>'],
+  ];
+  for (const [label, payload, attackerToken] of adversarialPayloads) {
+    const out = injectHtmlPreviewHead(payload, { allowScripts: true, theme: 'light' });
+    const metaPos = out.indexOf('<meta http-equiv="Content-Security-Policy"');
+    const atkPos = out.indexOf(attackerToken);
+    assert.ok(metaPos >= 0 && atkPos > metaPos, `${label}: CSP meta must precede ${attackerToken}`);
+  }
+
+  // Embedded class="..." substring inside another attribute value on <html> must not be hijacked.
+  const attrSubstrHtml = `<html lang="en" data-note='see class="demo"'><head></head><body>ok</body></html>`;
+  const attrSubstrOut = injectHtmlPreviewHead(attrSubstrHtml, { allowScripts: false, theme: 'light' });
+  assert.ok(
+    attrSubstrOut.includes(`<html lang="en" data-note='see class="demo"' class="light">`),
+    'must not rewrite class="..." text embedded inside another attribute value'
+  );
+
+  const tmpDir = useTempDir(t, 'win-explorer-html-srcdoc-');
+  const okHtml = path.join(tmpDir, 'card.html');
+  const utf16Html = path.join(tmpDir, 'utf16.htm');
+  const oversizedHtml = path.join(tmpDir, 'huge.html');
+  const jsonBurstHtml = path.join(tmpDir, 'quotes.html');
+  const binaryHtml = path.join(tmpDir, 'fake.html');
+  const lateBinaryHtml = path.join(tmpDir, 'late-fake.html');
+  const secretTxt = path.join(tmpDir, 'secret.txt');
+  const symlinkHtml = path.join(tmpDir, 'alias.html');
+
+  fs.writeFileSync(okHtml, '<!DOCTYPE html><html><head><title>Hi</title></head><body><h1>Demo</h1></body></html>', 'utf8');
+  fs.writeFileSync(
+    utf16Html,
+    Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('<!DOCTYPE html><html><body>中文 UTF16</body></html>', 'utf16le')])
+  );
+  fs.writeFileSync(oversizedHtml, Buffer.alloc(MAX_HTML_PREVIEW_BYTES + 32, 0x20));
+  // 420 KiB of double-quotes stays under 512 KiB raw cap but JSON-escapes to > 840 KiB (> 768 KiB JSON cap).
+  fs.writeFileSync(jsonBurstHtml, '"'.repeat(420 * 1024), 'ascii');
+  fs.writeFileSync(binaryHtml, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02, 0x03]));
+  fs.writeFileSync(lateBinaryHtml, Buffer.concat([Buffer.from('<p>' + 'A'.repeat(10000) + '</p>', 'ascii'), Buffer.from([0x00, 0xff])]));
+  fs.writeFileSync(secretTxt, 'top-secret', 'utf8');
+  fs.writeFileSync(symlinkHtml, '<h1>alias</h1>', 'utf8');
+
+  const okRes = await readHtmlPreview(okHtml, { allowScripts: true, theme: 'dark' });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.html.allowScripts, true);
+  assert.equal(okRes.html.theme, 'dark');
+  assert.equal(okRes.html.meta.name, 'card.html');
+  assert.ok(okRes.html.srcdoc.includes('<meta http-equiv="Content-Security-Policy"'));
+  assert.ok(okRes.html.srcdoc.includes('tailwindcss.min.js'));
+  assert.ok(okRes.html.srcdoc.includes('<html class="dark">'));
+  assert.ok(Buffer.byteLength(JSON.stringify(okRes.html.srcdoc), 'utf8') <= MAX_HTML_SRCDOC_JSON_BYTES);
+
+  // UTF-16LE HTML decodes cleanly.
+  const utf16Res = await readHtmlPreview(utf16Html, { allowScripts: false, theme: 'light' });
+  assert.equal(utf16Res.ok, true);
+  assert.ok(utf16Res.html.srcdoc.includes('中文 UTF16'));
+  assert.ok(utf16Res.html.srcdoc.includes('<html class="light">'));
+
+  // > 512 KiB rejected immediately and also via TOCTOU stale prefetchedMeta.
+  const hugeRes = await readHtmlPreview(oversizedHtml);
+  assert.equal(hugeRes.ok, false);
+  assert.match(hugeRes.error, /超过 512 KiB/);
+
+  const toctouRes = await readHtmlPreview(oversizedHtml, {
+    prefetchedMeta: {
+      exists: true,
+      isDirectory: false,
+      isBrokenLink: false,
+      isSymlink: false,
+      size: 64,
+      path: oversizedHtml,
+      name: 'huge.html',
+      ext: '.html',
+    },
+  });
+  assert.equal(toctouRes.ok, false);
+  assert.match(toctouRes.error, /超过 512 KiB/);
+
+  // Serialized JSON > 768 KiB rejected.
+  const burstRes = await readHtmlPreview(jsonBurstHtml);
+  assert.equal(burstRes.ok, false);
+  assert.match(burstRes.error, /超过 512 KiB/);
+
+  // Binary disguised as .html (leading or late NUL) rejected.
+  const binRes = await readHtmlPreview(binaryHtml);
+  assert.equal(binRes.ok, false);
+  assert.match(binRes.error, /二进制|编码/);
+
+  const lateBinRes = await readHtmlPreview(lateBinaryHtml);
+  assert.equal(lateBinRes.ok, false);
+  assert.match(lateBinRes.error, /二进制|编码/);
+
+  // Symlink changing extension (.html -> .txt) rejected without opening target.
+  const origRealpath = fs.promises.realpath;
+  const origOpen = fs.promises.open;
+  let secretOpened = 0;
+  const rpMock = t.mock.method(fs.promises, 'realpath', async (p, ...rest) => {
+    if (String(p).toLowerCase() === symlinkHtml.toLowerCase()) return secretTxt;
+    return origRealpath.call(fs.promises, p, ...rest);
+  });
+  const openMock = t.mock.method(fs.promises, 'open', async (p, ...rest) => {
+    if (String(p).toLowerCase() === secretTxt.toLowerCase() || String(p).toLowerCase() === symlinkHtml.toLowerCase()) {
+      secretOpened += 1;
+    }
+    return origOpen.call(fs.promises, p, ...rest);
+  });
+  const symRes = await readHtmlPreview(symlinkHtml);
+  rpMock.mock.restore();
+  openMock.mock.restore();
+  assert.equal(symRes.ok, false);
+  assert.match(symRes.error, /符号链接指向不支持的 HTML 预览格式/);
+  assert.equal(secretOpened, 0);
 });

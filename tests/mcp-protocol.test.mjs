@@ -98,18 +98,54 @@ test('MCP stdio server handles handshake, tools, resources, validation, and drai
     const revealTool = toolsRes.result.tools.find((tool) => tool.name === 'reveal_in_explorer');
     assert.equal(revealTool?.annotations?.readOnlyHint, true);
     assert.ok(toolNames.includes('open_terminal'));
+    for (const removedTool of [
+      'inspect_pdf_file',
+      'render_pdf_page',
+      'inspect_sqlite_file',
+      'list_archive_entries',
+      'read_archive_entry',
+      'prepare_media_stream',
+      'revoke_media_stream',
+    ]) {
+      assert.equal(
+        toolNames.includes(removedTool),
+        false,
+        `removed heavy-preview tool "${removedTool}" must not be exposed in tools/list`
+      );
+    }
 
     const resList = await srv.request('resources/list');
     assert.equal(resList.result.resources.length, 3);
+    const appResource = resList.result.resources.find((r) => r.uri === 'ui://win-explorer/app.html');
+    assert.ok(appResource);
+    assert.equal(appResource._meta.ui.prefersBorder, false);
+    assert.deepEqual(appResource._meta.ui.csp, { resourceDomains: ['https://www.gstatic.com'] });
+    assert.equal(appResource._meta.ui.csp.frameDomains, undefined);
+    assert.equal(JSON.stringify(appResource._meta.ui.csp).includes('127.0.0.1'), false);
+    for (const otherUri of ['ui://win-explorer/inline.html', 'ui://win-explorer/question.html']) {
+      const otherRes = resList.result.resources.find((r) => r.uri === otherUri);
+      assert.ok(otherRes);
+      assert.equal(otherRes._meta.ui.csp, undefined);
+    }
+
+    const appHtml = await srv.request('resources/read', { uri: 'ui://win-explorer/app.html' });
+    assert.equal(appHtml.result.contents[0].mimeType, 'text/html;profile=mcp-app');
+    assert.equal(appHtml.result.contents[0]._meta.ui.prefersBorder, false);
+    assert.deepEqual(appHtml.result.contents[0]._meta.ui.csp, { resourceDomains: ['https://www.gstatic.com'] });
+    assert.equal(appHtml.result.contents[0]._meta.ui.csp.frameDomains, undefined);
+    assert.equal(JSON.stringify(appHtml.result.contents[0]._meta.ui.csp).includes('127.0.0.1'), false);
+    assert.ok(appHtml.result.contents[0].text.includes('WinExplorerRpc'));
 
     const inlineHtml = await srv.request('resources/read', { uri: 'ui://win-explorer/inline.html' });
     assert.equal(inlineHtml.result.contents[0].mimeType, 'text/html;profile=mcp-app');
     assert.equal(inlineHtml.result.contents[0]._meta.ui.prefersBorder, true);
+    assert.equal(inlineHtml.result.contents[0]._meta.ui.csp, undefined);
     assert.ok(inlineHtml.result.contents[0].text.includes('WinExplorerRpc'));
 
     const questionHtml = await srv.request('resources/read', { uri: 'ui://win-explorer/question.html' });
     assert.equal(questionHtml.result.contents[0].mimeType, 'text/html;profile=mcp-app');
     assert.equal(questionHtml.result.contents[0]._meta.ui.prefersBorder, true);
+    assert.equal(questionHtml.result.contents[0]._meta.ui.csp, undefined);
     assert.ok(questionHtml.result.contents[0].text.includes('Win Explorer Question Card'));
 
     const missingRes = await srv.request('resources/read', { uri: 'ui://win-explorer/missing.html' });

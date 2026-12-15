@@ -523,12 +523,10 @@ function bindToolbarEvents() {
         }
       }
     }
-    if (handlePdfQuickLookKeydown(e)) return;
-    if (handleArchiveQuickLookKeydown(e)) return;
     if (e.key === '0' && !e.ctrlKey && !e.metaKey && !e.altKey) {
       const tag = ((e.target && e.target.tagName) || '').toUpperCase();
       if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
-        const zoomCtrl = activeQuickLookZoomPan || activePdfZoomPan;
+        const zoomCtrl = activeQuickLookZoomPan;
         if (zoomCtrl && typeof zoomCtrl.getState === 'function' && zoomCtrl.getState().zoomed) {
           e.preventDefault();
           e.stopPropagation();
@@ -540,7 +538,7 @@ function bindToolbarEvents() {
     if (e.key === ' ' && !e.repeat && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
       if (e.target !== el.quickLookDialog) {
         const tag = ((e.target && e.target.tagName) || '').toUpperCase();
-        if (tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'VIDEO' || tag === 'AUDIO' || tag === 'IFRAME' || tag === 'SUMMARY' || tag === 'DETAILS') return;
+        if (tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'IFRAME' || tag === 'SUMMARY' || tag === 'DETAILS') return;
         if (el.qlBody && typeof el.qlBody.contains === 'function' && el.qlBody.contains(e.target)) {
           if (el.qlBody.scrollHeight > el.qlBody.clientHeight) return;
         }
@@ -554,13 +552,9 @@ function bindToolbarEvents() {
     const closeSeq = ++quickLookReqSeq;
     pendingQuickLookDir = null;
     lastQlNavIndex = null;
-    cleanupActiveMediaPreview();
     cleanupActiveHtmlPreview();
     cleanupQuickLookZoomPan();
-    window.WinExplorerMotion?.clearExitGhost('sqlite-schema');
     state.quickLookItem = null;
-    resetPdfQuickLookState();
-    resetArchiveQuickLookState();
     const clearClosedQuickLookDom = () => {
       if (closeSeq !== quickLookReqSeq || el.quickLookDialog.open) return;
       el.qlBody.replaceChildren();

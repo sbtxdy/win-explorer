@@ -3529,7 +3529,7 @@ test('browser UX upgrades: undoable rename/unpin/batch-clear toasts, dynamic hin
   assert.equal(env.posted.filter((m) => m.params?.name === 'preview_file_content').length, countBeforeRetry + 1);
 });
 
-test('browser UX upgrades: text Quick Look copy button, empty-result Escape search clear, and archive Backspace navigation', async () => {
+test('browser UX upgrades: text Quick Look copy button and empty-result Escape search clear', async () => {
   const env = createPageSandbox(getTarget('browser'));
   const el = (id) => env.elements.get(id);
   answerInitialize(env, { updateModelContext: {} });
@@ -3541,9 +3541,8 @@ test('browser UX upgrades: text Quick Look copy button, empty-result Escape sear
     breadcrumbs: [{ name: 'D:', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
     entries: [
       { name: 'readme.md', path: 'D:\\repo\\readme.md', exists: true, isDirectory: false, size: 12, ext: '.md', mtimeMs: 100 },
-      { name: 'bundle.zip', path: 'D:\\repo\\bundle.zip', exists: true, isDirectory: false, size: 120, ext: '.zip', mtimeMs: 100 },
     ],
-    totalCount: 2,
+    totalCount: 1,
     truncated: false,
   };
   emitToolResult(env, { mode: 'directory', listing, roots: [], prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] } });
@@ -3576,41 +3575,7 @@ test('browser UX upgrades: text Quick Look copy button, empty-result Escape sear
   await flush();
   el('btn-ql-close').click();
 
-  // 2) Archive Quick Look supports Backspace to return from entry preview to list and up one folder.
-  el('list-container').querySelectorAll('.file-row')[1].dispatch('click');
-  env.emitWindowEvent('keydown', { key: ' ' });
-  const archReq = env.posted.filter((m) => m.params?.name === 'list_archive_entries').at(-1);
-  reply(env, archReq.id, {
-    structuredContent: {
-      meta: { name: 'bundle.zip', path: 'D:\\repo\\bundle.zip', ext: '.zip', size: 120 },
-      archive: {
-        format: 'zip',
-        formatLabel: 'ZIP',
-        canExtract: true,
-        totalEntries: 2,
-        entries: [
-          { entryPath: 'docs/', isDirectory: true, size: 0 },
-          { entryPath: 'docs/guide.txt', isDirectory: false, size: 10 },
-        ],
-      },
-    },
-  });
-  await flush();
-  // Enter docs/ folder
-  el('ql-body').querySelector('.ql-archive-row').click();
-  // Enter guide.txt preview
-  el('ql-body').querySelector('.ql-archive-row').click();
-  assert.ok(el('ql-body').querySelector('.ql-archive-back'), 'should enter archive entry view');
-  // Backspace returns to docs/ listing
-  el('quick-look-dialog').dispatch('keydown', { key: 'Backspace', target: el('quick-look-dialog'), preventDefault() {}, stopPropagation() {} });
-  assert.equal(el('ql-body').querySelector('.ql-archive-back'), null);
-  assert.ok(el('ql-body').querySelector('.ql-archive-row').textContent.includes('guide.txt'));
-  // Second Backspace goes up from docs/ to archive root
-  el('quick-look-dialog').dispatch('keydown', { key: 'Backspace', target: el('quick-look-dialog'), preventDefault() {}, stopPropagation() {} });
-  assert.ok(el('ql-body').querySelector('.ql-archive-row').textContent.includes('docs'));
-  el('btn-ql-close').click();
-
-  // 3) Global Escape clears an active search query even when search yielded 0 items.
+  // 2) Global Escape clears an active search query even when search yielded 0 items.
   el('search-input').value = 'no-match-xyz';
   el('search-input').dispatch('input');
   // Simulate empty search result loaded
@@ -3780,18 +3745,16 @@ test('browser blocks keyboard fallthrough onto submitting inline rename while al
   assert.strictEqual(listEl.querySelector('.inline-rename-input'), bRenameInput);
 });
 
-test('browser Quick Look previewers guard races and state across SQLite, PDF, Archive, and Media', async () => {
+test('browser Quick Look guards races across preview_file_content and prepare_html_preview', async () => {
   const env = createPageSandbox(getTarget('browser'));
   const el = (id) => env.elements.get(id);
-  answerInitialize(env, { updateModelContext: {} });
+  answerInitialize(env, { updateModelContext: {} }, { theme: 'light' });
   await flush();
 
-  const dbItem = { name: 'app.sqlite', path: 'D:\\repo\\app.sqlite', exists: true, isDirectory: false, size: 4096, ext: '.sqlite', mtimeMs: 100 };
-  const pdfItem = { name: 'manual.pdf', path: 'D:\\repo\\manual.pdf', exists: true, isDirectory: false, size: 8192, ext: '.pdf', mtimeMs: 200 };
-  const zipItem = { name: 'pkg.zip', path: 'D:\\repo\\pkg.zip', exists: true, isDirectory: false, size: 2048, ext: '.zip', mtimeMs: 300 };
-  const vidA = { name: 'a.mp4', path: 'D:\\repo\\a.mp4', exists: true, isDirectory: false, size: 5000, ext: '.mp4', mtimeMs: 400 };
-  const vidB = { name: 'b.mp4', path: 'D:\\repo\\b.mp4', exists: true, isDirectory: false, size: 6000, ext: '.mp4', mtimeMs: 500 };
-  const txtItem = { name: 'note.txt', path: 'D:\\repo\\note.txt', exists: true, isDirectory: false, size: 12, ext: '.txt', mtimeMs: 600 };
+  const txtA = { name: 'a.txt', path: 'D:\\repo\\a.txt', exists: true, isDirectory: false, size: 16, ext: '.txt', mtimeMs: 100 };
+  const txtB = { name: 'b.txt', path: 'D:\\repo\\b.txt', exists: true, isDirectory: false, size: 24, ext: '.txt', mtimeMs: 200 };
+  const htmlA = { name: 'a.html', path: 'D:\\repo\\a.html', exists: true, isDirectory: false, size: 128, ext: '.html', mtimeMs: 300 };
+  const htmlB = { name: 'b.html', path: 'D:\\repo\\b.html', exists: true, isDirectory: false, size: 256, ext: '.html', mtimeMs: 400 };
 
   emitToolResult(env, {
     mode: 'directory',
@@ -3799,8 +3762,8 @@ test('browser Quick Look previewers guard races and state across SQLite, PDF, Ar
       currentPath: 'D:\\repo',
       parentPath: 'D:\\',
       breadcrumbs: [{ name: 'D:', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
-      entries: [dbItem, pdfItem, zipItem, vidA, vidB, txtItem],
-      totalCount: 6,
+      entries: [txtA, txtB, htmlA, htmlB],
+      totalCount: 4,
       truncated: false,
     },
     roots: [],
@@ -3813,223 +3776,128 @@ test('browser Quick Look previewers guard races and state across SQLite, PDF, Ar
     env.emitWindowEvent('keydown', { key: ' ', target: el('list-container'), preventDefault() {} });
   };
 
-  // --- 1. SQLite: table switch resets offset to 0, and failure Retry button recovers cleanly ---
-  openRowQuickLook(0);
-  const sqlReq1 = env.posted.filter((m) => m.params?.name === 'inspect_sqlite_file').at(-1);
-  assert.equal(sqlReq1.params.arguments.offset, 0);
-  const makeSqliteResp = (activeTable, offset, rows, hasMore = false) => ({
+  // --- 1. preview_file_content: switching items drops stale response from previous item ---
+  openRowQuickLook(0); // a.txt
+  const reqTxtA = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  assert.equal(reqTxtA.params.arguments.path, txtA.path);
+
+  // Advance to b.txt while a.txt is still in flight.
+  el('btn-ql-next').click();
+  const reqTxtB = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  assert.equal(reqTxtB.params.arguments.path, txtB.path);
+
+  reply(env, reqTxtB.id, {
     structuredContent: {
-      meta: dbItem,
-      sqlite: {
-        tables: [{ name: 'users', type: 'table' }, { name: 'logs', type: 'table' }],
-        activeTable,
-        offset,
-        limit: 100,
-        hasMore,
-        columns: [{ name: 'id', type: 'INTEGER', pk: 1 }],
-        rows,
-        schemaSql: `CREATE TABLE ${activeTable}(id INT);`,
-      },
-    },
-  });
-  reply(env, sqlReq1.id, makeSqliteResp('users', 0, [[1]], true));
-  await flush();
-
-  // Advance table "users" to page 2 (offset=100).
-  el('ql-body').querySelector('.ql-sqlite-next').click();
-  const sqlReqPage2 = env.posted.filter((m) => m.params?.name === 'inspect_sqlite_file').at(-1);
-  assert.equal(sqlReqPage2.params.arguments.table, 'users');
-  assert.equal(sqlReqPage2.params.arguments.offset, 100);
-  reply(env, sqlReqPage2.id, makeSqliteResp('users', 100, [[101]], false));
-  await flush();
-
-  // Switch table to "logs" -> offset MUST reset to 0 (never carry over 100 from table "users").
-  const tableSelect = el('ql-body').querySelector('.ql-sqlite-select');
-  tableSelect.value = 'logs';
-  tableSelect.dispatch('change');
-  const sqlReqTableB = env.posted.filter((m) => m.params?.name === 'inspect_sqlite_file').at(-1);
-  assert.equal(sqlReqTableB.params.arguments.table, 'logs');
-  assert.equal(sqlReqTableB.params.arguments.offset, 0, 'switching SQLite table must reset offset to 0');
-
-  // Fail loading table "logs", then click Retry -> must issue fresh inspect_sqlite_file and render table.
-  reply(env, sqlReqTableB.id, { isError: true, content: [{ type: 'text', text: 'SQLITE_BUSY' }] });
-  await flush();
-  const sqlRetryBtn = el('ql-body').querySelector('.ql-sqlite-retry');
-  assert.ok(sqlRetryBtn && sqlRetryBtn.textContent === '重试');
-  sqlRetryBtn.click();
-  const sqlReqRetry = env.posted.filter((m) => m.params?.name === 'inspect_sqlite_file').at(-1);
-  assert.notEqual(sqlReqRetry.id, sqlReqTableB.id);
-  assert.equal(sqlReqRetry.params.arguments.table, 'logs');
-  assert.equal(sqlReqRetry.params.arguments.offset, 0);
-  reply(env, sqlReqRetry.id, makeSqliteResp('logs', 0, [['log-ok']], false));
-  await flush();
-  assert.match(el('ql-body').querySelector('.ql-sqlite-table').textContent, /log-ok/);
-  el('btn-ql-close').click();
-
-  // --- 2. PDF: stale slow page 3 response does not overwrite cached page 2, and IME Enter is ignored ---
-  openRowQuickLook(1);
-  const pdfInspectReq = env.posted.filter((m) => m.params?.name === 'inspect_pdf_file').at(-1);
-  reply(env, pdfInspectReq.id, {
-    structuredContent: {
-      meta: pdfItem,
-      pdf: { path: pdfItem.path, version: '1.7', pageCount: 5, canRenderPages: true, encrypted: false, hasText: true, text: 'pdf text' },
+      preview: { kind: 'text', text: 'live-b-content', lineCount: 1, truncated: false, meta: txtB },
     },
   });
   await flush();
+  assert.ok(el('ql-body').textContent.includes('live-b-content'));
+  const metaForB = el('ql-meta').textContent;
+  assert.match(metaForB, /b\.txt/);
 
-  const pdfPage1Req = env.posted.filter((m) => m.params?.name === 'render_pdf_page').at(-1);
-  assert.equal(pdfPage1Req.params.arguments.pageIndex, 0);
-  reply(env, pdfPage1Req.id, { structuredContent: { page: { pageIndex: 0, pageCount: 5, dataUrl: 'data:image/png;base64,PAGE1' } } });
+  // Late response for a.txt arrives -> must be silently discarded.
+  reply(env, reqTxtA.id, {
+    structuredContent: {
+      preview: { kind: 'text', text: 'STALE_A_HIJACK', lineCount: 1, truncated: false, meta: txtA },
+    },
+  });
   await flush();
-
-  // Navigate to page 2 and populate pageCache.
-  const pdfPagerBtns = () => el('ql-body').querySelectorAll('.ql-pdf-pager button');
-  pdfPagerBtns().find((b) => b.textContent === '下一页').click();
-  const pdfPage2Req = env.posted.filter((m) => m.params?.name === 'render_pdf_page').at(-1);
-  assert.equal(pdfPage2Req.params.arguments.pageIndex, 1);
-  reply(env, pdfPage2Req.id, { structuredContent: { page: { pageIndex: 1, pageCount: 5, dataUrl: 'data:image/png;base64,PAGE2' } } });
-  await flush();
-  assert.equal(el('ql-body').querySelector('.ql-pdf-page-img').getAttribute('src'), 'data:image/png;base64,PAGE2');
-
-  // Click Next to start slow render of page 3, then immediately go back to cached page 2.
-  pdfPagerBtns().find((b) => b.textContent === '下一页').click();
-  const pdfPage3Req = env.posted.filter((m) => m.params?.name === 'render_pdf_page').at(-1);
-  assert.equal(pdfPage3Req.params.arguments.pageIndex, 2);
-
-  pdfPagerBtns().find((b) => b.textContent === '上一页').click();
-  assert.equal(el('ql-body').querySelector('.ql-pdf-page-img').getAttribute('src'), 'data:image/png;base64,PAGE2');
-
-  // Stale page 3 arrives late -> page 2 image and page number must NOT be clobbered.
-  reply(env, pdfPage3Req.id, { structuredContent: { page: { pageIndex: 2, pageCount: 5, dataUrl: 'data:image/png;base64,PAGE3' } } });
-  await flush();
-  assert.equal(el('ql-body').querySelector('.ql-pdf-page-img').getAttribute('src'), 'data:image/png;base64,PAGE2');
-  assert.equal(el('ql-body').querySelector('.ql-pdf-page-input').value, '2');
-
-  // Page input ignores IME composing Enter (isComposing / keyCode 229) and jumps on real Enter.
-  const pdfPageInput = el('ql-body').querySelector('.ql-pdf-page-input');
-  const pdfRenderCountBeforeIme = env.posted.filter((m) => m.params?.name === 'render_pdf_page').length;
-  pdfPageInput.value = '4';
-  pdfPageInput.dispatch('keydown', { key: 'Enter', isComposing: true, preventDefault() {} });
-  pdfPageInput.dispatch('keydown', { key: 'Enter', keyCode: 229, preventDefault() {} });
-  assert.equal(env.posted.filter((m) => m.params?.name === 'render_pdf_page').length, pdfRenderCountBeforeIme);
-  pdfPageInput.dispatch('keydown', { key: 'Enter', isComposing: false, preventDefault() {} });
-  const pdfPage4Req = env.posted.filter((m) => m.params?.name === 'render_pdf_page').at(-1);
-  assert.equal(pdfPage4Req.params.arguments.pageIndex, 3);
+  assert.ok(el('ql-body').textContent.includes('live-b-content'));
+  assert.equal(el('ql-body').textContent.includes('STALE_A_HIJACK'), false);
+  assert.equal(el('ql-meta').textContent, metaForB);
   el('btn-ql-close').click();
 
-  // --- 3. Archive: late read_archive_entry is discarded after search filter or breadcrumb return ---
-  openRowQuickLook(2);
-  const archListReq = env.posted.filter((m) => m.params?.name === 'list_archive_entries').at(-1);
-  reply(env, archListReq.id, {
+  // --- 2. prepare_html_preview: switching items and toggling scripts drops stale srcdoc responses ---
+  openRowQuickLook(2); // a.html
+  const reqHtmlA = env.posted.filter((m) => m.params?.name === 'prepare_html_preview').at(-1);
+  assert.equal(reqHtmlA.params.arguments.path, htmlA.path);
+
+  // Immediately switch to b.html while a.html is still in flight.
+  el('btn-ql-next').click();
+  const reqHtmlB = env.posted.filter((m) => m.params?.name === 'prepare_html_preview').at(-1);
+  assert.equal(reqHtmlB.params.arguments.path, htmlB.path);
+
+  reply(env, reqHtmlB.id, {
     structuredContent: {
-      meta: zipItem,
-      archive: {
-        format: 'zip',
-        formatLabel: 'ZIP',
-        canExtract: true,
-        totalEntries: 2,
-        entries: [
-          { entryPath: 'src/a.txt', isDirectory: false, size: 20 },
-          { entryPath: 'src/b.txt', isDirectory: false, size: 30 },
-        ],
+      ok: true,
+      html: {
+        srcdoc: '<!doctype html><p>live-html-b</p>',
+        allowScripts: false,
+        theme: 'light',
+        meta: htmlB,
       },
     },
   });
   await flush();
+  const frameB = el('ql-body').querySelector('iframe.ql-html-frame');
+  assert.ok(frameB);
+  assert.equal(frameB.getAttribute('srcdoc'), '<!doctype html><p>live-html-b</p>');
 
-  // Enter src/ -> open a.txt (keep read_archive_entry pending) -> type search "b" -> late a.txt response must be dropped.
-  el('ql-body').querySelector('.ql-archive-row').click();
-  el('ql-body').querySelectorAll('.ql-archive-row')[0].click();
-  const entryReq1 = env.posted.filter((m) => m.params?.name === 'read_archive_entry').at(-1);
-  assert.equal(entryReq1.params.arguments.entryPath, 'src/a.txt');
-
-  const archSearch = el('ql-body').querySelector('.ql-archive-search');
-  archSearch.value = 'b';
-  archSearch.dispatch('input');
-  assert.ok(el('ql-body').querySelector('.ql-archive-list'));
-
-  reply(env, entryReq1.id, { structuredContent: { entry: { kind: 'text', text: 'STALE_SEARCH_HIJACK' } } });
-  await flush();
-  assert.ok(el('ql-body').querySelector('.ql-archive-list'), 'late archive entry must not hijack filtered list view');
-  assert.equal(el('ql-body').querySelector('code'), null);
-
-  // Clear search -> open a.txt again -> click root breadcrumb -> late a.txt response must be dropped.
-  archSearch.value = '';
-  archSearch.dispatch('input');
-  el('ql-body').querySelectorAll('.ql-archive-row')[0].click();
-  const entryReq2 = env.posted.filter((m) => m.params?.name === 'read_archive_entry').at(-1);
-  assert.notEqual(entryReq2.id, entryReq1.id);
-
-  const rootCrumb = el('ql-body').querySelectorAll('.ql-archive-crumb').find((b) => b.textContent === '根目录');
-  assert.ok(rootCrumb);
-  rootCrumb.click();
-  reply(env, entryReq2.id, { structuredContent: { entry: { kind: 'text', text: 'STALE_CRUMB_HIJACK' } } });
-  await flush();
-  assert.ok(el('ql-body').querySelector('.ql-archive-list'), 'late archive entry must not hijack breadcrumb list view');
-  assert.equal(el('ql-body').querySelector('code'), null);
-  el('btn-ql-close').click();
-
-  // --- 4. Media: stale prepare revokes token, and detached video loadedmetadata never clobbers new preview meta ---
-  openRowQuickLook(3); // a.mp4
-  const mediaReqA = env.posted.filter((m) => m.params?.name === 'prepare_media_stream').at(-1);
-  assert.equal(mediaReqA.params.arguments.path, vidA.path);
-
-  // Immediately close a.mp4 and open b.mp4 while a.mp4's prepare_media_stream is still in flight.
-  el('btn-ql-close').click();
-  openRowQuickLook(4); // b.mp4
-  const mediaReqB = env.posted.filter((m) => m.params?.name === 'prepare_media_stream').at(-1);
-  assert.equal(mediaReqB.params.arguments.path, vidB.path);
-
-  // Late response for a.mp4 triggers onStale -> must proactively revoke_media_stream for tok-a.
-  reply(env, mediaReqA.id, {
+  // Late prepare_html_preview for a.html arrives -> must NOT overwrite b.html iframe.
+  reply(env, reqHtmlA.id, {
     structuredContent: {
-      media: { kind: 'video', url: 'http://127.0.0.1:9999/a', token: 'tok-stale-a', mime: 'video/mp4', meta: vidA },
+      ok: true,
+      html: {
+        srcdoc: '<!doctype html><p>STALE_HTML_A</p>',
+        allowScripts: false,
+        theme: 'light',
+        meta: htmlA,
+      },
     },
   });
   await flush();
-  assert.ok(
-    env.posted.some((m) => m.params?.name === 'revoke_media_stream' && m.params.arguments.token === 'tok-stale-a'),
-    'stale prepare_media_stream must immediately revoke its media token'
+  assert.equal(el('ql-body').querySelector('iframe.ql-html-frame')?.getAttribute('srcdoc'), '<!doctype html><p>live-html-b</p>');
+
+  // Rapid script toggles on b.html: earlier allowScripts=true arrives after later allowScripts=false -> must drop stale.
+  const scriptBtn = el('ql-body').querySelector('.ql-html-script-toggle');
+  scriptBtn.click(); // false -> true
+  const reqScriptOn = env.posted.filter((m) => m.params?.name === 'prepare_html_preview').at(-1);
+  assert.equal(reqScriptOn.params.arguments.allowScripts, true);
+
+  scriptBtn.click(); // true -> false
+  const reqScriptOff = env.posted.filter((m) => m.params?.name === 'prepare_html_preview').at(-1);
+  assert.equal(reqScriptOff.params.arguments.allowScripts, false);
+
+  reply(env, reqScriptOff.id, {
+    structuredContent: {
+      ok: true,
+      html: {
+        srcdoc: '<!doctype html><p>final-static-b</p>',
+        allowScripts: false,
+        theme: 'light',
+        meta: htmlB,
+      },
+    },
+  });
+  await flush();
+  assert.equal(el('ql-body').querySelector('iframe.ql-html-frame')?.getAttribute('sandbox'), '');
+  assert.equal(el('ql-body').querySelector('iframe.ql-html-frame')?.getAttribute('srcdoc'), '<!doctype html><p>final-static-b</p>');
+
+  reply(env, reqScriptOn.id, {
+    structuredContent: {
+      ok: true,
+      html: {
+        srcdoc: '<!doctype html><p>STALE_SCRIPT_ON</p>',
+        allowScripts: true,
+        theme: 'light',
+        meta: htmlB,
+      },
+    },
+  });
+  await flush();
+  assert.equal(el('ql-body').querySelector('iframe.ql-html-frame')?.getAttribute('sandbox'), '');
+  assert.equal(el('ql-body').querySelector('iframe.ql-html-frame')?.getAttribute('srcdoc'), '<!doctype html><p>final-static-b</p>');
+
+  el('btn-ql-close').click();
+  assert.equal(
+    env.posted.filter((m) => m.params?.name === 'revoke_media_stream').length,
+    0,
+    'zero-port srcdoc Quick Look must never invoke revoke_media_stream'
   );
-
-  // Resolve b.mp4, capture its <video> node, then close and switch to note.txt.
-  reply(env, mediaReqB.id, {
-    structuredContent: {
-      media: { kind: 'video', url: 'http://127.0.0.1:9999/b', token: 'tok-live-b', mime: 'video/mp4', meta: vidB },
-    },
-  });
-  await flush();
-  const oldVideoNode = el('ql-body').querySelector('video');
-  assert.ok(oldVideoNode);
-
-  el('btn-ql-close').click();
-  assert.ok(
-    env.posted.some((m) => m.params?.name === 'revoke_media_stream' && m.params.arguments.token === 'tok-live-b'),
-    'closing active media Quick Look must revoke its active token'
-  );
-
-  openRowQuickLook(5); // note.txt
-  const txtReq = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
-  reply(env, txtReq.id, {
-    structuredContent: {
-      preview: { kind: 'text', text: 'plain note', lineCount: 1, truncated: false, meta: txtItem },
-    },
-  });
-  await flush();
-  const metaBeforeLateEvent = el('ql-meta').textContent;
-  assert.match(metaBeforeLateEvent, /note\.txt/);
-
-  // Late loadedmetadata on detached oldVideoNode must NOT overwrite note.txt's metadata bar.
-  oldVideoNode.videoWidth = 1920;
-  oldVideoNode.videoHeight = 1080;
-  oldVideoNode.duration = 95;
-  oldVideoNode.dispatch('loadedmetadata');
-  assert.equal(el('ql-meta').textContent, metaBeforeLateEvent);
-  assert.equal(el('ql-meta').textContent.includes('1920×1080'), false);
-  el('btn-ql-close').click();
 });
 
-test('browser UX upgrades: pre-block non-recycle trash, folder warning, rename keep-input on error, manual path re-edit, recursive reset, Quick Look nav & SQLite/PDF/archive/media recovery', async () => {
+test('browser UX upgrades: pre-block non-recycle trash, folder warning, rename keep-input on error, manual path re-edit, recursive reset, Quick Look nav & binary fallback recovery', async () => {
   const env = createPageSandbox(getTarget('browser'));
   answerInitialize(env, { updateModelContext: {}, openFile: {} });
   await flush();
@@ -4160,118 +4028,91 @@ test('browser UX upgrades: pre-block non-recycle trash, folder warning, rename k
   assert.notStrictEqual(env.sandbox.document.activeElement, moreBtn, 'focus must move off hidden EOF load-more button');
   assert.notStrictEqual(env.sandbox.document.activeElement, env.sandbox.document.body, 'EOF focus recovery must stay inside Quick Look');
 
-  // Alt+ArrowDown advances Quick Look straight to b.pdf (3 / 6), and PDF page render error shows "重试本页".
+  // Alt+ArrowDown advances Quick Look to b.pdf (3 / 6) via preview_file_content, with error Retry -> binary fallback.
   el('quick-look-dialog').dispatch('keydown', { key: 'ArrowDown', altKey: true, preventDefault() {}, stopPropagation() {} });
   assert.equal(el('ql-nav-pos').textContent, '3 / 6');
-  const pdfMetaReq = env.posted.filter((m) => m.params?.name === 'inspect_pdf_file').at(-1);
-  reply(env, pdfMetaReq.id, {
+  const pdfReq1 = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  assert.equal(pdfReq1.params.arguments.path, file2.path);
+  reply(env, pdfReq1.id, { isError: true, content: [{ type: 'text', text: '文件读取超时' }] });
+  await flush();
+  const retryBtn = el('ql-body').querySelector('.empty-actions button');
+  assert.equal(retryBtn?.textContent, '重试');
+  retryBtn.click();
+  const pdfReq2 = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  assert.notEqual(pdfReq2.id, pdfReq1.id);
+  assert.equal(pdfReq2.params.arguments.path, file2.path);
+  reply(env, pdfReq2.id, {
     structuredContent: {
-      pdf: { pageCount: 2, hasText: false, canRenderPages: true, meta: file2 },
+      preview: {
+        kind: 'binary',
+        reason: '二进制文件暂不支持内置预览，可使用系统默认程序打开',
+        meta: file2,
+      },
     },
   });
   await flush();
-  const pdfPageReq = env.posted.filter((m) => m.params?.name === 'render_pdf_page').at(-1);
-  reply(env, pdfPageReq.id, { isError: true, content: [{ type: 'text', text: '渲染超时' }] });
-  await flush();
-  const pdfRetryBtn = el('ql-body').querySelector('.empty-actions button');
-  assert.equal(pdfRetryBtn?.textContent, '重试本页');
+  assert.match(el('ql-body').querySelector('.ql-placeholder')?.textContent || '', /二进制文件暂不支持内置预览/);
 
-  // Next item -> c.db (SQLite): table switch disables select & shows "正在加载…" + aria-busy="true".
+  // Next items -> c.db (4 / 6), d.zip (5 / 6), e.mp4 (6 / 6) all route through preview_file_content binary fallback.
   el('btn-ql-next').click();
   assert.equal(el('ql-nav-pos').textContent, '4 / 6');
-  const sqlInitReq = env.posted.filter((m) => m.params?.name === 'inspect_sqlite_file').at(-1);
-  reply(env, sqlInitReq.id, {
+  const dbReq = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  assert.equal(dbReq.params.arguments.path, file3.path);
+  reply(env, dbReq.id, {
     structuredContent: {
-      sqlite: {
-        meta: file3,
-        tables: [{ name: 'users', type: 'table', rowCount: 1 }, { name: 'logs', type: 'table', rowCount: 5 }],
-        activeTable: 'users',
-        columns: ['id'],
-        rows: [[1]],
-        totalRows: 1,
-        offset: 0,
-        limit: 50,
-      },
+      preview: { kind: 'binary', reason: '二进制文件暂不支持内置预览', meta: file3 },
     },
   });
   await flush();
-  const sqlSelect = el('ql-body').querySelector('.ql-sqlite-select');
-  sqlSelect.value = 'logs';
-  sqlSelect.dispatch('change');
-  assert.equal(sqlSelect.disabled, true);
-  assert.equal(el('ql-body').querySelector('.ql-sqlite-page-info').textContent, '正在加载…');
-  assert.equal(el('ql-body').querySelector('.ql-sqlite-table-scroll').getAttribute('aria-busy'), 'true');
-  const sqlSwitchReq = env.posted.filter((m) => m.params?.name === 'inspect_sqlite_file').at(-1);
-  reply(env, sqlSwitchReq.id, {
-    structuredContent: {
-      sqlite: {
-        meta: file3,
-        tables: [{ name: 'users', type: 'table', rowCount: 1 }, { name: 'logs', type: 'table', rowCount: 5 }],
-        activeTable: 'logs',
-        columns: ['id'],
-        rows: [[2]],
-        totalRows: 5,
-        offset: 0,
-        limit: 50,
-      },
-    },
-  });
-  await flush();
+  assert.match(el('ql-body').querySelector('.ql-placeholder')?.textContent || '', /二进制文件暂不支持内置预览/);
 
-  // Next item -> d.zip (Archive): empty filter offers "清除筛选", entry error offers "重试".
   el('btn-ql-next').click();
-  const zipInitReq = env.posted.filter((m) => m.params?.name === 'list_archive_entries').at(-1);
-  reply(env, zipInitReq.id, {
+  assert.equal(el('ql-nav-pos').textContent, '5 / 6');
+  const zipReq = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  assert.equal(zipReq.params.arguments.path, file4.path);
+  reply(env, zipReq.id, {
     structuredContent: {
-      archive: {
-        meta: file4,
-        format: 'zip',
-        canExtract: true,
-        totalCount: 1,
-        entries: [{ name: 'readme.txt', entryPath: 'readme.txt', path: 'readme.txt', size: 10, isDirectory: false, previewable: true }],
-      },
+      preview: { kind: 'binary', reason: '二进制文件暂不支持内置预览', meta: file4 },
     },
   });
   await flush();
-  const zipSearch = el('ql-body').querySelector('.ql-archive-search');
-  zipSearch.value = 'nope';
-  zipSearch.dispatch('input');
-  const clearZipFilterBtn = el('ql-body').querySelector('.empty-actions button');
-  assert.equal(clearZipFilterBtn?.textContent, '清除筛选');
-  clearZipFilterBtn.click();
-  assert.equal(zipSearch.value, '');
-  el('ql-body').querySelector('.ql-archive-row').click();
-  const zipEntryReq = env.posted.filter((m) => m.params?.name === 'read_archive_entry').at(-1);
-  reply(env, zipEntryReq.id, { isError: true, content: [{ type: 'text', text: '解压失败' }] });
-  await flush();
-  const zipRetryBtn = el('ql-body').querySelector('.empty-actions button');
-  assert.equal(zipRetryBtn?.textContent, '重试');
-  const zipEntryCountBefore = env.posted.filter((m) => m.params?.name === 'read_archive_entry').length;
-  zipRetryBtn.click();
-  assert.equal(env.posted.filter((m) => m.params?.name === 'read_archive_entry').length, zipEntryCountBefore + 1);
+  assert.match(el('ql-body').querySelector('.ql-placeholder')?.textContent || '', /二进制文件暂不支持内置预览/);
 
-  // Next item -> e.mp4 (Media): decode error banner renders inline "默认程序打开" button.
   el('btn-ql-next').click();
-  const mediaReq = env.posted.filter((m) => m.params?.name === 'prepare_media_stream').at(-1);
-  reply(env, mediaReq.id, {
+  assert.equal(el('ql-nav-pos').textContent, '6 / 6');
+  const mp4Req = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  assert.equal(mp4Req.params.arguments.path, file5.path);
+  reply(env, mp4Req.id, {
     structuredContent: {
-      media: { kind: 'video', url: 'http://127.0.0.1:9999/e', token: 'tok-e', mime: 'video/mp4', meta: file5 },
+      preview: { kind: 'binary', reason: '二进制文件暂不支持内置预览', meta: file5 },
     },
   });
   await flush();
-  const videoNode = el('ql-body').querySelector('video');
-  videoNode.error = { code: 3 };
-  videoNode.dispatch('error');
-  const mediaOpenBtn = el('ql-body').querySelector('.ql-media-error button');
-  assert.equal(mediaOpenBtn?.textContent, '默认程序打开');
+  assert.match(el('ql-body').querySelector('.ql-placeholder')?.textContent || '', /二进制文件暂不支持内置预览/);
+
   const openCountBefore = env.posted.filter((m) => m.params?.name === 'open_in_system').length;
-  mediaOpenBtn.click();
-  const mediaOpenReqs = env.posted.filter((m) => m.params?.name === 'open_in_system');
-  assert.equal(mediaOpenReqs.length, openCountBefore + 1, 'clicking media error default-open button must invoke open_in_system without throwing');
-  assert.equal(mediaOpenReqs.at(-1).params.arguments.path, file5.path);
-  reply(env, mediaOpenReqs.at(-1).id, { structuredContent: { ok: true } });
+  el('btn-ql-open').click();
+  const openReqs = env.posted.filter((m) => m.params?.name === 'open_in_system');
+  assert.equal(openReqs.length, openCountBefore + 1);
+  assert.equal(openReqs.at(-1).params.arguments.path, file5.path);
+  reply(env, openReqs.at(-1).id, { structuredContent: { ok: true } });
   await flush();
   el('btn-ql-close').click();
+
+  const removedTools = new Set([
+    'inspect_pdf_file',
+    'render_pdf_page',
+    'inspect_sqlite_file',
+    'list_archive_entries',
+    'read_archive_entry',
+    'prepare_media_stream',
+    'revoke_media_stream',
+  ]);
+  assert.equal(
+    env.posted.some((m) => removedTools.has(m.params?.name)),
+    false,
+    'removed heavy preview tools must never be called'
+  );
 
   // 7) P0-3: Network drive / UNC entries disable batch trash and block Trash modal upfront without showing misleading dialog.
   emitToolResult(env, {
@@ -4417,7 +4258,7 @@ test('browser Quick Look renders Markdown safely with source toggle & continuati
   assert.ok(mdCode.textContent.includes('## 续读章节'));
   el('btn-ql-close').click();
 
-  // 2) Open HTML Quick Look in directory mode -> defaults to static sandbox (allowScripts: false).
+  // 2) Open HTML Quick Look in directory mode -> defaults to zero-port static srcdoc sandbox (allowScripts: false).
   rows[1].dispatch('click');
   env.emitWindowEvent('keydown', { key: ' ', target: el('list-container'), preventDefault() {} });
   const htmlReq1 = env.posted.filter((m) => m.params?.name === 'prepare_html_preview').at(-1);
@@ -4428,8 +4269,7 @@ test('browser Quick Look renders Markdown safely with source toggle & continuati
     structuredContent: {
       ok: true,
       html: {
-        url: 'http://127.0.0.1:42001/html/tok1/widget.html',
-        token: 'tok1',
+        srcdoc: '<!doctype html><html data-theme="light"><body><h1>Static</h1></body></html>',
         allowScripts: false,
         theme: 'light',
         meta: htmlItem,
@@ -4441,22 +4281,23 @@ test('browser Quick Look renders Markdown safely with source toggle & continuati
   const frame1 = el('ql-body').querySelector('iframe.ql-html-frame');
   assert.ok(frame1);
   assert.equal(frame1.getAttribute('sandbox'), '');
-  assert.equal(frame1.getAttribute('src'), 'http://127.0.0.1:42001/html/tok1/widget.html');
+  assert.equal(frame1.getAttribute('referrerpolicy'), 'no-referrer');
+  assert.equal(frame1.getAttribute('src'), null);
+  assert.equal(
+    frame1.getAttribute('srcdoc'),
+    '<!doctype html><html data-theme="light"><body><h1>Static</h1></body></html>'
+  );
 
-  // Toggle interactive scripts -> revokes tok1 and requests allowScripts: true with sandbox="allow-scripts" (never allow-same-origin).
+  // Toggle interactive scripts -> requests allowScripts: true with sandbox="allow-scripts" (never allow-same-origin) and updates srcdoc.
   const scriptBtn = el('ql-body').querySelector('.ql-html-script-toggle');
   scriptBtn.click();
-  const revokeTok1 = env.posted.find((m) => m.params?.name === 'revoke_media_stream' && m.params?.arguments?.token === 'tok1');
-  assert.ok(revokeTok1, 'toggling scripts must revoke previous HTML token');
-  reply(env, revokeTok1.id, { structuredContent: { ok: true, revoked: true } });
   const htmlReq2 = env.posted.filter((m) => m.params?.name === 'prepare_html_preview').at(-1);
   assert.equal(htmlReq2.params.arguments.allowScripts, true);
   reply(env, htmlReq2.id, {
     structuredContent: {
       ok: true,
       html: {
-        url: 'http://127.0.0.1:42001/html/tok2/widget.html',
-        token: 'tok2',
+        srcdoc: '<!doctype html><html data-theme="light"><body><h1>Interactive</h1></body></html>',
         allowScripts: true,
         theme: 'light',
         meta: htmlItem,
@@ -4466,20 +4307,20 @@ test('browser Quick Look renders Markdown safely with source toggle & continuati
   await flush();
   const frame2 = el('ql-body').querySelector('iframe.ql-html-frame');
   assert.equal(frame2.getAttribute('sandbox'), 'allow-scripts');
+  assert.equal(
+    frame2.getAttribute('srcdoc'),
+    '<!doctype html><html data-theme="light"><body><h1>Interactive</h1></body></html>'
+  );
 
-  // Host theme change syncs HTML preview to dark theme automatically.
+  // Host theme change syncs HTML preview to dark theme automatically via updated srcdoc.
   emitHostContext(env, { theme: 'dark' });
-  const revokeTok2 = env.posted.find((m) => m.params?.name === 'revoke_media_stream' && m.params?.arguments?.token === 'tok2');
-  assert.ok(revokeTok2, 'theme sync reload must revoke previous HTML token');
-  reply(env, revokeTok2.id, { structuredContent: { ok: true, revoked: true } });
   const htmlReqDark = env.posted.filter((m) => m.params?.name === 'prepare_html_preview').at(-1);
   assert.equal(htmlReqDark.params.arguments.theme, 'dark');
   reply(env, htmlReqDark.id, {
     structuredContent: {
       ok: true,
       html: {
-        url: 'http://127.0.0.1:42001/html/tok3/widget.html',
-        token: 'tok3',
+        srcdoc: '<!doctype html><html data-theme="dark"><body><h1>Interactive Dark</h1></body></html>',
         allowScripts: true,
         theme: 'dark',
         meta: htmlItem,
@@ -4487,6 +4328,11 @@ test('browser Quick Look renders Markdown safely with source toggle & continuati
     },
   });
   await flush();
+  const frameDark = el('ql-body').querySelector('iframe.ql-html-frame');
+  assert.equal(
+    frameDark.getAttribute('srcdoc'),
+    '<!doctype html><html data-theme="dark"><body><h1>Interactive Dark</h1></body></html>'
+  );
 
   // Switch to Source tab -> lazy-fetches preview_file_content.
   const htmlTabs = el('ql-body').querySelectorAll('.ql-doc-tab');
@@ -4502,12 +4348,11 @@ test('browser Quick Look renders Markdown safely with source toggle & continuati
   await flush();
   assert.ok(el('ql-body').querySelector('.ql-html-source .ql-code')?.textContent.includes('<h1>Hi</h1>'));
 
-  // Closing Quick Look clears iframe src and revokes tok3.
+  // Closing Quick Look clears iframe srcdoc without invoking revoke_media_stream.
   const frame3 = el('ql-body').querySelector('iframe.ql-html-frame');
   el('btn-ql-close').click();
   await flush();
-  assert.equal(frame3.getAttribute('src'), null);
-  assert.ok(env.posted.some((m) => m.params?.name === 'revoke_media_stream' && m.params?.arguments?.token === 'tok3'));
+  assert.equal(frame3.getAttribute('srcdoc'), null);
 
   // 3) In artifacts mode (Generative UI outputs), HTML Quick Look defaults to allowScripts: true.
   emitToolResult(env, {
@@ -4523,6 +4368,11 @@ test('browser Quick Look renders Markdown safely with source toggle & continuati
   env.emitWindowEvent('keydown', { key: ' ', target: el('list-container'), preventDefault() {} });
   const artHtmlReq = env.posted.filter((m) => m.params?.name === 'prepare_html_preview').at(-1);
   assert.equal(artHtmlReq.params.arguments.allowScripts, true, 'artifacts mode should enable sandboxed scripts by default');
+  assert.equal(
+    env.posted.filter((m) => m.params?.name === 'revoke_media_stream').length,
+    0,
+    'HTML Quick Look must never invoke revoke_media_stream'
+  );
 });
 
 test('browser Quick Look clears qlBody/qlMeta after close animations, wires context menu onTeardown, fixes toast WAAPI translate, and backfills image natural dimensions', async () => {

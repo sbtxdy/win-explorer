@@ -43,10 +43,6 @@ export const TARGETS = [
     pageScripts: [
       'ui/browser/state.js',
       'ui/browser/quick-look-shared.js',
-      'ui/browser/pdf-preview.js',
-      'ui/browser/sqlite-preview.js',
-      'ui/browser/archive-preview.js',
-      'ui/browser/media-preview.js',
       'ui/browser/doc-preview.js',
       'ui/browser/render.js',
       'ui/browser/events.js',

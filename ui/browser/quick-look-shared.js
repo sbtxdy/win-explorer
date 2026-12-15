@@ -1,4 +1,4 @@
-// Shared Quick Look helpers used exclusively by the browser card and its 4 previewers.
+// Shared Quick Look helpers used exclusively by the browser card.
 
 function getQuickLookItemExt(item) {
   if (!item) return '';

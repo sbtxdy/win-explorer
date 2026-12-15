@@ -13,6 +13,7 @@ import {
   disposeActivePickers,
   getCachedWindowsDrives,
   getWindowsDrivesFast,
+  isCloudPlaceholder,
   openFolderInSystemExplorer,
   openTerminalInDir,
   openWithDefaultApp,
@@ -681,4 +682,32 @@ test('server/shell.mjs depends directly on win-shell-helper.ps1 (-STA) with no n
     false,
     'server/shell.mjs depends directly on server/win-shell-helper.ps1 (-STA); do not restore non-PS fallback chains'
   );
+});
+
+test('isCloudPlaceholder delegates to winShell is_cloud_placeholder with 5000ms timeout and boolean coercion', async (t) => {
+  if (process.platform !== 'win32') return t.skip('Windows shell actions');
+  const calls = [];
+  const responses = [
+    { ok: true, action: 'is_cloud_placeholder', isCloudPlaceholder: true },
+    { ok: true, action: 'is_cloud_placeholder', isCloudPlaceholder: false },
+    { ok: true, action: 'is_cloud_placeholder' },
+  ];
+  t.mock.method(winShell, 'send', async (action, payload, timeoutMs) => {
+    calls.push([action, payload, timeoutMs]);
+    return responses.shift();
+  });
+
+  assert.equal(await isCloudPlaceholder('C:\\OneDrive\\cloud-only.png'), true);
+  assert.equal(await isCloudPlaceholder('C:\\local\\normal.txt'), false);
+  assert.equal(await isCloudPlaceholder('C:\\local\\missing.txt'), false);
+  assert.deepEqual(calls, [
+    ['is_cloud_placeholder', { path: 'C:\\OneDrive\\cloud-only.png' }, 5000],
+    ['is_cloud_placeholder', { path: 'C:\\local\\normal.txt' }, 5000],
+    ['is_cloud_placeholder', { path: 'C:\\local\\missing.txt' }, 5000],
+  ]);
+
+  t.mock.method(winShell, 'send', async () => {
+    throw new Error('Win32 Shell helper request timed out (is_cloud_placeholder)');
+  });
+  await assert.rejects(() => isCloudPlaceholder('C:\\OneDrive\\hung.txt'), /timed out/);
 });

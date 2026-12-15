@@ -47,12 +47,6 @@ const TOOL_PATH_POLICY = {
   rename_entry: { pathMode: 'literal-only', remoteMode: 'direct' },
   trash_entries: { pathMode: 'literal-only', remoteMode: 'direct' },
   preview_file_content: { pathMode: 'literal-only', remoteMode: 'direct' },
-  inspect_pdf_file: { pathMode: 'literal-only', remoteMode: 'direct' },
-  render_pdf_page: { pathMode: 'literal-only', remoteMode: 'direct' },
-  inspect_sqlite_file: { pathMode: 'literal-only', remoteMode: 'direct' },
-  list_archive_entries: { pathMode: 'literal-only', remoteMode: 'direct' },
-  read_archive_entry: { pathMode: 'literal-only', remoteMode: 'direct' },
-  prepare_media_stream: { pathMode: 'literal-only', remoteMode: 'direct' },
   prepare_html_preview: { pathMode: 'literal-only', remoteMode: 'direct' },
   get_git_diff: { pathMode: 'literal-only', remoteMode: 'direct' },
   open_folder_in_explorer: { pathMode: 'literal-only', remoteMode: 'direct' },
@@ -69,7 +63,6 @@ const TOOL_PATH_POLICY = {
 
   // Non-path tools (no filesystem path parameters)
   get_recent_artifacts: { pathMode: 'no-path', remoteMode: 'none' },
-  revoke_media_stream: { pathMode: 'no-path', remoteMode: 'none' },
   manage_pasted_cache: { pathMode: 'no-path', remoteMode: 'none' },
   copy_text_to_clipboard: { pathMode: 'no-path', remoteMode: 'none' },
 };
@@ -638,25 +631,7 @@ test('CF_HDROP clipboard files and all TOOLS path-probing tools stay async and b
   assertToolPolicyRegistryComplete();
   t.after(() => resetRemoteProbeState());
   const tmpDir = useTempDir(t);
-  let mediaRegisterCalls = 0;
-  let pdfRenderCalls = 0;
-  const h = createToolHarness(tmpDir, {
-    mediaServer: {
-      registerFile: async () => {
-        mediaRegisterCalls += 1;
-        throw new Error('mediaServer.registerFile must not run on unreachable offline paths');
-      },
-      registerHtmlFile: async () => {
-        mediaRegisterCalls += 1;
-        throw new Error('mediaServer.registerHtmlFile must not run on unreachable offline paths');
-      },
-      revokeToken: () => false,
-    },
-  });
-  h.shell.renderPdfPage = async () => {
-    pdfRenderCalls += 1;
-    throw new Error('shell.renderPdfPage must not run on unreachable offline paths');
-  };
+  const h = createToolHarness(tmpDir);
   h.setDrivesMock([
     { letter: 'C', path: 'C:\\', driveType: 'fixed' },
     { letter: 'Z', path: 'Z:\\', driveType: 'network' },
@@ -860,54 +835,6 @@ test('CF_HDROP clipboard files and all TOOLS path-probing tools stay async and b
       },
     },
     {
-      tool: 'inspect_pdf_file',
-      run: () => h.handle('inspect_pdf_file', { path: 'Z:\\offline\\doc.pdf' }),
-      check: (res) => {
-        assert.equal(res.isError, true);
-        assert.match(res.content[0].text, /文件或目录不存在/);
-      },
-    },
-    {
-      tool: 'render_pdf_page',
-      run: () => h.handle('render_pdf_page', { path: 'Z:\\offline\\doc.pdf', pageIndex: 0, maxDim: 640 }),
-      check: (res) => {
-        assert.equal(res.isError, true);
-        assert.match(res.content[0].text, /文件或目录不存在|网络路径 PDF/);
-      },
-    },
-    {
-      tool: 'inspect_sqlite_file',
-      run: () => h.handle('inspect_sqlite_file', { path: 'Z:\\offline\\data.sqlite' }),
-      check: (res) => {
-        assert.equal(res.isError, true);
-        assert.match(res.content[0].text, /数据库文件不存在/);
-      },
-    },
-    {
-      tool: 'list_archive_entries',
-      run: () => h.handle('list_archive_entries', { path: 'Z:\\offline\\pack.zip' }),
-      check: (res) => {
-        assert.equal(res.isError, true);
-        assert.match(res.content[0].text, /文件或目录不存在/);
-      },
-    },
-    {
-      tool: 'read_archive_entry',
-      run: () => h.handle('read_archive_entry', { path: 'Z:\\offline\\pack.zip', entryPath: 'a.txt' }),
-      check: (res) => {
-        assert.equal(res.isError, true);
-        assert.match(res.content[0].text, /文件或目录不存在/);
-      },
-    },
-    {
-      tool: 'prepare_media_stream',
-      run: () => h.handle('prepare_media_stream', { path: 'Z:\\offline\\clip.mp4' }),
-      check: (res) => {
-        assert.equal(res.isError, true);
-        assert.match(res.content[0].text, /音视频文件不存在/);
-      },
-    },
-    {
       tool: 'prepare_html_preview',
       run: () => h.handle('prepare_html_preview', { path: 'Z:\\offline\\widget.html' }),
       check: (res) => {
@@ -1054,8 +981,6 @@ test('CF_HDROP clipboard files and all TOOLS path-probing tools stay async and b
     .filter((name) => TOOL_PATH_POLICY[name].remoteMode !== 'none')
     .sort();
   assert.deepEqual([...coveredRemoteTools].sort(), expectedRemoteTools);
-  assert.equal(mediaRegisterCalls, 0);
-  assert.equal(pdfRenderCalls, 0);
   assert.deepEqual(remoteSyncHits, [], 'zero fs.existsSync/statSync/lstatSync calls allowed on remote paths');
 });
 
@@ -1884,43 +1809,16 @@ test('list_directory saveSort merges state lock and degrades gracefully alongsid
 test('all TOOLS enforce their classified literalOnly vs suffix-stripping path contract', async (t) => {
   assertToolPolicyRegistryComplete();
   const tmpDir = useTempDir(t);
-  let mediaRegisterCalls = 0;
-  let pdfRenderCalls = 0;
-  const h = createToolHarness(tmpDir, {
-    drives: SAMPLE_DRIVES,
-    mediaServer: {
-      registerFile: async () => {
-        mediaRegisterCalls += 1;
-        return { kind: 'video', url: 'http://127.0.0.1:1/x', token: 'tok', mime: 'video/mp4' };
-      },
-      registerHtmlFile: async () => {
-        mediaRegisterCalls += 1;
-        return { kind: 'html', url: 'http://127.0.0.1:1/h', token: 'htok', mime: 'text/html; charset=utf-8', allowScripts: false, theme: 'light' };
-      },
-      revokeToken: () => false,
-    },
-  });
-  h.shell.renderPdfPage = async () => {
-    pdfRenderCalls += 1;
-    return { dataUrl: 'data:image/png;base64,AAAA', width: 10, height: 10, pageCount: 1, pageIndex: 0 };
-  };
+  const h = createToolHarness(tmpDir, { drives: SAMPLE_DRIVES });
 
   // Sibling targets WITHOUT #L / :line siblings on disk.
   const siblingFile = path.join(tmpDir, 'note.txt');
   const siblingDir = path.join(tmpDir, 'sub');
   const siblingPng = path.join(tmpDir, 'shot.png');
-  const siblingPdf = path.join(tmpDir, 'doc.pdf');
-  const siblingDb = path.join(tmpDir, 'data.sqlite');
-  const siblingZip = path.join(tmpDir, 'pack.zip');
-  const siblingMp4 = path.join(tmpDir, 'clip.mp4');
   const siblingHtml = path.join(tmpDir, 'page.html');
   fs.writeFileSync(siblingFile, 'hello sibling\nline 2', 'utf8');
   fs.mkdirSync(siblingDir);
   fs.writeFileSync(siblingPng, ONE_PX_PNG);
-  fs.writeFileSync(siblingPdf, '%PDF-1.4\n%%EOF\n', 'ascii');
-  fs.writeFileSync(siblingDb, 'SQLite format 3\0', 'ascii');
-  fs.writeFileSync(siblingZip, 'PK\x05\x06' + '\0'.repeat(18), 'latin1');
-  fs.writeFileSync(siblingMp4, Buffer.from('00000018667479706d703432', 'hex'));
   fs.writeFileSync(siblingHtml, '<h1>hi</h1>', 'utf8');
 
   // Real literal #L1 / #L1-L5 files alongside a base file (Windows permits '#' in filenames).
@@ -2064,12 +1962,6 @@ test('all TOOLS enforce their classified literalOnly vs suffix-stripping path co
     ['rename_entry', (s) => ({ path: `${siblingFile}${s}`, newName: 'hijacked.txt' })],
     ['trash_entries', (s) => ({ paths: [`${siblingFile}${s}`] })],
     ['preview_file_content', (s) => ({ path: `${siblingFile}${s}` })],
-    ['inspect_pdf_file', (s) => ({ path: `${siblingPdf}${s}` })],
-    ['render_pdf_page', (s) => ({ path: `${siblingPdf}${s}`, pageIndex: 0, maxDim: 640 })],
-    ['inspect_sqlite_file', (s) => ({ path: `${siblingDb}${s}` })],
-    ['list_archive_entries', (s) => ({ path: `${siblingZip}${s}` })],
-    ['read_archive_entry', (s) => ({ path: `${siblingZip}${s}`, entryPath: 'a.txt' })],
-    ['prepare_media_stream', (s) => ({ path: `${siblingMp4}${s}` })],
     ['prepare_html_preview', (s) => ({ path: `${siblingHtml}${s}` })],
     ['open_folder_in_explorer', (s) => ({ path: `${siblingDir}${s}` })],
     ['open_in_system', (s) => ({ path: `${siblingFile}${s}` })],
@@ -2165,8 +2057,6 @@ test('all TOOLS enforce their classified literalOnly vs suffix-stripping path co
   assert.equal(fs.existsSync(path.join(tmpDir, 'hijacked.txt')), false);
   assert.equal(h.calls.filter((c) => c[0] === 'move_to_recycle_bin').length, 0);
   assert.equal(h.stateStore.getState().pinnedPaths.length, 0);
-  assert.equal(mediaRegisterCalls, 0);
-  assert.equal(pdfRenderCalls, 0);
 
   // Real literal #L1 / #L1-L5 files on disk are operated on accurately by literalOnly tools without hitting real.txt.
   const previewL1 = await h.handle('preview_file_content', { path: realLiteralL1 });
@@ -2299,73 +2189,50 @@ test('get_git_diff and refresh_inline_files (git mode) handle case-mismatched Wi
   );
 });
 
-test('render_pdf_page rejects local symlink resolving to remote UNC path without invoking local renderer', async (t) => {
-  t.after(() => resetRemoteProbeState());
+test('prepare_html_preview returns zero-port srcdoc with CSP/theme shim and enforces 512 KiB, extension, and cloud placeholder guards', async (t) => {
   const tmpDir = useTempDir(t);
   const h = createToolHarness(tmpDir, { drives: SAMPLE_DRIVES });
-  let renderCalls = 0;
-  h.shell.renderPdfPage = async () => {
-    renderCalls += 1;
-    return { dataUrl: 'data:image/png;base64,AAAA', width: 320, height: 240, pageCount: 1, pageIndex: 0 };
-  };
+  const toolSchema = TOOLS.find((tool) => tool.name === 'prepare_html_preview');
+  assert.deepEqual(toolSchema?._meta?.ui?.visibility, ['app']);
+  assert.match(toolSchema.description, /srcdoc/);
 
-  const localPdf = path.join(tmpDir, 'linked.pdf');
-  const symlinkPdf = path.join(tmpDir, 'symlink-to-unc.pdf');
-  fs.writeFileSync(localPdf, '%PDF-1.4\n%%EOF\n', 'ascii');
-  fs.writeFileSync(symlinkPdf, '%PDF-1.4\n%%EOF\n', 'ascii');
+  const htmlFile = path.join(tmpDir, 'widget.html');
+  const oversizedFile = path.join(tmpDir, 'oversized.html');
+  const txtFile = path.join(tmpDir, 'note.txt');
+  fs.writeFileSync(htmlFile, '<!DOCTYPE html><html data-class="keep"><head></head><body><h1>Zero Port</h1></body></html>', 'utf8');
+  fs.writeFileSync(oversizedFile, Buffer.alloc(512 * 1024 + 64, 0x20));
+  fs.writeFileSync(txtFile, 'plain text', 'utf8');
 
-  const origRealpath = fs.promises.realpath;
-  const origLstat = fs.promises.lstat;
-  const origStat = fs.promises.stat;
-  const origReadlink = fs.promises.readlink;
-  const sameTarget = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+  const staticRes = await h.handle('prepare_html_preview', { path: htmlFile, allowScripts: false, theme: 'light' });
+  assert.equal(staticRes.isError, undefined);
+  assert.equal(staticRes.structuredContent.ok, true);
+  assert.equal(staticRes.structuredContent.html.allowScripts, false);
+  assert.equal(staticRes.structuredContent.html.theme, 'light');
+  assert.equal('url' in staticRes.structuredContent.html, false);
+  assert.equal('token' in staticRes.structuredContent.html, false);
+  assert.ok(staticRes.structuredContent.html.srcdoc.includes('<meta http-equiv="Content-Security-Policy"'));
+  assert.equal(staticRes.structuredContent.html.srcdoc.includes('script-src'), false);
+  assert.ok(staticRes.structuredContent.html.srcdoc.includes('<html data-class="keep" class="light">'));
 
-  t.mock.method(fs.promises, 'realpath', async (target, ...rest) => {
-    if (sameTarget(target, localPdf) || sameTarget(target, symlinkPdf)) {
-      return '\\\\nas\\share\\a.pdf';
-    }
-    return origRealpath(target, ...rest);
-  });
-  t.mock.method(fs.promises, 'lstat', async (target, ...rest) => {
-    if (sameTarget(target, symlinkPdf)) {
-      return {
-        isSymbolicLink: () => true,
-        isDirectory: () => false,
-        size: 1024,
-        mtimeMs: Date.now(),
-      };
-    }
-    return origLstat(target, ...rest);
-  });
-  t.mock.method(fs.promises, 'stat', async (target, ...rest) => {
-    if (sameTarget(target, symlinkPdf)) {
-      return {
-        isSymbolicLink: () => false,
-        isDirectory: () => false,
-        size: 1024,
-        mtimeMs: Date.now(),
-      };
-    }
-    return origStat(target, ...rest);
-  });
-  t.mock.method(fs.promises, 'readlink', async (target, ...rest) => {
-    if (sameTarget(target, symlinkPdf)) {
-      return '\\\\nas\\share\\a.pdf';
-    }
-    return origReadlink(target, ...rest);
-  });
+  const scriptRes = await h.handle('prepare_html_preview', { path: htmlFile, allowScripts: true, theme: 'dark' });
+  assert.equal(scriptRes.isError, undefined);
+  assert.equal(scriptRes.structuredContent.html.allowScripts, true);
+  assert.equal(scriptRes.structuredContent.html.theme, 'dark');
+  assert.ok(scriptRes.structuredContent.html.srcdoc.includes('tailwindcss.min.js'));
+  assert.ok(scriptRes.structuredContent.html.srcdoc.includes('<html data-class="keep" class="dark">'));
 
-  // 1) Local path whose realpath resolves to UNC \\nas\share\a.pdf.
-  const res1 = await h.handle('render_pdf_page', { path: localPdf, pageIndex: 0, maxDim: 640 });
-  assert.equal(res1.isError, true);
-  assert.match(res1.content[0].text, /网络路径 PDF 暂不进行本地逐页渲染/);
+  const hugeRes = await h.handle('prepare_html_preview', { path: oversizedFile });
+  assert.equal(hugeRes.isError, true);
+  assert.match(hugeRes.content[0].text, /超过 512 KiB/);
 
-  // 2) Local symlink (lstat.isSymbolicLink() === true + readlink/realpath -> \\nas\share\a.pdf).
-  const res2 = await h.handle('render_pdf_page', { path: symlinkPdf, pageIndex: 0, maxDim: 640 });
-  assert.equal(res2.isError, true);
-  assert.match(res2.content[0].text, /网络路径 PDF 暂不进行本地逐页渲染/);
+  const badExtRes = await h.handle('prepare_html_preview', { path: txtFile });
+  assert.equal(badExtRes.isError, true);
+  assert.match(badExtRes.content[0].text, /不支持的 HTML 预览格式/);
 
-  assert.equal(renderCalls, 0, 'shell.renderPdfPage must never run when resolved target is a remote UNC path');
+  h.shell.isCloudPlaceholder = async () => true;
+  const cloudRes = await h.handle('prepare_html_preview', { path: htmlFile });
+  assert.equal(cloudRes.isError, true);
+  assert.match(cloudRes.content[0].text, /OneDrive.*占位/);
 });
 
 test('inline paths retain line references and refresh exact paths after removal', async (t) => {

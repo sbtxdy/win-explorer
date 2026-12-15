@@ -88,8 +88,6 @@
   --surface-stage: light-dark(#efeff4, #0d0d0f);
   --surface-backdrop: light-dark(rgba(0, 0, 0, 0.28), rgba(0, 0, 0, 0.58));
   --surface-backdrop-clear: rgba(0, 0, 0, 0);
-  --surface-media-black: #000000;
-  --surface-paper: #ffffff;
   --scrollbar-thumb: light-dark(#86868b, #7c7c82);
 
   /* 3. Semantic tint surfaces (reserved strictly for status/alerts/accent) */
@@ -181,12 +179,10 @@
   --shadow-menu-lg: light-dark(rgba(0, 0, 0, 0.11), rgba(0, 0, 0, 0.48));
   --shadow-menu-sm: light-dark(rgba(0, 0, 0, 0.05), rgba(0, 0, 0, 0.28));
   --shadow-lg-color: light-dark(rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0.62));
-  --shadow-paper-color: light-dark(rgba(0, 0, 0, 0.10), rgba(0, 0, 0, 0.45));
   --shadow-xs: 0 1px 2px var(--shadow-menu-sm);
   --shadow-sm: 0 2px 8px var(--shadow-menu-sm), 0 1px 2px var(--shadow-menu-sm);
   --shadow-menu: 0 12px 32px var(--shadow-menu-lg), 0 2px 8px var(--shadow-menu-sm);
   --shadow-lg: 0 22px 54px var(--shadow-lg-color), 0 4px 12px var(--shadow-menu-sm);
-  --shadow-paper: 0 4px 18px var(--shadow-paper-color);
   --shadow-glass-sticky: 0 6px 14px -8px var(--shadow-menu-sm), inset 0 -1px 0 var(--border-hairline);
 
   /* 10. 8pt spacing scale */
@@ -369,7 +365,7 @@ html[data-theme="dark"] {
   box-sizing: border-box;
 }
 
-:where(html, body, .list, .list-container, .q-body, .ctx-menu, .win-modal-body, .diff-body, .ql-sqlite-table-scroll, .ql-archive-content, .ql-pdf-page-wrap, .prefs-bar, .ref-files-bar, .extra-files-bar) {
+:where(html, body, .list, .list-container, .q-body, .ctx-menu, .win-modal-body, .diff-body, .prefs-bar, .ref-files-bar, .extra-files-bar) {
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb) transparent;
 }

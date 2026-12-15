@@ -77,26 +77,42 @@ test('all UI JS source files dynamically discovered under ui/ use top-level func
   }
 });
 
-test('dist/inline.html and dist/question.html keep browser-only Quick Look previewers isolated in dist/app.html', () => {
+test('dist/inline.html and dist/question.html keep browser-only Quick Look previewers isolated in dist/app.html and removed heavy engines stay absent', () => {
   const browserOnlyMarkers = [
-    'list_archive_entries',
-    'read_archive_entry',
-    'ql-archive-view',
+    'prepare_html_preview',
+    'ql-html-wrap',
+    'ql-md-view',
+    'runQuickLookToolCall',
+  ];
+  const removedPreviewMarkers = [
     'inspect_pdf_file',
     'render_pdf_page',
     'ql-pdf-view',
     'inspect_sqlite_file',
+    'ql-sqlite-',
+    'list_archive_entries',
+    'read_archive_entry',
+    'ql-archive-view',
     'prepare_media_stream',
-    'runQuickLookToolCall',
+    'revoke_media_stream',
+    'ql-media-wrap',
   ];
-  const appHtml = fs.readFileSync(path.join(PLUGIN_ROOT, 'dist', 'app.html'), 'utf8');
+  const bundles = {
+    'app.html': fs.readFileSync(path.join(PLUGIN_ROOT, 'dist', 'app.html'), 'utf8'),
+    'inline.html': fs.readFileSync(path.join(PLUGIN_ROOT, 'dist', 'inline.html'), 'utf8'),
+    'question.html': fs.readFileSync(path.join(PLUGIN_ROOT, 'dist', 'question.html'), 'utf8'),
+  };
   for (const marker of browserOnlyMarkers) {
-    assert.ok(appHtml.includes(marker), `dist/app.html should include ${marker}`);
+    assert.ok(bundles['app.html'].includes(marker), `dist/app.html should include ${marker}`);
   }
   for (const bundle of ['inline.html', 'question.html']) {
-    const html = fs.readFileSync(path.join(PLUGIN_ROOT, 'dist', bundle), 'utf8');
     for (const marker of browserOnlyMarkers) {
-      assert.equal(html.includes(marker), false, `dist/${bundle} must not bundle ${marker}`);
+      assert.equal(bundles[bundle].includes(marker), false, `dist/${bundle} must not bundle ${marker}`);
+    }
+  }
+  for (const [bundle, html] of Object.entries(bundles)) {
+    for (const marker of removedPreviewMarkers) {
+      assert.equal(html.includes(marker), false, `dist/${bundle} must not include removed preview marker ${marker}`);
     }
   }
 });
@@ -466,7 +482,7 @@ test('build-ui enforces single-pass substitution, closing-tag guards, comment st
   );
   assert.throws(
     () => validateAppToolCalls(
-      [{ relPath: 'ui/browser/media.js', code: "runQuickLookToolCall(\n  item,\n  seq,\n  'model_only_tool',\n  {}\n);" }],
+      [{ relPath: 'ui/browser/doc.js', code: "runQuickLookToolCall(\n  item,\n  seq,\n  'model_only_tool',\n  {}\n);" }],
       tools
     ),
     /model_only_tool/

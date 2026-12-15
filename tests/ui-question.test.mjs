@@ -3710,3 +3710,161 @@ test('WP5: edit-resubmit validates locally, allowCustom=false drops files on res
   assert.match(cssText, /\.img-lightbox-img\s*\{[^}]*max-height:\s*100%;/s);
   assert.match(cssText, /\.img-lightbox-img\s*\{[^}]*min-height:\s*0;/s);
 });
+
+test('question card unlocked status message distinguishes message delivery vs non-message delivery on initial submit and retry', async () => {
+  const setupCard = async (cardId) => {
+    const env = createPageSandbox(getTarget('question'));
+    answerInitialize(env, { message: {} });
+    await flush();
+    const card = {
+      cardId,
+      title: 'unlocked 文案区分测试',
+      questions: [
+        {
+          id: 'q1',
+          prompt: '选择一个方案',
+          type: 'single',
+          recommended: 'a',
+          options: [
+            { value: 'a', label: '方案 A' },
+            { value: 'b', label: '方案 B' },
+          ],
+        },
+      ],
+    };
+    emitToolResult(env, { card, submission: null });
+    const initState = env.posted.filter((m) => m.params?.name === 'get_question_state').at(-1);
+    reply(env, initState.id, { structuredContent: { submission: null } });
+    await flush();
+    return env;
+  };
+
+  const replyPrepare = async (env, deliveryId) => {
+    const prep = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
+    assert.equal(prep.params.arguments.phase, 'prepare');
+    reply(env, prep.id, {
+      structuredContent: {
+        ok: true,
+        alreadySubmitted: false,
+        formattedText: '回答 A',
+        submission: {
+          deliveryId,
+          deliveredVia: 'pending',
+          answers: { q1: { selected: ['a'] } },
+          extraFiles: [],
+          formattedText: '回答 A',
+        },
+      },
+    });
+    await flush();
+  };
+
+  // 1) Initial submit hits unlocked with deliveredVia === 'message' -> "已解锁修改回答"
+  {
+    const env = await setupCard('qcard_unlocked_init_msg');
+    env.elements.get('btn-submit').click();
+    await replyPrepare(env, 'del-init-msg');
+    const msgReq = env.posted.filter((m) => m.method === 'ui/message').at(-1);
+    reply(env, msgReq.id, {});
+    await flush();
+
+    const commitReq = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
+    assert.equal(commitReq.params.arguments.phase, 'commit');
+    assert.equal(commitReq.params.arguments.deliveredVia, 'message');
+    reply(env, commitReq.id, { isError: true, content: [{ type: 'text', text: '未找到对应的提问卡片定义，请重试或直接回复' }] });
+    await flush();
+
+    const syncReq = env.posted.filter((m) => m.params?.name === 'get_question_state').at(-1);
+    reply(env, syncReq.id, { structuredContent: { submission: null } });
+    await flush();
+
+    assert.equal(env.elements.get('status-bar').textContent, '服务端无此投递记录，已解锁修改回答');
+  }
+
+  // 2) Initial submit hits unlocked with deliveredVia === 'failed' -> "已解锁重试与修改"
+  {
+    const env = await setupCard('qcard_unlocked_init_fail');
+    env.elements.get('btn-submit').click();
+    await replyPrepare(env, 'del-init-fail');
+    const msgReq = env.posted.filter((m) => m.method === 'ui/message').at(-1);
+    reply(env, msgReq.id, { isError: true });
+    await flush();
+    const copyReq = env.posted.filter((m) => m.params?.name === 'copy_text_to_clipboard').at(-1);
+    assert.ok(copyReq);
+    reply(env, copyReq.id, { isError: true, content: [{ type: 'text', text: '剪贴板不可用' }] });
+    await flush();
+
+    const commitReq = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
+    assert.equal(commitReq.params.arguments.phase, 'commit');
+    assert.equal(commitReq.params.arguments.deliveredVia, 'failed');
+    reply(env, commitReq.id, { isError: true, content: [{ type: 'text', text: '未找到对应的提问卡片定义，请重试或直接回复' }] });
+    await flush();
+
+    const syncReq = env.posted.filter((m) => m.params?.name === 'get_question_state').at(-1);
+    reply(env, syncReq.id, { structuredContent: { submission: null } });
+    await flush();
+
+    assert.equal(env.elements.get('status-bar').textContent, '服务端无此投递记录，已解锁重试与修改');
+  }
+
+  // 3) Retry path hits unlocked with state.submission.deliveredVia === 'message' -> "已解锁修改回答", keeps submission & hides retry
+  {
+    const env = await setupCard('qcard_unlocked_retry_msg');
+    env.elements.get('btn-submit').click();
+    await replyPrepare(env, 'del-retry-msg');
+    const msgReq = env.posted.filter((m) => m.method === 'ui/message').at(-1);
+    reply(env, msgReq.id, {});
+    await flush();
+
+    const commitTransient = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
+    reply(env, commitTransient.id, { isError: true, content: [{ type: 'text', text: '临时写入失败' }] });
+    await flush();
+    assert.equal(env.elements.get('btn-retry-delivery').style.display, 'inline-flex');
+    assert.equal(env.elements.get('btn-edit-answer').disabled, true);
+
+    env.elements.get('btn-retry-delivery').click();
+    const commitEvict = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
+    reply(env, commitEvict.id, { isError: true, content: [{ type: 'text', text: '未找到对应的提问卡片定义，请重试或直接回复' }] });
+    await flush();
+    const syncReq = env.posted.filter((m) => m.params?.name === 'get_question_state').at(-1);
+    reply(env, syncReq.id, { structuredContent: { submission: null } });
+    await flush();
+
+    assert.equal(env.elements.get('status-bar').textContent, '服务端无此投递记录，已解锁修改回答');
+    assert.equal(env.elements.get('btn-edit-answer').disabled, false);
+    assert.equal(env.elements.get('btn-retry-delivery').style.display, 'none');
+  }
+
+  // 4) Retry path hits unlocked with state.submission.deliveredVia === 'failed' -> "已解锁重试与修改", keeps retry available
+  {
+    const env = await setupCard('qcard_unlocked_retry_fail');
+    env.elements.get('btn-submit').click();
+    await replyPrepare(env, 'del-retry-fail');
+    const msgReq = env.posted.filter((m) => m.method === 'ui/message').at(-1);
+    reply(env, msgReq.id, { isError: true });
+    await flush();
+    const copyReq = env.posted.filter((m) => m.params?.name === 'copy_text_to_clipboard').at(-1);
+    reply(env, copyReq.id, { isError: true, content: [{ type: 'text', text: '剪贴板不可用' }] });
+    await flush();
+
+    const commitTransient = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
+    assert.equal(commitTransient.params.arguments.deliveredVia, 'failed');
+    reply(env, commitTransient.id, { isError: true, content: [{ type: 'text', text: '临时写入失败' }] });
+    await flush();
+    assert.equal(env.elements.get('btn-retry-delivery').style.display, 'inline-flex');
+    assert.equal(env.elements.get('btn-edit-answer').disabled, true);
+
+    env.elements.get('btn-retry-delivery').click();
+    const commitEvict = env.posted.filter((m) => m.params?.name === 'submit_question_answer').at(-1);
+    reply(env, commitEvict.id, { isError: true, content: [{ type: 'text', text: '未找到对应的提问卡片定义，请重试或直接回复' }] });
+    await flush();
+    const syncReq = env.posted.filter((m) => m.params?.name === 'get_question_state').at(-1);
+    reply(env, syncReq.id, { structuredContent: { submission: null } });
+    await flush();
+
+    assert.equal(env.elements.get('status-bar').textContent, '服务端无此投递记录，已解锁重试与修改');
+    assert.equal(env.elements.get('btn-edit-answer').disabled, false);
+    assert.equal(env.elements.get('btn-retry-delivery').style.display, 'inline-flex');
+    assert.equal(env.elements.get('btn-retry-delivery').textContent, '重试发送');
+  }
+});

@@ -20,6 +20,7 @@ import {
   disposeActivePickers,
   getCachedWindowsDrives,
   getWindowsDrivesFast,
+  isCloudPlaceholder,
   makeImageThumb,
   moveToRecycleBin,
   openFolderInSystemExplorer,
@@ -27,12 +28,10 @@ import {
   openWithDefaultApp,
   pickLocalFiles,
   readFilesFromSystemClipboard,
-  renderPdfPage,
   revealInSystemExplorer,
   winShell,
 } from './shell.mjs';
 import { createBrowserService } from './fs-browse.mjs';
-import { buildMediaResourceCsp, createMediaServer, resolveMediaResourceCsp } from './media-server.mjs';
 import { TOOLS, createToolHandler } from './tools/index.mjs';
 import { errorResult } from './tools/common.mjs';
 
@@ -66,14 +65,10 @@ const browserService = createBrowserService({
   getCachedDrives: getCachedWindowsDrives,
 });
 
-// Lazy-started on first audio/video Quick Look preview; binds no port at startup.
-const mediaServer = createMediaServer();
-
 const handleToolCall = createToolHandler({
   stateStore,
   questionStore,
   pastedImagesDir: PASTED_IMAGES_DIR,
-  mediaServer,
   shell: {
     warmUp: () => winShell.warmUp(),
     revealInSystemExplorer,
@@ -85,7 +80,7 @@ const handleToolCall = createToolHandler({
     readFilesFromSystemClipboard,
     pickLocalFiles,
     makeImageThumb,
-    renderPdfPage,
+    isCloudPlaceholder,
     moveToRecycleBin,
     getDrives: getWindowsDrivesFast,
     getCachedDrives: getCachedWindowsDrives,
@@ -124,6 +119,7 @@ const RESOURCE_CATALOG = [
 ];
 
 const RESOURCE_MAP = new Map(RESOURCE_CATALOG.map((r) => [r.uri, r]));
+const APP_RESOURCE_CSP = { resourceDomains: ['https://www.gstatic.com'] };
 
 const resourceHtmlCache = new Map();
 
@@ -485,9 +481,7 @@ function guardOutboundToolResult(id, result) {
     // Stage 2: Trim pageable lists and long text/diff fields deterministically.
     const arrayTargets = [
       [sc.listing, 'entries'],
-      [sc.archive, 'entries'],
       [sc.artifacts, 'items'],
-      [sc.sqlite, 'rows'],
       [sc, 'items'],
       [sc, 'entries'],
       [sc, 'rows'],
@@ -507,8 +501,6 @@ function guardOutboundToolResult(id, result) {
 
     const stringTargets = [
       [sc.preview, 'text'],
-      [sc.entry, 'text'],
-      [sc.pdf, 'text'],
       [sc.diff && typeof sc.diff === 'object' ? sc.diff : null, 'text'],
       [sc, 'diff'],
       [sc, 'text'],
@@ -638,15 +630,13 @@ async function handleMessage(msg) {
     }
 
     if (method === 'resources/list') {
-      const currentOrigin = mediaServer.getOrigin();
-      const appCsp = buildMediaResourceCsp(currentOrigin);
       sendResponse(id, {
         resources: RESOURCE_CATALOG.map((r) => ({
           uri: r.uri,
           name: r.name,
           description: r.description,
           mimeType: r.mimeType,
-          _meta: buildResourceMeta(r, r.uri === APP_URI ? appCsp : null),
+          _meta: buildResourceMeta(r, r.uri === APP_URI ? APP_RESOURCE_CSP : null),
         })),
       });
       return;
@@ -659,23 +649,13 @@ async function handleMessage(msg) {
         sendError(id, -32602, `Resource not found: ${uri}`);
         return;
       }
-      let appCsp = null;
-      if (resource.uri === APP_URI) {
-        appCsp = await resolveMediaResourceCsp(mediaServer, (err) => {
-          process.stderr.write(
-            `[win-explorer] media server failed to start; falling back without stream CSP: ${
-              err instanceof Error ? err.message : String(err)
-            }\n`
-          );
-        });
-      }
       sendResponse(id, {
         contents: [
           {
             uri,
             mimeType: APP_MIME_TYPE,
             text: readResourceHtml(resource),
-            _meta: buildResourceMeta(resource, appCsp),
+            _meta: buildResourceMeta(resource, resource.uri === APP_URI ? APP_RESOURCE_CSP : null),
           },
         ],
       });
@@ -700,7 +680,6 @@ let inFlightCount = 0;
 function cleanup() {
   abortAllInFlightRequests(new Error('MCP server shutting down'));
   disposeActivePickers();
-  mediaServer.close();
   winShell.dispose();
 }
 

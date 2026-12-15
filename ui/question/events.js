@@ -231,7 +231,13 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
       if (state.disposed || state.card !== card) return;
       if (outcome === 'saved') showStatus('投递回执已保存');
       else if (outcome === 'synced') showStatus('卡片回执已由其他视图更新，已同步最新状态');
-      else if (outcome === 'unlocked') showStatus('服务端无此投递记录，已解锁重试与修改');
+      else if (outcome === 'unlocked') {
+        showStatus(
+          state.submission?.deliveredVia === 'message'
+            ? '服务端无此投递记录，已解锁修改回答'
+            : '服务端无此投递记录，已解锁重试与修改'
+        );
+      }
       return;
     }
     const previous = retry ? state.submission : state.savedSubmission;
@@ -287,7 +293,11 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
       return;
     }
     if (saveOutcome === 'unlocked') {
-      showStatus('服务端无此投递记录，已解锁重试与修改');
+      showStatus(
+        result?.deliveredVia === 'message'
+          ? '服务端无此投递记录，已解锁修改回答'
+          : '服务端无此投递记录，已解锁重试与修改'
+      );
       return;
     }
     if (result.messageUnconfirmed) {

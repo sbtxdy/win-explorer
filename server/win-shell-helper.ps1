@@ -1314,140 +1314,6 @@ function Get-ReqPathList($req, [string]$target, [string]$actionName) {
     return ,$rawList.ToArray()
 }
 
-$script:WinRtPdfLoaded = $false
-$script:WinRtAsTaskGeneric = $null
-$script:WinRtAsTaskAction = $null
-
-function Ensure-WinRtPdfLoaded {
-    if ($script:WinRtPdfLoaded) { return }
-    Add-Type -AssemblyName System.Runtime.WindowsRuntime | Out-Null
-    [void][Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
-    [void][Windows.Data.Pdf.PdfDocument, Windows.Data.Pdf, ContentType = WindowsRuntime]
-    [void][Windows.Data.Pdf.PdfPageRenderOptions, Windows.Data.Pdf, ContentType = WindowsRuntime]
-    [void][Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Storage.Streams, ContentType = WindowsRuntime]
-    $methods = [System.WindowsRuntimeSystemExtensions].GetMethods()
-    $script:WinRtAsTaskGeneric = ($methods | Where-Object {
-        $_.Name -eq 'AsTask' -and
-        $_.IsGenericMethodDefinition -and
-        $_.GetParameters().Count -eq 1 -and
-        $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
-    }) | Select-Object -First 1
-    $script:WinRtAsTaskAction = ($methods | Where-Object {
-        $_.Name -eq 'AsTask' -and
-        (-not $_.IsGenericMethodDefinition) -and
-        $_.GetParameters().Count -eq 1 -and
-        $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction'
-    }) | Select-Object -First 1
-    if ($null -eq $script:WinRtAsTaskGeneric -or $null -eq $script:WinRtAsTaskAction) {
-        throw 'Windows Runtime AsTask helpers unavailable'
-    }
-    $script:WinRtPdfLoaded = $true
-}
-
-function Await-WinRtOp($winRtOp, [Type]$resultType) {
-    $task = $script:WinRtAsTaskGeneric.MakeGenericMethod($resultType).Invoke($null, @($winRtOp))
-    return $task.GetAwaiter().GetResult()
-}
-
-function Await-WinRtAction($winRtAction) {
-    $task = $script:WinRtAsTaskAction.Invoke($null, @($winRtAction))
-    $task.GetAwaiter().GetResult()
-}
-
-function Render-PdfPageDataUrl([string]$filePath, [int]$pageIndex, [int]$maxDim) {
-    Ensure-WinRtPdfLoaded
-    if ($pageIndex -lt 0) { $pageIndex = 0 }
-    if ($maxDim -lt 320) { $maxDim = 320 }
-    if ($maxDim -gt 2400) { $maxDim = 2400 }
-
-    $fs = $null
-    $ras = $null
-    $pdfDoc = $null
-    $page = $null
-    $memStream = $null
-    $winStream = $null
-    $netMs = $null
-    try {
-        $fs = [WinExplorerNative]::OpenFileRead($filePath)
-        $ras = [System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($fs)
-        $pdfDoc = Await-WinRtOp ([Windows.Data.Pdf.PdfDocument]::LoadFromStreamAsync($ras)) ([Windows.Data.Pdf.PdfDocument])
-        if ($null -eq $pdfDoc) { throw 'Failed to load PDF document' }
-        $pageCount = [int]$pdfDoc.PageCount
-        if ($pageCount -le 0) {
-            throw 'PDF has no renderable pages'
-        }
-        $idx = [Math]::Max(0, [Math]::Min($pageIndex, $pageCount - 1))
-        $isProtected = [bool]$pdfDoc.IsPasswordProtected
-        $page = $pdfDoc.GetPage([uint32]$idx)
-        $pw = [double]$page.Size.Width
-        $ph = [double]$page.Size.Height
-        if ($pw -le 0 -or $ph -le 0) {
-            $pw = 595.0
-            $ph = 842.0
-        }
-        $scale = [double]$maxDim / [double][Math]::Max($pw, $ph)
-        $destW = [Math]::Max(1, [uint32][Math]::Round($pw * $scale))
-        $destH = [Math]::Max(1, [uint32][Math]::Round($ph * $scale))
-
-        $opts = New-Object Windows.Data.Pdf.PdfPageRenderOptions
-        $opts.DestinationWidth = $destW
-        $opts.DestinationHeight = $destH
-
-        $memStream = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
-        Await-WinRtAction ($page.RenderToStreamAsync($memStream, $opts))
-        [void]$memStream.Seek(0)
-        $winStream = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($memStream)
-        $netMs = New-Object System.IO.MemoryStream
-        $winStream.CopyTo($netMs)
-        $pngBytes = $netMs.ToArray()
-        $mime = 'image/png'
-        $outBytes = $pngBytes
-
-        if ($pngBytes.Length -gt 1500000) {
-            $netMs.Position = 0
-            $srcImg = $null
-            try {
-                $srcImg = [System.Drawing.Image]::FromStream($netMs)
-                $jpegBytes = Save-JpegBytes $srcImg 85
-                if ($null -ne $jpegBytes) {
-                    $outBytes = $jpegBytes
-                    $mime = 'image/jpeg'
-                }
-            } finally {
-                if ($null -ne $srcImg) { $srcImg.Dispose() }
-            }
-        }
-
-        return @{
-            pageCount = $pageCount
-            pageIndex = $idx
-            isPasswordProtected = $isProtected
-            width = [int]$destW
-            height = [int]$destH
-            dataUrl = ('data:' + $mime + ';base64,' + [System.Convert]::ToBase64String($outBytes))
-        }
-    } finally {
-        if ($null -ne $netMs) { $netMs.Dispose() }
-        if ($null -ne $winStream) { $winStream.Dispose() }
-        if ($null -ne $memStream) {
-            try { $memStream.Dispose() } catch {}
-            Release-ComObj $memStream
-        }
-        if ($null -ne $page) {
-            try { $page.Dispose() } catch {}
-            Release-ComObj $page
-        }
-        if ($null -ne $pdfDoc) {
-            Release-ComObj $pdfDoc
-        }
-        if ($null -ne $ras) {
-            try { $ras.Dispose() } catch {}
-            Release-ComObj $ras
-        }
-        if ($null -ne $fs) { $fs.Dispose() }
-    }
-}
-
 function Write-B64Response($obj) {
     $json = $obj | ConvertTo-Json -Compress -Depth 6
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
@@ -1609,24 +1475,20 @@ while ($true) {
             continue
         }
 
-        if ($action -eq 'render_pdf_page') {
-            $full = Convert-ToShellPath $target
-            if (-not [WinExplorerNative]::FileExists($full)) {
-                throw "PDF file does not exist: $full"
+        if ($action -eq 'is_cloud_placeholder') {
+            if ([string]::IsNullOrWhiteSpace($target)) {
+                throw 'No path provided for is_cloud_placeholder'
             }
-            $pageIdx = if ($null -ne $req.pageIndex) { [int]$req.pageIndex } else { 0 }
-            $maxDim = if ($null -ne $req.maxDim) { [int]$req.maxDim } else { 1400 }
-            $rendered = Render-PdfPageDataUrl $full $pageIdx $maxDim
+            $full = Convert-ToShellPath $target
+            if ([string]::IsNullOrWhiteSpace($full)) {
+                throw 'No path provided for is_cloud_placeholder'
+            }
+            $isCloud = [WinExplorerNative]::IsCloudPlaceholder($full)
             Write-B64Response @{
                 id = $reqId
                 ok = $true
-                action = 'render_pdf_page'
-                pageCount = $rendered.pageCount
-                pageIndex = $rendered.pageIndex
-                isPasswordProtected = $rendered.isPasswordProtected
-                width = $rendered.width
-                height = $rendered.height
-                dataUrl = $rendered.dataUrl
+                action = 'is_cloud_placeholder'
+                isCloudPlaceholder = [bool]$isCloud
             }
             continue
         }

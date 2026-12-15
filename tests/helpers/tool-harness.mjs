@@ -13,7 +13,7 @@ export const SAMPLE_DRIVES = [
 ];
 
 
-export function createToolHarness(tmpDir, { drives, mediaServer = null } = {}) {
+export function createToolHarness(tmpDir, { drives } = {}) {
   const stateStore = createStateStore(path.join(tmpDir, 'state.json'));
   const questionStore = createQuestionStore(path.join(tmpDir, 'question-answers.json'));
   const pastedImagesDir = path.join(tmpDir, 'pasted-images');
@@ -70,6 +70,7 @@ export function createToolHarness(tmpDir, { drives, mediaServer = null } = {}) {
       calls.push(['make_image_thumb', p, opts]);
       return { dataUrl: `data:image/png;base64,${ONE_PX_PNG.toString('base64')}`, width: 1, height: 1, origWidth: 1, origHeight: 1 };
     },
+    isCloudPlaceholder: async () => false,
     moveToRecycleBin: async (paths) => {
       calls.push(['move_to_recycle_bin', paths]);
       for (const p of paths) fs.rmSync(p, { recursive: true, force: true });
@@ -82,7 +83,7 @@ export function createToolHarness(tmpDir, { drives, mediaServer = null } = {}) {
     getCachedDrives: () => cachedDrivesMock,
   };
 
-  const handle = createToolHandler({ stateStore, questionStore, pastedImagesDir, shell, browserService, mediaServer });
+  const handle = createToolHandler({ stateStore, questionStore, pastedImagesDir, shell, browserService });
   return {
     stateStore,
     questionStore,

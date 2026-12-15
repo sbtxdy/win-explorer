@@ -1,12 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import { win32 as path } from 'node:path';
-import { readQuickLookPreview, validateWindowsEntryName } from '../file-preview.mjs';
-import { MAX_PDF_RENDER_BYTES, inspectPdfFile } from '../pdf-inspect.mjs';
-import { resolveRealPathSafe } from '../preview-common.mjs';
-import { inspectSqliteFile } from '../sqlite-inspect.mjs';
-import { listArchiveFile, readArchiveEntryFile } from '../archive-inspect.mjs';
-import { MAX_HTML_PREVIEW_BYTES, getMediaKind, isHtmlExt, isMediaExt } from '../media-server.mjs';
+import { isHtmlExt, readHtmlPreview, readQuickLookPreview, validateWindowsEntryName } from '../file-preview.mjs';
 import {
   findDriveByPath,
   getRemoteProbeTimeoutMs,
@@ -15,7 +10,6 @@ import {
 } from '../fs-browse.mjs';
 import {
   APP_URI,
-  SYMLINK_TARGET_TIMEOUT_MS,
   TIMEOUT_SENTINEL,
   formatFsError,
   isFsRoot,
@@ -494,216 +488,7 @@ async function handlePreviewFileContent(args, { shell }) {
   };
 }
 
-async function handleInspectPdfFile(args, { shell }) {
-  const check = await requireExistingFile(args.path, {
-    shell,
-    dirError: '目标是文件夹，无法作为 PDF 文件读取',
-    brokenLinkError: '符号链接目标已失效，无法读取 PDF 文件',
-  });
-  if (!check.ok) return check.error;
-  const res = await inspectPdfFile(check.targetPath, {
-    knownDrives: check.knownDrives,
-    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
-    prefetchedMeta: check.meta,
-  });
-  if (!res.ok) return errorResult(res.error);
-  const pagesText = typeof res.pdf.pageCount === 'number' ? `共 ${res.pdf.pageCount} 页` : '页数未知';
-  return {
-    content: [{ type: 'text', text: `已解析 PDF（v${res.pdf.version}，${pagesText}）：${check.meta.name}` }],
-    structuredContent: { ok: true, meta: check.meta, pdf: res.pdf },
-  };
-}
-
-async function handleInspectSqliteFile(args, { shell }) {
-  const check = await requireExistingFile(args.path, {
-    shell,
-    notFoundPrefix: '数据库文件不存在',
-    dirError: '目标不是有效的 SQLite 数据库文件',
-    brokenLinkError: '目标不是有效的 SQLite 数据库文件',
-  });
-  if (!check.ok) return check.error;
-  const res = await inspectSqliteFile(check.targetPath, {
-    table: typeof args.table === 'string' ? args.table : null,
-    offset: args.offset,
-    limit: args.limit,
-    knownDrives: check.knownDrives,
-    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
-    prefetchedMeta: check.meta,
-  });
-  if (!res.ok) {
-    const fallbackCode = res.unsupportedNodeVersion
-      ? 'unsupported_node'
-      : res.remoteSkipped
-        ? 'remote_skipped'
-        : res.notSqlite
-          ? 'not_sqlite'
-          : res.tooLarge
-            ? 'too_large'
-            : null;
-    if (fallbackCode) {
-      return {
-        content: [{ type: 'text', text: res.error }],
-        structuredContent: {
-          ok: true,
-          meta: res.meta || check.meta,
-          sqlite: null,
-          fallback: { code: fallbackCode, message: res.error },
-        },
-      };
-    }
-    return errorResult(res.error || '读取 SQLite 数据库失败');
-  }
-  return {
-    content: [
-      {
-        type: 'text',
-        text: `已读取 SQLite 数据库：${check.meta.name}（${res.sqlite.tables.length} 张表/视图）`,
-      },
-    ],
-    structuredContent: {
-      ok: true,
-      meta: res.meta || check.meta,
-      sqlite: res.sqlite,
-      fallback: null,
-    },
-  };
-}
-
-async function handleRenderPdfPage(args, { shell }) {
-  const check = await requireExistingFile(args.path, {
-    shell,
-    dirError: '目标是文件夹，无法渲染 PDF 页面',
-    brokenLinkError: '符号链接目标已失效，无法渲染 PDF 页面',
-  });
-  if (!check.ok) return check.error;
-  if (path.extname(check.targetPath).toLowerCase() !== '.pdf') {
-    return errorResult('目标不是 PDF 文件');
-  }
-  if (isRemoteOrNetworkPath(check.targetPath, check.knownDrives)) {
-    return errorResult('网络路径 PDF 暂不进行本地逐页渲染，请查看提取文本或使用系统默认程序打开');
-  }
-  const realCheck = await resolveRealPathSafe(check.targetPath, {
-    knownDrives: check.knownDrives,
-    knownIsSymlink: typeof check.meta?.isSymlink === 'boolean' ? check.meta.isSymlink : undefined,
-    timeoutMs: SYMLINK_TARGET_TIMEOUT_MS,
-    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
-  });
-  if (realCheck.timedOut || realCheck.isRemote) {
-    return errorResult('网络路径 PDF 暂不进行本地逐页渲染，请查看提取文本或使用系统默认程序打开');
-  }
-  if (check.meta && check.meta.size > MAX_PDF_RENDER_BYTES) {
-    return errorResult('PDF 体积超过内置逐页渲染上限（64 MB），请使用系统默认程序打开');
-  }
-  if (!shell || typeof shell.renderPdfPage !== 'function') {
-    return errorResult('当前环境不支持 PDF 原生分页渲染，请使用系统默认程序打开');
-  }
-  const pageIndex = Number.isFinite(Number(args.pageIndex)) ? Math.max(0, Math.floor(Number(args.pageIndex))) : 0;
-  const maxDim = Number.isFinite(Number(args.maxDim))
-    ? Math.max(320, Math.min(2400, Math.floor(Number(args.maxDim))))
-    : 1400;
-  try {
-    const rendered = await shell.renderPdfPage(check.targetPath, { pageIndex, maxDim });
-    if (!rendered || !rendered.dataUrl) {
-      return errorResult('PDF 页面渲染未返回有效图像，请使用系统默认程序打开');
-    }
-    return {
-      content: [{ type: 'text', text: `已渲染 PDF 第 ${rendered.pageIndex + 1}/${rendered.pageCount} 页` }],
-      structuredContent: { ok: true, page: rendered },
-    };
-  } catch (err) {
-    return errorResult(`PDF 页面渲染失败：${err && err.message ? err.message : String(err)}`);
-  }
-}
-
-async function handleListArchiveEntries(args, { shell }) {
-  const check = await requireExistingFile(args.path, {
-    shell,
-    dirError: '目标是文件夹，无法作为压缩包打开',
-    brokenLinkError: '符号链接目标已失效，无法读取压缩包',
-  });
-  if (!check.ok) return check.error;
-  const res = await listArchiveFile(check.targetPath, {
-    maxEntries: args.maxEntries,
-    knownDrives: check.knownDrives,
-    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
-    prefetchedMeta: check.meta,
-  });
-  if (!res.ok) return errorResult(res.error);
-  const count = Array.isArray(res.entries) ? res.entries.length : 0;
-  const summary = res.unsupported
-    ? `暂不支持直接浏览该压缩包（${res.formatLabel || res.format || '未知格式'}）：${res.hint || '请使用系统默认程序打开'}`
-    : `压缩包内共 ${res.totalEntries} 项，已返回 ${count} 项${res.truncated ? '（已截断）' : ''}`;
-  return {
-    content: [{ type: 'text', text: summary }],
-    structuredContent: { ok: true, meta: check.meta, archive: res },
-  };
-}
-
-async function handleReadArchiveEntry(args, { shell }) {
-  const check = await requireExistingFile(args.path, {
-    shell,
-    dirError: '目标是文件夹，无法作为压缩包打开',
-    brokenLinkError: '符号链接目标已失效，无法读取压缩包',
-  });
-  if (!check.ok) return check.error;
-  const res = await readArchiveEntryFile(check.targetPath, args.entryPath, {
-    knownDrives: check.knownDrives,
-    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
-    prefetchedMeta: check.meta,
-  });
-  if (!res.ok) return errorResult(res.error);
-  const kindLabel = res.kind === 'image' ? '图片' : res.kind === 'text' ? '文本' : '二进制';
-  return {
-    content: [{ type: 'text', text: `已读取压缩包条目（${kindLabel}）：${res.name || args.entryPath}` }],
-    structuredContent: { ok: true, entry: res },
-  };
-}
-
-async function handlePrepareMediaStream(args, { shell, mediaServer }) {
-  const check = await requireExistingFile(args.path, {
-    shell,
-    notFoundPrefix: '音视频文件不存在',
-    dirError: '目标不是有效的音视频文件',
-    brokenLinkError: '目标不是有效的音视频文件',
-  });
-  if (!check.ok) return check.error;
-  const ext = check.meta?.ext || path.extname(check.targetPath).toLowerCase();
-  if (!isMediaExt(ext)) {
-    return errorResult(`不支持的音视频格式：${ext || '未知扩展名'}`);
-  }
-  if (!mediaServer || typeof mediaServer.registerFile !== 'function') {
-    return errorResult('当前环境不支持音视频流式预览');
-  }
-  const isRemote = isRemoteOrNetworkPath(check.targetPath, check.knownDrives);
-  let registered;
-  try {
-    registered = await mediaServer.registerFile(check.targetPath, {
-      preferInline: args.preferInline === true,
-      isRemote,
-      remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
-      knownDrives: check.knownDrives,
-    });
-  } catch (err) {
-    return errorResult(`准备音视频流失败：${err instanceof Error ? err.message : String(err)}`);
-  }
-  const kind = registered.kind || getMediaKind(check.targetPath);
-  return {
-    content: [{ type: 'text', text: `已准备${kind === 'audio' ? '音频' : '视频'}预览：${check.meta.name}` }],
-    structuredContent: {
-      ok: true,
-      media: {
-        kind,
-        ...(typeof registered.dataBase64 === 'string'
-          ? { dataBase64: registered.dataBase64 }
-          : { url: registered.url, token: registered.token }),
-        mime: registered.mime,
-        meta: check.meta,
-      },
-    },
-  };
-}
-
-async function handlePrepareHtmlPreview(args, { shell, mediaServer }) {
+async function handlePrepareHtmlPreview(args, { shell }) {
   const check = await requireExistingFile(args.path, {
     shell,
     notFoundPrefix: 'HTML 文件不存在',
@@ -715,54 +500,21 @@ async function handlePrepareHtmlPreview(args, { shell, mediaServer }) {
   if (!isHtmlExt(ext)) {
     return errorResult(`不支持的 HTML 预览格式：${ext || '未知扩展名'}`);
   }
-  if (check.meta && typeof check.meta.size === 'number' && check.meta.size > MAX_HTML_PREVIEW_BYTES) {
-    return errorResult('HTML 文件超过 4 MB 渲染预览上限，请切换源码视图或使用默认程序打开');
-  }
-  if (!mediaServer || typeof mediaServer.registerHtmlFile !== 'function') {
-    return errorResult('当前环境不支持沙箱 HTML 渲染预览');
-  }
-  const isRemote = isRemoteOrNetworkPath(check.targetPath, check.knownDrives);
-  const allowScripts = args.allowScripts === true;
-  const theme = args.theme === 'dark' ? 'dark' : 'light';
-  let registered;
-  try {
-    registered = await mediaServer.registerHtmlFile(check.targetPath, {
-      allowScripts,
-      theme,
-      isRemote,
-      remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
-      knownDrives: check.knownDrives,
-    });
-  } catch (err) {
-    return errorResult(`准备 HTML 渲染预览失败：${err instanceof Error ? err.message : String(err)}`);
-  }
+  const res = await readHtmlPreview(check.targetPath, {
+    allowScripts: args.allowScripts === true,
+    theme: args.theme === 'dark' ? 'dark' : 'light',
+    shell,
+    knownDrives: check.knownDrives,
+    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+    prefetchedMeta: check.meta,
+  });
+  if (!res.ok) return errorResult(res.error);
   return {
     content: [{ type: 'text', text: `已准备 HTML 渲染预览：${check.meta.name}` }],
     structuredContent: {
       ok: true,
-      html: {
-        url: registered.url,
-        token: registered.token,
-        allowScripts: registered.allowScripts,
-        theme: registered.theme,
-        meta: check.meta,
-      },
+      html: res.html,
     },
-  };
-}
-
-async function handleRevokeMediaStream(args, { mediaServer }) {
-  const token = typeof args.token === 'string' ? args.token.trim() : '';
-  if (!token) {
-    return {
-      content: [{ type: 'text', text: '未提供媒体令牌' }],
-      structuredContent: { ok: true, revoked: false },
-    };
-  }
-  const revoked = Boolean(mediaServer && typeof mediaServer.revokeToken === 'function' && mediaServer.revokeToken(token));
-  return {
-    content: [{ type: 'text', text: revoked ? '已吊销音视频预览令牌' : '媒体令牌已失效或不存在' }],
-    structuredContent: { ok: true, revoked },
   };
 }
 
@@ -969,113 +721,9 @@ export const BROWSER_TOOLS = [
   },
   {
     schema: {
-      name: 'inspect_pdf_file',
-      title: '解析 PDF 元数据与文本',
-      description: '以只读方式解析 PDF 版本、页数、加密状态、文档信息与可提取文本，供全局视图 PDF Quick Look 使用。',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          path: { type: 'string' },
-        },
-        required: ['path'],
-      },
-      _meta: { ui: { visibility: ['app'] } },
-    },
-    handler: handleInspectPdfFile,
-  },
-  {
-    schema: {
-      name: 'render_pdf_page',
-      title: '渲染 PDF 指定页图像',
-      description: '调用 Windows 原生 WinRT PDF 引擎按需将本地 PDF 的指定页渲染为图像，供全局视图 PDF 分页预览使用。',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          path: { type: 'string' },
-          pageIndex: { type: 'integer', minimum: 0 },
-          maxDim: { type: 'integer', minimum: 320, maximum: 2400 },
-        },
-        required: ['path'],
-      },
-      _meta: { ui: { visibility: ['app'] } },
-    },
-    handler: handleRenderPdfPage,
-  },
-  {
-    schema: {
-      name: 'inspect_sqlite_file',
-      title: '只读预览 SQLite 数据库',
-      description: '按需只读读取本地 SQLite 3 表结构与分页数据（不执行全表 COUNT），仅供文件浏览器 Quick Look 使用。',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          path: { type: 'string' },
-          table: { type: 'string' },
-          offset: { type: 'number' },
-          limit: { type: 'number' },
-        },
-        required: ['path'],
-      },
-      _meta: { ui: { visibility: ['app'] } },
-    },
-    handler: handleInspectSqliteFile,
-  },
-  {
-    schema: {
-      name: 'list_archive_entries',
-      title: '浏览压缩包目录',
-      description: '以只读方式列出 ZIP/TAR 等压缩包的内部条目，供全局视图压缩包浏览面板使用。',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          path: { type: 'string' },
-          maxEntries: { type: 'integer', minimum: 1, maximum: 5000 },
-        },
-        required: ['path'],
-      },
-      _meta: { ui: { visibility: ['app'] } },
-    },
-    handler: handleListArchiveEntries,
-  },
-  {
-    schema: {
-      name: 'read_archive_entry',
-      title: '读取压缩包条目',
-      description: '从压缩包中按需读取单个条目的文本或图片内容，供全局视图压缩包预览使用。',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          path: { type: 'string' },
-          entryPath: { type: 'string' },
-        },
-        required: ['path', 'entryPath'],
-      },
-      _meta: { ui: { visibility: ['app'] } },
-    },
-    handler: handleReadArchiveEntry,
-  },
-  {
-    schema: {
-      name: 'prepare_media_stream',
-      title: '准备音视频流式预览',
-      description: '按需启动本地回环流媒体服务并为白名单音视频文件签发临时预览链接，仅供文件浏览器 Quick Look 使用。',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          path: { type: 'string' },
-          preferInline: { type: 'boolean', description: '对小文件优先返回可在面板内播放的媒体数据' },
-        },
-        required: ['path'],
-      },
-      _meta: { ui: { visibility: ['app'] } },
-    },
-    handler: handlePrepareMediaStream,
-  },
-  {
-    schema: {
       name: 'prepare_html_preview',
       title: '准备沙箱 HTML 渲染预览',
-      description: '为白名单 HTML 文件签发严格 CSP 与沙箱隔离的本地预览链接，仅供文件浏览器 Quick Look 使用。',
+      description: '读取白名单 HTML 文件并注入严格 CSP 与主题变量，返回零端口 srcdoc 沙箱渲染预览内容，仅供文件浏览器 Quick Look 使用。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -1088,22 +736,6 @@ export const BROWSER_TOOLS = [
       _meta: { ui: { visibility: ['app'] } },
     },
     handler: handlePrepareHtmlPreview,
-  },
-  {
-    schema: {
-      name: 'revoke_media_stream',
-      title: '吊销音视频流令牌',
-      description: '在关闭音视频 Quick Look 时主动吊销临时流令牌并触发闲置自动关闭，仅供文件浏览器使用。',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          token: { type: 'string' },
-        },
-        required: ['token'],
-      },
-      _meta: { ui: { visibility: ['app'] } },
-    },
-    handler: handleRevokeMediaStream,
   },
   {
     schema: {

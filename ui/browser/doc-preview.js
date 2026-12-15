@@ -1,4 +1,4 @@
-// Quick Look previewers for Markdown (pure DOM, zero innerHTML) and HTML (sandboxed local iframe).
+// Quick Look previewers for Markdown (pure DOM, zero innerHTML) and HTML (zero-port sandboxed srcdoc iframe).
 
 const DOC_HTML_EXTS = new Set(['.html', '.htm']);
 const DOC_MARKDOWN_EXTS = new Set(['.md', '.markdown', '.mkd']);
@@ -38,18 +38,11 @@ function getActiveBrowserTheme() {
 
 function cleanupActiveHtmlPreview() {
   if (!activeHtmlPreview) return;
-  const { iframe, token } = activeHtmlPreview;
+  const { iframe } = activeHtmlPreview;
   activeHtmlPreview = null;
-  if (token) {
-    try {
-      rpc.callServerTool('revoke_media_stream', { token }, { priority: 'low' }).catch(() => {});
-    } catch {
-      // Ignore revoke errors during teardown.
-    }
-  }
   if (iframe && typeof iframe.removeAttribute === 'function') {
     try {
-      iframe.removeAttribute('src');
+      iframe.removeAttribute('srcdoc');
     } catch {
       // Ignore detached iframe cleanup errors.
     }
@@ -1013,13 +1006,8 @@ function openHtmlQuickLook(item, seq) {
     })
       .then((res) => {
         const html = res?.structuredContent?.html;
-        if (!isCurrent() || myLoad !== htmlLoadSeq) {
-          if (html?.token) {
-            rpc.callServerTool('revoke_media_stream', { token: html.token }, { priority: 'low' }).catch(() => {});
-          }
-          return;
-        }
-        if (!html || !html.url) {
+        if (!isCurrent() || myLoad !== htmlLoadSeq) return;
+        if (!html || typeof html.srcdoc !== 'string') {
           setEmptyMessage(renderStage, '无法准备 HTML 渲染预览', 'ql-placeholder', [
             { label: '查看源码', className: 'pill-btn primary', onClick: () => modeSwitch.setMode('source') },
           ]);
@@ -1036,11 +1024,10 @@ function openHtmlQuickLook(item, seq) {
         iframe.setAttribute('sandbox', html.allowScripts ? 'allow-scripts' : '');
         iframe.setAttribute('referrerpolicy', 'no-referrer');
         iframe.setAttribute('title', `${html.meta?.name || item.name || 'HTML'} 沙箱预览`);
-        iframe.setAttribute('src', html.url);
+        iframe.setAttribute('srcdoc', html.srcdoc);
 
         activeHtmlPreview = {
           iframe,
-          token: html.token || null,
           theme: html.theme || currentTheme,
           reloadForTheme: (updatedTheme) => {
             if (!isCurrent()) return;
