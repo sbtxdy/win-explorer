@@ -15,6 +15,22 @@ export const MAX_PREVIEW_PANE_WIDTH = 720;
 export const DEFAULT_PREVIEW_PANE_WIDTH = 380;
 export const MAX_PINNED_PATHS = 50;
 export const MAX_RECENT_DIRS = 12;
+export const MAX_PINNED_CONVERSATIONS = 20;
+
+function sanitizeConversationIds(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const id = item.trim();
+    if (!id || id.length > 128 || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    if (out.length >= MAX_PINNED_CONVERSATIONS) break;
+  }
+  return out;
+}
 
 export function clampPreviewPaneWidth(value) {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
@@ -38,10 +54,11 @@ const DEFAULT_STATE = Object.freeze({
   browserViewMode: 'list', // 'list' | 'grid'
   previewPaneOpen: true,
   previewPaneWidth: DEFAULT_PREVIEW_PANE_WIDTH,
+  pinnedConversationIds: [],
 });
 
 function createDefaultState() {
-  return { ...DEFAULT_STATE, pinnedPaths: [], recentDirs: [] };
+  return { ...DEFAULT_STATE, pinnedPaths: [], recentDirs: [], pinnedConversationIds: [] };
 }
 
 function sanitizeState(parsed) {
@@ -66,6 +83,7 @@ function sanitizeState(parsed) {
     browserViewMode: VALID_BROWSER_VIEW_MODES.has(parsed.browserViewMode) ? parsed.browserViewMode : 'list',
     previewPaneOpen: parsed.previewPaneOpen !== false,
     previewPaneWidth: clampPreviewPaneWidth(parsed.previewPaneWidth),
+    pinnedConversationIds: sanitizeConversationIds(parsed.pinnedConversationIds),
   };
 }
 
@@ -79,6 +97,7 @@ export function createStateStore(stateFile) {
       ...s,
       pinnedPaths: [...s.pinnedPaths],
       recentDirs: [...s.recentDirs],
+      pinnedConversationIds: [...(s.pinnedConversationIds || [])],
     }),
   });
 

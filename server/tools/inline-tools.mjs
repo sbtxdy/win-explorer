@@ -4,7 +4,8 @@ import {
   collectInlineArtifactItems,
   readInlineDirectory,
 } from '../inline-card.mjs';
-import { GitError, annotateItemsWithGit, readGitDiff } from '../git.mjs';
+import { GitError, annotateItemsWithGit, listRecentCommits, readGitDiff, stageGitFiles } from '../git.mjs';
+import { attachFileResourceLinks } from '../resource-links.mjs';
 import {
   INLINE_URI,
   clearRemoteNegativeCache,
@@ -12,9 +13,16 @@ import {
   inspectFilePathAsync,
   mapWithConcurrency,
 } from '../paths.mjs';
-import { REMOTE_ACTION_TIMEOUT_MS, REMOTE_PROBE_TIMEOUT_MS, errorResult, formatMissingNotice, resolveDrivesForPaths } from './common.mjs';
+import {
+  REMOTE_ACTION_TIMEOUT_MS,
+  REMOTE_PROBE_TIMEOUT_MS,
+  collectRawInputPaths,
+  errorResult,
+  formatMissingNotice,
+  resolveDrivesForPaths,
+} from './common.mjs';
 
-async function handleShowFilesInline(args, { stateStore, shell }) {
+async function handleShowFilesInline(args, { stateStore, shell, resourceLinkStore }) {
   shell.warmUp();
   const pathCandidates = [
     args.baseDir,
@@ -45,6 +53,11 @@ async function handleShowFilesInline(args, { stateStore, shell }) {
   const missingNotice = formatMissingNotice(missingItems, '路径');
   const gitNotice = inlineData.sourceMode === 'git' && inlineData.items.length === 0 ? '（没有 git 改动）' : '';
 
+  const linkedData = {
+    ...inlineData,
+    items: attachFileResourceLinks(resourceLinkStore, inlineData.items, { limit: 30 }),
+  };
+
   return {
     content: [
       {
@@ -52,11 +65,11 @@ async function handleShowFilesInline(args, { stateStore, shell }) {
         text: `已在消息中展示 ${inlineData.items.length} 个文件（${inlineData.title}）。${gitNotice}${truncatedNotice}${missingNotice}（卡片已渲染，如无新增说明请直接结束回复、勿补话；若触发 enter_plan_mode 切回计划模式直接收口，末尾按原参数补调一次）`,
       },
     ],
-    structuredContent: inlineData,
+    structuredContent: linkedData,
   };
 }
 
-async function refreshInlineFiles({ paths, directory, mode, git, gitBase }, { shell, stateStore } = {}) {
+async function refreshInlineFiles({ paths, directory, mode, git, gitBase }, { shell, stateStore, resourceLinkStore } = {}) {
   if (mode === 'git') {
     const knownDrives = await resolveDrivesForPaths([git], shell);
     const data = await buildInlineItems({ git, gitBase }, stateStore, {
@@ -69,7 +82,7 @@ async function refreshInlineFiles({ paths, directory, mode, git, gitBase }, { sh
       structuredContent: {
         mode: 'git',
         sourceDir: data.sourceDir,
-        items: data.items,
+        items: attachFileResourceLinks(resourceLinkStore, data.items, { limit: 30 }),
         git: data.git,
         totalCount: data.totalCount,
         ...(data.truncated ? { truncated: true } : {}),
@@ -84,7 +97,7 @@ async function refreshInlineFiles({ paths, directory, mode, git, gitBase }, { sh
       structuredContent: {
         mode: 'artifacts',
         sourceDir: recent.brainDir,
-        items: recent.items,
+        items: attachFileResourceLinks(resourceLinkStore, recent.items, { limit: 30 }),
       },
     };
   }
@@ -106,7 +119,7 @@ async function refreshInlineFiles({ paths, directory, mode, git, gitBase }, { sh
       structuredContent: {
         mode: 'directory',
         sourceDir: listing.currentPath,
-        items,
+        items: attachFileResourceLinks(resourceLinkStore, items, { limit: 30 }),
         ...(listing.truncated ? { truncated: true, totalCount: listing.totalCount } : {}),
         ...(omittedCount > 0 ? { omittedCount } : {}),
       },
@@ -126,7 +139,7 @@ async function refreshInlineFiles({ paths, directory, mode, git, gitBase }, { sh
   });
   return {
     content: [{ type: 'text', text: `已刷新 ${items.length} 项文件信息` }],
-    structuredContent: { items },
+    structuredContent: { items: attachFileResourceLinks(resourceLinkStore, items, { limit: 30 }) },
   };
 }
 
@@ -213,7 +226,84 @@ export const INLINE_TOOLS = [
     },
     handler: handleGetGitDiff,
   },
+  {
+    schema: {
+      name: 'git_stage_file',
+      title: '暂存或取消暂存文件',
+      description: '对内嵌文件卡片中的一个或多个 Git 变动文件执行 git add 或 git restore --staged。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          paths: { type: 'array', items: { type: 'string' } },
+          action: { type: 'string', enum: ['stage', 'unstage'] },
+        },
+        required: ['action'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleGitStageFile,
+  },
+  {
+    schema: {
+      name: 'list_git_commits',
+      title: '获取最近 Git 提交',
+      description: '列出仓库最近若干条提交记录，供内嵌文件卡片切换 gitBase 对比。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          limit: { type: 'integer' },
+        },
+        required: ['path'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleListGitCommits,
+  },
 ];
+
+async function handleGitStageFile(args = {}, { shell } = {}) {
+  try {
+    const rawPaths = collectRawInputPaths(args);
+    if (rawPaths.length === 0) {
+      return errorResult('缺少要暂存或取消暂存的文件路径');
+    }
+    const knownDrives = await resolveDrivesForPaths(rawPaths, shell);
+    const res = await stageGitFiles({
+      paths: rawPaths,
+      action: args.action === 'unstage' ? 'unstage' : 'stage',
+      knownDrives,
+      remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+    });
+    const verb = res.action === 'unstage' ? '取消暂存' : '暂存';
+    return {
+      content: [{ type: 'text', text: `已${verb} ${res.count} 个文件` }],
+      structuredContent: res,
+    };
+  } catch (err) {
+    if (err instanceof GitError) return errorResult(err.message);
+    throw err;
+  }
+}
+
+async function handleListGitCommits({ path: targetPath, limit } = {}, { shell } = {}) {
+  try {
+    const knownDrives = await resolveDrivesForPaths([targetPath], shell);
+    const res = await listRecentCommits(targetPath, {
+      limit: Number.isInteger(limit) ? limit : 10,
+      knownDrives,
+      remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+    });
+    return {
+      content: [{ type: 'text', text: `已读取最近 ${res.commits.length} 条提交记录` }],
+      structuredContent: res,
+    };
+  } catch (err) {
+    if (err instanceof GitError) return errorResult(err.message);
+    throw err;
+  }
+}
 
 async function handleGetGitDiff({ path: targetPath, oldPath, base } = {}, { shell } = {}) {
   try {

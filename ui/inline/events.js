@@ -34,6 +34,73 @@ elBtnRefresh.addEventListener('click', refreshFiles);
 
 elBtnClearCheck.addEventListener('click', clearInlineCheckedSelection);
 
+if (elChkSelectAll) {
+  elChkSelectAll.addEventListener('change', () => {
+    const { visibleItems } = computeViewState();
+    if (!visibleItems.length) return;
+    const allChecked = visibleItems.every((it) => state.checkedPaths.has(inlineItemKey(it)));
+    if (allChecked) {
+      clearInlineCheckedSelection();
+    } else {
+      state.checkedPaths = new Set(visibleItems.map((it) => inlineItemKey(it)).filter(Boolean));
+      syncInlineCheckedUi();
+      announceAria(`已全选 ${visibleItems.length} 项`);
+    }
+  });
+}
+
+if (elGitBaseSelect) {
+  elGitBaseSelect.addEventListener('focus', () => loadGitCommitsIfNeeded());
+  elGitBaseSelect.addEventListener('mousedown', () => loadGitCommitsIfNeeded());
+  elGitBaseSelect.addEventListener('change', () => {
+    switchGitBase(elGitBaseSelect.value);
+  });
+}
+
+if (elBtnStageSelected) {
+  elBtnStageSelected.addEventListener('click', () => {
+    runGitStageAction(getVisibleCheckedItems(), 'stage');
+  });
+}
+
+if (elBtnUnstageSelected) {
+  elBtnUnstageSelected.addEventListener('click', () => {
+    runGitStageAction(getVisibleCheckedItems(), 'unstage');
+  });
+}
+
+if (elInlineLightbox) {
+  elInlineLightbox.addEventListener('close', () => {
+    inlineLbReqSeq += 1;
+    cleanupInlineLightboxZoomPan();
+    state.lightboxItem = null;
+    sizeReporter.resetMenuHeight();
+  });
+  elInlineLightbox.addEventListener('click', (e) => {
+    if (e.target === elInlineLightbox) closeInlineLightbox();
+  });
+}
+if (elBtnInlineLbClose) {
+  elBtnInlineLbClose.addEventListener('click', () => closeInlineLightbox());
+}
+if (elBtnInlineLbReveal) {
+  elBtnInlineLbReveal.addEventListener('click', () => {
+    if (state.lightboxItem?.path) actions.reveal(state.lightboxItem.path);
+  });
+}
+if (elBtnInlineLbOpen) {
+  elBtnInlineLbOpen.addEventListener('click', () => {
+    if (state.lightboxItem?.path) actions.openDefault(state.lightboxItem.path);
+  });
+}
+if (elBtnInlineLbCopy) {
+  elBtnInlineLbCopy.addEventListener('click', async () => {
+    if (!state.lightboxItem) return;
+    const ok = await actions.copyText(formatItemRef(state.lightboxItem), '已复制完整路径');
+    if (ok) flashButtonCopied(elBtnInlineLbCopy);
+  });
+}
+
 elBtnAttachAll.addEventListener('click', () => {
   const list = getActionScopeItems();
   actions.attachManyToContext(list, '文件卡片');
@@ -348,6 +415,18 @@ function handleWindowKeydown(e) {
     return;
   }
 
+  if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 's' && canStageItem(selectedItem)) {
+    e.preventDefault();
+    runGitStageAction([selectedItem], 'stage');
+    return;
+  }
+
+  if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'u' && canUnstageItem(selectedItem)) {
+    e.preventDefault();
+    runGitStageAction([selectedItem], 'unstage');
+    return;
+  }
+
   if (e.key === 'Enter') {
     if (inDiffBody || isInteractiveControlTarget(target, { includeInput: true, includeAnchors: true })) return;
     e.preventDefault();
@@ -387,6 +466,12 @@ rpc.onTeardown(() => {
   state.disposed = true;
   inlineConnectSeq += 1;
   refreshGeneration += 1;
+  inlineThumbGen += 1;
+  if (inlineThumbObserver) {
+    inlineThumbObserver.disconnect();
+    inlineThumbObserver = null;
+  }
+  cleanupInlineLightboxZoomPan();
   keydownController?.abort();
   window.removeEventListener('keydown', handleWindowKeydown);
   showStatus.clear();

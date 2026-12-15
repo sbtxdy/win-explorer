@@ -1498,3 +1498,118 @@
     border-color: Highlight;
   }
 }
+
+.q-file-ql {
+  width: min(720px, calc(100vw - 24px));
+  max-height: min(560px, calc(100vh - 24px));
+}
+
+.file-ql-meta {
+  font-size: var(--fs-micro);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.file-ql-head-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  flex-shrink: 0;
+}
+
+.file-ql-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.file-ql-body {
+  padding: 0;
+  max-height: 390px;
+  overflow: auto;
+  background: var(--bg-primary);
+}
+
+.file-ql-code {
+  margin: 0;
+  padding: var(--space-2) 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
+  line-height: 1.5;
+  color: var(--text-primary);
+  tab-size: 2;
+}
+
+.file-ql-line {
+  display: block;
+  padding: 0 var(--space-3) 0 var(--space-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.file-ql-line::before {
+  content: attr(data-ln);
+  display: inline-block;
+  min-width: var(--file-ql-ln-ch, 3ch);
+  margin-inline-end: var(--space-2);
+  text-align: end;
+  color: var(--text-tertiary);
+  user-select: none;
+}
+
+.file-ql-line.is-target {
+  background: var(--bg-info);
+}
+
+.file-ql-diff-head {
+  padding: var(--space-1-5) var(--space-3);
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-hairline);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
+  color: var(--text-secondary);
+}
+
+.file-ql-diff-line {
+  display: block;
+  padding: 0 var(--space-3);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.file-ql-diff-line.is-hunk {
+  color: var(--text-info);
+  background: var(--bg-secondary);
+}
+
+.file-ql-diff-line.is-add {
+  background: var(--diff-bg-add);
+  color: var(--text-success);
+}
+
+.file-ql-diff-line.is-del {
+  background: var(--diff-bg-del);
+  color: var(--text-danger);
+}
+
+.file-ql-note {
+  padding: var(--space-5) var(--space-4);
+  text-align: center;
+  font-size: var(--fs-caption);
+  color: var(--text-secondary);
+}
+
+.file-ql-note.is-error {
+  color: var(--text-danger);
+}
+
+.file-ql-foot {
+  justify-content: flex-end;
+}
+
+.file-ql-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  flex-wrap: wrap;
+}

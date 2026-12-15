@@ -6,6 +6,9 @@ const {
   formatFullTime,
   formatItemRef,
   getIconName,
+  isImageFile,
+  openModalDialog,
+  closeModalDialog,
   positionSlidingIndicator,
   replayAnimClass,
   pulseCount,
@@ -61,18 +64,27 @@ const state = {
   lastToolInputArgs: null,
   git: null,
   gitBase: null,
+  gitCommits: [],
+  gitCommitsLoadedFor: null,
+  gitCommitsLoading: false,
+  stagingBusy: false,
   diffs: new Map(),
   diffWrap: true,
   groupByDir: false,
   collapsedGroups: new Set(),
+  lightboxItem: null,
   disposed: false,
 };
 
+const elChkSelectAll = document.getElementById('chk-select-all');
 const elTitle = document.getElementById('title');
 const elCountPill = document.getElementById('count-pill');
 const elGitMetaPill = document.getElementById('git-meta-pill');
+const elGitBaseSelect = document.getElementById('git-base-select');
 const elGitSummary = document.getElementById('git-summary-stat');
 const elBtnClearCheck = document.getElementById('btn-clear-check');
+const elBtnStageSelected = document.getElementById('btn-stage-selected');
+const elBtnUnstageSelected = document.getElementById('btn-unstage-selected');
 const elBtnAttachAll = document.getElementById('btn-attach-all');
 const elBtnChatSelected = document.getElementById('btn-chat-selected');
 const elBtnCopyFiles = document.getElementById('btn-copy-files');
@@ -91,6 +103,22 @@ const elCollapseBar = document.getElementById('collapse-bar');
 const elStatus = document.getElementById('status-bar');
 const elCard = document.getElementById('card');
 const elCtxMenu = document.getElementById('ctx-menu');
+const elInlineLightbox = document.getElementById('inline-img-lightbox');
+const elInlineLbTitle = document.getElementById('inline-lb-title');
+const elInlineLbMeta = document.getElementById('inline-lb-meta');
+const elInlineLbBody = document.getElementById('inline-lb-body');
+const elInlineLbImg = document.getElementById('inline-lb-img');
+const elInlineLbLoading = document.getElementById('inline-lb-loading');
+const elBtnInlineLbClose = document.getElementById('btn-inline-lb-close');
+const elBtnInlineLbReveal = document.getElementById('btn-inline-lb-reveal');
+const elBtnInlineLbOpen = document.getElementById('btn-inline-lb-open');
+const elBtnInlineLbCopy = document.getElementById('btn-inline-lb-copy');
+
+const inlineThumbCache = new Map();
+const inlineThumbInFlight = new Map();
+let inlineThumbObserver = null;
+let inlineThumbGen = 0;
+let inlineLbReqSeq = 0;
 
 let refreshGeneration = 0;
 const refreshSpinner = createDelayedSpinner(elBtnRefresh, { delayMs: 160 });
@@ -277,6 +305,9 @@ function applyPayload(sc, signature = getInlinePayloadSignature(sc)) {
   state.items = Array.isArray(sc.items) ? sc.items : [];
   state.git = sc.git && typeof sc.git === 'object' ? sc.git : null;
   state.gitBase = typeof sc.gitBase === 'string' && sc.gitBase.trim() ? sc.gitBase.trim() : null;
+  state.gitCommits = [];
+  state.gitCommitsLoadedFor = null;
+  state.gitCommitsLoading = false;
   state.diffs.clear();
   state.diffWrap = sc.diffWrap !== false;
   state.truncated = Boolean(sc.truncated);
@@ -653,9 +684,10 @@ function syncDefaultGitTitleBranch(currentTitle, nextGit) {
   return `${prefix}${repoName}${branchSuffix}${baseSuffix}`;
 }
 
-async function refreshFiles() {
+async function refreshFiles({ force = false, statusOverride = null } = {}) {
   const { canRescanDir, canRescanArtifacts, canRescanGit } = getRescanCapabilities();
-  if (elBtnRefresh.disabled || (!state.items.length && !canRescanDir && !canRescanArtifacts && !canRescanGit)) return;
+  if ((!force && elBtnRefresh.disabled) || (!state.items.length && !canRescanDir && !canRescanArtifacts && !canRescanGit)) return false;
+  if (force) refreshGeneration += 1;
   const generation = refreshGeneration;
   const hadFocus = document.activeElement === elBtnRefresh;
   elBtnRefresh.disabled = true;
@@ -671,7 +703,7 @@ async function refreshFiles() {
           ? { mode: 'artifacts' }
           : { paths: dedupeItemPaths(state.items), ...(listGitBase ? { gitBase: listGitBase } : {}) };
     const res = await rpc.callServerTool('refresh_inline_files', args);
-    if (generation !== refreshGeneration) return;
+    if (generation !== refreshGeneration) return false;
     const updates = res?.structuredContent?.items;
     if (!Array.isArray(updates)) throw new Error('缺少文件信息');
     const rescanMode = res?.structuredContent?.mode;
@@ -710,7 +742,9 @@ async function refreshFiles() {
       pruneCollapsedGroups(state.items);
       reconcileStatusFilter();
       reloadOpenDiffs({ alwaysRender: true });
-      if (canRescanGit) {
+      if (statusOverride) {
+        showStatus(statusOverride);
+      } else if (canRescanGit) {
         showStatus(`已重新读取 git 改动（共 ${state.totalCount ?? updates.length} 项）`);
       } else if (canRescanArtifacts) {
         showStatus(`已重新扫描最近产出（共 ${updates.length} 项）`);
@@ -723,7 +757,7 @@ async function refreshFiles() {
       } else {
         showStatus(`已重新扫描目录（共 ${updates.length} 项）`);
       }
-      return;
+      return true;
     }
     state.items = state.items.map((item) => {
       const update = updates.find((entry) => samePath(entry.path, item.path));
@@ -731,9 +765,11 @@ async function refreshFiles() {
     });
     reconcileStatusFilter();
     reloadOpenDiffs({ alwaysRender: true });
-    showStatus(`已刷新 ${updates.length} 项文件信息`);
+    showStatus(statusOverride || `已刷新 ${updates.length} 项文件信息`);
+    return true;
   } catch (err) {
     if (generation === refreshGeneration && !state.disposed) showStatus(`刷新失败：${err.message}`, true);
+    return false;
   } finally {
     if (generation === refreshGeneration) {
       refreshSpinner.stop();
@@ -774,6 +810,114 @@ function canShowDiff(item) {
   return Boolean(item && item.git && !item.isDirectory);
 }
 
+function isWorktreeGitMode() {
+  return state.sourceMode === 'git' && Boolean(state.git) && !state.git.base && !state.gitBase;
+}
+
+function canStageItem(item) {
+  if (!isWorktreeGitMode() || !item || !item.git || item.isDirectory) return false;
+  const st = item.git.stage;
+  return st === 'unstaged' || st === 'partial' || st === 'untracked' || st === 'conflict';
+}
+
+function canUnstageItem(item) {
+  if (!isWorktreeGitMode() || !item || !item.git || item.isDirectory) return false;
+  const st = item.git.stage;
+  return st === 'staged' || st === 'partial';
+}
+
+async function runGitStageAction(items, action) {
+  if (state.stagingBusy) return false;
+  const eligible = (Array.isArray(items) ? items : [items]).filter((it) =>
+    action === 'unstage' ? canUnstageItem(it) : canStageItem(it)
+  );
+  const rawTargets = [];
+  for (const it of eligible) {
+    if (it?.path) rawTargets.push({ path: it.path });
+    if (action === 'unstage' && it?.git?.oldPath) {
+      rawTargets.push({ path: it.git.oldPath });
+    }
+  }
+  const targets = dedupeItemPaths(rawTargets);
+  if (!targets.length) return false;
+  state.stagingBusy = true;
+  if (elBtnStageSelected) elBtnStageSelected.disabled = true;
+  if (elBtnUnstageSelected) elBtnUnstageSelected.disabled = true;
+  try {
+    await rpc.callServerTool('git_stage_file', {
+      paths: targets,
+      action: action === 'unstage' ? 'unstage' : 'stage',
+    });
+    if (state.disposed) return false;
+    const verb = action === 'unstage' ? '取消暂存' : '暂存';
+    await refreshFiles({ force: true, statusOverride: `已${verb} ${eligible.length} 个文件` });
+    return true;
+  } catch (err) {
+    if (!state.disposed) {
+      showStatus(`${action === 'unstage' ? '取消暂存' : '暂存'}失败：${err.message}`, true);
+    }
+    return false;
+  } finally {
+    state.stagingBusy = false;
+    if (elBtnStageSelected) elBtnStageSelected.disabled = false;
+    if (elBtnUnstageSelected) elBtnUnstageSelected.disabled = false;
+  }
+}
+
+async function loadGitCommitsIfNeeded() {
+  if (state.sourceMode !== 'git' || !state.git) return;
+  const repoKey = state.git.root || state.git.scope || state.sourceDir || '';
+  if (!repoKey || state.gitCommitsLoading || state.gitCommitsLoadedFor === repoKey) return;
+  state.gitCommitsLoading = true;
+  try {
+    const res = await rpc.callServerTool('list_git_commits', { path: repoKey, limit: 10 });
+    if (state.disposed) return;
+    const commits = Array.isArray(res?.structuredContent?.commits) ? res.structuredContent.commits : [];
+    state.gitCommits = commits;
+    state.gitCommitsLoadedFor = repoKey;
+    if (typeof syncGitBaseSelect === 'function') syncGitBaseSelect();
+  } catch {
+    // Non-fatal: keep default worktree option.
+  } finally {
+    state.gitCommitsLoading = false;
+  }
+}
+
+function updateGitBaseTitle(currentTitle, nextBase) {
+  const prefix = 'Git 改动：';
+  if (typeof currentTitle !== 'string' || !currentTitle.startsWith(prefix)) return currentTitle;
+  if (
+    state.lastToolInputArgs &&
+    typeof state.lastToolInputArgs.title === 'string' &&
+    state.lastToolInputArgs.title.trim() === currentTitle
+  ) {
+    return currentTitle;
+  }
+  const stripped = currentTitle.replace(/（对比 [\s\S]+）$/, '');
+  return nextBase ? `${stripped}（对比 ${nextBase}）` : stripped;
+}
+
+async function switchGitBase(nextBase) {
+  if (state.sourceMode !== 'git' || !state.git) return;
+  const clean = typeof nextBase === 'string' ? nextBase.trim() : '';
+  const prevGit = state.git;
+  const prevGitBase = state.gitBase;
+  const prevTitle = state.title;
+  const curBase = prevGit.base || prevGitBase || '';
+  if (clean === curBase) return;
+  state.git = { ...prevGit, base: clean || null };
+  state.gitBase = clean || null;
+  state.title = updateGitBaseTitle(prevTitle, clean);
+  state.diffs.clear();
+  const ok = await refreshFiles({ force: true });
+  if (!ok && !state.disposed) {
+    state.git = prevGit;
+    state.gitBase = prevGitBase;
+    state.title = prevTitle;
+    render();
+  }
+}
+
 function hasAnyOpenDiff(renderedItems = null) {
   if (!state.diffs.size) return false;
   if (Array.isArray(renderedItems)) {
@@ -786,7 +930,73 @@ function hasAnyOpenDiff(renderedItems = null) {
 }
 
 function getDiffMenuOptions(item) {
-  return canShowDiff(item) ? { onDiff: () => toggleDiff(item), diffOpen: state.diffs.has(diffKey(item)) } : {};
+  return {
+    ...(canShowDiff(item) ? { onDiff: () => toggleDiff(item), diffOpen: state.diffs.has(diffKey(item)) } : {}),
+    ...(canStageItem(item) ? { onStage: () => runGitStageAction([item], 'stage') } : {}),
+    ...(canUnstageItem(item) ? { onUnstage: () => runGitStageAction([item], 'unstage') } : {}),
+  };
+}
+
+function cleanupInlineLightboxZoomPan() {}
+
+function closeInlineLightbox() {
+  inlineLbReqSeq += 1;
+  cleanupInlineLightboxZoomPan();
+  state.lightboxItem = null;
+  if (elInlineLightbox && elInlineLightbox.open) {
+    closeModalDialog(elInlineLightbox);
+  }
+  sizeReporter.resetMenuHeight();
+}
+
+async function openInlineImageLightbox(item) {
+  if (!item || !item.path || !elInlineLightbox) return;
+  const reqSeq = ++inlineLbReqSeq;
+  state.lightboxItem = item;
+  cleanupInlineLightboxZoomPan();
+  if (elInlineLbTitle) elInlineLbTitle.textContent = item.name || item.path;
+  if (elInlineLbMeta) {
+    const parts = [];
+    if (item.size != null) parts.push(formatSize(item.size));
+    if (item.mtimeMs) parts.push(formatFullTime(item.mtimeMs));
+    elInlineLbMeta.textContent = parts.join(' · ');
+  }
+  const cached = inlineThumbCache.get(normalizeUiPath(item.path));
+  if (elInlineLbImg) {
+    if (cached) {
+      elInlineLbImg.src = cached;
+      elInlineLbImg.style.display = 'block';
+    } else {
+      elInlineLbImg.removeAttribute('src');
+      elInlineLbImg.style.display = 'none';
+    }
+  }
+  if (elInlineLbLoading) {
+    elInlineLbLoading.textContent = '正在加载高清预览…';
+    elInlineLbLoading.style.display = 'block';
+  }
+  sizeReporter.expandForMenu(540);
+  openModalDialog(elInlineLightbox);
+  try {
+    const res = await rpc.callServerTool('preview_file_content', { path: item.path }, { priority: 'high' });
+    if (state.disposed || reqSeq !== inlineLbReqSeq || !elInlineLightbox.open) return;
+    const preview = res?.structuredContent?.preview;
+    if (preview?.kind === 'image' && preview.dataUrl && elInlineLbImg) {
+      elInlineLbImg.src = preview.dataUrl;
+      elInlineLbImg.style.display = 'block';
+      if (elInlineLbLoading) elInlineLbLoading.style.display = 'none';
+      if (preview.width && preview.height && elInlineLbMeta) {
+        const parts = [`${preview.width}×${preview.height}`];
+        if (item.size != null) parts.push(formatSize(item.size));
+        elInlineLbMeta.textContent = parts.join(' · ');
+      }
+    } else if (elInlineLbLoading) {
+      elInlineLbLoading.textContent = preview?.reason || '无法加载图片预览';
+    }
+  } catch (err) {
+    if (state.disposed || reqSeq !== inlineLbReqSeq || !elInlineLightbox.open) return;
+    if (elInlineLbLoading) elInlineLbLoading.textContent = `加载失败：${err.message}`;
+  }
 }
 
 let diffToken = 0;

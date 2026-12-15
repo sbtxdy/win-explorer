@@ -5661,3 +5661,100 @@ test('browser Batch 3A: Quick Look tail/encoding/line-numbers, Markdown anchor &
   assert.equal(el('list-container').querySelectorAll('.artifact-group-header').length, 0);
   assert.equal(el('list-container').querySelectorAll('.file-row').length, 3);
 });
+
+test('Batch 3B browser: binary forced encoding decode, pinned & active artifact sessions, and cross-card target handoff', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} }, { theme: 'light' });
+  await flush();
+
+  // 1) Artifacts active badge + user pinning sorts pinned session above active/newer sessions.
+  emitToolResult(env, {
+    mode: 'artifacts',
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [], pinnedConversationIds: [] },
+    artifacts: {
+      brainDir: 'C:\\brain',
+      activeConversationId: 'conv-active',
+      conversations: [
+        { id: 'conv-active', title: '活跃会话', latestMtimeMs: 9000 },
+        { id: 'conv-older', title: '历史会话', latestMtimeMs: 2000 },
+      ],
+      items: [
+        { name: 'a.md', path: 'C:\\brain\\conv-active\\a.md', conversationId: 'conv-active', conversationTitle: '活跃会话', ext: '.md', size: 10, mtimeMs: 9000 },
+        { name: 'b.md', path: 'C:\\brain\\conv-older\\b.md', conversationId: 'conv-older', conversationTitle: '历史会话', ext: '.md', size: 10, mtimeMs: 2000 },
+      ],
+    },
+    roots: [],
+  });
+  await flush();
+
+  let headers = el('list-container').querySelectorAll('.artifact-group-header');
+  assert.equal(headers[0].dataset.convId, 'conv-active');
+  assert.ok(headers[0].querySelector('.artifact-group-badge'), 'active session shows 当前 badge');
+
+  // Pin older session -> moves to top and calls update_browser_prefs({ pinConversationId })
+  const pinBtns = el('list-container').querySelectorAll('.artifact-group-pin');
+  pinBtns[1].click();
+  const pinReq = env.posted.findLast((m) => m.params?.name === 'update_browser_prefs');
+  assert.equal(pinReq.params.arguments.pinConversationId, 'conv-older');
+  reply(env, pinReq.id, { structuredContent: { prefs: { pinnedConversationIds: ['conv-older'] } } });
+  await flush();
+  headers = el('list-container').querySelectorAll('.artifact-group-header');
+  assert.equal(headers[0].dataset.convId, 'conv-older', 'pinned session must sort first');
+
+  // 2) Window focus consumes cross-card target and navigates to directory with highlightPath.
+  env.emitWindowEvent('focus', {});
+  const consumeReq = env.posted.findLast((m) => m.params?.name === 'consume_browser_target');
+  assert.ok(consumeReq);
+  reply(env, consumeReq.id, {
+    structuredContent: {
+      ok: true,
+      hasTarget: true,
+      target: { mode: 'directory', dirPath: 'D:\\repo', highlightPath: 'D:\\repo\\raw.bin', seq: 3 },
+    },
+  });
+  await flush();
+  const listReq = env.posted.findLast((m) => m.params?.name === 'list_directory');
+  assert.equal(listReq.params.arguments.path, 'D:\\repo');
+  const binItem = { name: 'raw.bin', path: 'D:\\repo\\raw.bin', isDirectory: false, size: 128, mtimeMs: 5000, ext: '.bin' };
+  reply(env, listReq.id, {
+    structuredContent: {
+      mode: 'directory',
+      listing: {
+        currentPath: 'D:\\repo',
+        parentPath: 'D:\\',
+        breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+        entries: [binItem],
+        totalCount: 1,
+        truncated: false,
+      },
+    },
+  });
+  await flush();
+
+  // 3) Quick Look binary placeholder with canForceEncoding lets user force-decode with chosen encoding.
+  env.emitWindowEvent('keydown', { key: ' ', target: el('list-container'), preventDefault() {} });
+  const binReq = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  reply(env, binReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: { kind: 'binary', meta: binItem, reason: '检测到二进制文件', canForceEncoding: true },
+    },
+  });
+  await flush();
+  const forceSel = el('ql-body').querySelector('.ql-binary-decode .ql-encoding-select');
+  const forceBtn = el('ql-body').querySelector('.ql-force-decode-btn');
+  assert.ok(forceSel && forceBtn);
+  forceSel.value = 'utf-16le';
+  forceBtn.click();
+  const forcedReq = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  assert.equal(forcedReq.params.arguments.encoding, 'utf-16le');
+  reply(env, forcedReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: { kind: 'text', meta: binItem, text: 'Decoded UTF16', encoding: 'utf-16le', lineCount: 1, truncated: false },
+    },
+  });
+  await flush();
+  assert.ok(el('ql-body').textContent.includes('Decoded UTF16'));
+});

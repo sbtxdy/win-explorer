@@ -1068,3 +1068,147 @@ export async function readGitDiff({
     sections: sections.map(({ lineCount, ...section }) => section),
   };
 }
+
+export async function stageGitFiles({
+  paths,
+  action = 'stage',
+  knownDrives = [],
+  remoteTimeoutMs = 0,
+} = {}) {
+  const mode = action === 'unstage' ? 'unstage' : action === 'stage' ? 'stage' : '';
+  if (!mode) throw new GitError(`不支持的 git 暂存操作：${String(action)}`, 'EARG');
+  const rawList = Array.isArray(paths) ? paths : (typeof paths === 'string' ? [paths] : []);
+  const normalized = [];
+  const seen = new Set();
+  for (const raw of rawList) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    const abs = normalizePathValue(raw);
+    if (!abs) continue;
+    const key = pathKey(abs);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    normalized.push(abs);
+  }
+  if (normalized.length === 0) {
+    throw new GitError('缺少要操作的文件路径', 'EARG');
+  }
+
+  const groups = new Map();
+  for (const absPath of normalized) {
+    const isRemote = isRemoteOrNetworkPath(absPath, knownDrives, { allowWsl: true });
+    const effectiveRemoteTimeoutMs = isRemote
+      ? (remoteTimeoutMs > 0 ? remoteTimeoutMs : REMOTE_ACTION_TIMEOUT_MS)
+      : remoteTimeoutMs;
+    const root = await findRepoRoot(absPath, { knownDrives, remoteTimeoutMs: effectiveRemoteTimeoutMs });
+    if (!root) throw new GitError(`不在 git 仓库内：${absPath}`, 'ENOREPO');
+    const rel = toRel(root, absPath);
+    if (!rel) throw new GitError(`路径不在仓库内：${absPath}`, 'EARG');
+    const rootKey = pathKey(root);
+    if (!groups.has(rootKey)) {
+      groups.set(rootKey, {
+        root,
+        rels: [],
+        paths: [],
+        timeoutMs: isRemote ? Math.min(GIT_TIMEOUT_MS, effectiveRemoteTimeoutMs) : GIT_TIMEOUT_MS,
+      });
+    }
+    const group = groups.get(rootKey);
+    group.rels.push(rel);
+    group.paths.push(absPath);
+  }
+
+  const affectedPaths = [];
+  let firstRoot = null;
+  const MAX_ARG_CHARS = 20_000;
+  for (const group of groups.values()) {
+    if (!firstRoot) firstRoot = group.root;
+    const allSpecs = group.rels.map(formatPathspec);
+    const batches = [];
+    let cur = [];
+    let curLen = 0;
+    for (const sp of allSpecs) {
+      if (cur.length > 0 && curLen + sp.length + 4 > MAX_ARG_CHARS) {
+        batches.push(cur);
+        cur = [];
+        curLen = 0;
+      }
+      cur.push(sp);
+      curLen += sp.length + 4;
+    }
+    if (cur.length > 0) batches.push(cur);
+    for (const specs of batches) {
+      if (mode === 'stage') {
+        await runGit(['add', '-A', '--', ...specs], { cwd: group.root, timeoutMs: group.timeoutMs });
+      } else {
+        try {
+          await runGit(['restore', '--staged', '--', ...specs], { cwd: group.root, timeoutMs: group.timeoutMs });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/unborn|could not resolve HEAD|ambiguous argument 'HEAD'|bad revision 'HEAD'|not a valid object name HEAD/i.test(msg)) {
+            await runGit(['rm', '--cached', '-r', '--ignore-unmatch', '--', ...specs], {
+              cwd: group.root,
+              timeoutMs: group.timeoutMs,
+            });
+          } else {
+            throw err;
+          }
+        }
+      }
+    }
+    affectedPaths.push(...group.paths);
+  }
+
+  return {
+    ok: true,
+    action: mode,
+    root: firstRoot,
+    count: affectedPaths.length,
+    paths: affectedPaths,
+  };
+}
+
+export async function listRecentCommits(
+  targetPath,
+  { limit = 10, knownDrives = [], remoteTimeoutMs = 0 } = {}
+) {
+  const target = normalizePathValue(targetPath);
+  if (!target) throw new GitError('仓库路径不能为空', 'EARG');
+  const isRemote = isRemoteOrNetworkPath(target, knownDrives, { allowWsl: true });
+  const effectiveRemoteTimeoutMs = isRemote
+    ? (remoteTimeoutMs > 0 ? remoteTimeoutMs : REMOTE_ACTION_TIMEOUT_MS)
+    : remoteTimeoutMs;
+  const root = await findRepoRoot(target, { knownDrives, remoteTimeoutMs: effectiveRemoteTimeoutMs });
+  if (!root) throw new GitError(`不是 git 仓库：${targetPath}`, 'ENOREPO');
+  const safeLimit = Number.isInteger(limit) && limit > 0 ? Math.min(30, limit) : 10;
+  const gitTimeoutMs = isRemote ? Math.min(GIT_TIMEOUT_MS, effectiveRemoteTimeoutMs) : GIT_TIMEOUT_MS;
+  try {
+    const res = await runGit(
+      ['log', `-n`, String(safeLimit), '--format=%H%x1f%h%x1f%s%x1f%an%x1f%ct%x1e'],
+      { cwd: root, timeoutMs: gitTimeoutMs, maxBytes: 256 * 1024 }
+    );
+    const raw = res.stdout.toString('utf8');
+    const commits = [];
+    for (const rec of raw.split('\x1e')) {
+      const cleaned = rec.replace(/^[\r\n]+|[\r\n]+$/g, '');
+      if (!cleaned) continue;
+      const parts = cleaned.split('\x1f');
+      if (parts.length < 5) continue;
+      const [hash, shortHash, subject, author, ctStr] = parts;
+      const ct = Number(ctStr);
+      commits.push({
+        hash,
+        shortHash: shortHash || hash.slice(0, 7),
+        subject: subject || '(无提交说明)',
+        author: author || '',
+        timestampMs: Number.isFinite(ct) && ct > 0 ? ct * 1000 : null,
+      });
+    }
+    return { root, commits };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/does not have any commits yet|your current branch .* does not have any commits/i.test(msg)) {
+      return { root, commits: [] };
+    }
+    throw err;
+  }
+}

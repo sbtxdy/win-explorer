@@ -671,6 +671,7 @@ function toContextEntry(item) {
     location: item.location || null,
     name: item.name || getBaseName(item.path),
     isDirectory: Boolean(item.isDirectory),
+    ...(item.resourceLink ? { resourceLink: item.resourceLink } : {}),
   };
 }
 
@@ -750,10 +751,88 @@ function createActions({ rpc, notify }) {
       ? `用户从${sourceLabel}引用了${items[0].isDirectory ? '目录' : '文件'}：${formatItemRef(items[0])}`
       : `用户从${sourceLabel}引用了 ${items.length} 个路径：\n${items.map((it) => `- ${formatItemRef(it)}`).join('\n')}`;
     const label = buildContextPillLabel(items);
-    const result = await rpc.sendRequest('ui/update-model-context', {
-      content: [{ type: 'text', text, _meta: { 'com.google.antigravity/ui': { label } } }],
-    });
+    const content = [
+      { type: 'text', text, _meta: { 'com.google.antigravity/ui': { label } } },
+    ];
+    const seenUris = new Set();
+    for (const it of items) {
+      const rl = it && it.resourceLink;
+      if (rl && rl.type === 'resource_link' && typeof rl.uri === 'string' && rl.uri && !seenUris.has(rl.uri)) {
+        seenUris.add(rl.uri);
+        content.push(rl);
+      }
+    }
+    const result = await rpc.sendRequest('ui/update-model-context', { content });
     if (result?.isError) throw new Error('当前对话暂不支持引用文件，请稍后重试');
+  }
+
+  function attachDiffToContext(item, rowEl, sourceLabel = '文件卡片') {
+    if (!item || !item.path) return Promise.resolve();
+    const base = item.git?.base || '';
+    const oldPath = item.git?.oldPath || '';
+    const labelName = item.name || getBaseName(item.path) || item.path;
+    const label = base ? `Diff: ${labelName} (${base})` : `Diff: ${labelName}`;
+    return enqueueAttachOp(() =>
+      withPendingNotice('正在引用差异到对话…', async (emit) => {
+        try {
+          let links = [];
+          try {
+            const rlRes = await rpc.callServerTool('create_context_resource_links', {
+              items: [{ kind: 'diff', path: item.path, ...(oldPath ? { oldPath } : {}), ...(base ? { base } : {}), name: labelName }],
+            });
+            if (Array.isArray(rlRes?.structuredContent?.links)) {
+              links = rlRes.structuredContent.links;
+            }
+          } catch {
+            links = [];
+          }
+          const baseText = base ? `（对比 ${base}）` : '（工作区）';
+          const text = `用户从${sourceLabel}引用了文件的 Git 差异${baseText}：${formatItemRef(item)}`;
+          const content = [
+            { type: 'text', text, _meta: { 'com.google.antigravity/ui': { label } } },
+            ...links,
+          ];
+          const result = await rpc.sendRequest('ui/update-model-context', { content });
+          if (result?.isError) throw new Error('当前对话暂不支持引用差异');
+          emit(`已引用差异到下一条消息：${labelName}`);
+          flashRow(rowEl);
+        } catch (err) {
+          emit(`引用差异失败：${err.message}`, true);
+        }
+      })
+    );
+  }
+
+  function openInBrowser(itemOrPath, rowEl) {
+    const targetPath = typeof itemOrPath === 'string' ? itemOrPath : itemOrPath?.path;
+    if (!targetPath) return Promise.resolve(false);
+    const key = `openInBrowser:${normalizeUiPath(targetPath).toLowerCase()}`;
+    return runTrackedAction(key, '正在定位到文件浏览器…', async (emit) => {
+      try {
+        await rpc.callServerTool('set_browser_target', { path: targetPath, mode: 'directory' });
+        let toggled = false;
+        try {
+          const auxRes = await rpc.sendRequest('com.google.antigravity/toggle-aux-pane', {
+            tabType: 'pluginView',
+            pluginId: 'win-explorer',
+          });
+          toggled = Boolean(auxRes && !auxRes.isError);
+        } catch {
+          toggled = false;
+        }
+        const name = getBaseName(targetPath) || targetPath;
+        emit(
+          toggled
+            ? `已在文件浏览器中定位：${name}`
+            : `已设文件浏览器定位目标：${name}（如面板未打开，可点击侧栏工具图标查看）`
+        );
+        flashRow(rowEl);
+        return true;
+      } catch (err) {
+        emit(`跳转文件浏览器失败：${err.message}`, true);
+        return false;
+      }
+    }, false);
   }
 
   function reveal(targetPath, rowEl) {
@@ -1064,6 +1143,8 @@ function createActions({ rpc, notify }) {
     copyText,
     attachToContext,
     attachManyToContext,
+    attachDiffToContext,
+    openInBrowser,
     startNewConversation,
     startNewConversationMany,
   };

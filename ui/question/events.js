@@ -11,9 +11,12 @@ function isUnconfirmedError(err) {
   return msg.includes('超时') || msg.includes('卸载');
 }
 
-async function deliverAnswer(mode, formattedText) {
+async function deliverAnswer(mode, formattedText, resourceLinks = []) {
   const caps = rpc.getHostCapabilities();
-  const content = [{ type: 'text', text: formattedText }];
+  const validLinks = Array.isArray(resourceLinks)
+    ? resourceLinks.filter((rl) => rl && rl.type === 'resource_link' && typeof rl.uri === 'string' && rl.uri)
+    : [];
+  const content = [{ type: 'text', text: formattedText }, ...validLinks];
   let messageUnconfirmed = false;
   if (mode === 'send' && caps.message) {
     try {
@@ -35,6 +38,7 @@ async function deliverAnswer(mode, formattedText) {
       const label = buildAnswerContextLabel(state.card?.title);
       const contextContent = [
         { type: 'text', text: formattedText, _meta: { 'com.google.antigravity/ui': { label } } },
+        ...validLinks,
       ];
       const response = await rpc.sendRequest('ui/update-model-context', { content: contextContent });
       if (!response?.isError) {
@@ -48,6 +52,195 @@ async function deliverAnswer(mode, formattedText) {
   if (state.disposed) throw new Error('界面资源已卸载');
   const copied = await actions.copyText(formattedText, '回答已复制，可粘贴发送');
   return { deliveredVia: copied ? 'clipboard' : 'failed', messageUnconfirmed };
+}
+
+function parseQuestionLocationRange(location) {
+  if (typeof location !== 'string' || !location.trim()) return null;
+  const m = /^L?(\d+)(?:-L?(\d+))?$/i.exec(location.trim().replace(/^#/, ''));
+  if (!m) return null;
+  const start = Number.parseInt(m[1], 10);
+  const end = m[2] ? Number.parseInt(m[2], 10) : start;
+  if (!Number.isInteger(start) || start < 1) return null;
+  return { start, end: Number.isInteger(end) && end >= start ? end : start };
+}
+
+function closeFileQuickLook() {
+  fileQlReqSeq += 1;
+  state.fileQuickLookItem = null;
+  if (elFileQuickLook && elFileQuickLook.open) {
+    closeModalDialog(elFileQuickLook);
+  }
+  sizeReporter.resetMenuHeight();
+}
+
+function syncFileQlTabsUi() {
+  const mode = state.fileQuickLookMode === 'diff' ? 'diff' : 'content';
+  if (elBtnFileQlTabContent) {
+    elBtnFileQlTabContent.setAttribute('aria-selected', String(mode === 'content'));
+    elBtnFileQlTabContent.classList.toggle('subtle-fill', mode === 'content');
+  }
+  if (elBtnFileQlTabDiff) {
+    elBtnFileQlTabDiff.setAttribute('aria-selected', String(mode === 'diff'));
+    elBtnFileQlTabDiff.classList.toggle('subtle-fill', mode === 'diff');
+  }
+}
+
+function renderFileQlText(preview, item) {
+  const pre = document.createElement('pre');
+  pre.className = 'file-ql-code';
+  const code = document.createElement('code');
+  const text = typeof preview.text === 'string' ? preview.text : '';
+  const lines = text ? text.replace(/\r\n?/g, '\n').split('\n') : ['（空文件）'];
+  const range = parseQuestionLocationRange(item?.location);
+  const digits = Math.max(2, String(lines.length).length);
+  pre.style.setProperty('--file-ql-ln-ch', `${digits}ch`);
+  const frag = document.createDocumentFragment();
+  let firstTargetLineEl = null;
+  lines.forEach((lineText, idx) => {
+    const ln = idx + 1;
+    const row = document.createElement('span');
+    row.className = 'file-ql-line';
+    row.dataset.ln = String(ln);
+    if (range && ln >= range.start && ln <= range.end) {
+      row.classList.add('is-target');
+      if (!firstTargetLineEl) firstTargetLineEl = row;
+    }
+    row.textContent = lineText;
+    frag.appendChild(row);
+  });
+  code.appendChild(frag);
+  pre.appendChild(code);
+  elFileQlBody.replaceChildren(pre);
+  if (firstTargetLineEl && typeof firstTargetLineEl.scrollIntoView === 'function') {
+    firstTargetLineEl.scrollIntoView({ block: 'center' });
+  }
+}
+
+function renderFileQlDiff(diffData) {
+  const sections = Array.isArray(diffData?.sections) ? diffData.sections : [];
+  if (sections.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'file-ql-note';
+    empty.textContent = '当前没有检测到 Git 差异';
+    elFileQlBody.replaceChildren(empty);
+    return;
+  }
+  const wrap = document.createElement('div');
+  wrap.className = 'file-ql-diff';
+  for (const sec of sections) {
+    const head = document.createElement('div');
+    head.className = 'file-ql-diff-head';
+    head.textContent = `${sec.label || '差异'}${sec.added || sec.deleted ? ` (+${sec.added || 0} / -${sec.deleted || 0})` : ''}`;
+    wrap.appendChild(head);
+    if (sec.binary) {
+      const note = document.createElement('div');
+      note.className = 'file-ql-note';
+      note.textContent = '二进制文件，无法显示文本差异';
+      wrap.appendChild(note);
+      continue;
+    }
+    if (!Array.isArray(sec.hunks) || sec.hunks.length === 0) {
+      const note = document.createElement('div');
+      note.className = 'file-ql-note';
+      note.textContent = sec.truncated ? '差异内容过大已截断' : '该分区无文本行变更';
+      wrap.appendChild(note);
+      continue;
+    }
+    const pre = document.createElement('pre');
+    pre.className = 'file-ql-code';
+    const frag = document.createDocumentFragment();
+    for (const hunk of sec.hunks) {
+      const h = document.createElement('span');
+      h.className = 'file-ql-diff-line is-hunk';
+      h.textContent = hunk.header || '';
+      frag.appendChild(h);
+      for (const ln of hunk.lines || []) {
+        const lineEl = document.createElement('span');
+        const kind = ln.t;
+        const cls = kind === '+' ? ' is-add' : kind === '-' ? ' is-del' : '';
+        lineEl.className = `file-ql-diff-line${cls}`;
+        const prefix = typeof ln.p === 'string' && ln.p.length > 0
+          ? ln.p
+          : (kind === '+' || kind === '-' || kind === '\\' ? kind : ' ');
+        lineEl.textContent = `${prefix}${ln.s ?? ''}`;
+        frag.appendChild(lineEl);
+      }
+    }
+    if (sec.truncated) {
+      const truncEl = document.createElement('span');
+      truncEl.className = 'file-ql-diff-line is-hunk';
+      truncEl.textContent = '…（差异内容已截断）';
+      frag.appendChild(truncEl);
+    }
+    pre.appendChild(frag);
+    wrap.appendChild(pre);
+  }
+  elFileQlBody.replaceChildren(wrap);
+}
+
+async function loadFileQuickLookBody(mode) {
+  const item = state.fileQuickLookItem;
+  if (!item || !item.path || !elFileQlBody) return;
+  state.fileQuickLookMode = mode === 'diff' ? 'diff' : 'content';
+  syncFileQlTabsUi();
+  const reqSeq = ++fileQlReqSeq;
+  const loading = document.createElement('div');
+  loading.className = 'file-ql-note';
+  loading.textContent = state.fileQuickLookMode === 'diff' ? '正在读取 Git 差异…' : '正在读取文件内容…';
+  elFileQlBody.replaceChildren(loading);
+  try {
+    if (state.fileQuickLookMode === 'diff') {
+      const res = await rpc.callServerTool('get_git_diff', {
+        path: item.path,
+        ...(item.gitBase ? { base: item.gitBase } : {}),
+      });
+      if (state.disposed || reqSeq !== fileQlReqSeq || !elFileQuickLook?.open) return;
+      renderFileQlDiff(res?.structuredContent || {});
+      return;
+    }
+    const res = await rpc.callServerTool('preview_file_content', { path: item.path });
+    if (state.disposed || reqSeq !== fileQlReqSeq || !elFileQuickLook?.open) return;
+    const preview = res?.structuredContent?.preview;
+    if (!preview) throw new Error('未返回预览内容');
+    if (preview.kind === 'text') {
+      renderFileQlText(preview, item);
+    } else {
+      const note = document.createElement('div');
+      note.className = 'file-ql-note';
+      note.textContent = preview.reason || '该文件不是纯文本格式，可使用系统默认程序打开';
+      elFileQlBody.replaceChildren(note);
+    }
+  } catch (err) {
+    if (state.disposed || reqSeq !== fileQlReqSeq || !elFileQuickLook?.open) return;
+    const note = document.createElement('div');
+    note.className = 'file-ql-note is-error';
+    note.textContent = `读取失败：${err.message}`;
+    elFileQlBody.replaceChildren(note);
+  }
+}
+
+function openFileQuickLook(item, triggerEl = null, { initialMode = 'content' } = {}) {
+  if (!item || !item.path || !elFileQuickLook) return;
+  state.fileQuickLookItem = item;
+  if (elFileQlTitle) {
+    elFileQlTitle.textContent = item.relativePath || item.name || item.path;
+  }
+  if (elFileQlMeta) {
+    const parts = [];
+    if (item.location) parts.push(`#${item.location}`);
+    if (item.gitBase) parts.push(`对比 ${item.gitBase}`);
+    if (item.size != null) parts.push(formatSize(item.size));
+    elFileQlMeta.textContent = parts.join(' · ');
+  }
+  if (elFileQlTabs) {
+    elFileQlTabs.style.display = 'inline-flex';
+  }
+  if (elBtnFileQlPreview) {
+    elBtnFileQlPreview.style.display = rpc.canPreview() && item.fileUri ? 'inline-flex' : 'none';
+  }
+  sizeReporter.expandForMenu(540);
+  openModalDialog(elFileQuickLook, triggerEl);
+  loadFileQuickLookBody(initialMode);
 }
 
 function showReceipt(submission) {
@@ -263,7 +456,7 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
       state.invalidQuestionIds.clear();
       syncQuestionValidationUi();
     }
-    const { submission, formattedText, alreadySubmitted } = res.structuredContent;
+    const { submission, formattedText, alreadySubmitted, resourceLinks } = res.structuredContent;
     if (alreadySubmitted) {
       if (state.isEditingResubmit) {
         state.savedSubmission = submission;
@@ -285,7 +478,7 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
       throw new Error('提交服务状态异常，请重试或复制回答后手动发送');
     }
 
-    const result = await deliverAnswer(mode, formattedText);
+    const result = await deliverAnswer(mode, formattedText, resourceLinks);
     if (state.disposed || state.card !== card) return;
     pendingUnsavedSubmission = { ...submission, ...result };
     state.unsavedReceipt = {
@@ -398,6 +591,57 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
 elBtnRetry.addEventListener('click', () => handleSubmit('send', true));
 elBtnSubmit.addEventListener('click', () => handleSubmit('send', false, { routeInvalidFocus: true }));
 elBtnAttach.addEventListener('click', () => handleSubmit('attach', false, { routeInvalidFocus: true }));
+
+if (elFileQuickLook) {
+  elFileQuickLook.addEventListener('close', () => {
+    fileQlReqSeq += 1;
+    state.fileQuickLookItem = null;
+    if (!elLightbox.open && !lightboxClosing) sizeReporter.resetMenuHeight();
+  });
+  elFileQuickLook.addEventListener('click', (e) => {
+    if (e.target === elFileQuickLook) closeFileQuickLook();
+  });
+}
+if (elBtnFileQlClose) {
+  elBtnFileQlClose.addEventListener('click', () => closeFileQuickLook());
+}
+if (elBtnFileQlTabContent) {
+  elBtnFileQlTabContent.addEventListener('click', () => {
+    if (state.fileQuickLookMode !== 'content') loadFileQuickLookBody('content');
+  });
+}
+if (elBtnFileQlTabDiff) {
+  elBtnFileQlTabDiff.addEventListener('click', () => {
+    if (state.fileQuickLookMode !== 'diff') loadFileQuickLookBody('diff');
+  });
+}
+if (elBtnFileQlPreview) {
+  elBtnFileQlPreview.addEventListener('click', () => {
+    if (state.fileQuickLookItem) actions.previewInAuxPane(state.fileQuickLookItem);
+  });
+}
+if (elBtnFileQlBrowser) {
+  elBtnFileQlBrowser.addEventListener('click', () => {
+    if (state.fileQuickLookItem) actions.openInBrowser(state.fileQuickLookItem);
+  });
+}
+if (elBtnFileQlReveal) {
+  elBtnFileQlReveal.addEventListener('click', () => {
+    if (state.fileQuickLookItem?.path) actions.reveal(state.fileQuickLookItem.path);
+  });
+}
+if (elBtnFileQlOpen) {
+  elBtnFileQlOpen.addEventListener('click', () => {
+    if (state.fileQuickLookItem?.path) actions.openDefault(state.fileQuickLookItem.path);
+  });
+}
+if (elBtnFileQlCopy) {
+  elBtnFileQlCopy.addEventListener('click', async () => {
+    if (!state.fileQuickLookItem) return;
+    const ok = await actions.copyText(formatItemRef(state.fileQuickLookItem), '已复制完整路径');
+    if (ok) flashButtonCopied(elBtnFileQlCopy);
+  });
+}
 elBtnPasteGlobal.addEventListener('click', () => pasteClipboardFiles({ questionId: null, parseTextPaths: true }));
 elBtnPickGlobal.addEventListener('click', () => pickLocalFilesForTarget({ questionId: null }));
 if (elBtnResetRecommended) {

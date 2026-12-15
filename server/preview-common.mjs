@@ -192,7 +192,7 @@ export function detectUtf16Bom(slice) {
   return null;
 }
 
-export function decodeUtf16Chunk(slice, encoding, offset = 0, more = false) {
+export function decodeUtf16Chunk(slice, encoding, offset = 0, more = false, { allowBinary = false } = {}) {
   const isLe = encoding === 'utf-16le';
   const hasMatchingBom =
     offset === 0 &&
@@ -201,13 +201,15 @@ export function decodeUtf16Chunk(slice, encoding, offset = 0, more = false) {
   const start = hasMatchingBom ? 2 : 0;
   let end = slice.length - ((slice.length - start) % 2);
   const readUnit = (i) => (isLe ? slice.readUInt16LE(i) : slice.readUInt16BE(i));
-  let suspicious = 0;
-  for (let i = start; i < end; i += 2) {
-    const code = readUnit(i);
-    if (!code) return null;
-    if (code < 7 || (code > 14 && code < 32 && code !== 27)) suspicious += 1;
+  if (!allowBinary) {
+    let suspicious = 0;
+    for (let i = start; i < end; i += 2) {
+      const code = readUnit(i);
+      if (!code) return null;
+      if (code < 7 || (code > 14 && code < 32 && code !== 27)) suspicious += 1;
+    }
+    if (suspicious > (end - start) / 20) return null;
   }
-  if (suspicious > (end - start) / 20) return null;
   if (more && end > start) {
     const last = readUnit(end - 2);
     if ((last >= 0xd800 && last <= 0xdbff) || last === 13) end -= 2;
@@ -325,7 +327,7 @@ export function decodeTextChunk(
   { trimCr = true, maxBinaryCheckBytes = Math.min(slice.length, 8192), strictEncoding = false } = {}
 ) {
   if (encoding === 'utf-16le' || encoding === 'utf-16be') {
-    return decodeUtf16Chunk(slice, encoding, offset, more && trimCr);
+    return decodeUtf16Chunk(slice, encoding, offset, more && trimCr, { allowBinary: strictEncoding });
   }
   if (looksBinaryBuffer(slice, maxBinaryCheckBytes)) return null;
   const maybeTrimCr = (bytes) => (more && trimCr && bytes.at(-1) === 13 ? bytes.subarray(0, -1) : bytes);

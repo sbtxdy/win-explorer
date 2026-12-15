@@ -99,6 +99,32 @@
     </div>
   </dialog>
 
+  <dialog class="win-modal q-file-ql" id="file-quicklook" tabindex="-1" closedby="any" aria-labelledby="file-ql-title">
+    <div class="win-modal-head">
+      <div class="win-modal-head-main">
+        <h1 class="win-modal-title" id="file-ql-title">文件快览</h1>
+        <span class="file-ql-meta" id="file-ql-meta"></span>
+      </div>
+      <div class="file-ql-head-tools">
+        <div class="file-ql-tabs" id="file-ql-tabs" style="display:none;" role="tablist" aria-label="预览模式">
+          <button class="hdr-btn" id="btn-file-ql-tab-content" type="button" role="tab" aria-selected="true">文件内容</button>
+          <button class="hdr-btn" id="btn-file-ql-tab-diff" type="button" role="tab" aria-selected="false">Git 差异</button>
+        </div>
+        <button class="hdr-btn" id="btn-file-ql-close" type="button" aria-label="关闭文件快览">关闭</button>
+      </div>
+    </div>
+    <div class="win-modal-body file-ql-body" id="file-ql-body"></div>
+    <div class="win-modal-foot file-ql-foot">
+      <div class="file-ql-actions">
+        <button class="hdr-btn" id="btn-file-ql-preview" type="button" data-icon-start="eye" style="display:none;">侧栏预览</button>
+        <button class="hdr-btn" id="btn-file-ql-browser" type="button" data-icon-start="folder">文件浏览器</button>
+        <button class="hdr-btn subtle-fill" id="btn-file-ql-reveal" type="button" data-icon-start="locate">定位</button>
+        <button class="hdr-btn" id="btn-file-ql-open" type="button" data-icon-start="external">默认程序打开</button>
+        <button class="hdr-btn" id="btn-file-ql-copy" type="button" data-icon-start="copy">复制路径</button>
+      </div>
+    </div>
+  </dialog>
+
   <div class="ctx-menu" id="ctx-menu" data-liquid-glass="1" role="menu" tabindex="-1"></div>
 
   <script>

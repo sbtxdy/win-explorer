@@ -14,13 +14,17 @@
   <div class="card" id="card">
     <header class="header">
       <div class="title-wrap">
+        <input class="row-check select-all-check" id="chk-select-all" type="checkbox" style="display:none;" title="全选或取消全选当前列表项" aria-label="全选当前列表项" />
         <h1 class="title" id="title">产出文件列表</h1>
         <span class="count-pill" id="count-pill" style="display:none;"></span>
         <span class="git-meta-pill" id="git-meta-pill" style="display:none;"></span>
+        <select class="git-base-select" id="git-base-select" style="display:none;" aria-label="切换 Git 对比基准" title="切换 Git 对比基准（工作区或最近 10 条提交）"></select>
         <span class="git-summary-stat" id="git-summary-stat" style="display:none;"></span>
       </div>
       <div class="header-actions">
         <button class="hdr-btn" id="btn-clear-check" type="button" data-icon-start="close" style="display:none;" title="取消当前勾选"><span>取消</span><span class="hdr-btn-scope">选择</span></button>
+        <button class="hdr-btn" id="btn-stage-selected" type="button" data-icon-start="check" style="display:none;" title="暂存已勾选的文件 (git add)"><span>暂存</span></button>
+        <button class="hdr-btn" id="btn-unstage-selected" type="button" data-icon-start="close" style="display:none;" title="取消暂存已勾选的文件"><span>取消暂存</span></button>
         <button class="hdr-btn" id="btn-attach-all" type="button" data-icon-start="quote" style="display:none;" title="将当前展示或已选项目引用到下一条消息"><span>引用</span><span class="hdr-btn-scope">（全部）</span></button>
         <button class="hdr-btn" id="btn-chat-selected" type="button" data-icon-start="chat" style="display:none;" title="将已勾选项目新开后台对话一起分析"><span>新开对话</span></button>
         <button class="hdr-btn" id="btn-copy-files" type="button" data-icon-start="copy" style="display:none;" title="复制卡片内现存文件（可直接 Ctrl+V 粘贴）"><span>复制文件</span><span class="hdr-btn-scope">（全部）</span></button>
@@ -45,6 +49,27 @@
     <button class="collapse-bar" id="collapse-bar" type="button" aria-expanded="false"></button>
     <div class="status-bar" id="status-bar" role="status" aria-live="polite" aria-atomic="true"></div>
   </div>
+
+  <dialog class="win-modal inline-img-lightbox" id="inline-img-lightbox" tabindex="-1" closedby="any" aria-labelledby="inline-lb-title">
+    <div class="win-modal-head">
+      <div class="win-modal-head-main">
+        <h1 class="win-modal-title" id="inline-lb-title">图片预览</h1>
+        <span class="inline-lb-meta" id="inline-lb-meta"></span>
+      </div>
+      <button class="hdr-btn" id="btn-inline-lb-close" type="button" aria-label="关闭图片预览">关闭</button>
+    </div>
+    <div class="win-modal-body inline-lb-body" id="inline-lb-body">
+      <img class="inline-lb-img" id="inline-lb-img" alt="" />
+      <div class="inline-lb-loading" id="inline-lb-loading" style="display:none;">正在加载高清预览…</div>
+    </div>
+    <div class="win-modal-foot inline-lb-foot">
+      <div class="inline-lb-actions">
+        <button class="hdr-btn subtle-fill" id="btn-inline-lb-reveal" type="button" data-icon-start="locate">定位</button>
+        <button class="hdr-btn" id="btn-inline-lb-open" type="button" data-icon-start="external">默认程序打开</button>
+        <button class="hdr-btn" id="btn-inline-lb-copy" type="button" data-icon-start="copy">复制路径</button>
+      </div>
+    </div>
+  </dialog>
 
   <div class="ctx-menu" id="ctx-menu" data-liquid-glass="1" role="menu" tabindex="-1"></div>
 

@@ -1610,14 +1610,25 @@ html, body {
   flex-wrap: wrap;
 }
 
+.artifact-group-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-top: var(--space-1-5);
+  margin-bottom: var(--space-0-5);
+}
+
+.artifact-group-bar:first-child {
+  margin-top: 0;
+}
+
 .artifact-group-header {
   appearance: none;
   display: flex;
   align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
   gap: var(--space-1-5);
-  width: 100%;
-  margin-top: var(--space-1-5);
-  margin-bottom: var(--space-0-5);
   padding: var(--space-1) var(--space-2);
   border: none;
   border-radius: var(--radius-sm);
@@ -1630,8 +1641,25 @@ html, body {
   cursor: pointer;
 }
 
-.artifact-group-header:first-child {
-  margin-top: 0;
+.artifact-group-badge {
+  flex: 0 0 auto;
+  padding: 0 var(--space-1-5);
+  border-radius: var(--radius-pill);
+  background: var(--bg-info);
+  color: var(--text-info);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+}
+
+.artifact-group-pin {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  color: var(--text-tertiary);
+}
+
+.artifact-group-pin.active {
+  color: var(--text-warning);
 }
 
 .artifact-group-header:hover {
@@ -2037,6 +2065,34 @@ html, body {
   letter-spacing: var(--ls-sub);
   line-height: var(--lh-sub);
   font-variant-numeric: tabular-nums;
+}
+
+.ql-binary-decode {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+::highlight(ql-hl-comment) {
+  color: var(--text-tertiary);
+}
+
+::highlight(ql-hl-string) {
+  color: var(--text-success);
+}
+
+::highlight(ql-hl-keyword) {
+  color: var(--dot-generated);
+}
+
+::highlight(ql-hl-number) {
+  color: var(--text-warning);
+}
+
+::highlight(ql-hl-prop) {
+  color: var(--text-info);
 }
 
 .ql-head-actions {

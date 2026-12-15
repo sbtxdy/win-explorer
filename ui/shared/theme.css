@@ -520,6 +520,7 @@ html[data-host-ready] body {
 [data-icon-start="list"] { --icon-start: var(--icon-list); }
 [data-icon-start="pane"] { --icon-start: var(--icon-pane); }
 [data-icon-start="columns"] { --icon-start: var(--icon-columns); }
+[data-icon-start="check"] { --icon-start: var(--icon-check); }
 
 @container style(--icon-start) {
   ::before {

@@ -112,8 +112,11 @@ export async function resolveFileListWithMeta(
         : '';
     const note = isObj ? entry.note : null;
     const line = !literalOnly && isObj && Number.isSafeInteger(entry.line) && entry.line > 0 ? entry.line : null;
+    const gitBase = !literalOnly && isObj && typeof entry.gitBase === 'string' && entry.gitBase.trim()
+      ? entry.gitBase.trim().slice(0, 120)
+      : null;
     if (typeof rawPath !== 'string' || !rawPath.trim()) continue;
-    candidates.push({ rawPath, note, line });
+    candidates.push({ rawPath, note, line, gitBase });
   }
   if (candidates.length === 0) {
     return { items: [], truncated: false, omittedCount: 0 };
@@ -130,6 +133,7 @@ export async function resolveFileListWithMeta(
       ...meta,
       location: resolvedEntry.location || (resolvedEntry.entry.line ? `L${resolvedEntry.entry.line}` : null),
       note: clipDisplayText(resolvedEntry.entry.note, 120) || null,
+      ...(resolvedEntry.entry.gitBase ? { gitBase: resolvedEntry.entry.gitBase } : {}),
     }),
   });
   return { items, truncated, omittedCount };

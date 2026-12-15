@@ -4709,3 +4709,94 @@ test('WP-2B-3: #q-nav-bar syncs .is-invalid on validation, and prepare sends isR
   assert.equal(prepEdit.params.arguments.allowOverwrite, true);
   assert.equal(prepEdit.params.arguments.isResubmit, true);
 });
+
+test('Batch 3B question card: non-image ref file Quick Look (content + diff tabs) and resourceLinks delivery', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { message: {}, updateModelContext: {}, preview: {} });
+  await flush();
+
+  const card = {
+    cardId: 'card-3b-ql',
+    title: 'Batch 3B 快览校验',
+    files: [
+      {
+        name: 'app.js',
+        path: 'D:\\repo\\app.js',
+        relativePath: 'app.js',
+        exists: true,
+        isDirectory: false,
+        ext: '.js',
+        location: 'L2',
+        gitBase: 'HEAD~1',
+        fileUri: 'file:///D:/repo/app.js',
+      },
+    ],
+    questions: [{ id: 'q1', prompt: '确认方案', type: 'single', options: [{ value: 'ok', label: '通过' }] }],
+  };
+  emitToolResult(env, { card, submission: null });
+  const initStateReq = env.posted.find((m) => m.params?.name === 'get_question_state');
+  if (initStateReq) reply(env, initStateReq.id, { structuredContent: { submission: null } });
+  await flush();
+
+  const qlBtn = el('ref-files-list').querySelector('.file-chip-btn.quicklook');
+  assert.ok(qlBtn);
+  assert.equal(qlBtn.textContent, '差异');
+  qlBtn.click();
+  await flush();
+  assert.equal(el('file-quicklook').open, true);
+
+  const diffReq = env.posted.findLast((m) => m.params?.name === 'get_git_diff');
+  assert.equal(diffReq.params.arguments.base, 'HEAD~1');
+  reply(env, diffReq.id, {
+    structuredContent: {
+      sections: [{ label: '对比 HEAD~1', added: 1, deleted: 0, hunks: [{ header: '@@ -1 +1,2 @@', lines: [{ t: '+', s: 'const x = 1;' }] }] }],
+    },
+  });
+  await flush();
+  assert.ok(el('file-ql-body').textContent.includes('+const x = 1;'));
+
+  el('btn-file-ql-tab-content').click();
+  const prevReq = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  reply(env, prevReq.id, {
+    structuredContent: { ok: true, preview: { kind: 'text', text: 'line1\nline2\nline3', lineCount: 3 } },
+  });
+  await flush();
+  const targetLines = el('file-ql-body').querySelectorAll('.file-ql-line.is-target');
+  assert.equal(targetLines.length, 1);
+  assert.equal(targetLines[0].textContent, 'line2');
+
+  el('btn-file-ql-browser').click();
+  const targetReq = env.posted.findLast((m) => m.params?.name === 'set_browser_target');
+  assert.equal(targetReq.params.arguments.path, 'D:\\repo\\app.js');
+  reply(env, targetReq.id, { structuredContent: { ok: true } });
+  await flush();
+
+  el('btn-file-ql-close').click();
+  assert.equal(el('file-quicklook').open, false);
+
+  // Submitting answer forwards resourceLinks from prepare into ui/message content.
+  el('q-questions').querySelector('.q-opt').click();
+  el('btn-submit').click();
+  const prep = env.posted.findLast((m) => m.params?.name === 'submit_question_answer');
+  const sampleLink = { type: 'resource_link', uri: 'win-explorer://file/tok123', name: 'shot.png', mimeType: 'image/png' };
+  reply(env, prep.id, {
+    structuredContent: {
+      ok: true,
+      alreadySubmitted: false,
+      formattedText: '回答：通过',
+      resourceLinks: [sampleLink],
+      submission: {
+        deliveryId: 'd-rl-1',
+        deliveredVia: 'pending',
+        answers: { q1: { selected: ['ok'] } },
+        extraFiles: [],
+        formattedText: '回答：通过',
+      },
+    },
+  });
+  await flush();
+  const msgReq = env.posted.findLast((m) => m.method === 'ui/message');
+  assert.equal(msgReq.params.content.length, 2);
+  assert.deepEqual(msgReq.params.content[1], sampleLink);
+});

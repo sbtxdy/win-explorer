@@ -1207,9 +1207,21 @@ function announceBrowserRowSelection(item, index, total) {
 
 let browserConnectSeq = 0;
 let browserDisposed = false;
+const handleBrowserFocusCheck = () => {
+  checkPendingBrowserTarget();
+};
+const handleBrowserVisibilityCheck = () => {
+  if (document.visibilityState === 'visible') {
+    checkPendingBrowserTarget();
+  }
+};
+
 rpc.onTeardown(() => {
   browserDisposed = true;
   browserConnectSeq += 1;
+  clearQuickLookSyntaxHighlights();
+  window.removeEventListener('focus', handleBrowserFocusCheck);
+  document.removeEventListener('visibilitychange', handleBrowserVisibilityCheck);
 });
 
 async function connectBrowser() {
@@ -1245,6 +1257,8 @@ function init() {
   bindListEvents();
   syncSplitPreviewLayout();
   window.addEventListener('keydown', handleGlobalKeydown);
+  window.addEventListener('focus', handleBrowserFocusCheck);
+  document.addEventListener('visibilitychange', handleBrowserVisibilityCheck);
   connectBrowser();
 }
 

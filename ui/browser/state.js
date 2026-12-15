@@ -47,6 +47,7 @@ const state = {
   entries: [],
   artifacts: [],
   artifactConversations: [],
+  activeConversationId: null,
   artifactCategory: 'all',
   artifactGroupByConv: true,
   collapsedArtifactGroups: new Set(),
@@ -70,6 +71,7 @@ const state = {
     browserViewMode: 'list',
     previewPaneOpen: true,
     previewPaneWidth: 380,
+    pinnedConversationIds: [],
   },
   includeInternal: false,
   sortBy: 'name',
@@ -125,6 +127,8 @@ let cacheStatsPending = false;
 let cleanCachePending = false;
 let lastCacheUnreferencedCount = null;
 let browserInitLoadSeq = 0;
+let lastConsumedTargetSeq = 0;
+let pendingBrowserTargetCheckInFlight = false;
 let toastTimer = null;
 let searchTimer = null;
 let pendingNavDirection = 'none';
@@ -265,7 +269,21 @@ function consumeQuickLookDirEnter(targetEl = el.qlBody?.firstElementChild) {
   return true;
 }
 
+const QL_HIGHLIGHT_NAMES = ['ql-hl-comment', 'ql-hl-string', 'ql-hl-keyword', 'ql-hl-number', 'ql-hl-prop'];
+
+function clearQuickLookSyntaxHighlights() {
+  if (typeof CSS === 'undefined' || !CSS || !CSS.highlights) return;
+  for (const name of QL_HIGHLIGHT_NAMES) {
+    try {
+      CSS.highlights.delete(name);
+    } catch {
+      // Ignore unsupported highlight registry errors.
+    }
+  }
+}
+
 function cleanupQuickLookZoomPan() {
+  clearQuickLookSyntaxHighlights();
   if (activeQuickLookZoomPan) {
     activeQuickLookZoomPan.destroy();
     activeQuickLookZoomPan = null;
@@ -632,6 +650,9 @@ function groupArtifactsByConversation(items) {
   const titleLookup = new Map(
     (state.artifactConversations || []).map((c) => [c.id, c.title])
   );
+  const pinnedList = Array.isArray(state.prefs.pinnedConversationIds) ? state.prefs.pinnedConversationIds : [];
+  const pinnedOrder = new Map(pinnedList.map((id, idx) => [id, idx]));
+  const activeId = state.activeConversationId || null;
   for (const item of items) {
     const cid = typeof item?.conversationId === 'string' && item.conversationId ? item.conversationId : '_unknown';
     let group = byId.get(cid);
@@ -644,6 +665,9 @@ function groupArtifactsByConversation(items) {
         id: cid,
         title,
         latestMtimeMs: item.mtimeMs || 0,
+        isPinned: cid !== '_unknown' && pinnedOrder.has(cid),
+        pinRank: pinnedOrder.has(cid) ? pinnedOrder.get(cid) : Infinity,
+        isActive: Boolean(activeId && cid === activeId),
         items: [],
       };
       byId.set(cid, group);
@@ -654,8 +678,69 @@ function groupArtifactsByConversation(items) {
       group.latestMtimeMs = item.mtimeMs || 0;
     }
   }
-  groups.sort((a, b) => b.latestMtimeMs - a.latestMtimeMs);
+  groups.sort((a, b) => {
+    if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+    if (a.isPinned && b.isPinned && a.pinRank !== b.pinRank) return a.pinRank - b.pinRank;
+    if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+    return b.latestMtimeMs - a.latestMtimeMs;
+  });
   return groups;
+}
+
+function togglePinConversation(convId) {
+  if (!convId || convId === '_unknown') return Promise.resolve();
+  return enqueuePinMutation(async () => {
+    const current = Array.isArray(state.prefs.pinnedConversationIds) ? [...state.prefs.pinnedConversationIds] : [];
+    const isPinned = current.includes(convId);
+    const next = isPinned ? current.filter((id) => id !== convId) : [convId, ...current].slice(0, 20);
+    state.prefs.pinnedConversationIds = next;
+    renderList();
+    try {
+      const res = await rpc.callServerTool(
+        'update_browser_prefs',
+        isPinned ? { unpinConversationId: convId } : { pinConversationId: convId }
+      );
+      if (Array.isArray(res?.structuredContent?.prefs?.pinnedConversationIds)) {
+        state.prefs.pinnedConversationIds = res.structuredContent.prefs.pinnedConversationIds;
+        renderList();
+      }
+      showToast(isPinned ? '已取消置顶该会话' : '已置顶该会话');
+    } catch (err) {
+      state.prefs.pinnedConversationIds = current;
+      renderList();
+      showToast(`更新置顶失败：${err.message}`, true);
+    }
+  });
+}
+
+async function checkPendingBrowserTarget() {
+  if (browserDisposed || pendingBrowserTargetCheckInFlight || !state.hasPayload) return;
+  pendingBrowserTargetCheckInFlight = true;
+  try {
+    const res = await rpc.callServerTool('consume_browser_target', {
+      afterSeq: lastConsumedTargetSeq,
+      consume: true,
+    });
+    if (browserDisposed) return;
+    const sc = res?.structuredContent;
+    if (!sc?.hasTarget || !sc.target) return;
+    const target = sc.target;
+    if (typeof target.seq === 'number' && target.seq > lastConsumedTargetSeq) {
+      lastConsumedTargetSeq = target.seq;
+    }
+    if (target.mode === 'artifacts') {
+      loadArtifacts({ forceRefresh: true });
+    } else if (target.dirPath) {
+      loadDirectory(target.dirPath, {
+        highlightPath: target.highlightPath || null,
+        recordHistory: true,
+      });
+    }
+  } catch {
+    // Non-fatal background check.
+  } finally {
+    pendingBrowserTargetCheckInFlight = false;
+  }
 }
 
 function getCurrentItems() {
@@ -1301,6 +1386,10 @@ function handleStructuredPayload(
   if (sc.artifacts) {
     state.artifacts = sc.artifacts.items || [];
     state.artifactConversations = Array.isArray(sc.artifacts.conversations) ? sc.artifacts.conversations : [];
+    state.activeConversationId =
+      typeof sc.artifacts.activeConversationId === 'string' && sc.artifacts.activeConversationId
+        ? sc.artifacts.activeConversationId
+        : (state.artifactConversations[0]?.id || null);
   }
   resetViewIntent();
   const locationChanged = state.mode !== prevMode || (sc.listing && !samePath(prevPath, state.currentPath));

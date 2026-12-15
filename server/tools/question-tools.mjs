@@ -199,14 +199,44 @@ function computeChangedQuestionIds(card, prevAnswers, nextAnswers) {
   return changedIds;
 }
 
-function submissionResult(submission, alreadySubmitted = false) {
+function collectSubmissionResourceLinks(resourceLinkStore, submission) {
+  if (!resourceLinkStore || !submission) return [];
+  const links = [];
+  const seen = new Set();
+  const addList = (files) => {
+    for (const f of files || []) {
+      if (links.length >= 15) return;
+      if (!f || typeof f !== 'object' || !f.path || f.isDirectory || f.exists === false || f.isBrokenLink) continue;
+      const key = pathKey(f.path);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      const link = resourceLinkStore.registerFile({ path: f.path, name: f.name || '', location: f.location || null });
+      if (link) links.push(link);
+    }
+  };
+  if (submission.answers && typeof submission.answers === 'object') {
+    for (const ans of Object.values(submission.answers)) {
+      if (ans && Array.isArray(ans.files)) addList(ans.files);
+    }
+  }
+  addList(submission.extraFiles);
+  return links;
+}
+
+function submissionResult(submission, alreadySubmitted = false, resourceLinks = []) {
   return {
     content: [{ type: 'text', text: alreadySubmitted ? '该卡片已有回答记录' : '回答已处理' }],
-    structuredContent: { ok: true, alreadySubmitted, submission, formattedText: submission.formattedText },
+    structuredContent: {
+      ok: true,
+      alreadySubmitted,
+      submission,
+      formattedText: submission.formattedText,
+      ...(resourceLinks.length > 0 ? { resourceLinks } : {}),
+    },
   };
 }
 
-export async function handleSubmitQuestionAnswer(args, { questionStore, shell } = {}) {
+export async function handleSubmitQuestionAnswer(args, { questionStore, shell, resourceLinkStore } = {}) {
   const record = questionStore?.getRecord(args.cardId);
   const card = record?.card || args.cardSnapshot;
   if (!card || card.cardId !== args.cardId) {
@@ -281,7 +311,8 @@ export async function handleSubmitQuestionAnswer(args, { questionStore, shell } 
   const saved = questionStore?.saveSubmission(args.cardId, card, submission, (current) =>
     current?.deliveryId === previous?.deliveryId && current?.submittedAt === previous?.submittedAt);
   if (!saved) return errorResult('回答记录已更新或存储不可用，请重新读取卡片');
-  return submissionResult(submission);
+  const resourceLinks = collectSubmissionResourceLinks(resourceLinkStore, submission);
+  return submissionResult(submission, false, resourceLinks);
 }
 
 async function attachImageThumb(item, options) {
@@ -546,6 +577,7 @@ export const QUESTION_TOOLS = [
                 path: { type: 'string' },
                 line: { type: 'integer', description: '起始行号' },
                 note: { type: 'string' },
+                gitBase: { type: 'string', description: '可选 git 比较基准，点击参考文件可查看差异' },
               },
               required: ['path'],
             },

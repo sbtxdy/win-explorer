@@ -387,6 +387,7 @@ export async function collectRecentArtifacts({
   return {
     brainDir,
     totalConversations,
+    activeConversationId: conversations[0]?.id || null,
     conversations,
     items: enriched,
   };

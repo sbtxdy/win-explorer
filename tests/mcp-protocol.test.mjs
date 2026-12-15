@@ -85,6 +85,7 @@ test('MCP stdio server handles handshake, tools, resources, validation, and drai
         path: { type: 'string' },
         note: { type: 'string' },
         line: { type: 'integer', description: '起始行号' },
+        gitBase: { type: 'string', description: '可选 git 比较基准，点击参考文件可查看差异' },
       },
       required: ['path'],
     });
@@ -251,6 +252,27 @@ test('MCP stdio server guards outbound payloads under 1 MiB and honors notificat
     assert.deepEqual(pong.result, {});
     await new Promise((r) => setTimeout(r, 150));
     assert.equal(cancelledResponse, null, 'cancelled in-flight tools/call must not emit a JSON-RPC response');
+
+    // 3) resources/templates/list advertises dynamic win-explorer://file/{token} and diff/{token} templates,
+    //    and create_context_resource_links + resources/read completes the dynamic MCP resource_link round-trip.
+    const tplRes = await srv.request('resources/templates/list', {});
+    const uris = (tplRes.result?.resourceTemplates || []).map((t) => t.uriTemplate);
+    assert.ok(uris.includes('win-explorer://file/{token}'));
+    assert.ok(uris.includes('win-explorer://diff/{token}'));
+
+    const demoFile = path.join(tmpDir, 'demo-rl.txt');
+    fs.writeFileSync(demoFile, 'alpha\nbeta\ngamma\n', 'utf8');
+    const rlCall = await srv.request('tools/call', {
+      name: 'create_context_resource_links',
+      arguments: { items: [{ kind: 'file', path: demoFile, location: 'L2' }] },
+    });
+    const issuedLink = rlCall.result?.structuredContent?.links?.[0];
+    assert.ok(issuedLink && issuedLink.type === 'resource_link');
+    const dynRead = await srv.request('resources/read', { uri: issuedLink.uri });
+    assert.equal(dynRead.error, undefined);
+    assert.match(dynRead.result?.contents?.[0]?.text || '', /> 2: beta/);
+    const missingDyn = await srv.request('resources/read', { uri: 'win-explorer://file/nonexistent-token-xyz' });
+    assert.ok(missingDyn.error && missingDyn.error.code === -32602);
   } finally {
     srv.rl.close();
     if (!srv.child.killed) srv.child.kill();

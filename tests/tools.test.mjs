@@ -50,6 +50,10 @@ const TOOL_PATH_POLICY = {
   preview_file_content: { pathMode: 'literal-only', remoteMode: 'direct' },
   prepare_html_preview: { pathMode: 'literal-only', remoteMode: 'direct' },
   get_git_diff: { pathMode: 'literal-only', remoteMode: 'direct' },
+  git_stage_file: { pathMode: 'literal-only', remoteMode: 'direct' },
+  list_git_commits: { pathMode: 'literal-only', remoteMode: 'direct' },
+  set_browser_target: { pathMode: 'literal-only', remoteMode: 'direct' },
+  create_context_resource_links: { pathMode: 'literal-only', remoteMode: 'direct' },
   open_folder_in_explorer: { pathMode: 'literal-only', remoteMode: 'direct' },
   open_in_system: { pathMode: 'literal-only', remoteMode: 'direct' },
   open_terminal: { pathMode: 'literal-only', remoteMode: 'direct' },
@@ -64,6 +68,7 @@ const TOOL_PATH_POLICY = {
 
   // Non-path tools (no filesystem path parameters)
   get_recent_artifacts: { pathMode: 'no-path', remoteMode: 'none' },
+  consume_browser_target: { pathMode: 'no-path', remoteMode: 'none' },
   manage_pasted_cache: { pathMode: 'no-path', remoteMode: 'none' },
   copy_text_to_clipboard: { pathMode: 'no-path', remoteMode: 'none' },
 };
@@ -964,6 +969,35 @@ test('CF_HDROP clipboard files and all TOOLS path-probing tools stay async and b
         assert.equal(res.structuredContent.items.length, 2);
         assert.equal(res.structuredContent.items[0].exists, false);
         assert.equal(res.structuredContent.items[1].exists, false);
+      },
+    },
+    {
+      tool: 'set_browser_target',
+      run: () => h.handle('set_browser_target', { path: 'Z:\\offline\\target.txt' }),
+      check: (res) => {
+        assert.equal(res.isError, true);
+      },
+    },
+    {
+      tool: 'create_context_resource_links',
+      run: () => h.handle('create_context_resource_links', { items: [{ path: 'Z:\\offline\\a.txt' }] }),
+      check: (res) => {
+        assert.equal(res.isError, undefined);
+        assert.deepEqual(res.structuredContent.links, []);
+      },
+    },
+    {
+      tool: 'git_stage_file',
+      run: () => h.handle('git_stage_file', { paths: ['Z:\\offline\\a.txt'], action: 'stage' }),
+      check: (res) => {
+        assert.equal(res.isError, true);
+      },
+    },
+    {
+      tool: 'list_git_commits',
+      run: () => h.handle('list_git_commits', { path: 'Z:\\offline\\repo' }),
+      check: (res) => {
+        assert.equal(res.isError, true);
       },
     },
   ];
@@ -1997,6 +2031,9 @@ test('all TOOLS enforce their classified literalOnly vs suffix-stripping path co
     ['open_terminal', (s) => ({ path: `${siblingDir}${s}` })],
     ['copy_file_to_clipboard', (s) => ({ paths: [`${siblingFile}${s}`] })],
     ['get_image_preview', (s) => ({ path: `${siblingPng}${s}`, maxDim: 160 })],
+    ['set_browser_target', (s) => ({ path: `${siblingFile}${s}` })],
+    ['git_stage_file', (s) => ({ paths: [`${siblingFile}${s}`], action: 'stage' })],
+    ['list_git_commits', (s) => ({ path: `${siblingDir}${s}` })],
   ];
 
   let prevDeliveryId = null;
@@ -2022,6 +2059,12 @@ test('all TOOLS enforce their classified literalOnly vs suffix-stripping path co
     } else {
       assert.equal(diffRes.isError, true);
     }
+
+    // create_context_resource_links enforces literalOnly and ignores missing suffixed paths.
+    const linkRes = await h.handle('create_context_resource_links', { items: [{ path: `${siblingFile}${suffix}` }] });
+    coveredLiteralTools.add('create_context_resource_links');
+    assert.equal(linkRes.isError, undefined);
+    assert.deepEqual(linkRes.structuredContent.links, []);
 
     // refresh_inline_files(paths) checks exact paths without suffix stripping.
     const refPathsRes = await h.handle('refresh_inline_files', { paths: [`${siblingFile}${suffix}`] });
@@ -2657,4 +2700,84 @@ test('read_clipboard_files parseTextPaths allows /mnt/<drive> and WSL2 UNC lexic
   assert.equal(nonWslUnc.structuredContent.kind, 'text');
   assert.equal(nonWslUnc.structuredContent.items.length, 0);
   lstatMock.mock.restore();
+});
+
+test('Batch 3B tools: browser target handoff, pinned conversations, dynamic resource links, git stage & commits', async (t) => {
+  const tmpDir = useTempDir(t);
+  const h = createToolHarness(tmpDir, { drives: SAMPLE_DRIVES });
+  const sampleFile = path.join(tmpDir, 'notes.txt');
+  fs.writeFileSync(sampleFile, 'line1\nline2\nline3\n', 'utf8');
+
+  // 1) set_browser_target + consume_browser_target + open_explorer_browser auto-consume
+  const setRes = await h.handle('set_browser_target', { path: sampleFile });
+  assert.equal(setRes.isError, undefined);
+  assert.equal(setRes.structuredContent.ok, true);
+  assert.equal(setRes.structuredContent.target.highlightPath.toLowerCase(), sampleFile.toLowerCase());
+  const firstSeq = setRes.structuredContent.target.seq;
+
+  const peekRes = await h.handle('consume_browser_target', { afterSeq: 0, consume: false });
+  assert.equal(peekRes.structuredContent.hasTarget, true);
+  assert.equal(peekRes.structuredContent.target.seq, firstSeq);
+
+  const openRes = await h.handle('open_explorer_browser', {});
+  assert.equal(openRes.isError, undefined);
+  assert.equal(openRes.structuredContent.highlightPath.toLowerCase(), sampleFile.toLowerCase());
+  const afterOpenConsume = await h.handle('consume_browser_target', { afterSeq: 0 });
+  assert.equal(afterOpenConsume.structuredContent.hasTarget, false);
+
+  // 2) update_browser_prefs pinConversationId / unpinConversationId
+  const pin1 = await h.handle('update_browser_prefs', { pinConversationId: 'conv-alpha' });
+  assert.deepEqual(pin1.structuredContent.prefs.pinnedConversationIds, ['conv-alpha']);
+  const pin2 = await h.handle('update_browser_prefs', { pinConversationId: 'conv-beta' });
+  assert.deepEqual(pin2.structuredContent.prefs.pinnedConversationIds, ['conv-beta', 'conv-alpha']);
+  const unpin1 = await h.handle('update_browser_prefs', { unpinConversationId: 'conv-alpha' });
+  assert.deepEqual(unpin1.structuredContent.prefs.pinnedConversationIds, ['conv-beta']);
+
+  // 3) create_context_resource_links + readDynamicResource
+  const linkRes = await h.handle('create_context_resource_links', {
+    items: [{ kind: 'file', path: sampleFile, location: 'L2' }],
+  });
+  assert.equal(linkRes.isError, undefined);
+  assert.equal(linkRes.structuredContent.links.length, 1);
+  const link = linkRes.structuredContent.links[0];
+  assert.equal(link.type, 'resource_link');
+  assert.match(link.uri, /^win-explorer:\/\/file\/[A-Za-z0-9_-]+$/);
+  const dynRead = await h.resourceLinkStore.readDynamicResource(link.uri, { shell: h.shell });
+  assert.equal(dynRead.ok, true);
+  assert.match(dynRead.contents[0].text, /> 2: line2/);
+
+  // 4) git_stage_file & list_git_commits on a real temporary repo
+  if (HAS_GIT) {
+    const repoDir = path.join(tmpDir, 'stage-repo');
+    fs.mkdirSync(repoDir);
+    const runGitSync = (...args) => execFileSync('git', [
+      '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...args,
+    ], { cwd: repoDir, stdio: 'pipe', windowsHide: true });
+    runGitSync('init', '-q');
+    const tracked = path.join(repoDir, 'app.js');
+    fs.writeFileSync(tracked, 'const a = 1;\n', 'utf8');
+    runGitSync('add', '.');
+    runGitSync('commit', '-qm', 'initial commit');
+    fs.writeFileSync(tracked, 'const a = 2;\n', 'utf8');
+
+    const commitsRes = await h.handle('list_git_commits', { path: repoDir, limit: 10 });
+    assert.equal(commitsRes.isError, undefined);
+    assert.equal(commitsRes.structuredContent.commits.length, 1);
+    assert.equal(commitsRes.structuredContent.commits[0].subject, 'initial commit');
+
+    const stageRes = await h.handle('git_stage_file', { paths: [tracked], action: 'stage' });
+    assert.equal(stageRes.isError, undefined);
+    assert.equal(stageRes.structuredContent.action, 'stage');
+    assert.equal(stageRes.structuredContent.count, 1);
+
+    const inlineStaged = await h.handle('show_files_inline', { git: repoDir });
+    assert.equal(inlineStaged.structuredContent.items[0].git.stage, 'staged');
+
+    const unstageRes = await h.handle('git_stage_file', { paths: [tracked], action: 'unstage' });
+    assert.equal(unstageRes.isError, undefined);
+    assert.equal(unstageRes.structuredContent.action, 'unstage');
+
+    const inlineUnstaged = await h.handle('show_files_inline', { git: repoDir });
+    assert.equal(inlineUnstaged.structuredContent.items[0].git.stage, 'unstaged');
+  }
 });

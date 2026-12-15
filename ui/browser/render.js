@@ -564,6 +564,146 @@ function formatEncodingLabel(enc) {
   }
 }
 
+const QL_SYNTAX_MAX_CHARS = 65536;
+const QL_SYNTAX_EXT_GROUPS = {
+  js: new Set(['.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx']),
+  json: new Set(['.json', '.jsonc']),
+  py: new Set(['.py', '.pyw']),
+  rust: new Set(['.rs']),
+  go: new Set(['.go']),
+  c: new Set(['.c', '.h', '.cpp', '.cc', '.hpp', '.cs', '.java']),
+  sh: new Set(['.sh', '.bash', '.zsh', '.ps1', '.psm1', '.yaml', '.yml', '.toml']),
+  css: new Set(['.css', '.scss', '.less']),
+  sql: new Set(['.sql']),
+};
+
+const QL_SYNTAX_KEYWORDS = {
+  js: new Set(['async', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'default', 'delete', 'do', 'else', 'export', 'extends', 'false', 'finally', 'for', 'from', 'function', 'if', 'import', 'in', 'instanceof', 'let', 'new', 'null', 'of', 'return', 'static', 'super', 'switch', 'this', 'throw', 'true', 'try', 'typeof', 'undefined', 'var', 'void', 'while', 'yield', 'interface', 'type', 'enum']),
+  json: new Set(['true', 'false', 'null']),
+  py: new Set(['and', 'as', 'assert', 'async', 'await', 'break', 'class', 'continue', 'def', 'del', 'elif', 'else', 'except', 'False', 'finally', 'for', 'from', 'global', 'if', 'import', 'in', 'is', 'lambda', 'None', 'nonlocal', 'not', 'or', 'pass', 'raise', 'return', 'True', 'try', 'while', 'with', 'yield']),
+  rust: new Set(['as', 'async', 'await', 'break', 'const', 'continue', 'crate', 'dyn', 'else', 'enum', 'extern', 'false', 'fn', 'for', 'if', 'impl', 'in', 'let', 'loop', 'match', 'mod', 'move', 'mut', 'pub', 'ref', 'return', 'self', 'Self', 'static', 'struct', 'super', 'trait', 'true', 'type', 'unsafe', 'use', 'where', 'while']),
+  go: new Set(['break', 'case', 'chan', 'const', 'continue', 'default', 'defer', 'else', 'fallthrough', 'false', 'for', 'func', 'go', 'goto', 'if', 'import', 'interface', 'map', 'nil', 'package', 'range', 'return', 'select', 'struct', 'switch', 'true', 'type', 'var']),
+  c: new Set(['auto', 'bool', 'break', 'case', 'catch', 'char', 'class', 'const', 'continue', 'default', 'delete', 'do', 'double', 'else', 'enum', 'explicit', 'export', 'extern', 'false', 'final', 'float', 'for', 'goto', 'if', 'import', 'inline', 'int', 'interface', 'long', 'namespace', 'new', 'null', 'nullptr', 'override', 'private', 'protected', 'public', 'return', 'short', 'signed', 'sizeof', 'static', 'struct', 'switch', 'template', 'this', 'throw', 'true', 'try', 'typedef', 'typename', 'unsigned', 'using', 'virtual', 'void', 'volatile', 'while']),
+  sh: new Set(['if', 'then', 'else', 'elif', 'fi', 'for', 'in', 'do', 'done', 'while', 'until', 'case', 'esac', 'function', 'return', 'local', 'export', 'true', 'false', 'null', 'param', 'foreach', 'switch', 'try', 'catch', 'finally', 'throw']),
+  css: new Set(['import', 'media', 'supports', 'keyframes', 'layer', 'property', 'container', 'from', 'to', 'important', 'not', 'and', 'or']),
+  sql: new Set(['SELECT', 'FROM', 'WHERE', 'INSERT', 'INTO', 'VALUES', 'UPDATE', 'SET', 'DELETE', 'CREATE', 'TABLE', 'DROP', 'ALTER', 'INDEX', 'JOIN', 'LEFT', 'RIGHT', 'INNER', 'OUTER', 'ON', 'AS', 'ORDER', 'BY', 'GROUP', 'HAVING', 'LIMIT', 'OFFSET', 'AND', 'OR', 'NOT', 'NULL', 'TRUE', 'FALSE', 'DISTINCT', 'UNION', 'ALL', 'CASE', 'WHEN', 'THEN', 'ELSE', 'END', 'select', 'from', 'where', 'insert', 'into', 'values', 'update', 'set', 'delete', 'create', 'table', 'join', 'on', 'as', 'order', 'by', 'group', 'limit', 'and', 'or', 'not', 'null', 'true', 'false']),
+};
+
+function detectSyntaxLang(item) {
+  const ext = String(item?.ext || '').toLowerCase() || (typeof item?.name === 'string' && item.name.includes('.') ? `.${item.name.split('.').pop().toLowerCase()}` : '');
+  if (!ext) return null;
+  for (const [lang, set] of Object.entries(QL_SYNTAX_EXT_GROUPS)) {
+    if (set.has(ext)) return lang;
+  }
+  return null;
+}
+
+function tokenizeLineRanges(text, lang, commentStyle) {
+  const buckets = { comment: [], string: [], keyword: [], number: [], prop: [] };
+  const kwSet = QL_SYNTAX_KEYWORDS[lang] || QL_SYNTAX_KEYWORDS.js;
+  const hashComment = commentStyle === 'hash';
+  const sqlComment = commentStyle === 'sql';
+  const re = hashComment
+    ? /(#[^\n]*)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(\b0x[0-9a-fA-F]+\b|\b\d+(?:\.\d+)?\b)|(\b[A-Za-z_][A-Za-z0-9_-]*\b)(?=\s*:)|(\b[A-Za-z_][A-Za-z0-9_]*\b)/g
+    : sqlComment
+      ? /(--[^\n]*|\/\*[\s\S]*?\*\/)|('(?:''|[^'\n])*'|"(?:\\.|[^"\\\n])*")|(\b\d+(?:\.\d+)?\b)|(\b[A-Za-z_][A-Za-z0-9_]*\b)/g
+      : /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\\n])*`)|(\b0x[0-9a-fA-F]+\b|\b\d+(?:\.\d+)?\b)|("(?:\\.|[^"\\\n])*"|\b[A-Za-z_$][A-Za-z0-9_$-]*\b)(?=\s*:)|(\b[A-Za-z_$][A-Za-z0-9_$]*\b)/g;
+
+  let m;
+  let tokenCount = 0;
+  while ((m = re.exec(text)) !== null) {
+    if (++tokenCount > 4000) break;
+    const start = m.index;
+    const end = start + m[0].length;
+    if (m[1]) {
+      buckets.comment.push([start, end]);
+    } else if (m[2]) {
+      if (lang === 'json' && /^\s*:/.test(text.slice(end, end + 8))) {
+        buckets.prop.push([start, end]);
+      } else {
+        buckets.string.push([start, end]);
+      }
+    } else if (m[3]) {
+      buckets.number.push([start, end]);
+    } else if (!sqlComment && m[4]) {
+      if (kwSet.has(m[4])) buckets.keyword.push([start, end]);
+      else buckets.prop.push([start, end]);
+    } else {
+      const word = sqlComment ? m[4] : m[5];
+      if (word && kwSet.has(word)) {
+        buckets.keyword.push([start, end]);
+      }
+    }
+  }
+  return buckets;
+}
+
+function applyQuickLookSyntaxHighlights(codeEl, rawText, item) {
+  clearQuickLookSyntaxHighlights();
+  if (
+    typeof CSS === 'undefined' ||
+    !CSS ||
+    !CSS.highlights ||
+    typeof Highlight !== 'function' ||
+    typeof Range !== 'function' ||
+    !codeEl ||
+    !rawText ||
+    rawText.length > QL_SYNTAX_MAX_CHARS
+  ) {
+    return;
+  }
+  const lang = detectSyntaxLang(item);
+  if (!lang) return;
+  const commentStyle = lang === 'py' || lang === 'sh' ? 'hash' : lang === 'sql' ? 'sql' : 'c';
+  const rangeBuckets = {
+    comment: [],
+    string: [],
+    keyword: [],
+    number: [],
+    prop: [],
+  };
+
+  const pushRangesForTextNode = (textNode) => {
+    const val = textNode?.nodeValue;
+    if (!val) return;
+    const tok = tokenizeLineRanges(val, lang, commentStyle);
+    for (const kind of Object.keys(rangeBuckets)) {
+      for (const [s, e] of tok[kind]) {
+        if (s >= 0 && e <= val.length && s < e) {
+          const r = new Range();
+          r.setStart(textNode, s);
+          r.setEnd(textNode, e);
+          rangeBuckets[kind].push(r);
+        }
+      }
+    }
+  };
+
+  const lineEls = codeEl.querySelectorAll ? Array.from(codeEl.querySelectorAll('.ql-code-line')) : [];
+  if (lineEls.length > 0) {
+    for (const lineEl of lineEls) {
+      for (const child of Array.from(lineEl.childNodes || [])) {
+        if (child.nodeType === 3) pushRangesForTextNode(child);
+      }
+    }
+  } else {
+    for (const child of Array.from(codeEl.childNodes || [])) {
+      if (child.nodeType === 3) pushRangesForTextNode(child);
+    }
+  }
+
+  for (const kind of Object.keys(rangeBuckets)) {
+    const ranges = rangeBuckets[kind];
+    if (ranges.length > 0) {
+      try {
+        CSS.highlights.set(`ql-hl-${kind}`, new Highlight(...ranges));
+      } catch {
+        // Ignore highlight registration errors in synthetic environments.
+      }
+    }
+  }
+}
+
 function renderQuickLookText(
   container,
   preview,
@@ -794,6 +934,7 @@ function renderQuickLookText(
       findIndex = 0;
     }
     syncFindUi({ scroll });
+    applyQuickLookSyntaxHighlights(code, rawText, item);
   };
 
   const applyFind = (nextQuery, { keepIndex = false, scroll = true } = {}) => {
@@ -1042,9 +1183,47 @@ function renderQuickLookBody(preview, item, seq, sessionSeq = seq, { requestedEn
   } else {
     const info = document.createElement('div');
     info.className = 'ql-placeholder ql-content-enter';
-    info.textContent = preview.kind === 'directory'
+    const msgEl = document.createElement('div');
+    msgEl.textContent = preview.kind === 'directory'
       ? `文件夹${typeof preview.childCount === 'number' ? ` · 包含 ${preview.childCount} 个直接子项` : ''}`
       : (preview.reason || '此类型文件暂不支持内置预览，可使用系统默认程序打开');
+    info.appendChild(msgEl);
+    if (preview.kind === 'binary' && preview.canForceEncoding && item && item.path) {
+      const decodeBar = document.createElement('div');
+      decodeBar.className = 'ql-binary-decode';
+      const encSelect = document.createElement('select');
+      encSelect.className = 'ql-encoding-select';
+      encSelect.setAttribute('aria-label', '强制解码编码');
+      const encOptions = [
+        { value: 'utf-8', label: 'UTF-8' },
+        { value: 'gb18030', label: 'GB18030' },
+        { value: 'utf-16le', label: 'UTF-16LE' },
+        { value: 'utf-16be', label: 'UTF-16BE' },
+      ];
+      for (const opt of encOptions) {
+        const o = document.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.label;
+        encSelect.appendChild(o);
+      }
+      if (requestedEncoding && requestedEncoding !== 'auto') {
+        encSelect.value = requestedEncoding;
+      }
+      const forceBtn = document.createElement('button');
+      forceBtn.type = 'button';
+      forceBtn.className = 'pill-btn ql-force-decode-btn';
+      forceBtn.textContent = '按编码强制查看';
+      forceBtn.addEventListener('click', () => {
+        reloadQuickLookText(
+          item,
+          { mode: 'head', encoding: encSelect.value, focusSelector: '.ql-encoding-select' },
+          sessionSeq
+        );
+      });
+      decodeBar.appendChild(encSelect);
+      decodeBar.appendChild(forceBtn);
+      info.appendChild(decodeBar);
+    }
     el.qlBody.appendChild(info);
   }
 
@@ -1251,13 +1430,19 @@ function renderList() {
   ctxMenu.close();
   const container = el.listContainer;
   const prevScrollTop = typeof container.scrollTop === 'number' ? container.scrollTop : 0;
-  const activeGroupHeader =
+  const activeElInList =
     document.activeElement &&
     typeof document.activeElement.closest === 'function' &&
     container.contains(document.activeElement)
-      ? document.activeElement.closest('.artifact-group-header')
+      ? document.activeElement
       : null;
-  const focusedArtifactConvId = activeGroupHeader?.dataset?.convId || null;
+  const activeGroupPin = activeElInList ? activeElInList.closest('.artifact-group-pin') : null;
+  const activeGroupHeader = activeElInList ? activeElInList.closest('.artifact-group-header') : null;
+  const focusedArtifactConvId =
+    activeGroupPin?.closest?.('.artifact-group-row')?.querySelector?.('.artifact-group-header')?.dataset?.convId ||
+    activeGroupHeader?.dataset?.convId ||
+    null;
+  const focusedArtifactWasPin = Boolean(activeGroupPin);
   const listFocusSnapshot = captureListFocus(container, '.file-row');
 
   const isDirMode = state.mode === 'directory';
@@ -1384,6 +1569,8 @@ function renderList() {
     const groups = groupArtifactsByConversation(filteredArtifacts);
     for (const group of groups) {
       const collapsed = state.collapsedArtifactGroups.has(group.id);
+      const bar = document.createElement('div');
+      bar.className = 'artifact-group-bar' + (group.isPinned ? ' is-pinned' : '') + (group.isActive ? ' is-active' : '');
       const header = document.createElement('button');
       header.type = 'button';
       header.className = 'artifact-group-header' + (collapsed ? ' is-collapsed' : '');
@@ -1397,14 +1584,21 @@ function renderList() {
       titleEl.className = 'artifact-group-title';
       titleEl.textContent = group.title;
       titleEl.title = group.id && group.id !== '_unknown' ? `${group.title} (${group.id})` : group.title;
+      header.appendChild(arrow);
+      header.appendChild(titleEl);
+      if (group.isActive) {
+        const activeBadge = document.createElement('span');
+        activeBadge.className = 'artifact-group-badge';
+        activeBadge.textContent = '当前';
+        activeBadge.title = '最近活跃会话';
+        header.appendChild(activeBadge);
+      }
       const countBadge = document.createElement('span');
       countBadge.className = 'artifact-group-count';
       countBadge.textContent = `${group.items.length}`;
       const timeEl = document.createElement('span');
       timeEl.className = 'artifact-group-time';
       timeEl.textContent = formatTime(group.latestMtimeMs);
-      header.appendChild(arrow);
-      header.appendChild(titleEl);
       header.appendChild(countBadge);
       header.appendChild(timeEl);
       header.addEventListener('click', () => {
@@ -1417,7 +1611,22 @@ function renderList() {
         renderList();
         reportBrowserSize();
       });
-      frag.appendChild(header);
+      bar.appendChild(header);
+      if (group.id && group.id !== '_unknown') {
+        const pinBtn = document.createElement('button');
+        pinBtn.type = 'button';
+        pinBtn.className = 'icon-btn ui-icon artifact-group-pin' + (group.isPinned ? ' active' : '');
+        pinBtn.dataset.icon = group.isPinned ? 'star' : 'star-outline';
+        pinBtn.title = group.isPinned ? '取消置顶此会话' : '置顶此会话';
+        pinBtn.setAttribute('aria-label', group.isPinned ? `取消置顶会话 ${group.title}` : `置顶会话 ${group.title}`);
+        pinBtn.setAttribute('aria-pressed', String(Boolean(group.isPinned)));
+        pinBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          togglePinConversation(group.id);
+        });
+        bar.appendChild(pinBtn);
+      }
+      frag.appendChild(bar);
       if (!collapsed) {
         for (const item of group.items) appendItemRow(item);
       }
@@ -1464,7 +1673,10 @@ function renderList() {
     const nextHeader = Array.from(container.querySelectorAll('.artifact-group-header')).find(
       (btn) => btn.dataset?.convId === focusedArtifactConvId
     );
-    if (!focusIfAvailable(nextHeader)) {
+    const nextPin = focusedArtifactWasPin
+      ? nextHeader?.closest?.('.artifact-group-row')?.querySelector?.('.artifact-group-pin')
+      : null;
+    if (!focusIfAvailable(nextPin) && !focusIfAvailable(nextHeader)) {
       focusIfAvailable(container);
     }
   } else if (listFocusSnapshot && !state.renamingPath && !isAnyModalOpen()) {

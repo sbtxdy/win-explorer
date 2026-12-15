@@ -3298,3 +3298,129 @@ test('inline combined-diff (@@@) preserves multi-column line.p prefixes in rende
     '@@@ -1,2 -1,2 +1,3 @@@\n  const base = 1;\n+ const ours = 2;\n +const theirs = 3;'
   );
 });
+
+test('Batch 3B inline card: tri-state select-all, git stage/unstage, commit base selector, image lightbox, and diff resource_link', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  const imgItem = {
+    name: 'banner.png',
+    path: 'D:\\repo\\banner.png',
+    exists: true,
+    size: 4096,
+    ext: '.png',
+    status: { key: 'modified', label: '修改' },
+    git: { stage: 'unstaged', added: 0, deleted: 0, binary: true },
+    resourceLink: { type: 'resource_link', uri: 'win-explorer://file/img1', name: 'banner.png', mimeType: 'image/png' },
+  };
+  const jsItem = {
+    name: 'index.js',
+    path: 'D:\\repo\\index.js',
+    exists: true,
+    size: 512,
+    ext: '.js',
+    status: { key: 'modified', label: '修改' },
+    git: { stage: 'staged', added: 4, deleted: 1, binary: false },
+    resourceLink: { type: 'resource_link', uri: 'win-explorer://file/js1', name: 'index.js', mimeType: 'text/javascript' },
+  };
+
+  emitToolResult(env, {
+    title: 'Git 改动：repo@main',
+    sourceMode: 'git',
+    sourceDir: 'D:\\repo',
+    git: { root: 'D:\\repo', scope: 'D:\\repo', branch: 'main' },
+    maxVisible: 10,
+    items: [imgItem, jsItem],
+  });
+  await flush();
+
+  // 1) Tri-state select-all checkbox
+  const chkAll = el('chk-select-all');
+  assert.equal(chkAll.style.display, 'inline-flex');
+  assert.equal(chkAll.checked, false);
+  assert.equal(chkAll.indeterminate, false);
+
+  // Check first item -> indeterminate + stage button appears
+  const firstCheck = el('list').querySelector('.row-check');
+  firstCheck.checked = true;
+  firstCheck.dispatch('change');
+  assert.equal(chkAll.indeterminate, true);
+  assert.equal(el('btn-stage-selected').style.display, 'inline-flex');
+  assert.equal(el('btn-unstage-selected').style.display, 'none');
+
+  // Click stage button -> calls git_stage_file({ action: 'stage' })
+  el('btn-stage-selected').click();
+  const stageReq = env.posted.findLast((m) => m.params?.name === 'git_stage_file');
+  assert.equal(stageReq.params.arguments.action, 'stage');
+  assert.deepEqual(Array.from(stageReq.params.arguments.paths), ['D:\\repo\\banner.png']);
+  reply(env, stageReq.id, { structuredContent: { ok: true, action: 'stage', count: 1 } });
+  await flush();
+  const refreshAfterStage = env.posted.findLast((m) => m.params?.name === 'refresh_inline_files');
+  reply(env, refreshAfterStage.id, {
+    structuredContent: {
+      mode: 'git',
+      git: { root: 'D:\\repo', scope: 'D:\\repo', branch: 'main' },
+      items: [{ ...imgItem, git: { ...imgItem.git, stage: 'staged' } }, jsItem],
+    },
+  });
+  await flush();
+
+  // Select all via header checkbox -> checked = true, attach carries resource_links synchronously
+  chkAll.checked = true;
+  chkAll.dispatch('change');
+  assert.equal(chkAll.checked, true);
+  assert.equal(chkAll.indeterminate, false);
+  el('btn-attach-all').click();
+  const ctxReq = env.posted.findLast((m) => m.method === 'ui/update-model-context');
+  assert.equal(ctxReq.params.content.length, 3);
+  assert.equal(ctxReq.params.content[1].type, 'resource_link');
+  assert.equal(ctxReq.params.content[2].uri, 'win-explorer://file/js1');
+  reply(env, ctxReq.id, {});
+  await flush();
+
+  // 2) Commit base dropdown lazy-loads list_git_commits and switches gitBase
+  const baseSel = el('git-base-select');
+  assert.equal(baseSel.style.display, 'inline-block');
+  baseSel.dispatch('focus');
+  const commitsReq = env.posted.findLast((m) => m.params?.name === 'list_git_commits');
+  assert.equal(commitsReq.params.arguments.limit, 10);
+  reply(env, commitsReq.id, {
+    structuredContent: {
+      commits: [{ hash: 'abcdef1234567', shortHash: 'abcdef1', subject: 'feat: batch 3b', author: 'dev', timestampMs: 1700000000000 }],
+    },
+  });
+  await flush();
+  baseSel.value = 'abcdef1';
+  baseSel.dispatch('change');
+  const refreshBaseReq = env.posted.findLast((m) => m.params?.name === 'refresh_inline_files');
+  assert.equal(refreshBaseReq.params.arguments.gitBase, 'abcdef1');
+  reply(env, refreshBaseReq.id, {
+    structuredContent: {
+      mode: 'git',
+      git: { root: 'D:\\repo', scope: 'D:\\repo', branch: 'main', base: 'abcdef1' },
+      items: [imgItem, jsItem],
+    },
+  });
+  await flush();
+  assert.ok(el('title').textContent.includes('对比 abcdef1'));
+
+  // 3) Image row thumbnail button opens inline lightbox and requests preview_file_content
+  const thumbBtn = el('list').querySelector('.row-thumb-btn');
+  assert.ok(thumbBtn);
+  thumbBtn.click();
+  assert.equal(el('inline-img-lightbox').open, true);
+  const imgPrevReq = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  assert.equal(imgPrevReq.params.arguments.path, 'D:\\repo\\banner.png');
+  reply(env, imgPrevReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: { kind: 'image', dataUrl: 'data:image/png;base64,AAAA', width: 100, height: 50 },
+    },
+  });
+  await flush();
+  assert.equal(el('inline-lb-img').src, 'data:image/png;base64,AAAA');
+  el('btn-inline-lb-close').click();
+  assert.equal(el('inline-img-lightbox').open, false);
+});

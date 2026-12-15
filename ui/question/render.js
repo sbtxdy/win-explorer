@@ -151,6 +151,7 @@ function buildChipSig(fileItem, { removable = false, onRemove = null } = {}) {
     fileItem?.fileUri || '',
     fileItem?.location || '',
     fileItem?.note || '',
+    fileItem?.gitBase || '',
     fileItem?.relativePath || fileItem?.name || '',
     removable && typeof onRemove === 'function' ? '1' : '0',
     rpc.canPreview() ? '1' : '0',
@@ -265,6 +266,17 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
     }));
   }
 
+  if (exists && !isImg && !fileItem.isDirectory && !fileItem.isBrokenLink) {
+    const hasDiffBase = Boolean(fileItem.gitBase);
+    chip.appendChild(createActionButton({
+      className: 'file-chip-btn quicklook',
+      label: hasDiffBase ? '差异' : '快览',
+      title: hasDiffBase ? '在卡片内快速查看文件内容或 git 差异' : '在卡片内快速查看文件内容',
+      ariaLabel: named(hasDiffBase ? '查看差异' : '快览'),
+      onClick: (btn) => openFileQuickLook(liveItem(), btn, { initialMode: hasDiffBase ? 'diff' : 'content' }),
+    }));
+  }
+
   if (removable && typeof onRemove === 'function') {
     const btnRm = createActionButton({
       className: 'file-chip-btn remove ui-icon',
@@ -290,7 +302,19 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
   chip.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    openItemContextMenu({ ctxMenu, rpc, actions, item: liveItem(), rowEl: chip, clientX: e.clientX, clientY: e.clientY });
+    const cur = liveItem();
+    openItemContextMenu({
+      ctxMenu,
+      rpc,
+      actions,
+      item: cur,
+      rowEl: chip,
+      clientX: e.clientX,
+      clientY: e.clientY,
+      ...(!isImg && cur.exists !== false && !cur.isDirectory && !cur.isBrokenLink
+        ? { onQuickLook: (it, el) => openFileQuickLook(it, el) }
+        : {}),
+    });
   });
 
   return chip;
@@ -322,7 +346,7 @@ function focusAfterChipRemove({ questionId = null, removedIdx = 0, scroll = fals
 function buildFileListKey(files, canPreview) {
   if (!Array.isArray(files) || files.length === 0) return '';
   return `${canPreview ? '1' : '0'}|${files
-    .map((f) => `${normalizeUiPath(f?.path || '')}:${f?.exists === false ? '0' : '1'}:${f?.isBrokenLink ? '1' : '0'}:${f?.fileUri || ''}:${f?.location || ''}:${f?.note || ''}`)
+    .map((f) => `${normalizeUiPath(f?.path || '')}:${f?.exists === false ? '0' : '1'}:${f?.isBrokenLink ? '1' : '0'}:${f?.fileUri || ''}:${f?.location || ''}:${f?.note || ''}:${f?.gitBase || ''}`)
     .join('\n')}`;
 }
 

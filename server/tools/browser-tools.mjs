@@ -24,7 +24,9 @@ import {
   inspectPastedImagesCache,
   prunePastedImages,
 } from '../questions.mjs';
+import { attachFileResourceLinks } from '../resource-links.mjs';
 import {
+  MAX_PINNED_CONVERSATIONS,
   MAX_PINNED_PATHS,
   VALID_BROWSER_VIEW_MODES,
   VALID_SORT_BY,
@@ -55,10 +57,32 @@ function mutateState(stateStore, updater) {
     : Promise.resolve().then(() => stateStore.mutate(updater));
 }
 
-async function handleOpenExplorerBrowser(args, { stateStore, shell, browserService }) {
+const BROWSER_TARGET_TTL_MS = 60 * 1000;
+
+function readFreshBrowserTarget(browserTargetState) {
+  const target = browserTargetState?.target;
+  if (!target || typeof target !== 'object') return null;
+  if (Date.now() - Number(target.at || 0) > BROWSER_TARGET_TTL_MS) {
+    browserTargetState.target = null;
+    return null;
+  }
+  return target;
+}
+
+async function handleOpenExplorerBrowser(args, { stateStore, shell, browserService, browserTargetState, resourceLinkStore }) {
   shell.warmUp();
   const appState = stateStore.getState();
-  const mode = args.mode === 'artifacts' ? 'artifacts' : 'directory';
+  const hasExplicitPath = typeof args.path === 'string' && Boolean(args.path.trim());
+  const hasExplicitMode = args.mode === 'artifacts' || args.mode === 'directory';
+  const pendingTarget = !hasExplicitPath && !hasExplicitMode ? readFreshBrowserTarget(browserTargetState) : null;
+  const effectiveMode = hasExplicitMode
+    ? args.mode
+    : (pendingTarget?.mode === 'artifacts' ? 'artifacts' : 'directory');
+  const effectivePath = hasExplicitPath ? args.path : (pendingTarget?.path || '');
+  if (pendingTarget && browserTargetState) {
+    browserTargetState.target = null;
+  }
+  const mode = effectiveMode;
   const roots = await browserService.getQuickRoots();
 
   if (mode === 'artifacts') {
@@ -73,7 +97,7 @@ async function handleOpenExplorerBrowser(args, { stateStore, shell, browserServi
       structuredContent: {
         mode,
         listing: null,
-        artifacts,
+        artifacts: { ...artifacts, items: attachFileResourceLinks(resourceLinkStore, artifacts.items, { limit: 30 }) },
         roots,
         prefs: serializePrefs(stateStore.getState()),
         highlightPath: null,
@@ -81,15 +105,15 @@ async function handleOpenExplorerBrowser(args, { stateStore, shell, browserServi
     };
   }
 
-  const hasRequestedPath = typeof args.path === 'string' && Boolean(args.path.trim());
+  const hasRequestedPath = typeof effectivePath === 'string' && Boolean(effectivePath.trim());
   const requestedInfo = hasRequestedPath
-    ? await resolvePathWithRemoteTimeout(args.path, {
-        knownDrives: await resolveDrivesForPaths([args.path], shell),
+    ? await resolvePathWithRemoteTimeout(effectivePath, {
+        knownDrives: await resolveDrivesForPaths([effectivePath], shell),
         remoteTimeoutMs: REMOTE_FALLBACK_TIMEOUT_MS,
       })
     : null;
   const requestedExists = requestedInfo ? requestedInfo.exists : true;
-  const missingRequestedPath = requestedInfo && requestedInfo.path && !requestedInfo.exists ? args.path : null;
+  const missingRequestedPath = requestedInfo && requestedInfo.path && !requestedInfo.exists ? effectivePath : null;
   const requestedTargetDir = requestedInfo && requestedInfo.exists
     ? (requestedInfo.isDirectory ? requestedInfo.path : normalizePathValue(path.dirname(requestedInfo.path)))
     : null;
@@ -102,7 +126,7 @@ async function handleOpenExplorerBrowser(args, { stateStore, shell, browserServi
     requestedDirVerified: Boolean(requestedTargetDir),
   });
 
-  if (args.path && requestedExists && listing.currentPath) {
+  if (effectivePath && requestedExists && listing.currentPath) {
     try {
       await saveLastPath(stateStore, listing.currentPath);
     } catch (err) {
@@ -119,6 +143,9 @@ async function handleOpenExplorerBrowser(args, { stateStore, shell, browserServi
     ? `（注意：指定路径不存在：${missingRequestedPath}，已回退到当前目录）`
     : '';
 
+  const linkedListing = listing && Array.isArray(listing.entries)
+    ? { ...listing, entries: attachFileResourceLinks(resourceLinkStore, listing.entries, { limit: 30 }) }
+    : listing;
   return {
     content: [
       {
@@ -128,7 +155,7 @@ async function handleOpenExplorerBrowser(args, { stateStore, shell, browserServi
     ],
     structuredContent: {
       mode,
-      listing,
+      listing: linkedListing,
       artifacts: null,
       roots,
       prefs: serializePrefs(stateStore.getState()),
@@ -138,7 +165,7 @@ async function handleOpenExplorerBrowser(args, { stateStore, shell, browserServi
   };
 }
 
-async function handleListDirectory(args, { stateStore, shell, browserService }) {
+async function handleListDirectory(args, { stateStore, shell, browserService, resourceLinkStore }) {
   const appState = stateStore.getState();
   const showHidden = typeof args.showHidden === 'boolean' ? args.showHidden : appState.showHidden;
   const nextSortBy = VALID_SORT_BY.has(args.sortBy) ? args.sortBy : (appState.sortBy || 'name');
@@ -202,11 +229,14 @@ async function handleListDirectory(args, { stateStore, shell, browserService }) 
   const includeRoots = Boolean(args.forceRefresh) || !hasExplicitPath;
   const roots = includeRoots ? await browserService.getQuickRoots(Boolean(args.forceRefresh)) : undefined;
 
+  const linkedListing = listing && Array.isArray(listing.entries)
+    ? { ...listing, entries: attachFileResourceLinks(resourceLinkStore, listing.entries, { limit: 30 }) }
+    : listing;
   return {
     content: [{ type: 'text', text: `${listing.currentPath} (${listing.totalCount})` }],
     structuredContent: {
       mode: 'directory',
-      listing,
+      listing: linkedListing,
       ...(includeRoots ? { roots } : {}),
       prefs: serializePrefs(stateStore.getState()),
       highlightPath,
@@ -214,7 +244,7 @@ async function handleListDirectory(args, { stateStore, shell, browserService }) 
   };
 }
 
-async function handleGetRecentArtifacts(args, { browserService }) {
+async function handleGetRecentArtifacts(args, { browserService, resourceLinkStore }) {
   const artifacts = await browserService.collectRecentArtifacts({
     includeInternal: Boolean(args.includeInternal),
     forceRefresh: Boolean(args.forceRefresh),
@@ -224,7 +254,7 @@ async function handleGetRecentArtifacts(args, { browserService }) {
     content: [{ type: 'text', text: `共找到 ${artifacts.items.length} 个最近产出文件。` }],
     structuredContent: {
       mode: 'artifacts',
-      artifacts,
+      artifacts: { ...artifacts, items: attachFileResourceLinks(resourceLinkStore, artifacts.items, { limit: 30 }) },
       roots: await browserService.getQuickRoots(Boolean(args.forceRefresh)),
     },
   };
@@ -264,6 +294,8 @@ export async function handleUpdateBrowserPrefs(args, { stateStore, shell, browse
     );
   }
   const unpinTarget = args.unpinPath ? parsePathReferenceLexical(args.unpinPath).literal : '';
+  const pinConvId = typeof args.pinConversationId === 'string' ? args.pinConversationId.trim().slice(0, 128) : '';
+  const unpinConvId = typeof args.unpinConversationId === 'string' ? args.unpinConversationId.trim().slice(0, 128) : '';
   let pinLimitExceeded = false;
   await mutateState(stateStore, (draft) => {
     let nextPinned = draft.pinnedPaths;
@@ -283,6 +315,17 @@ export async function handleUpdateBrowserPrefs(args, { stateStore, shell, browse
     let changed = nextPinned !== draft.pinnedPaths;
     if (changed) {
       draft.pinnedPaths = nextPinned;
+    }
+    let nextPinnedConvs = Array.isArray(draft.pinnedConversationIds) ? draft.pinnedConversationIds : [];
+    if (unpinConvId && nextPinnedConvs.includes(unpinConvId)) {
+      nextPinnedConvs = nextPinnedConvs.filter((id) => id !== unpinConvId);
+      draft.pinnedConversationIds = nextPinnedConvs;
+      changed = true;
+    }
+    if (pinConvId && !nextPinnedConvs.includes(pinConvId)) {
+      nextPinnedConvs = [pinConvId, ...nextPinnedConvs].slice(0, MAX_PINNED_CONVERSATIONS);
+      draft.pinnedConversationIds = nextPinnedConvs;
+      changed = true;
     }
     for (const [key, isValid] of Object.entries(PREF_VALIDATORS)) {
       if (!isValid(args[key])) continue;
@@ -588,6 +631,119 @@ async function handleManagePastedCache(args, { questionStore, pastedImagesDir })
   };
 }
 
+async function handleSetBrowserTarget(args, { stateStore, shell, browserTargetState }) {
+  const mode = args.mode === 'artifacts' ? 'artifacts' : 'directory';
+  const assignedSeq = browserTargetState ? ((Number(browserTargetState.seq) || 0) + 1) : 1;
+  if (browserTargetState) browserTargetState.seq = assignedSeq;
+  let targetPath = '';
+  let dirPath = '';
+  let highlightPath = null;
+  if (mode === 'directory') {
+    const rawPath = typeof args.path === 'string' ? args.path.trim() : '';
+    if (!rawPath) {
+      return errorResult('缺少要跳转的文件或目录路径');
+    }
+    const check = await requireExistingPath(rawPath, '目标路径不存在', { shell, literalOnly: true });
+    if (!check.ok) return check.error;
+    targetPath = check.targetPath;
+    dirPath = check.isDirectory ? check.targetPath : normalizePathValue(path.dirname(check.targetPath));
+    highlightPath = check.isDirectory ? null : check.targetPath;
+    if (dirPath && stateStore) {
+      try {
+        await saveLastPath(stateStore, dirPath);
+      } catch {
+        // Non-fatal persistence failure.
+      }
+    }
+  }
+  const entry = {
+    mode,
+    path: targetPath || null,
+    dirPath: dirPath || null,
+    highlightPath,
+    seq: assignedSeq,
+    at: Date.now(),
+  };
+  if (browserTargetState && assignedSeq >= (Number(browserTargetState.target?.seq) || 0)) {
+    browserTargetState.target = entry;
+  }
+  return {
+    content: [{ type: 'text', text: mode === 'artifacts' ? '已设定浏览器跳转目标：最近产出' : `已设定浏览器定位目标：${targetPath}` }],
+    structuredContent: { ok: true, target: entry },
+  };
+}
+
+async function handleConsumeBrowserTarget(args, { browserTargetState }) {
+  const afterSeq = Number.isInteger(args.afterSeq) ? args.afterSeq : 0;
+  const target = readFreshBrowserTarget(browserTargetState);
+  if (!target || target.seq <= afterSeq) {
+    return {
+      content: [{ type: 'text', text: '无待处理跳转目标' }],
+      structuredContent: { ok: true, hasTarget: false, target: null },
+    };
+  }
+  if (args.consume !== false && browserTargetState) {
+    browserTargetState.target = null;
+  }
+  return {
+    content: [{ type: 'text', text: `已读取跳转目标：${target.path || target.mode}` }],
+    structuredContent: { ok: true, hasTarget: true, target },
+  };
+}
+
+const MAX_CONTEXT_RESOURCE_LINKS = 15;
+
+async function handleCreateContextResourceLinks(args, { resourceLinkStore, shell }) {
+  if (!resourceLinkStore) {
+    return {
+      content: [{ type: 'text', text: '动态资源链接未启用' }],
+      structuredContent: { ok: true, links: [] },
+    };
+  }
+  const rawItems = Array.isArray(args.items) ? args.items.slice(0, MAX_CONTEXT_RESOURCE_LINKS) : [];
+  if (rawItems.length === 0) {
+    return {
+      content: [{ type: 'text', text: '无需要生成的资源链接' }],
+      structuredContent: { ok: true, links: [] },
+    };
+  }
+  const candidatePaths = rawItems
+    .map((it) => (it && typeof it.path === 'string' ? it.path : ''))
+    .filter(Boolean);
+  const knownDrives = await resolveDrivesForPaths(candidatePaths, shell);
+  const links = [];
+  for (const item of rawItems) {
+    if (!item || typeof item !== 'object' || typeof item.path !== 'string' || !item.path.trim()) continue;
+    const kind = item.kind === 'diff' ? 'diff' : 'file';
+    if (kind === 'diff') {
+      const link = resourceLinkStore.registerDiff({
+        path: item.path,
+        oldPath: typeof item.oldPath === 'string' ? item.oldPath : '',
+        base: typeof item.base === 'string' ? item.base : '',
+        name: typeof item.name === 'string' ? item.name : '',
+      });
+      if (link) links.push(link);
+      continue;
+    }
+    const info = await resolvePathWithRemoteTimeout(item.path, {
+      knownDrives,
+      remoteTimeoutMs: REMOTE_FALLBACK_TIMEOUT_MS,
+      literalOnly: true,
+    });
+    if (!info.path || !info.exists || info.isDirectory) continue;
+    const link = resourceLinkStore.registerFile({
+      path: info.path,
+      name: typeof item.name === 'string' ? item.name : '',
+      location: typeof item.location === 'string' ? item.location : null,
+    });
+    if (link) links.push(link);
+  }
+  return {
+    content: [{ type: 'text', text: `已生成 ${links.length} 个上下文资源链接` }],
+    structuredContent: { ok: true, links },
+  };
+}
+
 export const BROWSER_TOOLS = [
   {
     schema: {
@@ -684,6 +840,8 @@ export const BROWSER_TOOLS = [
           browserViewMode: { type: 'string', enum: ['list', 'grid'] },
           previewPaneOpen: { type: 'boolean' },
           previewPaneWidth: { type: 'integer' },
+          pinConversationId: { type: 'string' },
+          unpinConversationId: { type: 'string' },
         },
       },
       _meta: { ui: { visibility: ['app'] } },
@@ -795,5 +953,67 @@ export const BROWSER_TOOLS = [
       _meta: { ui: { visibility: ['app'] } },
     },
     handler: handleManagePastedCache,
+  },
+  {
+    schema: {
+      name: 'set_browser_target',
+      title: '设定文件浏览器跳转目标',
+      description: '供内嵌文件卡与提问卡设定文件浏览器跳转定位目标，打通三卡联动。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          mode: { type: 'string', enum: ['directory', 'artifacts'] },
+        },
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleSetBrowserTarget,
+  },
+  {
+    schema: {
+      name: 'consume_browser_target',
+      title: '读取文件浏览器待跳转目标',
+      description: '供已打开的文件浏览器面板拉取并消费来自其他卡片的定位请求。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          afterSeq: { type: 'integer' },
+          consume: { type: 'boolean' },
+        },
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleConsumeBrowserTarget,
+  },
+  {
+    schema: {
+      name: 'create_context_resource_links',
+      title: '签发上下文资源链接',
+      description: '为卡片引用或贴入的文件与 Git Diff 签发短期受保护的 win-explorer:// MCP resource_link。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                kind: { type: 'string', enum: ['file', 'diff'] },
+                path: { type: 'string' },
+                location: { type: 'string' },
+                name: { type: 'string' },
+                oldPath: { type: 'string' },
+                base: { type: 'string' },
+              },
+              required: ['path'],
+            },
+          },
+        },
+        required: ['items'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleCreateContextResourceLinks,
   },
 ];

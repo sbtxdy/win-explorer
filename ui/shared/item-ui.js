@@ -30,6 +30,8 @@ function buildItemContextMenu({
   onTrash = null,
   onDiff = null,
   diffOpen = false,
+  onStage = null,
+  onUnstage = null,
 }) {
   const entries = [];
   const exists = item.exists !== false;
@@ -93,13 +95,40 @@ function buildItemContextMenu({
     entries.push({ type: 'sep' });
   }
 
-  if (typeof onDiff === 'function') {
+  if (exists && mode !== 'browser' && actions && typeof actions.openInBrowser === 'function') {
     entries.push({
-      label: diffOpen ? '收起 git 差异' : '查看 git 差异',
-      icon: 'code',
-      hint: 'D',
-      action: () => onDiff(item, rowEl),
+      label: '在文件浏览器中定位',
+      icon: 'folder',
+      action: () => actions.openInBrowser(item, rowEl),
     });
+    entries.push({ type: 'sep' });
+  }
+
+  if (typeof onDiff === 'function' || typeof onStage === 'function' || typeof onUnstage === 'function') {
+    if (typeof onDiff === 'function') {
+      entries.push({
+        label: diffOpen ? '收起 git 差异' : '查看 git 差异',
+        icon: 'code',
+        hint: 'D',
+        action: () => onDiff(item, rowEl),
+      });
+    }
+    if (typeof onStage === 'function') {
+      entries.push({
+        label: '暂存更改 (git add)',
+        icon: 'check',
+        hint: 'S',
+        action: () => onStage(item, rowEl),
+      });
+    }
+    if (typeof onUnstage === 'function') {
+      entries.push({
+        label: '取消暂存 (unstage)',
+        icon: 'close',
+        hint: 'U',
+        action: () => onUnstage(item, rowEl),
+      });
+    }
     entries.push({ type: 'sep' });
   }
 

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createBrowserService } from '../../server/fs-browse.mjs';
 import { createQuestionStore } from '../../server/questions.mjs';
+import { createResourceLinkStore } from '../../server/resource-links.mjs';
 import { createStateStore } from '../../server/state.mjs';
 import { createToolHandler } from '../../server/tools/index.mjs';
 import { ONE_PX_PNG } from './fixtures.mjs';
@@ -83,12 +84,24 @@ export function createToolHarness(tmpDir, { drives } = {}) {
     getCachedDrives: () => cachedDrivesMock,
   };
 
-  const handle = createToolHandler({ stateStore, questionStore, pastedImagesDir, shell, browserService });
+  const resourceLinkStore = createResourceLinkStore();
+  const browserTargetState = { target: null, seq: 0 };
+  const handle = createToolHandler({
+    stateStore,
+    questionStore,
+    pastedImagesDir,
+    shell,
+    browserService,
+    resourceLinkStore,
+    browserTargetState,
+  });
   return {
     stateStore,
     questionStore,
     pastedImagesDir,
     browserService,
+    resourceLinkStore,
+    browserTargetState,
     shell,
     handle,
     calls,

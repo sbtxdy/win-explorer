@@ -2,6 +2,7 @@ const {
   normalizeUiPath,
   samePath,
   formatSize,
+  formatItemRef,
   getIconName,
   isImageFile,
   openModalDialog,
@@ -43,6 +44,8 @@ const state = {
   lightboxIndex: 0,
   lightboxCompare: false,
   lightboxOrigSc: null,
+  fileQuickLookItem: null,
+  fileQuickLookMode: 'content',
   invalidQuestionIds: new Set(),
   filesTruncated: false,
   filesOmittedCount: 0,
@@ -62,6 +65,7 @@ let lightboxCloseSeq = 0;
 let lightboxClosing = false;
 let lightboxStatusTimer = null;
 let lightboxZoomPan = null;
+let fileQlReqSeq = 0;
 let textareaPasteFallbackTimer = null;
 let globalPasteFallbackTimer = null;
 let lastAnsweredCount = null;
@@ -145,6 +149,19 @@ const elBtnLightboxPreview = document.getElementById('btn-lightbox-preview');
 const elBtnLightboxReveal = document.getElementById('btn-lightbox-reveal');
 const elBtnLightboxOpen = document.getElementById('btn-lightbox-open');
 const elBtnLightboxCopy = document.getElementById('btn-lightbox-copy');
+const elFileQuickLook = document.getElementById('file-quicklook');
+const elFileQlTitle = document.getElementById('file-ql-title');
+const elFileQlMeta = document.getElementById('file-ql-meta');
+const elFileQlTabs = document.getElementById('file-ql-tabs');
+const elBtnFileQlTabContent = document.getElementById('btn-file-ql-tab-content');
+const elBtnFileQlTabDiff = document.getElementById('btn-file-ql-tab-diff');
+const elBtnFileQlClose = document.getElementById('btn-file-ql-close');
+const elFileQlBody = document.getElementById('file-ql-body');
+const elBtnFileQlPreview = document.getElementById('btn-file-ql-preview');
+const elBtnFileQlBrowser = document.getElementById('btn-file-ql-browser');
+const elBtnFileQlReveal = document.getElementById('btn-file-ql-reveal');
+const elBtnFileQlOpen = document.getElementById('btn-file-ql-open');
+const elBtnFileQlCopy = document.getElementById('btn-file-ql-copy');
 
 let sizeReporter = null;
 function reportSize() {
@@ -178,6 +195,10 @@ function showLightboxStatus(text, isError = false) {
 function notifyActionStatus(text, isError = false, options = undefined) {
   if (elLightbox.open) {
     showLightboxStatus(text, isError);
+  } else if (elFileQuickLook && elFileQuickLook.open && elFileQlMeta) {
+    elFileQlMeta.textContent = text;
+    elFileQlMeta.title = text;
+    announceAria(text, isError);
   } else {
     showStatus(text, isError, options);
   }
@@ -377,7 +398,7 @@ const ctxMenu = window.WinExplorerMenu.createContextMenu({
   onExpandHeight: sizeReporter.expandForMenu,
   onTeardown: rpc.onTeardown,
   onClose: () => {
-    if (!elLightbox.open && !lightboxClosing) sizeReporter.resetMenuHeight();
+    if (!elLightbox.open && !lightboxClosing && !elFileQuickLook?.open) sizeReporter.resetMenuHeight();
   },
 });
 

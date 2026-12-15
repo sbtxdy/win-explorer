@@ -1165,4 +1165,35 @@ test('readQuickLookPreview supports tail mode (UTF-8 newline alignment + UTF-16L
   assert.equal(gbkTail.ok, true);
   assert.equal(gbkTail.preview.encoding, 'gb18030');
   assert.equal(gbkTail.preview.text, '阿中'.repeat(32));
+
+  // 6) Binary-flagged file exposes canForceEncoding=true and permits forced UTF-8 / GB18030 decoding.
+  assert.equal(autoBin.preview.canForceEncoding, true);
+  const binWithNulPath = path.join(tmpDir, 'mixed-nul.dat');
+  fs.writeFileSync(binWithNulPath, Buffer.from([0x41, 0x42, 0x00, 0x43, 0x44]));
+  const autoNul = await readQuickLookPreview(binWithNulPath);
+  assert.equal(autoNul.ok, true);
+  assert.equal(autoNul.preview.kind, 'binary');
+  assert.equal(autoNul.preview.canForceEncoding, true);
+  const forcedUtf8Nul = await readQuickLookPreview(binWithNulPath, { encoding: 'utf-8' });
+  assert.equal(forcedUtf8Nul.ok, true);
+  assert.equal(forcedUtf8Nul.preview.kind, 'text');
+  assert.equal(forcedUtf8Nul.preview.encoding, 'utf-8');
+  assert.ok(forcedUtf8Nul.preview.text.includes('AB'));
+
+  // 7) Forced encoding pagination preserves forced mode across cursors (even if next chunk contains NUL bytes).
+  const bigNulPath = path.join(tmpDir, 'big-nul.bin');
+  fs.writeFileSync(bigNulPath, Buffer.concat([Buffer.from('HEAD\x00'), Buffer.alloc(60, 0x41), Buffer.from('\x00TAIL')]));
+  const forcedPage1 = await readQuickLookPreview(bigNulPath, { maxBytes: 32, encoding: 'utf-8' });
+  assert.equal(forcedPage1.ok, true);
+  assert.equal(forcedPage1.preview.kind, 'text');
+  assert.equal(forcedPage1.preview.truncated, true);
+  assert.ok(forcedPage1.preview.nextCursor);
+  const forcedPage2 = await readQuickLookPreview(bigNulPath, { maxBytes: 32, cursor: forcedPage1.preview.nextCursor });
+  assert.equal(forcedPage2.ok, true);
+  assert.equal(forcedPage2.preview.kind, 'text');
+  const forcedPage3 = forcedPage2.preview.nextCursor
+    ? await readQuickLookPreview(bigNulPath, { maxBytes: 32, cursor: forcedPage2.preview.nextCursor })
+    : null;
+  const combined = forcedPage1.preview.text + forcedPage2.preview.text + (forcedPage3?.preview?.text || '');
+  assert.ok(combined.includes('HEAD') && combined.includes('TAIL'));
 });

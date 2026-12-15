@@ -63,6 +63,7 @@ export function serializePrefs(appState) {
     browserViewMode: VALID_BROWSER_VIEW_MODES.has(appState.browserViewMode) ? appState.browserViewMode : 'list',
     previewPaneOpen: appState.previewPaneOpen !== false,
     previewPaneWidth: clampPreviewPaneWidth(appState.previewPaneWidth),
+    pinnedConversationIds: Array.isArray(appState.pinnedConversationIds) ? [...appState.pinnedConversationIds] : [],
   };
 }
 

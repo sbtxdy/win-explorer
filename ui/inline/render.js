@@ -224,11 +224,46 @@ function createInlineRow(item, { grouped = false } = {}) {
   });
   row.appendChild(check);
 
-  const icon = document.createElement('div');
-  icon.className = 'icon ui-icon';
-  icon.dataset.icon = getIconName(item);
-  icon.setAttribute('aria-hidden', 'true');
-  row.appendChild(icon);
+  const isImg = exists && !broken && !item.isDirectory && isImageFile(item);
+  if (isImg) {
+    const thumbBtn = document.createElement('button');
+    thumbBtn.type = 'button';
+    thumbBtn.className = 'row-thumb-btn';
+    thumbBtn.title = '点击放大预览图片';
+    thumbBtn.setAttribute('aria-label', `放大预览 ${item.name}`);
+    const icon = document.createElement('span');
+    icon.className = 'icon ui-icon row-thumb-fallback';
+    icon.dataset.icon = getIconName(item);
+    icon.setAttribute('aria-hidden', 'true');
+    const thumbImg = document.createElement('img');
+    thumbImg.className = 'row-thumb-img';
+    thumbImg.alt = '';
+    thumbImg.loading = 'lazy';
+    const normKey = normalizeUiPath(item.path);
+    thumbImg.dataset.thumbPath = item.path;
+    thumbImg.dataset.thumbKey = normKey;
+    const cachedUrl = inlineThumbCache.get(normKey);
+    if (cachedUrl) {
+      thumbImg.src = cachedUrl;
+      thumbImg.classList.add('is-loaded');
+      thumbBtn.classList.add('has-thumb');
+    }
+    thumbBtn.appendChild(icon);
+    thumbBtn.appendChild(thumbImg);
+    thumbBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      ctxMenu.close();
+      openInlineImageLightbox(item);
+    });
+    thumbBtn.addEventListener('dblclick', (e) => e.stopPropagation());
+    row.appendChild(thumbBtn);
+  } else {
+    const icon = document.createElement('div');
+    icon.className = 'icon ui-icon';
+    icon.dataset.icon = getIconName(item);
+    icon.setAttribute('aria-hidden', 'true');
+    row.appendChild(icon);
+  }
 
   const main = document.createElement('div');
   main.className = 'main';
@@ -683,6 +718,21 @@ function createDiffPanel(item, entry) {
         wrapBtn.addEventListener('click', () => toggleDiffWrap());
         headActions.appendChild(wrapBtn);
       }
+      const caps = rpc.getHostCapabilities();
+      if (caps && caps.updateModelContext) {
+        const attachDiffBtn = document.createElement('button');
+        attachDiffBtn.type = 'button';
+        attachDiffBtn.className = 'mini-btn diff-attach-btn';
+        attachDiffBtn.dataset.iconStart = 'quote';
+        attachDiffBtn.textContent = '引用差异';
+        attachDiffBtn.title = '将此文件的 git 差异引用到下一条消息';
+        attachDiffBtn.setAttribute('aria-label', `引用 ${item.name} 的 git 差异到对话`);
+        attachDiffBtn.addEventListener('click', () => {
+          const currentItem = state.items.find((it) => diffKey(it) === panelKey) || item;
+          actions.attachDiffToContext(currentItem, null, '文件卡片');
+        });
+        headActions.appendChild(attachDiffBtn);
+      }
       const closeBtn = document.createElement('button');
       closeBtn.type = 'button';
       closeBtn.className = 'mini-btn diff-close-btn';
@@ -904,6 +954,142 @@ function createDirGroupSection(group, { onRenderItem }) {
   return section;
 }
 
+function syncGitBaseSelect() {
+  if (!elGitBaseSelect) return;
+  const show = state.sourceMode === 'git' && Boolean(state.git);
+  elGitBaseSelect.style.display = show ? 'inline-block' : 'none';
+  if (!show) return;
+  const currentBase = state.git?.base || state.gitBase || '';
+  const options = [{ value: '', label: '工作区 (HEAD)' }];
+  const seen = new Set(['']);
+  for (const c of state.gitCommits || []) {
+    const id = c && (c.shortHash || c.hash);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const subj = c.subject && c.subject.length > 26 ? `${c.subject.slice(0, 25)}…` : (c.subject || '');
+    options.push({ value: id, label: subj ? `${id} · ${subj}` : id });
+  }
+  if (currentBase && !seen.has(currentBase)) {
+    options.splice(1, 0, { value: currentBase, label: `对比 ${currentBase}` });
+  }
+  const sig = options.map((o) => `${o.value}=${o.label}`).join('\u0001');
+  if (elGitBaseSelect.dataset.optSig !== sig) {
+    elGitBaseSelect.dataset.optSig = sig;
+    const frag = document.createDocumentFragment();
+    for (const opt of options) {
+      const o = document.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      frag.appendChild(o);
+    }
+    elGitBaseSelect.replaceChildren(frag);
+  }
+  elGitBaseSelect.value = currentBase;
+}
+
+function syncSelectAllCheckbox(viewState) {
+  if (!elChkSelectAll) return;
+  const visible = viewState?.visibleItems || [];
+  const show = visible.length > 1;
+  elChkSelectAll.style.display = show ? 'inline-flex' : 'none';
+  if (!show) {
+    elChkSelectAll.checked = false;
+    elChkSelectAll.indeterminate = false;
+    return;
+  }
+  const checkedCount = (viewState?.visibleCheckedItems || []).length;
+  elChkSelectAll.checked = checkedCount === visible.length;
+  elChkSelectAll.indeterminate = checkedCount > 0 && checkedCount < visible.length;
+  elChkSelectAll.title = checkedCount === visible.length
+    ? `取消全选当前 ${visible.length} 项`
+    : `全选当前 ${visible.length} 项`;
+}
+
+let inlineThumbActiveCount = 0;
+const inlineThumbQueue = [];
+
+function applyInlineThumbImg(img, dataUrl) {
+  if (!img || img.isConnected === false) return;
+  img.src = dataUrl;
+  img.classList.add('is-loaded');
+  img.parentElement?.classList?.add('has-thumb');
+}
+
+function pumpInlineThumbQueue() {
+  while (inlineThumbActiveCount < 2 && inlineThumbQueue.length > 0) {
+    const task = inlineThumbQueue.shift();
+    if (!task || task.gen !== inlineThumbGen || state.disposed) continue;
+    const { img, normKey, path } = task;
+    if (inlineThumbCache.has(normKey)) {
+      applyInlineThumbImg(img, inlineThumbCache.get(normKey));
+      continue;
+    }
+    const existing = inlineThumbInFlight.get(normKey);
+    if (existing) {
+      existing.imgs.add(img);
+      continue;
+    }
+    inlineThumbActiveCount += 1;
+    const flight = { imgs: new Set([img]) };
+    inlineThumbInFlight.set(normKey, flight);
+    rpc.callServerTool('get_image_preview', { path, maxDim: 80 }, { priority: 'low' })
+      .then((res) => {
+        if (state.disposed) return;
+        const dataUrl = res?.structuredContent?.dataUrl;
+        if (typeof dataUrl === 'string' && dataUrl) {
+          if (inlineThumbCache.size >= 40) {
+            const firstKey = inlineThumbCache.keys().next().value;
+            if (firstKey !== undefined) inlineThumbCache.delete(firstKey);
+          }
+          inlineThumbCache.set(normKey, dataUrl);
+          for (const targetImg of flight.imgs) {
+            applyInlineThumbImg(targetImg, dataUrl);
+          }
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        inlineThumbInFlight.delete(normKey);
+        inlineThumbActiveCount = Math.max(0, inlineThumbActiveCount - 1);
+        pumpInlineThumbQueue();
+      });
+  }
+}
+
+function observeInlineImageThumbs() {
+  inlineThumbGen += 1;
+  inlineThumbQueue.length = 0;
+  if (inlineThumbObserver) {
+    inlineThumbObserver.disconnect();
+    inlineThumbObserver = null;
+  }
+  const IO = typeof IntersectionObserver !== 'undefined'
+    ? IntersectionObserver
+    : typeof window !== 'undefined' ? window.IntersectionObserver : undefined;
+  if (typeof IO !== 'function' || !elList || typeof elList.querySelectorAll !== 'function') return;
+  const imgs = Array.from(elList.querySelectorAll('.row-thumb-img')).filter(
+    (img) => !img.classList.contains('is-loaded') && img.dataset?.thumbPath
+  );
+  if (!imgs.length) return;
+  const gen = inlineThumbGen;
+  inlineThumbObserver = new IO((entries) => {
+    if (gen !== inlineThumbGen) return;
+    for (const entry of entries) {
+      if (!entry || !entry.isIntersecting) continue;
+      const img = entry.target;
+      inlineThumbObserver?.unobserve?.(img);
+      const normKey = img.dataset?.thumbKey || '';
+      const path = img.dataset?.thumbPath || '';
+      if (!normKey || !path) continue;
+      inlineThumbQueue.push({ img, normKey, path, gen });
+    }
+    pumpInlineThumbQueue();
+  }, { root: elList, rootMargin: '80px' });
+  for (const img of imgs) {
+    inlineThumbObserver.observe(img);
+  }
+}
+
 function syncInlineHeaderAndCounts(viewState) {
   const { totalAll, filtered, visibleCheckedItems, hasMultipleDirs, grouped } = viewState;
   const checkedItems = visibleCheckedItems;
@@ -916,6 +1102,8 @@ function syncInlineHeaderAndCounts(viewState) {
   const { canRescanDir, canRescanArtifacts, canRescanGit } = getRescanCapabilities();
 
   elTitle.textContent = state.title || '产出文件列表';
+  syncSelectAllCheckbox(viewState);
+  syncGitBaseSelect();
   elCountPill.classList.toggle('is-checked', checkedCount > 0);
   if (totalAll > 0) {
     if (checkedCount > 0) {
@@ -1060,6 +1248,16 @@ function syncInlineHeaderAndCounts(viewState) {
   const isSingleUnchecked = totalAll === 1 && checkedCount === 0 && !isFiltered;
   const existingUniqueCount = dedupeItemPaths(existingScope).length;
   elBtnClearCheck.style.display = checkedCount > 0 ? 'inline-flex' : 'none';
+  if (elBtnStageSelected) {
+    const stageableCount = checkedCount > 0 ? checkedItems.filter(canStageItem).length : 0;
+    elBtnStageSelected.style.display = stageableCount > 0 ? 'inline-flex' : 'none';
+    setScopedButtonLabel(elBtnStageSelected, '暂存', stageableCount > 0 ? `（${stageableCount}）` : '');
+  }
+  if (elBtnUnstageSelected) {
+    const unstageableCount = checkedCount > 0 ? checkedItems.filter(canUnstageItem).length : 0;
+    elBtnUnstageSelected.style.display = unstageableCount > 0 ? 'inline-flex' : 'none';
+    setScopedButtonLabel(elBtnUnstageSelected, '取消暂存', unstageableCount > 0 ? `（${unstageableCount}）` : '');
+  }
   setScopedButtonLabel(elBtnAttachAll, '引用', checkedCount > 0 ? `（已选 ${checkedCount}）` : (isSingleUnchecked ? '' : `（${scopeLabel}）`));
   elBtnAttachAll.classList.toggle('subtle-fill', checkedCount > 0);
   elBtnAttachAll.style.display = Boolean(caps && caps.updateModelContext) && actionScope.length > 0 ? 'inline-flex' : 'none';
@@ -1407,6 +1605,7 @@ function render() {
     visibleItems.forEach((item) => appendItemWithDiff(frag, item, false));
   }
   elList.replaceChildren(frag);
+  observeInlineImageThumbs();
   syncInlineRowActionTabIndex(checkedCount > 0);
   elList.scrollTop = prevScrollTop;
 

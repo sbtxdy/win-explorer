@@ -32,6 +32,7 @@ import {
   winShell,
 } from './shell.mjs';
 import { createBrowserService } from './fs-browse.mjs';
+import { RESOURCE_TEMPLATES, createResourceLinkStore } from './resource-links.mjs';
 import { TOOLS, createToolHandler } from './tools/index.mjs';
 import { errorResult } from './tools/common.mjs';
 
@@ -67,27 +68,34 @@ const browserService = createBrowserService({
   getCachedDrives: getCachedWindowsDrives,
 });
 
+const resourceLinkStore = createResourceLinkStore();
+const browserTargetState = { target: null, seq: 0 };
+
+const shellApi = {
+  warmUp: () => winShell.warmUp(),
+  revealInSystemExplorer,
+  openFolderInSystemExplorer,
+  openWithDefaultApp,
+  openTerminalInDir,
+  copyFilesToSystemClipboard,
+  copyTextToSystemClipboard,
+  readFilesFromSystemClipboard,
+  pickLocalFiles,
+  makeImageThumb,
+  isCloudPlaceholder,
+  moveToRecycleBin,
+  getDrives: getWindowsDrivesFast,
+  getCachedDrives: getCachedWindowsDrives,
+};
+
 const handleToolCall = createToolHandler({
   stateStore,
   questionStore,
   pastedImagesDir: PASTED_IMAGES_DIR,
-  shell: {
-    warmUp: () => winShell.warmUp(),
-    revealInSystemExplorer,
-    openFolderInSystemExplorer,
-    openWithDefaultApp,
-    openTerminalInDir,
-    copyFilesToSystemClipboard,
-    copyTextToSystemClipboard,
-    readFilesFromSystemClipboard,
-    pickLocalFiles,
-    makeImageThumb,
-    isCloudPlaceholder,
-    moveToRecycleBin,
-    getDrives: getWindowsDrivesFast,
-    getCachedDrives: getCachedWindowsDrives,
-  },
+  shell: shellApi,
   browserService,
+  resourceLinkStore,
+  browserTargetState,
 });
 
 const RESOURCE_CATALOG = [
@@ -644,10 +652,26 @@ async function handleMessage(msg) {
       return;
     }
 
+    if (method === 'resources/templates/list') {
+      sendResponse(id, {
+        resourceTemplates: RESOURCE_TEMPLATES,
+      });
+      return;
+    }
+
     if (method === 'resources/read') {
       const uri = params?.uri;
       const resource = RESOURCE_MAP.get(uri);
       if (!resource) {
+        if (resourceLinkStore.isDynamicUri(uri)) {
+          const dynamicRes = await resourceLinkStore.readDynamicResource(uri, { shell: shellApi });
+          if (!dynamicRes.ok) {
+            sendError(id, dynamicRes.code || -32602, dynamicRes.error || `Resource not found: ${uri}`);
+            return;
+          }
+          sendResponse(id, { contents: dynamicRes.contents });
+          return;
+        }
         sendError(id, -32602, `Resource not found: ${uri}`);
         return;
       }

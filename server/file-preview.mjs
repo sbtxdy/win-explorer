@@ -294,21 +294,22 @@ function textCursorTag(meta, payload) {
     .digest();
 }
 
-function makeTextCursor(meta, offset, encoding) {
-  const payload = `${offset}:${encoding}`;
+function makeTextCursor(meta, offset, encoding, forced = false) {
+  const payload = forced ? `${offset}:${encoding}:f` : `${offset}:${encoding}`;
   return `${payload}:${textCursorTag(meta, payload).toString('base64url')}`;
 }
 
 function parseTextCursor(meta, token) {
   const match = typeof token === 'string' && token.length <= 96
-    ? /^(\d{1,16}):(utf-8(?:-bom|-strict)?|utf-16le|utf-16be|gb18030):([\w-]{43})$/.exec(token)
+    ? /^(\d{1,16}):(utf-8(?:-bom|-strict)?|utf-16le|utf-16be|gb18030)(:f)?:([\w-]{43})$/.exec(token)
     : null;
   if (!match) return null;
-  const [, position, encoding, tag] = match;
+  const [, position, encoding, forcedFlag, tag] = match;
   const offset = Number(position);
   if (!Number.isSafeInteger(offset) || offset <= 0 || offset >= meta.size) return null;
-  if (!timingSafeEqual(textCursorTag(meta, `${position}:${encoding}`), Buffer.from(tag, 'base64url'))) return null;
-  return { offset, encoding };
+  const payload = forcedFlag ? `${position}:${encoding}:f` : `${position}:${encoding}`;
+  if (!timingSafeEqual(textCursorTag(meta, payload), Buffer.from(tag, 'base64url'))) return null;
+  return { offset, encoding, forced: Boolean(forcedFlag) };
 }
 
 const BINARY_FILE_REASON = '二进制文件，请用系统默认程序打开';
@@ -374,8 +375,16 @@ function alignTailSlice(slice, startOffset, encoding) {
   return { slice, startOffset };
 }
 
-function binaryPreview(meta, reason) {
-  return { ok: true, preview: { kind: 'binary', meta, reason } };
+function binaryPreview(meta, reason, { canForceEncoding = false } = {}) {
+  return {
+    ok: true,
+    preview: {
+      kind: 'binary',
+      meta,
+      reason,
+      ...(canForceEncoding ? { canForceEncoding: true } : {}),
+    },
+  };
 }
 
 export async function readQuickLookPreview(
@@ -402,7 +411,10 @@ export async function readQuickLookPreview(
     return { ok: false, error: `文件或目录不存在：${targetPath}` };
   }
   const continuation = cursor === undefined ? null : parseTextCursor(meta, cursor);
-  if (cursor !== undefined && (!continuation || meta.isDirectory || meta.isBrokenLink || isImageExt(meta.ext) || isBinaryExt(meta.ext))) {
+  if (
+    cursor !== undefined &&
+    (!continuation || meta.isDirectory || meta.isBrokenLink || isImageExt(meta.ext))
+  ) {
     return { ok: false, error: INVALID_CURSOR_REASON };
   }
   const offset = continuation?.offset ?? 0;
@@ -451,8 +463,10 @@ export async function readQuickLookPreview(
     return binaryPreview(meta, img.error || '无法生成图片预览');
   }
 
-  if (isBinaryExt(meta.ext)) {
-    return binaryPreview(meta, BINARY_FILE_REASON);
+  const explicitEncoding = !continuation && requestedEncoding !== 'auto' ? requestedEncoding : null;
+  const forcedDecode = Boolean(explicitEncoding || continuation?.forced);
+  if (isBinaryExt(meta.ext) && !forcedDecode) {
+    return binaryPreview(meta, BINARY_FILE_REASON, { canForceEncoding: true });
   }
 
   let effectiveRemote = Boolean(remote);
@@ -499,7 +513,6 @@ export async function readQuickLookPreview(
       bytesRead = readRes.bytesRead;
     }
     const rawSlice = buf.subarray(0, bytesRead);
-    const explicitEncoding = !continuation && requestedEncoding !== 'auto' ? requestedEncoding : null;
     let detectedEncoding = continuation?.encoding ?? explicitEncoding ?? null;
     if (!detectedEncoding) {
       if (rawOffset === 0) {
@@ -523,10 +536,12 @@ export async function readQuickLookPreview(
     const slice = aligned.slice;
     const moreAfterChunk = !isTail && effectiveOffset + bytesRead < meta.size;
     const chunk = decodeTextChunk(slice, detectedEncoding, effectiveOffset, moreAfterChunk, {
-      maxBinaryCheckBytes: slice.length,
-      strictEncoding: Boolean(explicitEncoding),
+      maxBinaryCheckBytes: forcedDecode ? 0 : slice.length,
+      strictEncoding: forcedDecode,
     });
-    if (!chunk) return binaryPreview(meta, BINARY_FILE_REASON);
+    if (!chunk) {
+      return binaryPreview(meta, BINARY_FILE_REASON, { canForceEncoding: true });
+    }
     const end = effectiveOffset + chunk.consumed;
     const truncated = !isTail && end < meta.size;
     if (truncated && end === effectiveOffset) return { ok: false, error: INVALID_CURSOR_REASON };
@@ -549,7 +564,7 @@ export async function readQuickLookPreview(
         startByte: effectiveOffset,
         lineCount,
         bytesRead: isTail ? chunk.consumed : end,
-        nextCursor: truncated ? makeTextCursor(meta, end, cursorEncoding) : null,
+        nextCursor: truncated ? makeTextCursor(meta, end, cursorEncoding, forcedDecode) : null,
       },
     };
   } catch (err) {
