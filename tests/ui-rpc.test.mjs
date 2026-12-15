@@ -1326,7 +1326,6 @@ test('validateToolCallAgainstSchema accepts valid MCP calls and blocks unknown t
 
 test('motion helpers track concurrent downward FLIPs, redirect directional enter, and clean styles on mid-flight cancel', async () => {
   const env = createBrowserSandbox();
-  const clock = installManualTimers(env);
   const raf = installManualRaf(env);
   env.sandbox.window.matchMedia = () => ({ matches: false });
   env.sandbox.performance = { now: () => 1000 };
@@ -1440,63 +1439,35 @@ test('motion helpers track concurrent downward FLIPs, redirect directional enter
   await flush();
   assert.equal(motion.hasActiveDownwardMotion(panel), false);
 
-  // 3) Mid-flight cancel cleans up exit ghosts, rubber-band inline transforms, and zoom-pan HUD/styles.
-  const ghostHost = doc.createElement('div');
-  ghostHost.getBoundingClientRect = () => ({ left: 0, top: 0, width: 300, height: 200 });
-  const ghostTarget = doc.createElement('div');
-  ghostTarget.getBoundingClientRect = () => ({ left: 0, top: 10, width: 200, height: 60 });
-  ghostTarget.animate = () => makeMockAnim();
-  let ghostAnim = null;
-  ghostTarget.cloneNode = () => {
-    const clone = doc.createElement('div');
-    clone.animate = () => {
-      ghostAnim = makeMockAnim();
-      ghostAnim.progress = 0.3;
-      return ghostAnim;
-    };
-    return clone;
-  };
-  ghostHost.appendChild(ghostTarget);
-  motion.spawnExitGhost(ghostTarget, { key: 'k-ghost', overlayHost: ghostHost, mode: 'clip-up' });
-  assert.equal(ghostHost.querySelectorAll('.motion-ghost-clip').length, 1);
-
-  const revealFrames = [];
-  ghostTarget.animate = (frames) => { revealFrames.push(frames); return makeMockAnim(); };
-  motion.animateClipReveal(ghostTarget, { key: 'k-ghost', radius: '8px' });
-  assert.equal(ghostAnim.cancelled, true);
-  assert.equal(ghostHost.querySelectorAll('.motion-ghost-clip').length, 0, 'interrupted ghost shell must be removed');
-  assert.match(revealFrames[0][0].clipPath, /30%/, 'reveal must resume from interrupted ghost progress');
-
-  // Horizontal rubber-band detach mid-overscroll resets child inline transform & cancels settle timer.
-  const strip = doc.createElement('div');
-  strip.scrollWidth = 500;
-  strip.clientWidth = 200;
-  strip.scrollLeft = 0;
-  const chip = doc.createElement('button');
-  strip.appendChild(chip);
-  const detachRb = motion.attachHorizontalRubberBand(strip);
-  strip.dispatch('wheel', { deltaX: -40, deltaY: 0 });
-  assert.match(chip.style.transform, /translate3d\(/);
-  assert.ok(clock.active().length > 0);
-  detachRb();
-  assert.equal(chip.style.transform, '', 'detaching rubber-band mid-overscroll must clear inline transform');
-  assert.equal(clock.active().length, 0);
-
-  // Zoom-pan destroy mid-animation cancels rAF, removes HUD, strips classes, and clears inline transform.
+  // 3) Zoom-pan updates synchronously without a persistent rAF loop and cleans HUD/classes/styles on destroy.
+  env.loadScript('ui/shared/zoom-pan.js');
+  const zoomPan = env.sandbox.window.WinExplorerZoomPan;
+  assert.equal(typeof zoomPan?.attachZoomPanSurface, 'function');
   const vp = doc.createElement('div');
+  vp.clientWidth = 400;
+  vp.clientHeight = 300;
+  vp.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 300 });
   const img = doc.createElement('img');
+  img.offsetWidth = 300;
+  img.offsetHeight = 200;
   vp.appendChild(img);
-  const zoomCtrl = motion.attachZoomPanSurface(vp, img, { showHud: true });
-  zoomCtrl.setZoom(2, { immediate: false });
-  assert.ok(raf.active().length > 0);
-  raf.flush(1016);
+  const zoomCtrl = zoomPan.attachZoomPanSurface(vp, img, { showHud: true });
+  zoomCtrl.setZoom(2);
+  assert.equal(raf.active().length, 0, 'zoom-pan must update synchronously without a persistent rAF loop');
+  assert.equal(zoomCtrl.getState().scale, 2);
+  assert.equal(zoomCtrl.getState().zoomed, true);
   assert.ok(img.style.transform.includes('scale('));
+  assert.equal(vp.classList.contains('is-zoomed'), true);
+  assert.equal(img.classList.contains('is-zoomed'), true);
   assert.ok(vp.querySelector('.zoom-hud'));
   zoomCtrl.destroy();
-  assert.equal(raf.active().length, 0, 'zoom-pan destroy must cancel active rAF');
+  assert.equal(raf.active().length, 0);
   assert.equal(img.style.transform, '', 'zoom-pan destroy must clear inline transform');
   assert.equal(vp.querySelector('.zoom-hud'), null);
   assert.equal(vp.classList.contains('is-zoomed'), false);
+  assert.equal(img.classList.contains('is-zoomed'), false);
+  assert.equal(vp.classList.contains('zoom-pan-viewport'), false);
+  assert.equal(img.classList.contains('zoom-pan-content'), false);
 });
 
 test('shared actions dedupe in-flight spawns, show delayed pending status, unify copy & status durations, and humanize RPC timeouts', async () => {

@@ -226,13 +226,12 @@ function removeAttachmentWithUndo(target, { questionId = null } = {}) {
   });
 }
 
-function replaceChipsWithFlip(listEl, files, chipOptions, scrollContainer = null, { skipExitGhost = false } = {}) {
+function replaceChipsWithFlip(listEl, files, chipOptions) {
   const motion = window.WinExplorerMotion;
   const oldChips = typeof listEl.querySelectorAll === 'function'
     ? Array.from(listEl.querySelectorAll('.file-chip'))
     : [];
   const nextList = Array.isArray(files) ? files : [];
-  const nextKeys = new Set(nextList.map((f) => normalizeUiPath(f?.path || '')));
   const activeEl = document.activeElement;
   const activeChip =
     activeEl &&
@@ -259,7 +258,6 @@ function replaceChipsWithFlip(listEl, files, chipOptions, scrollContainer = null
   const matchedSet = new Set();
   const prevRects = new Map();
   for (const f of nextList) {
-    const key = normalizeUiPath(f?.path || '');
     const sig = buildChipSig(f, chipOptions);
     const queue = oldQueueBySig.get(sig);
     const reused = queue && queue.length > 0 ? queue.shift() : null;
@@ -270,7 +268,6 @@ function replaceChipsWithFlip(listEl, files, chipOptions, scrollContainer = null
       if (rect) prevRects.set(reused, rect);
       nextNodes.push(reused);
     } else {
-      if (motion && key) motion.clearExitGhost(`q-chip:${key}`);
       nextNodes.push(createFileChip(f, chipOptions));
     }
   }
@@ -278,17 +275,6 @@ function replaceChipsWithFlip(listEl, files, chipOptions, scrollContainer = null
   const canInsertBefore = typeof listEl.insertBefore === 'function';
   for (const chip of oldChips) {
     if (matchedSet.has(chip)) continue;
-    const key = chip.dataset?.pathKey || '';
-    if (!skipExitGhost && motion && key && !nextKeys.has(key)) {
-      motion.spawnExitGhost(chip, {
-        key: `q-chip:${key}`,
-        scrollContainer: scrollContainer || elCard,
-        overlayHost: elCard,
-        mode: 'chip-pop',
-        radius: '8px',
-        duration: motion.MOTION_DURATIONS.exitFast,
-      });
-    }
     if (canInsertBefore && typeof chip.remove === 'function') {
       chip.remove();
     }
@@ -327,19 +313,14 @@ function syncQuestionChips(box, questionId, files, canPreview) {
   if (chipList.dataset.filesKey === nextKey) return;
   chipList.dataset.filesKey = nextKey;
   if (!nextKey) {
-    replaceChipsWithFlip(chipList, [], {}, elBody);
+    replaceChipsWithFlip(chipList, [], {});
     chipList.style.display = 'none';
     return;
   }
-  replaceChipsWithFlip(
-    chipList,
-    files,
-    {
-      removable: true,
-      onRemove: (target) => removeAttachmentWithUndo(target, { questionId }),
-    },
-    elBody
-  );
+  replaceChipsWithFlip(chipList, files, {
+    removable: true,
+    onRemove: (target) => removeAttachmentWithUndo(target, { questionId }),
+  });
   chipList.style.display = 'flex';
 }
 
@@ -572,11 +553,9 @@ function applyQuestionInvalidState(block, isInvalid, { animate = false, flipSibl
   const errId = block.dataset?.errorId || '';
   block.classList.toggle('invalid', isInvalid);
   let errEl = block.querySelector('.q-error-msg');
-  const motion = animate ? window.WinExplorerMotion : null;
   if (isInvalid) {
     if (!errEl) {
       withQuestionBlocksFlip(animate && flipSiblings, { exit: false }, () => {
-        motion?.clearExitGhost(`q-err:${block.dataset?.qid || errId}`);
         errEl = document.createElement('div');
         errEl.className = 'q-error-msg';
         errEl.dataset.iconStart = 'warn';
@@ -587,15 +566,6 @@ function applyQuestionInvalidState(block, isInvalid, { animate = false, flipSibl
     }
   } else if (errEl) {
     withQuestionBlocksFlip(animate && flipSiblings, { exit: true }, () => {
-      if (motion) {
-        motion.spawnExitGhost(errEl, {
-          key: `q-err:${block.dataset?.qid || errId}`,
-          scrollContainer: elBody,
-          overlayHost: elCard,
-          mode: 'fade-up',
-          duration: motion.MOTION_DURATIONS.exitFast,
-        });
-      }
       errEl.remove();
     });
   }
@@ -902,28 +872,17 @@ function patchQuestionBlock(block, q, canPreview, { flipSiblings = true } = {}) 
           const newBox = createCustomInputBox(q, draft);
           optsWrap.appendChild(newBox);
           if (motion) {
-            motion.animateClipReveal(newBox, {
-              key: `q-custom:${q.id}`,
-              radius: '0px',
-              offsetY: -4,
-              duration: motion.MOTION_DURATIONS.enterBase,
+            motion.animateDirectionalEnter(newBox, 'down', {
+              distance: 4,
+              duration: motion.MOTION_DURATIONS.enterFast,
+              easing: motion.MOTION_EASINGS.springCrisp,
             });
           }
         });
         textareaChanged = true;
       }
     } else if (existingBox) {
-      withQuestionBlocksFlip(flipSiblings, { exit: true, base: true }, (motion) => {
-        if (motion) {
-          motion.spawnExitGhost(existingBox, {
-            key: `q-custom:${q.id}`,
-            scrollContainer: elBody,
-            overlayHost: elCard,
-            mode: 'clip-up',
-            radius: '0px',
-            duration: motion.MOTION_DURATIONS.exitBase,
-          });
-        }
+      withQuestionBlocksFlip(flipSiblings, { exit: true, base: true }, () => {
         existingBox.remove();
       });
       textareaChanged = true;
@@ -1085,21 +1044,10 @@ function renderFileChipBar(listEl, barEl, files, chipOptions) {
   const motion = window.WinExplorerMotion;
   const animateBar = barEl === elExtraBar && Boolean(motion && state.renderedEditCardId && wasVisible !== visible);
   const footerRects = animateBar && elFooter ? motion.captureRects([elFooter]) : null;
-  if (animateBar && !visible) {
-    motion.spawnExitGhost(barEl, {
-      key: 'q-extra-bar',
-      overlayHost: elCard,
-      mode: 'fade-up',
-      duration: motion.MOTION_DURATIONS.exitFast,
-    });
-  }
-  replaceChipsWithFlip(listEl, files, chipOptions, barEl, {
-    skipExitGhost: animateBar && !visible,
-  });
+  replaceChipsWithFlip(listEl, files, chipOptions);
   barEl.style.display = visible ? 'flex' : 'none';
   barEl.classList.toggle('is-hidden', !visible);
   if (animateBar && visible) {
-    motion.clearExitGhost('q-extra-bar');
     motion.animateDirectionalEnter(barEl, 'up', {
       distance: 6,
       duration: motion.MOTION_DURATIONS.enterFast,
@@ -1229,7 +1177,6 @@ function render() {
         duration: window.WinExplorerMotion.MOTION_DURATIONS.enterBase,
       });
     }
-    window.WinExplorerMotion?.clearExitGhost('q-extra-bar');
     elExtraBar.style.display = 'none';
     elExtraBar.classList.add('is-hidden');
     elFooter.style.display = 'none';

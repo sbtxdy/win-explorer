@@ -8,9 +8,13 @@ import {
   buildAll,
   extractTemplateIds,
   getSyncedVersion,
+  minifyCss,
+  minifyHtmlTemplate,
+  minifyJs,
   validateAppToolCalls,
   validateDomIds,
   validateSharedExports,
+  validateUiSourceCoverage,
 } from '../scripts/build-ui.mjs';
 import { PLUGIN_ROOT, readPluginVersion } from '../server/paths.mjs';
 import { createPageSandbox } from './helpers/dom-sandbox.mjs';
@@ -115,6 +119,27 @@ test('dist/inline.html and dist/question.html keep browser-only Quick Look previ
       assert.equal(html.includes(marker), false, `dist/${bundle} must not include removed preview marker ${marker}`);
     }
   }
+
+  // Zoom-pan assets must be bundled only into browser (app.html) and question.html, never inline.html.
+  for (const marker of ['WinExplorerZoomPan', 'attachZoomPanSurface', 'zoom-hud', 'zoom-pan-viewport']) {
+    assert.equal(bundles['inline.html'].includes(marker), false, `dist/inline.html must not bundle ${marker}`);
+  }
+  assert.ok(bundles['app.html'].includes('WinExplorerZoomPan'), 'dist/app.html should include WinExplorerZoomPan');
+  assert.ok(bundles['question.html'].includes('WinExplorerZoomPan'), 'dist/question.html should include WinExplorerZoomPan');
+
+  // Legacy attributes, prefixes, and deleted motion hooks must stay absent across all built dist/*.html artifacts.
+  const forbiddenGlobalMarkers = [
+    'autocorrect',
+    'autocapitalize',
+    '-webkit-backdrop-filter',
+    'motion-ghost',
+    'data-pressed',
+  ];
+  for (const [bundle, html] of Object.entries(bundles)) {
+    for (const marker of forbiddenGlobalMarkers) {
+      assert.equal(html.includes(marker), false, `dist/${bundle} must not contain removed marker ${marker}`);
+    }
+  }
 });
 
 test('all 3 built dist/*.html artifacts smoke-boot and handle tool-result cleanly in strict DOM sandbox', async () => {
@@ -160,6 +185,7 @@ test('all 3 built dist/*.html artifacts smoke-boot and handle tool-result cleanl
 
 test('theme tokens meet WCAG contrast, avoid IACVT light-dark() values, and templates keep a11y and icon contracts', () => {
   const themeCss = fs.readFileSync(path.join(PLUGIN_ROOT, 'ui', 'shared', 'theme.css'), 'utf8');
+  const zoomPanCss = fs.readFileSync(path.join(PLUGIN_ROOT, 'ui', 'shared', 'zoom-pan.css'), 'utf8');
   const questionCss = fs.readFileSync(path.join(PLUGIN_ROOT, 'ui', 'question', 'question.css'), 'utf8');
   const browserCss = fs.readFileSync(path.join(PLUGIN_ROOT, 'ui', 'browser', 'browser.css'), 'utf8');
   const inlineCss = fs.readFileSync(path.join(PLUGIN_ROOT, 'ui', 'inline', 'inline.css'), 'utf8');
@@ -254,6 +280,7 @@ test('theme tokens meet WCAG contrast, avoid IACVT light-dark() values, and temp
   // Guard against IACVT light-dark() shadow/length tokens across all UI stylesheets.
   for (const [name, css] of [
     ['theme.css', themeCss],
+    ['zoom-pan.css', zoomPanCss],
     ['inline.css', inlineCss],
     ['browser.css', browserCss],
     ['question.css', questionCss],
@@ -309,8 +336,6 @@ test('theme tokens meet WCAG contrast, avoid IACVT light-dark() values, and temp
     const tag = tpl.match(new RegExp(`<input\\b[^>]*\\bid="${id}"[^>]*>`))?.[0] || '';
     assert.ok(tag, `expected input #${id}`);
     assert.match(tag, /\bautocomplete="off"/);
-    assert.match(tag, /\bautocorrect="off"/);
-    assert.match(tag, /\bautocapitalize="none"/);
     assert.match(tag, /\bspellcheck="false"/);
   }
   assert.equal(qRender.includes("spellcheck"), false, 'free-text question textarea must preserve browser spellcheck defaults');
@@ -415,6 +440,7 @@ test('theme tokens meet WCAG contrast, avoid IACVT light-dark() values, and temp
 
   for (const [name, css] of [
     ['theme.css', themeCss],
+    ['zoom-pan.css', zoomPanCss],
     ['inline.css', inlineCss],
     ['browser.css', browserCss],
     ['question.css', questionCss],
@@ -526,7 +552,7 @@ test('build-ui enforces single-pass substitution, closing-tag guards, comment st
     pageScripts: [pageJsRel],
   };
 
-  const assembled = assembleHtml({ ...target, version: '2.0.0-$&', rootDir: tmpRoot });
+  const assembled = assembleHtml({ ...target, version: '2.0.0-$&', rootDir: tmpRoot, minify: false });
   const pageCssOccurrences = assembled.split('.b { content: "$$"; }').length - 1;
   assert.equal(pageCssOccurrences, 1, '/*__PAGE_CSS__*/ inside shared CSS must NOT be expanded');
   assert.ok(assembled.includes("ver: '2.0.0-$&'"), 'version replacement must not trigger $-pattern expansion');
@@ -559,5 +585,196 @@ test('build-ui enforces single-pass substitution, closing-tag guards, comment st
   assert.throws(
     () => buildAll({ checkOnly: true, rootDir: tmpRoot, targets: [target] }),
     /leftover\.html/
+  );
+});
+
+test('zero-dep minifiers preserve CSS/JS/HTML semantics and assembleHtml supports minify true/false and sharedCss arrays', (t) => {
+  // 1) minifyCss: strips comments and redundant spacing while strictly protecting calc/min/max/clamp, @container/@media `and (`, strings, and url(data:...).
+  const rawCss = [
+    '/* top comment */',
+    ':root {',
+    '  --icon-demo: url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 16 16\'%3E%3C/svg%3E");',
+    '  --w: calc(100% - 8px);',
+    '  --h: clamp(12px, 1rem + 2px, 18px);',
+    '  --m: min(100%, 400px);',
+    '}',
+    '@container card (min-width: 300px) and (max-width: 600px) {',
+    '  .row :is(button) {',
+    '    width: calc(100% - 8px);',
+    '    content: "keep /* comment */ ; } space";',
+    '    padding: 4px/*sep*/8px;',
+    '  }',
+    '}',
+  ].join('\n');
+  const minCss = minifyCss(rawCss);
+  assert.equal(minCss.includes('top comment'), false);
+  assert.ok(minCss.includes('calc(100% - 8px)'), 'calc() spaces around `-` must be preserved');
+  assert.ok(minCss.includes('clamp(12px,1rem + 2px,18px)'), 'clamp() spaces around `+` must be preserved');
+  assert.ok(minCss.includes('min(100%,400px)'));
+  assert.ok(
+    minCss.includes('@container card (min-width:300px) and (max-width:600px){'),
+    '@container `and (` spacing must be preserved'
+  );
+  assert.ok(
+    minCss.includes('url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 16 16\'%3E%3C/svg%3E")'),
+    'data:image/svg+xml URL must be preserved verbatim'
+  );
+  assert.ok(minCss.includes('content:"keep /* comment */ ; } space"'), 'quoted string must be preserved verbatim');
+  assert.ok(minCss.includes('.row :is(button){'), 'descendant space before pseudo-class `:` must be preserved');
+  assert.ok(minCss.includes('padding:4px 8px}'), 'trailing semicolon before `}` must be removed without merging tokens');
+
+  // 2) minifyJs: strips line/block comments and indent/blank lines while protecting regexes, nested templates, divisions, and ASI newlines.
+  const rawJs = [
+    '  // header line comment',
+    '  const urlRe = /https?:\\/\\/[^/]+/g;   // trailing comment',
+    '',
+    '  const tpl = `a ${`b // not comment`} /* keep */`;',
+    '  const multiTpl = `line1',
+    '    indented',
+    '  `;',
+    '  function calc(a, b, c, obj) {',
+    '    /* inline comment */ const ratio = a / b / c;',
+    '    const propDiv = obj.return / 2;',
+    '    if (ratio > 0) /foo\\/bar/.test(tpl);',
+    '    let reHit = false;',
+    '    while (ratio > 0) {',
+    '      if (ratio < 0) break',
+    '      /[/*]/.test("/*");',
+    '      reHit = true;',
+    '      break;',
+    '    }',
+    '    const of = 10; const ofDiv = of / 2; /* trailing after of / 2 */',
+    '    const fixedNum = 1/*c*/.toFixed(1);',
+    '    const x = 1 /* multi',
+    '      line comment */ const y = 2;',
+    '    return { ratio, propDiv, reHit, ofDiv, fixedNum, sum: x + y, appVersion: \'1.2.3\' };',
+    '  }',
+  ].join('\n');
+  const minJs = minifyJs(rawJs);
+  assert.equal(minJs.includes('header line comment'), false);
+  assert.equal(minJs.includes('trailing comment'), false);
+  assert.equal(minJs.includes('inline comment'), false);
+  assert.equal(minJs.includes('trailing after of / 2'), false);
+  assert.ok(minJs.includes('const urlRe = /https?:\\/\\/[^/]+/g;'), 'regex with escaped slashes and [/] class must survive');
+  assert.ok(minJs.includes('const tpl = `a ${`b // not comment`} /* keep */`;'), 'nested template literal must survive verbatim');
+  assert.ok(minJs.includes('`line1\n    indented\n  `'), 'multiline template indentation must survive verbatim');
+  assert.ok(minJs.includes('const ratio = a / b / c;'), 'division operators must survive');
+  assert.ok(minJs.includes('const propDiv = obj.return / 2;'), 'division after property named keyword must survive');
+  assert.ok(minJs.includes('if (ratio > 0) /foo\\/bar/.test(tpl);'), 'regex after if (...) header must survive');
+  assert.ok(minJs.includes('/[/*]/.test("/*");'), 'regex after ASI break newline must not be treated as block comment');
+  assert.ok(minJs.includes('const ofDiv = of / 2;'), 'division after variable named `of` must not start regex mode');
+  assert.ok(minJs.includes('const fixedNum = 1 .toFixed(1);'), 'number followed by block comment and dot must preserve separator space');
+  assert.ok(minJs.includes('const x = 1\nconst y = 2;'), 'multiline block comment must preserve one newline for ASI safety');
+  assert.ok(minJs.includes("appVersion: '1.2.3'"), 'inline spacing inside code lines must be preserved');
+  // Execute minified JS to verify exact runtime equivalence.
+  const evalResult = new Function(`${minJs}\nreturn { urlRe, tpl, multiTpl, out: calc(24, 3, 2, { return: 10 }) };`)();
+  assert.equal(evalResult.urlRe.test('https://example.com/a'), true);
+  assert.equal(evalResult.tpl, 'a b // not comment /* keep */');
+  assert.equal(evalResult.multiTpl, 'line1\n    indented\n  ');
+  assert.deepEqual(evalResult.out, { ratio: 4, propDiv: 5, reHit: true, ofDiv: 5, fixedNum: '1.0', sum: 3, appVersion: '1.2.3' });
+
+  // 3) minifyHtmlTemplate: strips normal comments and blank/indent lines while protecting banner and <style>/<script>/<pre>/<textarea>.
+  const rawHtml = [
+    '<!DOCTYPE html>',
+    '<!-- GENERATED FILE: DO NOT EDIT. Edit ui/ and run "npm run build". -->',
+    '<!-- strip this dev comment -->',
+    '<html>',
+    '  <head>',
+    '    <style>',
+    '/*__SHARED_CSS__*/',
+    '    </style>',
+    '  </head>',
+    '',
+    '  <body>',
+    '    <pre>  keep',
+    '      indent  </pre>',
+    '    <textarea>  keep <!-- inside textarea -->  </textarea>',
+    '    <script>',
+    '/*__SHARED_JS__*/',
+    '    </script>',
+    '  </body>',
+    '</html>',
+  ].join('\n');
+  const minHtml = minifyHtmlTemplate(rawHtml);
+  assert.ok(minHtml.includes('GENERATED FILE: DO NOT EDIT'));
+  assert.equal(minHtml.includes('strip this dev comment'), false);
+  assert.ok(minHtml.includes('<pre>  keep\n      indent  </pre>'));
+  assert.ok(minHtml.includes('<textarea>  keep <!-- inside textarea -->  </textarea>'));
+  assert.ok(minHtml.includes('/*__SHARED_CSS__*/'));
+  assert.ok(minHtml.includes('/*__SHARED_JS__*/'));
+
+  // 4) assembleHtml({ minify: true }) vs { minify: false } with sharedCss array and validateUiSourceCoverage.
+  const tmpRoot = useTempDir(t, 'win-explorer-minify-');
+  fs.mkdirSync(path.join(tmpRoot, 'ui', 'shared'), { recursive: true });
+  fs.mkdirSync(path.join(tmpRoot, 'ui', 'card'), { recursive: true });
+  fs.writeFileSync(
+    path.join(tmpRoot, 'ui', 'card', 'template.html'),
+    [
+      '<!DOCTYPE html>',
+      '<html>',
+      '  <!-- template dev note -->',
+      '  <head>',
+      '    <style>',
+      '/*__SHARED_CSS__*/',
+      '/*__PAGE_CSS__*/',
+      '    </style>',
+      '  </head>',
+      '  <body>',
+      '    <div id="app"></div>',
+      '    <script>',
+      '/*__SHARED_JS__*/',
+      '/*__PAGE_JS__*/',
+      '    </script>',
+      '  </body>',
+      '</html>',
+    ].join('\n'),
+    'utf8'
+  );
+  fs.writeFileSync(path.join(tmpRoot, 'ui', 'shared', 'base.css'), '/* base comment */\n.base { width: calc(100% - 8px); }\n', 'utf8');
+  fs.writeFileSync(path.join(tmpRoot, 'ui', 'shared', 'extra.css'), '/* extra comment */\n.extra { margin: 0; }\n', 'utf8');
+  fs.writeFileSync(path.join(tmpRoot, 'ui', 'card', 'card.css'), '/* page comment */\n.card { padding: 4px; }\n', 'utf8');
+  fs.writeFileSync(
+    path.join(tmpRoot, 'ui', 'shared', 'mod.js'),
+    "  // shared comment\n  window.WinExplorerMod = { appVersion: '__APP_VERSION__' };\n",
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(tmpRoot, 'ui', 'card', 'app.js'),
+    "  // page comment\n  const el = document.getElementById('app');\n  const re = /https?:\\/\\/[^/]+/g;\n",
+    'utf8'
+  );
+
+  const multiCssTarget = {
+    name: 'card',
+    outPath: 'dist/card.html',
+    template: 'ui/card/template.html',
+    sharedCss: ['ui/shared/base.css', 'ui/shared/extra.css'],
+    pageCss: 'ui/card/card.css',
+    sharedScripts: ['ui/shared/mod.js'],
+    pageScripts: ['ui/card/app.js'],
+  };
+
+  validateUiSourceCoverage(tmpRoot, [multiCssTarget]);
+
+  const minified = assembleHtml({ ...multiCssTarget, version: '3.1.4', rootDir: tmpRoot, minify: true });
+  const pretty = assembleHtml({ ...multiCssTarget, version: '3.1.4', rootDir: tmpRoot, minify: false });
+
+  assert.ok(minified.length < pretty.length, 'minified output must be smaller than pretty output');
+  assert.ok(minified.includes('GENERATED FILE: DO NOT EDIT'));
+  assert.ok(minified.includes("appVersion: '3.1.4'"));
+  assert.ok(minified.includes('.base{width:calc(100% - 8px)}'));
+  assert.ok(minified.includes('.extra{margin:0}'));
+  assert.ok(minified.indexOf('.base{') < minified.indexOf('.extra{'), 'sharedCss array order must be preserved');
+  assert.equal(minified.includes('// --- ui/shared/mod.js ---'), false, 'minified JS must omit file header comments');
+  assert.equal(minified.includes('base comment'), false);
+  assert.equal(minified.includes('template dev note'), false);
+  assert.ok(pretty.includes('// --- ui/shared/mod.js ---'), 'pretty mode must preserve file header comments');
+  assert.ok(pretty.includes('/* base comment */'), 'pretty mode must preserve CSS comments');
+
+  // Closing </style> guard must check every file in sharedCss array.
+  fs.writeFileSync(path.join(tmpRoot, 'ui', 'shared', 'extra.css'), '.bad { content: "</style>"; }\n', 'utf8');
+  assert.throws(
+    () => assembleHtml({ ...multiCssTarget, version: '3.1.4', rootDir: tmpRoot, minify: true }),
+    /extra\.css.*closing <\/style>/i
   );
 });

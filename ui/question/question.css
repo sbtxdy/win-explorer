@@ -558,7 +558,7 @@
   background: var(--surface-hover);
 }
 
-.q-opt[data-pressed="true"] {
+.q-opt:active {
   background: var(--surface-active);
   transition-duration: var(--motion-dur-press);
 }
@@ -567,7 +567,7 @@
   background: var(--surface-selected);
 }
 
-.q-opt.selected[data-pressed="true"] {
+.q-opt.selected:active {
   background: var(--surface-selected-pressed);
   transition-duration: var(--motion-dur-press);
 }
@@ -653,7 +653,7 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .q-opt[data-pressed="true"] .q-opt-indicator {
+  .q-opt:active .q-opt-indicator {
     transform: scale(0.9);
     transition-duration: var(--motion-dur-press);
     transition-timing-function: var(--motion-ease-press);
@@ -670,7 +670,7 @@
     transition: opacity var(--motion-dur-micro) var(--motion-ease-out);
   }
 
-  .q-opt[data-pressed="true"] .q-opt-indicator {
+  .q-opt:active .q-opt-indicator {
     filter: var(--reduced-press-filter);
   }
 }
@@ -1043,9 +1043,9 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .q-btn:is([data-pressed="true"], :active):not(:disabled),
-  .file-chip-btn:is([data-pressed="true"], :active),
-  .file-chip-thumb-btn:is([data-pressed="true"], :active) {
+  .q-btn:active:not(:disabled),
+  .file-chip-btn:active,
+  .file-chip-thumb-btn:active {
     transform: scale(0.965);
     transition-duration: var(--motion-dur-press);
     transition-timing-function: var(--motion-ease-press);
@@ -1053,9 +1053,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .q-btn:is([data-pressed="true"], :active):not(:disabled),
-  .file-chip-btn:is([data-pressed="true"], :active),
-  .file-chip-thumb-btn:is([data-pressed="true"], :active) {
+  .q-btn:active:not(:disabled),
+  .file-chip-btn:active,
+  .file-chip-thumb-btn:active {
     filter: var(--reduced-press-filter);
   }
 }
@@ -1184,7 +1184,6 @@
   object-fit: contain;
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-sm);
-  transition: opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
 }
 
 .img-lightbox-loading {

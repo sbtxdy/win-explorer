@@ -674,7 +674,7 @@ function openBrowserItemDefault(item, rowEl) {
   }
 }
 
-function createBrowserRow(item, isDirMode) {
+function createBrowserRow(item, isDirMode, { eagerActions = true } = {}) {
   const isSelected = state.selectedPaths.has(normalizeUiPath(item.path));
   const isCurrent = Boolean(state.selectedPath && samePath(state.selectedPath, item.path));
   const isRenaming = isDirMode && Boolean(state.renamingPath && samePath(state.renamingPath, item.path));
@@ -707,8 +707,6 @@ function createBrowserRow(item, isDirMode) {
     input.disabled = Boolean(state.renamingSubmitting);
     input.setAttribute('aria-label', `重命名 ${item.name}`);
     input.setAttribute('autocomplete', 'off');
-    input.setAttribute('autocorrect', 'off');
-    input.setAttribute('autocapitalize', 'none');
     input.setAttribute('spellcheck', 'false');
     let cancelled = false;
     const finish = (commit, restoreFocus = false) => {
@@ -783,50 +781,21 @@ function createBrowserRow(item, isDirMode) {
   }
   row.appendChild(meta);
 
-  if (!isRenaming) {
-    row.appendChild(
-      createItemRowActions({
-        item,
-        rowEl: row,
-        canPreview: rpc.canPreview(),
-        actions,
-        onQuickLook: (targetItem) => openQuickLook(targetItem, row),
-        className: 'row-actions',
-      })
-    );
+  if (!isRenaming && eagerActions) {
+    const actionsEl = createItemRowActions({
+      item,
+      rowEl: row,
+      canPreview: rpc.canPreview(),
+      actions,
+      onQuickLook: (targetItem) => openQuickLook(targetItem, row),
+      className: 'row-actions',
+    });
+    for (const btn of actionsEl.querySelectorAll('button')) {
+      btn.tabIndex = -1;
+    }
+    row.appendChild(actionsEl);
+    row.dataset.hasRowActions = '1';
   }
-
-  row.addEventListener('click', (e) => {
-    if (isRenaming) return;
-    ctxMenu.close();
-    if (e.shiftKey) {
-      selectRangeToPath(item.path);
-    } else if (e.ctrlKey || e.metaKey) {
-      toggleSelectItem(item.path);
-    } else {
-      selectItemByPath(item.path, false);
-    }
-  });
-
-  row.addEventListener('dblclick', (e) => {
-    if (isRenaming || e.target?.closest?.('button') || e.target?.closest?.('input')) return;
-    e.preventDefault();
-    ctxMenu.close();
-    openBrowserItemDefault(item, row);
-  });
-
-  row.addEventListener('contextmenu', (e) => {
-    if (isRenaming) return;
-    e.preventDefault();
-    e.stopPropagation();
-    if (!state.selectedPaths.has(normalizeUiPath(item.path))) {
-      selectItemByPath(item.path, false);
-    } else {
-      state.selectedPath = item.path;
-      syncSelectionDom();
-    }
-    openBrowserItemMenu(item, row, e.clientX, e.clientY);
-  });
 
   return row;
 }
@@ -860,6 +829,8 @@ function renderList() {
   updateHintStrip();
 
   if (!items || items.length === 0) {
+    resetBrowserListIndex();
+    container.classList.remove('is-multi-select');
     const emptyActions = [];
     let msg;
     let emptyIcon = 'folder';
@@ -916,11 +887,21 @@ function renderList() {
     return;
   }
 
+  resetBrowserListIndex();
+  isLazyRowActionsMode = items.length > LAZY_ROW_ACTIONS_THRESHOLD;
+  const currentKey = state.selectedPath ? normalizeUiPath(state.selectedPath) : null;
   const frag = document.createDocumentFragment();
   for (const item of items) {
-    frag.appendChild(createBrowserRow(item, isDirMode));
+    const key = normalizeUiPath(item.path);
+    itemByKey.set(key, item);
+    const row = createBrowserRow(item, isDirMode, { eagerActions: !isLazyRowActionsMode });
+    rowByKey.set(key, row);
+    if (state.selectedPaths.has(key)) renderedSelectedKeys.add(key);
+    if (currentKey && key === currentKey) renderedCurrentKey = key;
+    frag.appendChild(row);
   }
   container.replaceChildren(frag);
+  container.classList.toggle('is-multi-select', state.selectedPaths.size > 1);
   syncRowActionsTabindex();
   container.scrollTop = prevScrollTop;
 
@@ -928,8 +909,11 @@ function renderList() {
     restoreListFocus(container, listFocusSnapshot, {
       rowSelector: '.file-row',
       actionSelector: '.row-actions button',
-      findRow: findRowByPath,
-      getActionCandidates: getRowActionFocusCandidates,
+      findRow: (_root, _selector, targetPath) => getBrowserRowByPath(targetPath),
+      getActionCandidates: (row, buttonSelector, preferredAction) => {
+        ensureRowActions(row);
+        return getRowActionFocusCandidates(row, buttonSelector, preferredAction);
+      },
     });
   }
 }

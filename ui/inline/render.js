@@ -834,16 +834,6 @@ function syncInlineHeaderAndCounts(viewState) {
   const prevHdrRects = checkedVisibilityChanged && window.WinExplorerMotion
     ? window.WinExplorerMotion.captureRects(hdrFlipBtns)
     : null;
-  if (checkedCount === 0 && lastCheckedCount > 0 && elBtnClearCheck.style.display !== 'none' && window.WinExplorerMotion) {
-    window.WinExplorerMotion.spawnExitGhost(elBtnClearCheck, {
-      key: 'inline-clear-check',
-      overlayHost: elCard,
-      mode: 'chip-pop',
-      duration: window.WinExplorerMotion.MOTION_DURATIONS.exitFast,
-    });
-  } else if (checkedCount > 0 && lastCheckedCount === 0 && window.WinExplorerMotion) {
-    window.WinExplorerMotion.clearExitGhost('inline-clear-check');
-  }
   lastCheckedCount = checkedCount;
 
   const isSingleUnchecked = totalAll === 1 && checkedCount === 0 && !isFiltered;
@@ -1201,9 +1191,8 @@ function render() {
 
   if (diffMotion && window.WinExplorerMotion) {
     if (revealPanelEl) {
-      window.WinExplorerMotion.animateClipReveal(revealPanelEl, {
-        key: `inline-diff:${diffMotion.revealKey}`,
-        radius: '8px',
+      window.WinExplorerMotion.animateDirectionalEnter(revealPanelEl, 'down', {
+        distance: 6,
         duration: window.WinExplorerMotion.MOTION_DURATIONS.enterBase,
         easing: window.WinExplorerMotion.MOTION_EASINGS.springCrisp,
       });

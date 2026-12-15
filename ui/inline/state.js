@@ -855,19 +855,6 @@ function toggleDiff(item) {
   const key = diffKey(item);
   if (state.diffs.has(key)) {
     const prevRects = captureInlineListRects();
-    const existingPanel = Array.from(elList.querySelectorAll('.diff-panel')).find(
-      (p) => normalizeUiPath(p.dataset?.diffFor) === key
-    );
-    if (existingPanel && window.WinExplorerMotion) {
-      window.WinExplorerMotion.spawnExitGhost(existingPanel, {
-        key: `inline-diff:${key}`,
-        scrollContainer: elList,
-        overlayHost: elCard,
-        mode: 'clip-up',
-        radius: '8px',
-        duration: window.WinExplorerMotion.MOTION_DURATIONS.exitBase,
-      });
-    }
     state.diffs.delete(key);
     pendingDiffMotion = { prevRects, revealKey: null, isClosing: true };
     render();

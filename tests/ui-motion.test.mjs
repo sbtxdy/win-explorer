@@ -73,9 +73,16 @@ function loadMotionModule({ reducedMotion = false, withAnimations = false } = {}
   return { env, dom: env.sandbox, motion: window.WinExplorerMotion, animations };
 }
 
+function loadZoomPanModule({ reducedMotion = false } = {}) {
+  const ctx = loadMotionModule({ reducedMotion });
+  ctx.env.loadScript('ui/shared/zoom-pan.js');
+  return { ...ctx, zoomPan: ctx.dom.window.WinExplorerZoomPan };
+}
+
 test('CSS motion tokens enforce Apple HIG exit cadence, spring physics, and zero layout-reflow transitions', () => {
   const cssFiles = [
     'ui/shared/theme.css',
+    'ui/shared/zoom-pan.css',
     'ui/inline/inline.css',
     'ui/question/question.css',
     'ui/browser/browser.css',
@@ -93,7 +100,7 @@ test('CSS motion tokens enforce Apple HIG exit cadence, spring physics, and zero
   assert.ok(readMs('--motion-dur-exit-base') < readMs('--motion-dur-enter-base'));
   assert.ok(readMs('--motion-dur-exit-modal') < readMs('--motion-dur-enter-modal'));
 
-  // Active press surface tokens must be defined so [data-pressed] never flashes transparent.
+  // Active press surface tokens must be defined so :active states never flash transparent.
   for (const token of ['--surface-active', '--row-bg-active', '--row-bg-selected-active']) {
     assert.match(themeCss, new RegExp(`${token}:\\s*`), `missing active surface token ${token}`);
   }
@@ -138,60 +145,6 @@ test('CSS motion tokens enforce Apple HIG exit cadence, spring physics, and zero
   }
 });
 
-test('spring solver and rubberBandOffset satisfy physical invariants', () => {
-  const { motion } = loadMotionModule();
-
-  // Rubber-band curve: odd symmetry, monotonic, sublinear resistance, bounded below dimension.
-  assert.equal(motion.rubberBandOffset(0, 300), 0);
-  const r20 = motion.rubberBandOffset(20, 300);
-  const r80 = motion.rubberBandOffset(80, 300);
-  const r500 = motion.rubberBandOffset(500, 300);
-  assert.ok(r20 > 0 && r20 < 20);
-  assert.ok(r80 > r20 && r80 < 80);
-  assert.ok(r500 > r80 && r500 < 300);
-  assert.equal(motion.rubberBandOffset(-80, 300), -r80);
-
-  // Critically damped crisp & gentle springs converge with 0% overshoot.
-  for (const presetName of ['crisp', 'gentle']) {
-    const preset = motion.SPRING_PRESETS[presetName];
-    let pos = 0;
-    let vel = 0;
-    let maxPos = 0;
-    for (let i = 0; i < 60; i += 1) {
-      ({ pos, vel } = motion.stepSpring(pos, vel, 1, 1 / 120, preset));
-      if (pos > maxPos) maxPos = pos;
-    }
-    assert.ok(pos > 0.99, `${presetName} should settle near 1, got ${pos}`);
-    assert.ok(maxPos <= 1.001, `${presetName} should not overshoot, max=${maxPos}`);
-  }
-});
-
-test('initTactilePress applies immediate data-pressed on pointerdown and clears on pointerup', () => {
-  const { env, dom } = loadMotionModule();
-  const btn = dom.document.createElement('button');
-  btn.matches = (sel) => sel.includes('button');
-  btn.closest = (sel) => (sel.includes('button') ? btn : null);
-  dom.document.body.appendChild(btn);
-
-  env.emitDocumentEvent('pointerdown', { button: 0, pointerId: 1, target: btn });
-  assert.equal(btn.getAttribute('data-pressed'), 'true');
-
-  env.emitDocumentEvent('pointerup', { pointerId: 1, target: btn });
-  assert.equal(btn.getAttribute('data-pressed'), null);
-
-  // Disabled button must never enter pressed state.
-  btn.disabled = true;
-  env.emitDocumentEvent('pointerdown', { button: 0, pointerId: 2, target: btn });
-  assert.equal(btn.getAttribute('data-pressed'), null);
-
-  // Leaving the iframe edge (pointerout with null relatedTarget) clears pressed state cleanly.
-  btn.disabled = false;
-  env.emitDocumentEvent('pointerdown', { button: 0, pointerId: 3, target: btn });
-  assert.equal(btn.getAttribute('data-pressed'), 'true');
-  env.emitDocumentEvent('pointerout', { relatedTarget: null, target: btn });
-  assert.equal(btn.getAttribute('data-pressed'), null);
-});
-
 test('moveSlidingIndicator uses clip-path for clip mode and translate3d for translate mode', () => {
   const { dom, motion } = loadMotionModule();
   const host = dom.document.createElement('div');
@@ -221,33 +174,34 @@ test('moveSlidingIndicator uses clip-path for clip mode and translate3d for tran
   assert.equal(tabInd.style.width, '88px');
 });
 
-test('FLIP, clip-reveal, and ghost exit are interruptible and respect prefers-reduced-motion', () => {
+test('playFlip and animateDirectionalEnter are interruptible, respect prefers-reduced-motion, and keep removed motion APIs absent', () => {
   const { dom, motion, animations } = loadMotionModule({ withAnimations: true });
-  const overlayHost = dom.document.createElement('div');
-  overlayHost.getBoundingClientRect = () => ({ left: 0, top: 0, width: 500, height: 400 });
+
+  // Removed legacy motion helpers must not remain exported on WinExplorerMotion.
+  for (const removed of [
+    'SPRING_PRESETS',
+    'rubberBandOffset',
+    'stepSpring',
+    'initTactilePress',
+    'spawnExitGhost',
+    'clearExitGhost',
+    'animateClipReveal',
+    'animateDrawerToggle',
+    'attachZoomPanSurface',
+    'attachHorizontalRubberBand',
+  ]) {
+    assert.equal(motion[removed], undefined, `WinExplorerMotion.${removed} should be removed`);
+  }
+
   const list = dom.document.createElement('div');
-  list.getBoundingClientRect = () => ({ left: 0, top: 40, width: 500, height: 320 });
-  const panel = dom.document.createElement('div');
-  panel.getBoundingClientRect = () => ({ left: 20, top: 100, width: 460, height: 140 });
   const row = dom.document.createElement('div');
   let rowTop = 250;
   row.getBoundingClientRect = () => ({ left: 0, top: rowTop, width: 500, height: 40 });
-  overlayHost.appendChild(list);
-  list.appendChild(panel);
   list.appendChild(row);
+  dom.document.body.appendChild(list);
 
-  // Capture FLIP before collapse + spawn ghost outside `list`.
+  // FLIP translates from prior rect to new rect using translate3d only.
   const prevRects = motion.captureRects([row]);
-  const exitAnim = motion.spawnExitGhost(panel, {
-    key: 'diff:a',
-    scrollContainer: list,
-    overlayHost,
-    radius: '10px',
-  });
-  assert.ok(exitAnim);
-  assert.equal(list.children.length, 2, 'ghost must NOT pollute content list');
-  assert.ok(overlayHost.children.some((c) => c.classList.contains('motion-ghost-layer')));
-
   rowTop = 110;
   motion.playFlip(prevRects, [row]);
   const flipAnim = animations.find((a) => a.target === row);
@@ -255,35 +209,49 @@ test('FLIP, clip-reveal, and ghost exit are interruptible and respect prefers-re
   assert.equal(flipAnim.frames[0].transform, 'translate3d(0.00px, 140.00px, 0)');
   assert.equal(flipAnim.frames[1].transform, 'translate3d(0, 0, 0)');
 
-  // Interrupting collapse mid-flight cancels ghost and resumes reveal from live progress (45%).
-  const newPanel = dom.document.createElement('div');
-  newPanel.getBoundingClientRect = () => ({ left: 20, top: 100, width: 460, height: 140 });
-  const revealAnim = motion.animateClipReveal(newPanel, { key: 'diff:a', radius: '10px' });
-  assert.equal(exitAnim.cancelled, true);
-  assert.equal(revealAnim.frames[0].clipPath, 'inset(0px 0px 45% 0px round 10px)');
+  // Re-capturing rects mid-flight cancels the active FLIP cleanly.
+  const prevRects2 = motion.captureRects([row]);
+  assert.equal(flipAnim.cancelled, true);
+  rowTop = 160;
+  motion.playFlip(prevRects2, [row]);
+  const flipAnim2 = animations.filter((a) => a.target === row).at(-1);
+  assert.ok(flipAnim2 && flipAnim2 !== flipAnim);
+  assert.equal(flipAnim2.frames[0].transform, 'translate3d(0.00px, -50.00px, 0)');
 
-  // Reverse interruption: collapsing while reveal is at 45% resumes exit from 55% clip instead of flashing 100% open.
-  const reverseExit = motion.spawnExitGhost(newPanel, {
-    key: 'diff:a',
-    scrollContainer: list,
-    overlayHost,
-    radius: '10px',
-  });
-  assert.equal(revealAnim.cancelled, true);
-  assert.equal(reverseExit.frames[0].clipPath, 'inset(0px 0px 55% 0px round 10px)');
-  assert.equal(reverseExit.frames[0].opacity, 0.45);
+  // animateDirectionalEnter redirects mid-flight using live computed transform/opacity.
+  const panel = dom.document.createElement('div');
+  dom.document.body.appendChild(panel);
+  const firstDir = motion.animateDirectionalEnter(panel, 'forward', { distance: 10 });
+  assert.equal(firstDir.frames[0].transform, 'translate3d(10.00px, 0.00px, 0)');
+  const redirected = motion.animateDirectionalEnter(panel, 'back', { distance: 10 });
+  assert.equal(firstDir.cancelled, true);
+  assert.equal(redirected.frames[0].opacity, 0.8);
+  assert.equal(redirected.frames[0].transform, 'translate3d(1.00px, 0.00px, 0)');
 
-  // Reduced motion disables spatial FLIP and ghosts while keeping subtle opacity reveal.
+  // Reduced motion disables spatial FLIP while keeping opacity-only directional enter.
   const reduced = loadMotionModule({ reducedMotion: true, withAnimations: true });
-  const rHost = reduced.dom.document.createElement('div');
-  const rEl = reduced.dom.document.createElement('div');
-  assert.equal(reduced.motion.spawnExitGhost(rEl, { key: 'x', overlayHost: rHost }), null);
-  const rReveal = reduced.motion.animateClipReveal(rEl);
-  assert.deepEqual(JSON.parse(JSON.stringify(rReveal.frames)), [{ opacity: 0 }, { opacity: 1 }]);
+  const rRow = reduced.dom.document.createElement('div');
+  let rTop = 200;
+  rRow.getBoundingClientRect = () => ({ left: 0, top: rTop, width: 300, height: 40 });
+  const rPrev = reduced.motion.captureRects([rRow]);
+  rTop = 100;
+  reduced.motion.playFlip(rPrev, [rRow]);
+  assert.equal(reduced.animations.length, 0, 'playFlip must skip spatial animation under prefers-reduced-motion');
+  const rEnter = reduced.motion.animateDirectionalEnter(rRow, 'forward', { distance: 10 });
+  assert.ok(rEnter);
+  assert.equal(rEnter.frames[0].transform, undefined);
+  assert.equal(rEnter.frames[1].opacity, 1);
 });
 
-test('attachZoomPanSurface handles anchored zoom, bounded rubber-band drag, and clean destroy', () => {
-  const { dom, motion } = loadMotionModule();
+test('WinExplorerZoomPan.attachZoomPanSurface handles wheel anchored zoom, click toggleZoom, bounded clamped drag, sync setZoom/reset, and clean destroy', () => {
+  const { dom, zoomPan } = loadZoomPanModule();
+  let rafCalls = 0;
+  dom.window.requestAnimationFrame = () => {
+    rafCalls += 1;
+    return rafCalls;
+  };
+  dom.requestAnimationFrame = dom.window.requestAnimationFrame;
+
   const vp = dom.document.createElement('div');
   vp.clientWidth = 400;
   vp.clientHeight = 300;
@@ -294,41 +262,140 @@ test('attachZoomPanSurface handles anchored zoom, bounded rubber-band drag, and 
   vp.appendChild(img);
 
   const scaleEvents = [];
-  const ctrl = motion.attachZoomPanSurface(vp, img, {
+  const ctrl = zoomPan.attachZoomPanSurface(vp, img, {
     minScale: 1,
     maxScale: 4,
     toggleScale: 2,
+    allowClickToggle: true,
     onScaleChange: (s) => scaleEvents.push(s),
   });
 
-  // Toggle zoom synchronously (no rAF in Node sandbox) anchors around click point.
-  ctrl.toggleZoom({ clientX: 300, clientY: 150 });
+  assert.equal(vp.classList.contains('zoom-pan-viewport'), true);
+  assert.equal(img.classList.contains('zoom-pan-content'), true);
+  assert.equal(ctrl.getState().zoomed, false);
+
+  // 1) Click toggleZoom synchronously anchors around click point without scheduling rAF.
+  img.dispatch('click', { clientX: 300, clientY: 150 });
   assert.equal(ctrl.getState().scale, 2);
   assert.equal(ctrl.getState().zoomed, true);
-  assert.ok(img.classList.contains('is-zoomed'));
+  assert.equal(ctrl.getState().tx, -100, 'anchoring zoom on right half shifts content left');
+  assert.equal(vp.classList.contains('is-zoomed'), true);
+  assert.equal(img.classList.contains('is-zoomed'), true);
   assert.ok(scaleEvents.some((e) => e.zoomed));
 
-  // Dragging past bounds applies sublinear rubber-band resistance instead of hard teleport.
-  vp.dispatch('pointerdown', { button: 0, pointerId: 1, clientX: 200, clientY: 150 });
-  vp.dispatch('pointermove', { pointerId: 1, clientX: 500, clientY: 150 });
-  const overTx = ctrl.getState().tx;
-  assert.ok(overTx > 100 && overTx < 260, `expected rubber-banded tx > 100 and < 260, got ${overTx}`);
-  vp.dispatch('pointerup', { pointerId: 1, clientX: 500, clientY: 150 });
+  // Second click toggles synchronously back to 1x.
+  img.dispatch('click', { clientX: 200, clientY: 150 });
+  assert.equal(ctrl.getState().scale, 1);
+  assert.equal(ctrl.getState().zoomed, false);
+  assert.equal(ctrl.getState().tx, 0);
+  assert.equal(vp.classList.contains('is-zoomed'), false);
+  assert.equal(img.classList.contains('is-zoomed'), false);
 
-  // toggleZoom matches zoomed threshold (> 1.02) so zooming to 1.05x then toggling cleanly returns to 1x.
-  ctrl.setZoom(1.05, { immediate: true });
+  // Double-click also toggles zoom cleanly without duplicate triggers.
+  img.dispatch('dblclick', { clientX: 200, clientY: 150 });
+  assert.equal(ctrl.getState().scale, 2);
+  assert.equal(ctrl.getState().zoomed, true);
+  img.dispatch('dblclick', { clientX: 200, clientY: 150 });
+  assert.equal(ctrl.getState().scale, 1);
+  assert.equal(ctrl.getState().zoomed, false);
+
+  // 2) Ctrl+wheel zooms around pointer anchor and clamps to [minScale, maxScale].
+  let wheelPrevented = false;
+  vp.dispatch('wheel', {
+    ctrlKey: true,
+    deltaY: -220,
+    clientX: 300,
+    clientY: 150,
+    preventDefault() {
+      wheelPrevented = true;
+    },
+  });
+  assert.equal(wheelPrevented, true);
+  assert.ok(ctrl.getState().scale > 1.02);
+  assert.equal(ctrl.getState().zoomed, true);
+  assert.ok(ctrl.getState().tx < 0, 'wheel zoom at right anchor must shift tx negative');
+
+  vp.dispatch('wheel', { ctrlKey: true, deltaY: 2000, clientX: 200, clientY: 150 });
+  assert.equal(ctrl.getState().scale, 1);
+  assert.equal(ctrl.getState().zoomed, false);
+  assert.equal(ctrl.getState().tx, 0);
+  assert.equal(ctrl.getState().ty, 0);
+
+  // 3) Dragging past bounds clamps strictly to maxTx (100) / maxTy (50) with no rubber-band overshoot,
+  // defers setPointerCapture until >4px move, and suppresses the trailing click.
+  let capturedPointerId = null;
+  let captureCalls = 0;
+  let releaseCalls = 0;
+  vp.setPointerCapture = (id) => {
+    capturedPointerId = id;
+    captureCalls += 1;
+  };
+  vp.releasePointerCapture = (id) => {
+    if (capturedPointerId === id) capturedPointerId = null;
+    releaseCalls += 1;
+  };
+
+  ctrl.toggleZoom({ clientX: 200, clientY: 150 });
+  assert.equal(ctrl.getState().scale, 2);
+  // Click without moving >4px must NOT capture pointer on viewportEl, so click reaches contentEl and zooms back to 1x.
+  vp.dispatch('pointerdown', { button: 0, pointerId: 7, clientX: 200, clientY: 150 });
+  assert.equal(captureCalls, 0, 'pointerdown must not prematurely capture pointer before >4px drag');
+  assert.equal(vp.classList.contains('is-dragging'), false);
+  vp.dispatch('pointermove', { pointerId: 7, clientX: 202, clientY: 151 });
+  assert.equal(captureCalls, 0, '<=4px jitter must not enter drag capture');
+  vp.dispatch('pointerup', { pointerId: 7, clientX: 202, clientY: 151 });
+  img.dispatch('click', { clientX: 202, clientY: 151 });
+  assert.equal(ctrl.getState().scale, 1, 'click while zoomed without drag must zoom back out to 1x');
+
+  // Re-zoom and drag >4px: captures pointer, clamps to bounds, releases on pointerup, and suppresses immediate click.
+  ctrl.toggleZoom({ clientX: 200, clientY: 150 });
+  assert.equal(ctrl.getState().scale, 2);
+  vp.dispatch('pointerdown', { button: 0, pointerId: 1, clientX: 200, clientY: 150 });
+  assert.equal(captureCalls, 0);
+  vp.dispatch('pointermove', { pointerId: 1, clientX: 500, clientY: 400 });
+  assert.equal(captureCalls, 1, '>4px move must engage pointer capture');
+  assert.equal(vp.classList.contains('is-dragging'), true);
+  assert.equal(ctrl.getState().tx, 100, 'positive X drag must clamp at maxTx=100');
+  assert.equal(ctrl.getState().ty, 50, 'positive Y drag must clamp at maxTy=50');
+  vp.dispatch('pointermove', { pointerId: 1, clientX: -300, clientY: -200 });
+  assert.equal(ctrl.getState().tx, -100, 'negative X drag must clamp at -maxTx=-100');
+  assert.equal(ctrl.getState().ty, -50, 'negative Y drag must clamp at -maxTy=-50');
+  vp.dispatch('pointerup', { pointerId: 1, clientX: -300, clientY: -200 });
+  assert.equal(releaseCalls, 1, 'pointerup after drag must release pointer capture');
+  assert.equal(vp.classList.contains('is-dragging'), false);
+  img.dispatch('click', { clientX: -300, clientY: -200 });
+  assert.equal(ctrl.getState().scale, 2, 'immediate click after >4px drag must be suppressed');
+
+  // 4) setZoom / toggleZoom threshold (> safeMin + 0.01) / reset all update state synchronously without rAF.
+  ctrl.setZoom(1.05);
+  assert.equal(ctrl.getState().scale, 1.05);
   assert.equal(ctrl.getState().zoomed, true);
   ctrl.toggleZoom();
   assert.equal(ctrl.getState().scale, 1);
+  assert.equal(ctrl.getState().zoomed, false);
+  ctrl.setZoom(3);
+  assert.equal(ctrl.getState().scale, 3);
+  ctrl.reset();
+  assert.equal(ctrl.getState().scale, 1);
+  assert.equal(ctrl.getState().tx, 0);
+  assert.equal(ctrl.getState().ty, 0);
+  assert.equal(rafCalls, 0, 'zoom-pan must not start a persistent rAF loop');
 
-  // Clean destroy resets classes and inline transform.
+  // 5) destroy() strips classes, inline transform, and detaches event listeners.
+  ctrl.setZoom(2);
   ctrl.destroy();
+  assert.equal(vp.classList.contains('zoom-pan-viewport'), false);
+  assert.equal(vp.classList.contains('is-zoomed'), false);
+  assert.equal(img.classList.contains('zoom-pan-content'), false);
   assert.equal(img.classList.contains('is-zoomed'), false);
   assert.equal(img.style.transform, '');
+  img.dispatch('click', { clientX: 200, clientY: 150 });
+  vp.dispatch('wheel', { ctrlKey: true, deltaY: -220, clientX: 200, clientY: 150 });
+  assert.equal(img.style.transform, '', 'destroyed zoom-pan listeners must not react to subsequent events');
 });
 
-test('attachZoomPanSurface showHud mounts contextual reset pill that appears only when zoomed', () => {
-  const { dom, motion } = loadMotionModule();
+test('WinExplorerZoomPan.attachZoomPanSurface showHud mounts reset pill and works cleanly under prefers-reduced-motion', () => {
+  const { dom, zoomPan } = loadZoomPanModule();
   const vp = dom.document.createElement('div');
   vp.clientWidth = 400;
   vp.clientHeight = 300;
@@ -338,7 +405,7 @@ test('attachZoomPanSurface showHud mounts contextual reset pill that appears onl
   img.offsetHeight = 200;
   vp.appendChild(img);
 
-  const ctrl = motion.attachZoomPanSurface(vp, img, {
+  const ctrl = zoomPan.attachZoomPanSurface(vp, img, {
     minScale: 1,
     maxScale: 4,
     toggleScale: 2,
@@ -353,7 +420,7 @@ test('attachZoomPanSurface showHud mounts contextual reset pill that appears onl
   assert.equal(hud.getAttribute('aria-hidden'), 'false');
   assert.equal(hud.tabIndex, 0);
   assert.equal(hud.inert, false);
-  assert.equal(hud.textContent, '200% · 重置');
+  assert.match(hud.textContent, /^200% · (?:复位|重置)$/);
 
   // Focusing & clicking .zoom-hud must move focus off the hidden button before setting aria-hidden="true".
   const dialogHost = dom.document.createElement('dialog');
@@ -372,12 +439,37 @@ test('attachZoomPanSurface showHud mounts contextual reset pill that appears onl
 
   ctrl.destroy();
   assert.equal(vp.querySelector('.zoom-hud'), null, 'destroy must remove .zoom-hud');
+
+  // Reduced-motion mode keeps synchronous zoom, bounded pan, and clean reset/destroy.
+  const reduced = loadZoomPanModule({ reducedMotion: true });
+  const rVp = reduced.dom.document.createElement('div');
+  rVp.clientWidth = 400;
+  rVp.clientHeight = 300;
+  rVp.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 300 });
+  const rImg = reduced.dom.document.createElement('img');
+  rImg.offsetWidth = 300;
+  rImg.offsetHeight = 200;
+  rVp.appendChild(rImg);
+  const rCtrl = reduced.zoomPan.attachZoomPanSurface(rVp, rImg, { minScale: 1, maxScale: 4, toggleScale: 2, showHud: true });
+  rCtrl.setZoom(2);
+  assert.equal(rCtrl.getState().scale, 2);
+  assert.equal(rCtrl.getState().zoomed, true);
+  rVp.dispatch('pointerdown', { button: 0, pointerId: 1, clientX: 200, clientY: 150 });
+  rVp.dispatch('pointermove', { pointerId: 1, clientX: 450, clientY: 150 });
+  assert.equal(rCtrl.getState().tx, 100);
+  rVp.dispatch('pointerup', { pointerId: 1, clientX: 450, clientY: 150 });
+  rCtrl.reset();
+  assert.equal(rCtrl.getState().scale, 1);
+  assert.equal(rCtrl.getState().tx, 0);
+  rCtrl.destroy();
+  assert.equal(rVp.querySelector('.zoom-hud'), null);
 });
 
 test('JS motion callers avoid hardcoded numeric durations and overlay dock avoids layout jump', () => {
   const jsFiles = [
     'ui/shared/actions.js',
     'ui/shared/context-menu.js',
+    'ui/shared/zoom-pan.js',
     'ui/inline/state.js',
     'ui/inline/render.js',
     'ui/inline/events.js',
@@ -393,7 +485,7 @@ test('JS motion callers avoid hardcoded numeric durations and overlay dock avoid
     const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
     assert.doesNotMatch(
       src,
-      /\b(?:animateDirectionalEnter|animateClipReveal|playFlip|spawnExitGhost)\s*\([^)]*duration\s*:\s*\d+/s,
+      /\b(?:animateDirectionalEnter|playFlip)\s*\([^)]*duration\s*:\s*\d+/s,
       `${rel} must use WinExplorerMotion.MOTION_DURATIONS instead of literal duration numbers`
     );
   }
@@ -405,46 +497,6 @@ test('JS motion callers avoid hardcoded numeric durations and overlay dock avoid
   assert.match(questionCss, /var\(--reduced-press-filter\)/, 'question.css reduced motion press must use theme-aware token');
   const inlineCss = fs.readFileSync(path.join(ROOT, 'ui/inline/inline.css'), 'utf8');
   assert.match(inlineCss, /var\(--reduced-press-filter\)/, 'inline.css reduced motion press must use theme-aware token');
-});
-
-test('attachHorizontalRubberBand stays monotonic on small wheel ticks and cancels all child animations on interrupt', () => {
-  const { dom, motion, animations } = loadMotionModule({ withAnimations: true });
-  const timers = [];
-  dom.setTimeout = (fn) => {
-    timers.push(fn);
-    return timers.length;
-  };
-  const bar = dom.document.createElement('div');
-  bar.scrollWidth = 500;
-  bar.clientWidth = 200;
-  bar.scrollLeft = 0;
-  const c1 = dom.document.createElement('button');
-  const c2 = dom.document.createElement('button');
-  const c3 = dom.document.createElement('button');
-  bar.appendChild(c1);
-  bar.appendChild(c2);
-  bar.appendChild(c3);
-
-  const detach = motion.attachHorizontalRubberBand(bar);
-  // Three small consecutive wheel ticks at left edge must monotonically increase positive overscroll.
-  const vals = [];
-  for (let i = 0; i < 3; i += 1) {
-    bar.dispatch('wheel', { deltaX: -20, deltaY: 0, ctrlKey: false });
-    const m = String(c1.style.transform || '').match(/translate3d\(([-\d.]+)px/);
-    vals.push(Number(m ? m[1] : 0));
-  }
-  assert.ok(vals[0] > 0 && vals[1] > vals[0] && vals[2] > vals[1], `expected monotonic outward overscroll, got ${vals}`);
-
-  // Trigger rebound across all 3 children, then interrupt with another wheel event -> ALL 3 animations must cancel and continue outward from live offset (6px)!
-  timers.at(-1)();
-  assert.equal(animations.length, 3);
-  bar.dispatch('wheel', { deltaX: -20, deltaY: 0, ctrlKey: false });
-  assert.ok(animations.every((a) => a.cancelled), 'all child rebound animations must cancel on interrupt');
-  const resumedMatch = String(c1.style.transform || '').match(/translate3d\(([-\d.]+)px/);
-  const resumedPx = Number(resumedMatch ? resumedMatch[1] : 0);
-  assert.ok(resumedPx > 6 && resumedPx < 9.5, `interrupting rebound at live 6px must continue smoothly outward without jumping, got ${resumedPx}`);
-
-  detach();
 });
 
 test('setDialogOrigin projects bounded trigger offsets and clearDialogOrigin resets them', () => {
@@ -560,124 +612,6 @@ test('hasActiveDownwardMotion and onDownwardMotionSettled track positive-Y FLIP/
   off();
 });
 
-test('spawnExitGhost and animateClipReveal resume from live computed clipPath/opacity on mid-flight interrupt', () => {
-  const { dom, motion, animations } = loadMotionModule({ withAnimations: true });
-  let liveClip = 'inset(0px 0px 68% 0px round 10px)';
-  let liveOpacity = '0.32';
-  dom.window.getComputedStyle = () => ({
-    opacity: liveOpacity,
-    transform: 'none',
-    clipPath: liveClip,
-    background: 'transparent',
-    borderRadius: '10px',
-    border: 'none',
-    boxShadow: 'none',
-    padding: '0px',
-  });
-
-  const overlayHost = dom.document.createElement('div');
-  overlayHost.getBoundingClientRect = () => ({ left: 0, top: 0, width: 500, height: 400 });
-  const list = dom.document.createElement('div');
-  list.getBoundingClientRect = () => ({ left: 0, top: 40, width: 500, height: 320 });
-  const panel = dom.document.createElement('div');
-  panel.getBoundingClientRect = () => ({ left: 20, top: 100, width: 460, height: 140 });
-  overlayHost.appendChild(list);
-  list.appendChild(panel);
-
-  const exitAnim = motion.spawnExitGhost(panel, {
-    key: 'live:a',
-    scrollContainer: list,
-    overlayHost,
-    radius: '10px',
-  });
-  assert.ok(exitAnim);
-
-  // Interrupt ghost exit with reveal: must start from live computed clip (68%) & opacity (0.32), not raw timing.progress (0.45).
-  const newPanel = dom.document.createElement('div');
-  newPanel.getBoundingClientRect = () => ({ left: 20, top: 100, width: 460, height: 140 });
-  const revealAnim = motion.animateClipReveal(newPanel, { key: 'live:a', radius: '10px' });
-  assert.equal(exitAnim.cancelled, true);
-  assert.equal(revealAnim.frames[0].clipPath, 'inset(0px 0px 68% 0px round 10px)');
-  assert.equal(revealAnim.frames[0].opacity, 0.32);
-
-  // Reverse interrupt reveal while live clip is at 22% / opacity 0.78 -> exit ghost must start from 22% & 0.78.
-  liveClip = 'inset(0px 0px 22% 0px round 10px)';
-  liveOpacity = '0.78';
-  const reverseExit = motion.spawnExitGhost(newPanel, {
-    key: 'live:a',
-    scrollContainer: list,
-    overlayHost,
-    radius: '10px',
-  });
-  assert.equal(revealAnim.cancelled, true);
-  assert.equal(reverseExit.frames[0].clipPath, 'inset(0px 0px 22% 0px round 10px)');
-  assert.equal(reverseExit.frames[0].opacity, 0.78);
-});
-
-test('attachZoomPanSurface supports two-pointer pinch-to-zoom, 2-to-1 pan handoff, rubber-band bounds, and rAF velocity preservation', () => {
-  const { dom, motion } = loadMotionModule();
-  const rafQueue = [];
-  let nextRafId = 1;
-  dom.window.requestAnimationFrame = (cb) => {
-    const id = nextRafId++;
-    rafQueue.push({ id, cb, cancelled: false });
-    return id;
-  };
-  dom.window.cancelAnimationFrame = (id) => {
-    const entry = rafQueue.find((r) => r.id === id);
-    if (entry) entry.cancelled = true;
-  };
-  dom.requestAnimationFrame = dom.window.requestAnimationFrame;
-  dom.cancelAnimationFrame = dom.window.cancelAnimationFrame;
-
-  let nowMs = 1000;
-  dom.performance = { now: () => nowMs };
-
-  const vp = dom.document.createElement('div');
-  vp.clientWidth = 400;
-  vp.clientHeight = 300;
-  vp.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 300 });
-  const img = dom.document.createElement('img');
-  img.offsetWidth = 300;
-  img.offsetHeight = 200;
-  vp.appendChild(img);
-
-  const ctrl = motion.attachZoomPanSurface(vp, img, { minScale: 1, maxScale: 4, toggleScale: 2 });
-
-  // Two-pointer pinch out (distance 100 -> 200 around center (200, 150)) scales to 2x.
-  vp.dispatch('pointerdown', { pointerId: 1, button: 0, clientX: 150, clientY: 150 });
-  vp.dispatch('pointerdown', { pointerId: 2, button: 0, clientX: 250, clientY: 150 });
-  vp.dispatch('pointermove', { pointerId: 1, clientX: 100, clientY: 150 });
-  vp.dispatch('pointermove', { pointerId: 2, clientX: 300, clientY: 150 });
-  assert.ok(ctrl.getState().scale > 1.8 && ctrl.getState().scale < 2.2, `expected ~2x pinch zoom, got ${ctrl.getState().scale}`);
-
-  // Lifting finger 2 leaves finger 1 for continuous pan without jump.
-  vp.dispatch('pointerup', { pointerId: 2, clientX: 300, clientY: 150 });
-  const txBeforeOneFingerPan = ctrl.getState().tx;
-  vp.dispatch('pointermove', { pointerId: 1, clientX: 140, clientY: 150 });
-  assert.ok(ctrl.getState().tx > txBeforeOneFingerPan, '2->1 finger handoff should pan smoothly rightward');
-  vp.dispatch('pointerup', { pointerId: 1, clientX: 140, clientY: 150 });
-
-  // Mid-flight setZoom with active rAF preserves running spring loop instead of crashing or snapping to target on first tick.
-  ctrl.setZoom(1, { immediate: true });
-  ctrl.setZoom(2.5);
-  assert.ok(rafQueue.length >= 1);
-  nowMs += 16;
-  rafQueue.find((r) => !r.cancelled)?.cb(nowMs);
-  const midScale = ctrl.getState().scale;
-  assert.ok(midScale > 1 && midScale < 2.5, `expected spring step mid-flight, got ${midScale}`);
-
-  // Interrupting mid-flight toward 3x continues cleanly without snapping backwards.
-  ctrl.setZoom(3.0);
-  nowMs += 16;
-  const activeRaf = rafQueue.filter((r) => !r.cancelled).at(-1);
-  activeRaf?.cb(nowMs);
-  assert.ok(ctrl.getState().scale >= midScale, 'interrupting zoom mid-flight must continue smoothly without velocity snap');
-
-  ctrl.destroy();
-  assert.equal(img.style.transform, '');
-});
-
 test('flashButtonCopied clears .is-copied via failsafe timeout when CSS animationend never fires', async () => {
   const env = createPageSandbox(getTarget('inline'));
   const { timers } = installManualTimers(env);
@@ -776,7 +710,7 @@ test('CSS regression guards preserve reduced-motion, exit fade, segmented grid, 
 });
 
 test('Liquid Glass SVG refraction engine is removed while pure CSS glass tokens remain intact', () => {
-  const { dom, motion } = loadMotionModule();
+  const { dom, motion, zoomPan } = loadZoomPanModule();
   assert.equal(motion.initLiquidGlass, undefined);
   assert.equal(motion.registerLiquidGlass, undefined);
   assert.equal(dom.document.querySelector('svg[data-win-liquid-glass="1"]'), null);
@@ -787,7 +721,7 @@ test('Liquid Glass SVG refraction engine is removed while pure CSS glass tokens 
   vp.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 300 });
   const img = dom.document.createElement('img');
   vp.appendChild(img);
-  const ctrl = motion.attachZoomPanSurface(vp, img, { showHud: true });
+  const ctrl = zoomPan.attachZoomPanSurface(vp, img, { showHud: true });
   const hud = vp.querySelector('.zoom-hud');
   assert.ok(hud);
   assert.equal(hud.dataset.liquidGlass, undefined);

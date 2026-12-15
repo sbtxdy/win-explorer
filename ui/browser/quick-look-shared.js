@@ -57,8 +57,8 @@ function mountZoomableImage(
   wrap.appendChild(img);
   container.appendChild(wrap);
   const controller =
-    window.WinExplorerMotion && typeof window.WinExplorerMotion.attachZoomPanSurface === 'function'
-      ? window.WinExplorerMotion.attachZoomPanSurface(wrap, img, {
+    window.WinExplorerZoomPan && typeof window.WinExplorerZoomPan.attachZoomPanSurface === 'function'
+      ? window.WinExplorerZoomPan.attachZoomPanSurface(wrap, img, {
           minScale: 1,
           maxScale: 4,
           toggleScale: 2.2,

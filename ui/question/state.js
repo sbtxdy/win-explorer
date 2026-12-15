@@ -596,8 +596,14 @@ function ensureImageThumb(fileItem, imgEl) {
 }
 
 function ensureLightboxZoomPan() {
-  if (!lightboxZoomPan && elLightboxBody && elLightboxImg && window.WinExplorerMotion) {
-    lightboxZoomPan = window.WinExplorerMotion.attachZoomPanSurface(elLightboxBody, elLightboxImg, {
+  if (
+    !lightboxZoomPan &&
+    elLightboxBody &&
+    elLightboxImg &&
+    window.WinExplorerZoomPan &&
+    typeof window.WinExplorerZoomPan.attachZoomPanSurface === 'function'
+  ) {
+    lightboxZoomPan = window.WinExplorerZoomPan.attachZoomPanSurface(elLightboxBody, elLightboxImg, {
       minScale: 1,
       maxScale: 4,
       toggleScale: 2.2,

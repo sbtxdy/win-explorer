@@ -30,7 +30,6 @@ const {
   compactMenuSeparators,
   openItemContextMenu,
   createItemRowActions,
-  findRowByPath,
   getRowActionFocusCandidates,
 } = window.WinExplorerItemUi;
 const {
@@ -107,6 +106,34 @@ let lastListCountScope = null;
 let lastListCountValue = null;
 let lastBatchCount = 0;
 let activeQuickLookZoomPan = null;
+
+const LAZY_ROW_ACTIONS_THRESHOLD = 80;
+const rowByKey = new Map();
+const itemByKey = new Map();
+let renderedSelectedKeys = new Set();
+let renderedCurrentKey = null;
+let activeTabRow = null;
+let isLazyRowActionsMode = false;
+
+function getBrowserRowByPath(targetPath) {
+  if (!targetPath) return null;
+  return rowByKey.get(normalizeUiPath(targetPath)) || null;
+}
+
+function getBrowserItemByRow(row) {
+  const targetPath = row?.dataset?.path;
+  if (!targetPath) return null;
+  return itemByKey.get(normalizeUiPath(targetPath)) || null;
+}
+
+function resetBrowserListIndex() {
+  rowByKey.clear();
+  itemByKey.clear();
+  renderedSelectedKeys.clear();
+  renderedCurrentKey = null;
+  activeTabRow = null;
+  isLazyRowActionsMode = false;
+}
 
 function consumeQuickLookDirEnter(targetEl = el.qlBody?.firstElementChild) {
   const dir = pendingQuickLookDir;
@@ -471,6 +498,8 @@ function showToast(text, isError = false, options = null) {
 }
 
 function showBrowserErrorState(message, onRetry = retryBrowserLoad) {
+  resetBrowserListIndex();
+  el.listContainer.classList.remove('is-multi-select');
   setEmptyMessage(
     el.listContainer,
     message,
@@ -511,6 +540,8 @@ async function fetchInitialBrowserPayload(isCurrent) {
 function retryBrowserLoad() {
   const seq = ++browserInitLoadSeq;
   recovery.cancel();
+  resetBrowserListIndex();
+  el.listContainer.classList.remove('is-multi-select');
   setEmptyMessage(el.listContainer, '正在重新加载…', 'empty-state');
   reportBrowserSize();
   fetchInitialBrowserPayload(() => seq === browserInitLoadSeq);
@@ -554,6 +585,8 @@ const rpc = window.WinExplorerRpc.createBridge({
     state.receivedToolInput = true;
     recovery.cancel();
     if (!state.receivedInitialResult) {
+      resetBrowserListIndex();
+      el.listContainer.classList.remove('is-multi-select');
       setEmptyMessage(el.listContainer, '工具调用已取消', 'empty-state');
     }
   },
@@ -1147,40 +1180,103 @@ function unpinExplicitPath(targetPath) {
   );
 }
 
+function ensureRowActions(row) {
+  if (!row || row.dataset?.hasRowActions === '1') return null;
+  const targetPath = row.dataset?.path;
+  if (!targetPath) return null;
+  if (state.renamingPath && samePath(state.renamingPath, targetPath)) return null;
+  const item = itemByKey.get(normalizeUiPath(targetPath));
+  if (!item) return null;
+  const actionsEl = createItemRowActions({
+    item,
+    rowEl: row,
+    canPreview: rpc.canPreview(),
+    actions,
+    onQuickLook: (targetItem) => openQuickLook(targetItem, row),
+    className: 'row-actions',
+  });
+  const allowTab = state.selectedPaths.size <= 1 && row === activeTabRow;
+  for (const btn of actionsEl.querySelectorAll('button')) {
+    btn.tabIndex = allowTab ? 0 : -1;
+  }
+  row.appendChild(actionsEl);
+  row.dataset.hasRowActions = '1';
+  return actionsEl;
+}
+
 function syncRowActionsTabindex() {
-  const rows = Array.from(el.listContainer.querySelectorAll('.file-row'));
-  if (!rows.length) return;
+  if (!rowByKey.size) {
+    activeTabRow = null;
+    return;
+  }
   const multiSelected = state.selectedPaths.size > 1;
-  let activeRow = null;
+  let nextActiveRow = null;
   if (!multiSelected) {
     if (state.selectedPaths.size === 1) {
-      activeRow = rows.find((r) => state.selectedPaths.has(normalizeUiPath(r.dataset.path))) || null;
+      const onlyKey = state.selectedPaths.values().next().value;
+      const candidate = onlyKey ? rowByKey.get(onlyKey) || null : null;
+      if (candidate && (!state.renamingPath || !samePath(state.renamingPath, candidate.dataset?.path))) {
+        nextActiveRow = candidate;
+      }
     } else {
-      activeRow = rows.find((r) => r.querySelector('.row-actions button')) || rows[0];
+      for (const row of rowByKey.values()) {
+        if (!state.renamingPath || !samePath(state.renamingPath, row.dataset?.path)) {
+          nextActiveRow = row;
+          break;
+        }
+      }
     }
   }
-  for (const r of rows) {
-    const allowTab = !multiSelected && r === activeRow;
-    for (const btn of r.querySelectorAll('.row-actions button')) {
-      btn.tabIndex = allowTab ? 0 : -1;
+
+  if (nextActiveRow) {
+    ensureRowActions(nextActiveRow);
+  }
+  if (activeTabRow && activeTabRow !== nextActiveRow) {
+    for (const btn of activeTabRow.querySelectorAll('.row-actions button')) {
+      btn.tabIndex = -1;
     }
   }
+  if (nextActiveRow) {
+    for (const btn of nextActiveRow.querySelectorAll('.row-actions button')) {
+      btn.tabIndex = 0;
+    }
+  }
+  activeTabRow = nextActiveRow;
 }
 
 function syncSelectionDom() {
-  let matchedRow = null;
-  for (const r of el.listContainer.querySelectorAll('.file-row')) {
-    const key = normalizeUiPath(r.dataset.path);
-    const isSel = state.selectedPaths.has(key);
-    const isCurrent = Boolean(state.selectedPath && samePath(r.dataset.path, state.selectedPath));
-    r.classList.toggle('selected', isSel);
-    if (isCurrent) {
-      r.setAttribute('aria-current', 'true');
-      matchedRow = r;
-    } else {
-      r.removeAttribute('aria-current');
+  el.listContainer.classList.toggle('is-multi-select', state.selectedPaths.size > 1);
+
+  for (const prevKey of renderedSelectedKeys) {
+    if (!state.selectedPaths.has(prevKey)) {
+      const prevRow = rowByKey.get(prevKey);
+      if (prevRow) prevRow.classList.remove('selected');
     }
   }
+  const nextRenderedSelected = new Set();
+  for (const key of state.selectedPaths) {
+    const row = rowByKey.get(key);
+    if (!row) continue;
+    nextRenderedSelected.add(key);
+    if (!renderedSelectedKeys.has(key)) {
+      row.classList.add('selected');
+    }
+  }
+  renderedSelectedKeys = nextRenderedSelected;
+
+  const nextCurrentKey = state.selectedPath ? normalizeUiPath(state.selectedPath) : null;
+  const matchedRow = nextCurrentKey ? rowByKey.get(nextCurrentKey) || null : null;
+  if (renderedCurrentKey && renderedCurrentKey !== nextCurrentKey) {
+    const prevCurrentRow = rowByKey.get(renderedCurrentKey);
+    if (prevCurrentRow) prevCurrentRow.removeAttribute('aria-current');
+  }
+  if (matchedRow) {
+    matchedRow.setAttribute('aria-current', 'true');
+    renderedCurrentKey = nextCurrentKey;
+  } else {
+    renderedCurrentKey = null;
+  }
+
   syncRowActionsTabindex();
   renderBatchBar();
   updateHintStrip();
@@ -1359,7 +1455,7 @@ function openQuickLook(item, triggerEl = null, { keepFocus = false, dir = null }
   if (!wasOpen) {
     const originEl =
       triggerEl ||
-      findRowByPath(el.listContainer, '.file-row', item.path) ||
+      getBrowserRowByPath(item.path) ||
       document.activeElement;
     openModalDialog(el.quickLookDialog, originEl);
   }
@@ -1512,6 +1608,24 @@ function openTrashConfirmDialog(items, triggerEl = null) {
   el.btnActionCancel.focus();
 }
 
+function replaceBrowserRowByPath(targetPath) {
+  if (!targetPath || state.mode !== 'directory') return false;
+  const key = normalizeUiPath(targetPath);
+  const oldRow = rowByKey.get(key) || null;
+  const item = itemByKey.get(key) || null;
+  if (!oldRow || oldRow.isConnected === false || !item || typeof oldRow.replaceWith !== 'function') {
+    return false;
+  }
+  const newRow = createBrowserRow(item, true, { eagerActions: !isLazyRowActionsMode });
+  oldRow.replaceWith(newRow);
+  rowByKey.set(key, newRow);
+  if (activeTabRow === oldRow) {
+    activeTabRow = null;
+  }
+  syncRowActionsTabindex();
+  return true;
+}
+
 function startInlineRename(item) {
   if (!item || !item.path || state.mode !== 'directory') return;
   if (state.renamingSubmitting && state.renamingPath && samePath(state.renamingPath, item.path)) {
@@ -1519,10 +1633,21 @@ function startInlineRename(item) {
   }
   ctxMenu.close();
   inlineRenameSeq += 1;
+  const prevPath = state.renamingPath;
+  if (prevPath && !samePath(prevPath, item.path)) {
+    state.renamingPath = null;
+    state.renamingSubmitting = false;
+    restoreInlineRenameRow(prevPath);
+  }
   state.renamingPath = item.path;
   state.renamingSubmitting = false;
-  renderList();
-  const input = el.listContainer.querySelector('.inline-rename-input');
+  if (!replaceBrowserRowByPath(item.path)) {
+    renderList();
+  }
+  const targetRow = getBrowserRowByPath(item.path);
+  const input = targetRow
+    ? targetRow.querySelector('.inline-rename-input')
+    : el.listContainer.querySelector('.inline-rename-input');
   if (input) {
     input.focus();
     const dotIdx = !item.isDirectory ? item.name.lastIndexOf('.') : -1;
@@ -1535,15 +1660,7 @@ function startInlineRename(item) {
 }
 
 function restoreInlineRenameRow(targetPath) {
-  if (!targetPath || state.mode !== 'directory') return false;
-  const oldRow = Array.from(el.listContainer.querySelectorAll('.file-row')).find((r) =>
-    samePath(r.dataset.path, targetPath)
-  );
-  const item = getCurrentItems().find((it) => samePath(it.path, targetPath));
-  if (!oldRow || !item || typeof oldRow.replaceWith !== 'function') return false;
-  oldRow.replaceWith(createBrowserRow(item, true));
-  syncRowActionsTabindex();
-  return true;
+  return replaceBrowserRowByPath(targetPath);
 }
 
 function cancelInlineRename({ restoreFocus = false } = {}) {

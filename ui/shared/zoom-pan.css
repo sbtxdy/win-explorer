@@ -1,0 +1,108 @@
+/* Direct manipulation zoom/pan surfaces & contextual reset HUD */
+:root {
+  --zoom-hud-hover-bg: color-mix(in oklab, var(--glass-bg-toast) 84%, black 16%);
+}
+
+.zoom-pan-viewport {
+  position: relative;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+}
+
+.zoom-pan-viewport .zoom-pan-content {
+  transform-origin: center center;
+  cursor: zoom-in;
+  user-select: none;
+  -webkit-user-drag: none;
+  transition: transform var(--motion-dur-enter-base) var(--motion-ease-spring-gentle);
+}
+
+.zoom-pan-viewport.is-zoomed .zoom-pan-content {
+  cursor: grab;
+}
+
+.zoom-pan-viewport.is-dragging .zoom-pan-content {
+  cursor: grabbing;
+  transition: none;
+}
+
+/* Contextual Liquid Glass Zoom HUD (appears only when zoomed > 100%) */
+.zoom-hud {
+  position: absolute;
+  inset-inline-end: var(--space-3);
+  inset-block-end: var(--space-3);
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: var(--ctrl-min-h-sm);
+  padding: var(--space-1) var(--space-2-5);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--toast-border);
+  --glass-blur-active: var(--glass-blur-subtle);
+  background: var(--glass-bg-toast);
+  backdrop-filter: var(--glass-blur-subtle);
+  color: var(--toast-text);
+  box-shadow: var(--shadow-sm), var(--glass-specular-rim);
+  font-family: var(--font-sans-ui);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-semibold);
+  letter-spacing: var(--ls-caption);
+  line-height: var(--lh-micro);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity var(--motion-dur-exit-fast) var(--motion-ease-exit),
+    transform var(--motion-dur-exit-fast) var(--motion-ease-exit),
+    background-color var(--motion-dur-micro) var(--motion-ease-out);
+}
+
+.zoom-pan-viewport.is-zoomed .zoom-hud {
+  opacity: 1;
+  pointer-events: auto;
+  transition:
+    opacity var(--motion-dur-enter-fast) var(--motion-ease-out),
+    transform var(--motion-dur-enter-base) var(--motion-ease-spring-snappy),
+    background-color var(--motion-dur-micro) var(--motion-ease-out);
+}
+
+.zoom-hud:hover {
+  background: var(--zoom-hud-hover-bg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .zoom-hud {
+    transform: translate3d(0, 6px, 0) scale(0.95);
+  }
+
+  .zoom-pan-viewport.is-zoomed .zoom-hud {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+
+  .zoom-pan-viewport.is-zoomed .zoom-hud:active {
+    transform: translate3d(0, 0, 0) scale(0.955);
+    transition-duration: var(--motion-dur-press);
+    transition-timing-function: var(--motion-ease-press);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zoom-pan-viewport .zoom-pan-content {
+    transition: none;
+  }
+
+  .zoom-hud:active:not(:disabled) {
+    filter: var(--reduced-press-filter);
+  }
+}
+
+@media (forced-colors: active) {
+  .zoom-hud {
+    border-color: CanvasText;
+    backdrop-filter: none;
+  }
+}

@@ -170,7 +170,6 @@
   --toast-dismiss-bg: color-mix(in oklab, black 20%, transparent);
   --toast-dismiss-bg-hover: color-mix(in oklab, black 32%, transparent);
   --toast-dismiss-border: color-mix(in oklab, var(--text-on-solid) 30%, transparent);
-  --zoom-hud-hover-bg: color-mix(in oklab, var(--glass-bg-toast) 84%, black 16%);
   --glass-blur: blur(20px) saturate(180%);
   --glass-blur-subtle: blur(12px) saturate(160%);
   --backdrop-blur: blur(6px);
@@ -209,9 +208,9 @@
   --radius-item: var(--radius-sm);
   --radius-btn: var(--radius-sm);
 
-  /* 12. Optical typography scale (Apple SF Pro / SF Mono first) */
-  --font-sans-ui: var(--font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI Variable Text", "PingFang SC", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif);
-  --font-mono-ui: var(--font-mono, "SF Mono", ui-monospace, SFMono-Regular, Menlo, "Cascadia Code", "Consolas", monospace);
+  /* 12. Optical typography scale (Windows Segoe UI / Cascadia Code first) */
+  --font-sans-ui: var(--font-sans, "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif);
+  --font-mono-ui: var(--font-mono, "Cascadia Code", "Consolas", ui-monospace, monospace);
   --fs-title: 1rem;
   --ls-title: -0.02em;
   --lh-title: 1.28;
@@ -414,106 +413,7 @@ html[data-host-ready] body {
   box-shadow: 0 0 0 4px var(--focus-ring-halo);
 }
 
-/* Ghost exit overlay host for zero-reflow sibling FLIP collapses */
-.motion-ghost-layer {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  overflow: hidden;
-  z-index: 20;
-}
-
-.motion-ghost-clip {
-  position: absolute;
-  overflow: hidden;
-  pointer-events: none;
-}
-
-/* Direct manipulation zoom/pan surfaces */
-.zoom-pan-viewport {
-  position: relative;
-  overflow: hidden;
-  touch-action: none;
-  user-select: none;
-}
-
-.zoom-pan-content {
-  transform-origin: center center;
-  cursor: zoom-in;
-  user-select: none;
-  -webkit-user-drag: none;
-}
-
-.zoom-pan-viewport.is-zoomed .zoom-pan-content {
-  cursor: grab;
-}
-
-.zoom-pan-viewport.is-dragging .zoom-pan-content {
-  cursor: grabbing;
-}
-
-/* Contextual Liquid Glass Zoom HUD (appears only when zoomed > 100%) */
-.zoom-hud {
-  position: absolute;
-  inset-inline-end: var(--space-3);
-  inset-block-end: var(--space-3);
-  z-index: 6;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-block-size: var(--ctrl-min-h-sm);
-  padding: var(--space-1) var(--space-2-5);
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--toast-border);
-  --glass-blur-active: var(--glass-blur-subtle);
-  background: var(--glass-bg-toast);
-  backdrop-filter: var(--glass-blur-subtle);
-  color: var(--toast-text);
-  box-shadow: var(--shadow-sm), var(--glass-specular-rim);
-  font-family: var(--font-sans-ui);
-  font-size: var(--fs-caption);
-  font-weight: var(--fw-semibold);
-  letter-spacing: var(--ls-caption);
-  line-height: var(--lh-micro);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  cursor: pointer;
-  opacity: 0;
-  pointer-events: none;
-  transition:
-    opacity var(--motion-dur-exit-fast) var(--motion-ease-exit),
-    transform var(--motion-dur-exit-fast) var(--motion-ease-exit),
-    background-color var(--motion-dur-micro) var(--motion-ease-out);
-}
-
-.zoom-pan-viewport.is-zoomed .zoom-hud {
-  opacity: 1;
-  pointer-events: auto;
-  transition:
-    opacity var(--motion-dur-enter-fast) var(--motion-ease-out),
-    transform var(--motion-dur-enter-base) var(--motion-ease-spring-snappy),
-    background-color var(--motion-dur-micro) var(--motion-ease-out);
-}
-
-.zoom-hud:hover {
-  background: var(--zoom-hud-hover-bg);
-}
-
 @media (prefers-reduced-motion: no-preference) {
-  .zoom-hud {
-    transform: translate3d(0, 6px, 0) scale(0.95);
-  }
-
-  .zoom-pan-viewport.is-zoomed .zoom-hud {
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-
-  .zoom-pan-viewport.is-zoomed .zoom-hud:is([data-pressed="true"], :active) {
-    transform: translate3d(0, 0, 0) scale(0.955);
-    transition-duration: var(--motion-dur-press);
-    transition-timing-function: var(--motion-ease-press);
-  }
-
   :where(input[type="checkbox"]:not(:disabled)) {
     transition: transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
   }
@@ -780,7 +680,7 @@ html[data-host-ready] body {
   }
 
   /* Tactile non-motion press confirmation (theme-aware luminance shift, zero scale) */
-  :where(.mini-btn, .hdr-btn, .ctx-bar-btn, .ctx-item, .status-bar-action, .zoom-hud):is([data-pressed="true"], :active):not(:disabled) {
+  :where(.mini-btn, .hdr-btn, .ctx-bar-btn, .ctx-item, .status-bar-action):active:not(:disabled) {
     filter: var(--reduced-press-filter);
   }
 }
@@ -858,15 +758,15 @@ html[data-host-ready] body {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .mini-btn:is([data-pressed="true"], :active):not(:disabled),
-  .hdr-btn:is([data-pressed="true"], :active):not(:disabled),
-  .ctx-bar-btn:is([data-pressed="true"], :active) {
+  .mini-btn:active:not(:disabled),
+  .hdr-btn:active:not(:disabled),
+  .ctx-bar-btn:active {
     transform: scale(0.965);
     transition-duration: var(--motion-dur-press);
     transition-timing-function: var(--motion-ease-press);
   }
 
-  .ctx-item:is([data-pressed="true"], :active) {
+  .ctx-item:active {
     transform: scale(0.988);
     transition-duration: var(--motion-dur-press);
     transition-timing-function: var(--motion-ease-press);
@@ -1031,7 +931,7 @@ html[data-host-ready] body {
     }
   }
 
-  .search-field-clear:is([data-pressed="true"], :active) {
+  .search-field-clear:active {
     transform: translateY(-50%) scale(0.88);
     transition-duration: var(--motion-dur-press);
     transition-timing-function: var(--motion-ease-press);
@@ -1514,7 +1414,7 @@ dialog.win-modal[open]::backdrop {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .status-bar-action:is([data-pressed="true"], :active):not(:disabled) {
+  .status-bar-action:active:not(:disabled) {
     transform: scale(0.96);
     transition-duration: var(--motion-dur-press);
     transition-timing-function: var(--motion-ease-press);
@@ -1554,15 +1454,15 @@ dialog.win-modal[open]::backdrop {
   background: var(--row-bg);
 }
 
-.row[data-pressed="true"],
-.file-row[data-pressed="true"] {
+.row:active:not(:has(button:active, input:active, textarea:active)),
+.file-row:active:not(:has(button:active, input:active, textarea:active)) {
   --row-bg: var(--row-bg-active);
   background: var(--row-bg);
   transition-duration: var(--motion-dur-press);
 }
 
-.row:is(.selected, .checked)[data-pressed="true"],
-.file-row.selected[data-pressed="true"] {
+.row:is(.selected, .checked):active:not(:has(button:active, input:active, textarea:active)),
+.file-row.selected:active:not(:has(button:active, input:active, textarea:active)) {
   --row-bg: var(--row-bg-selected-active);
   background: var(--row-bg);
   transition-duration: var(--motion-dur-press);
@@ -1706,7 +1606,6 @@ dialog.win-modal[open]::backdrop {
 
   [data-liquid-glass] {
     backdrop-filter: none;
-    -webkit-backdrop-filter: none;
   }
 }
 
@@ -1738,7 +1637,6 @@ dialog.win-modal[open]::backdrop {
 
   [data-liquid-glass] {
     backdrop-filter: none;
-    -webkit-backdrop-filter: none;
   }
 
   .search-field-input,
@@ -1783,11 +1681,9 @@ dialog.win-modal[open]::backdrop {
 
   .ctx-menu,
   dialog.win-modal,
-  .zoom-hud,
   [data-liquid-glass] {
     border-color: CanvasText;
     backdrop-filter: none;
-    -webkit-backdrop-filter: none;
   }
 
   .ctx-sep {

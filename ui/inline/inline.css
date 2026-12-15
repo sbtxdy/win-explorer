@@ -367,14 +367,14 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .filter-chip:is([data-pressed="true"], :active),
-  .collapse-bar:is([data-pressed="true"], :active) {
+  .filter-chip:active,
+  .collapse-bar:active {
     transform: scale(0.985);
     transition-duration: var(--motion-dur-press);
     transition-timing-function: var(--motion-ease-press);
   }
 
-  button.diffstat.is-clickable:is([data-pressed="true"], :active) {
+  button.diffstat.is-clickable:active {
     transform: scale(0.965);
     transition-duration: var(--motion-dur-press);
     transition-timing-function: var(--motion-ease-press);
@@ -437,7 +437,7 @@
   }
 
   .row-check:active::before,
-  :where(.filter-chip, .collapse-bar, button.diffstat.is-clickable):is([data-pressed="true"], :active) {
+  :where(.filter-chip, .collapse-bar, button.diffstat.is-clickable):active {
     filter: var(--reduced-press-filter);
   }
 }

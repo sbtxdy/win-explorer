@@ -11,7 +11,7 @@ const ROOT = path.resolve(__dirname, '..');
 
 const GENERATED_BANNER = '<!-- GENERATED FILE: DO NOT EDIT. Edit ui/ and run "npm run build". -->';
 
-const SHARED_SCRIPTS = [
+const SHARED_SCRIPTS_BASE = [
   'ui/shared/motion.js',
   'ui/shared/rpc.js',
   'ui/shared/actions.js',
@@ -19,14 +19,19 @@ const SHARED_SCRIPTS = [
   'ui/shared/item-ui.js',
 ];
 
+const SHARED_SCRIPTS_WITH_ZOOM = [
+  ...SHARED_SCRIPTS_BASE,
+  'ui/shared/zoom-pan.js',
+];
+
 export const TARGETS = [
   {
     name: 'inline',
     outPath: 'dist/inline.html',
     template: 'ui/inline/template.html',
-    sharedCss: 'ui/shared/theme.css',
+    sharedCss: ['ui/shared/theme.css'],
     pageCss: 'ui/inline/inline.css',
-    sharedScripts: SHARED_SCRIPTS,
+    sharedScripts: SHARED_SCRIPTS_BASE,
     pageScripts: [
       'ui/inline/state.js',
       'ui/inline/render.js',
@@ -37,9 +42,9 @@ export const TARGETS = [
     name: 'browser',
     outPath: 'dist/app.html',
     template: 'ui/browser/template.html',
-    sharedCss: 'ui/shared/theme.css',
+    sharedCss: ['ui/shared/theme.css', 'ui/shared/zoom-pan.css'],
     pageCss: 'ui/browser/browser.css',
-    sharedScripts: SHARED_SCRIPTS,
+    sharedScripts: SHARED_SCRIPTS_WITH_ZOOM,
     pageScripts: [
       'ui/browser/state.js',
       'ui/browser/quick-look-shared.js',
@@ -52,9 +57,9 @@ export const TARGETS = [
     name: 'question',
     outPath: 'dist/question.html',
     template: 'ui/question/template.html',
-    sharedCss: 'ui/shared/theme.css',
+    sharedCss: ['ui/shared/theme.css', 'ui/shared/zoom-pan.css'],
     pageCss: 'ui/question/question.css',
-    sharedScripts: SHARED_SCRIPTS,
+    sharedScripts: SHARED_SCRIPTS_WITH_ZOOM,
     pageScripts: [
       'ui/question/state.js',
       'ui/question/render.js',
@@ -62,6 +67,11 @@ export const TARGETS = [
     ],
   },
 ];
+
+function toPathList(value) {
+  if (!value) return [];
+  return Array.isArray(value) ? value.filter(Boolean) : [value];
+}
 
 function readText(relPath, rootDir = ROOT) {
   return fs.readFileSync(path.join(rootDir, relPath), 'utf8').replace(/\r\n/g, '\n');
@@ -110,8 +120,8 @@ export function validateUiSourceCoverage(rootDir = ROOT, targets = TARGETS) {
   for (const target of targets) {
     for (const rel of [
       target.template,
-      target.sharedCss,
-      target.pageCss,
+      ...toPathList(target.sharedCss),
+      ...toPathList(target.pageCss),
       ...(target.sharedScripts || []),
       ...(target.pageScripts || []),
     ]) {
@@ -234,6 +244,699 @@ function insertGeneratedBanner(html) {
   return `${GENERATED_BANNER}\n${html}`;
 }
 
+function isCssIdentChar(ch) {
+  return Boolean(ch) && /[A-Za-z0-9_-]/.test(ch);
+}
+
+export function minifyCss(css) {
+  const src = String(css).replace(/\r\n/g, '\n');
+  const len = src.length;
+  const tokens = [];
+  let i = 0;
+
+  while (i < len) {
+    const ch = src[i];
+
+    // Block comments act as token-separating whitespace.
+    if (ch === '/' && src[i + 1] === '*') {
+      const end = src.indexOf('*/', i + 2);
+      i = end === -1 ? len : end + 2;
+      if (tokens.length === 0 || tokens[tokens.length - 1].type !== 'ws') {
+        tokens.push({ type: 'ws', value: ' ' });
+      }
+      continue;
+    }
+
+    // Collapse runs of whitespace outside strings and url(...).
+    if (/\s/.test(ch)) {
+      while (i < len && /\s/.test(src[i])) i += 1;
+      if (tokens.length === 0 || tokens[tokens.length - 1].type !== 'ws') {
+        tokens.push({ type: 'ws', value: ' ' });
+      }
+      continue;
+    }
+
+    // Preserve quoted strings verbatim.
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      const start = i;
+      i += 1;
+      while (i < len) {
+        if (src[i] === '\\' && i + 1 < len) {
+          i += 2;
+          continue;
+        }
+        if (src[i] === quote) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      tokens.push({ type: 'string', value: src.slice(start, i) });
+      continue;
+    }
+
+    // Preserve url(...) verbatim (both quoted and unquoted, e.g. data:image/svg+xml).
+    if (
+      (ch === 'u' || ch === 'U') &&
+      src.slice(i, i + 4).toLowerCase() === 'url(' &&
+      (i === 0 || !isCssIdentChar(src[i - 1]))
+    ) {
+      const start = i;
+      i += 4;
+      while (i < len && /\s/.test(src[i])) i += 1;
+      if (i < len && (src[i] === '"' || src[i] === "'")) {
+        const quote = src[i];
+        i += 1;
+        while (i < len) {
+          if (src[i] === '\\' && i + 1 < len) {
+            i += 2;
+            continue;
+          }
+          if (src[i] === quote) {
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+        while (i < len && src[i] !== ')') i += 1;
+        if (i < len && src[i] === ')') i += 1;
+      } else {
+        while (i < len) {
+          if (src[i] === '\\' && i + 1 < len) {
+            i += 2;
+            continue;
+          }
+          if (src[i] === ')') {
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+      }
+      tokens.push({ type: 'url', value: src.slice(start, i) });
+      continue;
+    }
+
+    // Structural punctuation (spaces around +, -, *, / stay untouched to protect calc()/min()/max()/clamp()).
+    if (
+      ch === '{' ||
+      ch === '}' ||
+      ch === ';' ||
+      ch === ',' ||
+      ch === ':' ||
+      ch === '(' ||
+      ch === ')'
+    ) {
+      tokens.push({ type: 'punct', value: ch });
+      i += 1;
+      continue;
+    }
+
+    // Plain text run.
+    const start = i;
+    while (i < len) {
+      const c = src[i];
+      if (
+        /\s/.test(c) ||
+        c === '"' ||
+        c === "'" ||
+        c === '{' ||
+        c === '}' ||
+        c === ';' ||
+        c === ',' ||
+        c === ':' ||
+        c === '(' ||
+        c === ')' ||
+        (c === '/' && src[i + 1] === '*')
+      ) {
+        break;
+      }
+      if (
+        (c === 'u' || c === 'U') &&
+        src.slice(i, i + 4).toLowerCase() === 'url(' &&
+        !isCssIdentChar(src[i - 1])
+      ) {
+        break;
+      }
+      i += 1;
+    }
+    tokens.push({ type: 'text', value: src.slice(start, i) });
+  }
+
+  // Drop leading/trailing whitespace.
+  while (tokens.length > 0 && tokens[0].type === 'ws') tokens.shift();
+  while (tokens.length > 0 && tokens[tokens.length - 1].type === 'ws') tokens.pop();
+
+  // Filter redundant whitespace without touching space before `:`, before `(`, after `)`, or around `+`/`-`.
+  const filtered = [];
+  for (let k = 0; k < tokens.length; k += 1) {
+    const tok = tokens[k];
+    if (tok.type === 'ws') {
+      const prev = filtered[filtered.length - 1];
+      const next = tokens[k + 1];
+      if (!prev || !next) continue;
+      // Preserve single space in CSS custom-property space-toggle (e.g. `--flag: ;`).
+      if (
+        prev.type === 'punct' &&
+        prev.value === ':' &&
+        next.type === 'punct' &&
+        (next.value === ';' || next.value === '}')
+      ) {
+        filtered.push(tok);
+        continue;
+      }
+      const dropAfterPrev =
+        prev.type === 'punct' &&
+        (prev.value === '{' ||
+          prev.value === '}' ||
+          prev.value === ';' ||
+          prev.value === ',' ||
+          prev.value === ':' ||
+          prev.value === '(');
+      const dropBeforeNext =
+        next.type === 'punct' &&
+        (next.value === '{' ||
+          next.value === '}' ||
+          next.value === ';' ||
+          next.value === ',' ||
+          next.value === ')');
+      if (dropAfterPrev || dropBeforeNext) continue;
+    }
+    filtered.push(tok);
+  }
+
+  // Remove redundant semicolons immediately before `}` (or duplicate `;`).
+  let out = '';
+  for (let k = 0; k < filtered.length; k += 1) {
+    const tok = filtered[k];
+    if (tok.type === 'punct' && tok.value === ';') {
+      const next = filtered[k + 1];
+      if (next && next.type === 'punct' && (next.value === '}' || next.value === ';')) {
+        continue;
+      }
+    }
+    out += tok.value;
+  }
+  return out;
+}
+
+const JS_CONTROL_HEADER_KEYWORDS = new Set(['if', 'while', 'with']);
+const JS_STATEMENT_END_KEYWORDS = new Set(['break', 'continue', 'debugger']);
+const JS_EXPR_EXPECTING_KEYWORDS = new Set([
+  'return',
+  'case',
+  'throw',
+  'delete',
+  'void',
+  'typeof',
+  'yield',
+  'await',
+  'in',
+  'instanceof',
+  'new',
+  'else',
+  'do',
+  'export',
+  'default',
+]);
+
+function isJsIdentStart(ch) {
+  if (!ch) return false;
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95 ||
+    code === 36 ||
+    code >= 128
+  );
+}
+
+function isJsIdentPart(ch) {
+  if (!ch) return false;
+  const code = ch.charCodeAt(0);
+  return (code >= 48 && code <= 57) || isJsIdentStart(ch);
+}
+
+function canStartJsRegex(prevType) {
+  return (
+    prevType === 'start' ||
+    prevType === 'op' ||
+    prevType === 'expr-kw' ||
+    prevType === 'control-kw' ||
+    prevType === 'for'
+  );
+}
+
+function needsJsSeparator(lastChar, nextChar) {
+  if (!lastChar || !nextChar) return false;
+  if (isJsIdentPart(lastChar) && isJsIdentPart(nextChar)) return true;
+  if (lastChar >= '0' && lastChar <= '9' && nextChar === '.') return true;
+  if (lastChar === '+' && nextChar === '+') return true;
+  if (lastChar === '-' && nextChar === '-') return true;
+  if (lastChar === '/' && (nextChar === '/' || nextChar === '*')) return true;
+  return false;
+}
+
+export function minifyJs(js) {
+  const src = String(js).replace(/\r\n/g, '\n');
+  const len = src.length;
+  let out = '';
+  let protectedLen = 0;
+  let atLineStart = true;
+  let mode = 'code'; // 'code' | 'template'
+  const templateStack = [];
+  const parenStack = [];
+  let prevType = 'start';
+  let i = 0;
+
+  const trimTrailingHorizontalWs = () => {
+    let end = out.length;
+    while (end > protectedLen && (out[end - 1] === ' ' || out[end - 1] === '\t')) {
+      end -= 1;
+    }
+    if (end !== out.length) out = out.slice(0, end);
+  };
+
+  while (i < len) {
+    if (mode === 'template') {
+      const ch = src[i];
+      if (ch === '\\' && i + 1 < len) {
+        out += src.slice(i, i + 2);
+        i += 2;
+        atLineStart = false;
+        protectedLen = out.length;
+        continue;
+      }
+      if (ch === '`') {
+        out += '`';
+        i += 1;
+        atLineStart = false;
+        protectedLen = out.length;
+        prevType = 'ident';
+        mode = 'code';
+        continue;
+      }
+      if (ch === '$' && src[i + 1] === '{') {
+        out += '${';
+        i += 2;
+        atLineStart = false;
+        protectedLen = out.length;
+        templateStack.push({ braceDepth: 0 });
+        prevType = 'op';
+        mode = 'code';
+        continue;
+      }
+      out += ch;
+      i += 1;
+      atLineStart = false;
+      protectedLen = out.length;
+      continue;
+    }
+
+    const ch = src[i];
+
+    // Newlines in normal code: strip trailing horizontal whitespace and drop blank lines.
+    if (ch === '\n') {
+      trimTrailingHorizontalWs();
+      if (!atLineStart) {
+        out += '\n';
+        atLineStart = true;
+      }
+      if (prevType === 'stmt-kw') prevType = 'op';
+      i += 1;
+      continue;
+    }
+
+    // Horizontal whitespace in normal code: strip leading indent, preserve inline spacing.
+    if (ch === ' ' || ch === '\t' || ch === '\f' || ch === '\v') {
+      if (!atLineStart) {
+        out += ch;
+      }
+      i += 1;
+      continue;
+    }
+
+    // Line comments: strip up to (not including) newline.
+    if (ch === '/' && src[i + 1] === '/') {
+      i += 2;
+      while (i < len && src[i] !== '\n') i += 1;
+      continue;
+    }
+
+    // Block comments: strip; preserve 1 newline when multiline (ASI safety).
+    if (ch === '/' && src[i + 1] === '*') {
+      const end = src.indexOf('*/', i + 2);
+      const commentBody = end === -1 ? src.slice(i + 2) : src.slice(i + 2, end);
+      i = end === -1 ? len : end + 2;
+      if (commentBody.includes('\n')) {
+        trimTrailingHorizontalWs();
+        if (!atLineStart) {
+          out += '\n';
+          atLineStart = true;
+        }
+        if (prevType === 'stmt-kw') prevType = 'op';
+      } else {
+        const lastChar = out.length > 0 ? out[out.length - 1] : '';
+        const nextChar = i < len ? src[i] : '';
+        if (lastChar === ' ' || lastChar === '\t') {
+          if (nextChar === ' ' || nextChar === '\t') {
+            i += 1;
+          }
+        } else if (needsJsSeparator(lastChar, nextChar)) {
+          out += ' ';
+          atLineStart = false;
+        }
+      }
+      continue;
+    }
+
+    // Quoted strings (single / double): preserve verbatim.
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      const start = i;
+      i += 1;
+      while (i < len) {
+        if (src[i] === '\\' && i + 1 < len) {
+          i += 2;
+          continue;
+        }
+        if (src[i] === quote || src[i] === '\n') {
+          if (src[i] === quote) i += 1;
+          break;
+        }
+        i += 1;
+      }
+      out += src.slice(start, i);
+      atLineStart = false;
+      protectedLen = out.length;
+      prevType = 'ident';
+      continue;
+    }
+
+    // Template literal entry.
+    if (ch === '`') {
+      out += '`';
+      i += 1;
+      atLineStart = false;
+      protectedLen = out.length;
+      mode = 'template';
+      continue;
+    }
+
+    // Slash: regex literal vs division operator.
+    if (ch === '/') {
+      if (canStartJsRegex(prevType)) {
+        const start = i;
+        i += 1;
+        let inCharClass = false;
+        while (i < len) {
+          const rc = src[i];
+          if (rc === '\\' && i + 1 < len) {
+            i += 2;
+            continue;
+          }
+          if (rc === '\n') break;
+          if (rc === '[') {
+            inCharClass = true;
+          } else if (rc === ']' && inCharClass) {
+            inCharClass = false;
+          } else if (rc === '/' && !inCharClass) {
+            i += 1;
+            while (i < len && /[a-zA-Z]/.test(src[i])) i += 1;
+            break;
+          }
+          i += 1;
+        }
+        out += src.slice(start, i);
+        atLineStart = false;
+        protectedLen = out.length;
+        prevType = 'ident';
+      } else {
+        out += '/';
+        i += 1;
+        atLineStart = false;
+        protectedLen = out.length;
+        prevType = 'op';
+      }
+      continue;
+    }
+
+    // Numbers (including decimals like `.5`, hex/oct/bin, exponents, BigInt `n`).
+    if (
+      (ch >= '0' && ch <= '9') ||
+      (ch === '.' && i + 1 < len && src[i + 1] >= '0' && src[i + 1] <= '9')
+    ) {
+      const start = i;
+      if (ch === '0' && i + 1 < len && /[xXbBoO]/.test(src[i + 1])) {
+        i += 2;
+        while (i < len && /[0-9a-fA-F_]/.test(src[i])) i += 1;
+      } else {
+        while (i < len && /[0-9_]/.test(src[i])) i += 1;
+        if (i < len && src[i] === '.') {
+          i += 1;
+          while (i < len && /[0-9_]/.test(src[i])) i += 1;
+        }
+        if (i < len && (src[i] === 'e' || src[i] === 'E')) {
+          i += 1;
+          if (i < len && (src[i] === '+' || src[i] === '-')) i += 1;
+          while (i < len && /[0-9_]/.test(src[i])) i += 1;
+        }
+      }
+      if (i < len && src[i] === 'n') i += 1;
+      out += src.slice(start, i);
+      atLineStart = false;
+      protectedLen = out.length;
+      prevType = 'ident';
+      continue;
+    }
+
+    // Identifiers, keywords, and private fields (`#foo`).
+    if (isJsIdentStart(ch) || (ch === '#' && isJsIdentStart(src[i + 1]))) {
+      const start = i;
+      i += 1;
+      while (i < len && isJsIdentPart(src[i])) i += 1;
+      const word = src.slice(start, i);
+      out += word;
+      atLineStart = false;
+      protectedLen = out.length;
+      if (prevType === 'dot') {
+        prevType = 'ident';
+      } else if (word === 'for') {
+        prevType = 'for';
+      } else if (word === 'await' && prevType === 'for') {
+        prevType = 'control-kw';
+      } else if (word === 'of' && parenStack[parenStack.length - 1] === 'for') {
+        prevType = 'expr-kw';
+      } else if (JS_CONTROL_HEADER_KEYWORDS.has(word)) {
+        prevType = 'control-kw';
+      } else if (JS_STATEMENT_END_KEYWORDS.has(word)) {
+        prevType = 'stmt-kw';
+      } else if (JS_EXPR_EXPECTING_KEYWORDS.has(word)) {
+        prevType = 'expr-kw';
+      } else {
+        prevType = 'ident';
+      }
+      continue;
+    }
+
+    // Multi-char punctuators relevant to regex/dot/division disambiguation.
+    if (ch === '.' && src[i + 1] === '.' && src[i + 2] === '.') {
+      out += '...';
+      i += 3;
+      atLineStart = false;
+      protectedLen = out.length;
+      prevType = 'op';
+      continue;
+    }
+    if (ch === '?' && src[i + 1] === '.' && !(src[i + 2] >= '0' && src[i + 2] <= '9')) {
+      out += '?.';
+      i += 2;
+      atLineStart = false;
+      protectedLen = out.length;
+      prevType = 'dot';
+      continue;
+    }
+    if (ch === '=' && src[i + 1] === '>') {
+      out += '=>';
+      i += 2;
+      atLineStart = false;
+      protectedLen = out.length;
+      prevType = 'op';
+      continue;
+    }
+    if ((ch === '+' && src[i + 1] === '+') || (ch === '-' && src[i + 1] === '-')) {
+      out += src.slice(i, i + 2);
+      i += 2;
+      atLineStart = false;
+      protectedLen = out.length;
+      prevType = 'ident';
+      continue;
+    }
+
+    // Delimiters with paren / template brace stacks.
+    if (ch === '(') {
+      parenStack.push(prevType === 'for' ? 'for' : prevType === 'control-kw' ? 'ctrl' : 'other');
+      out += '(';
+      i += 1;
+      atLineStart = false;
+      protectedLen = out.length;
+      prevType = 'op';
+      continue;
+    }
+    if (ch === ')') {
+      const parenKind = parenStack.length > 0 ? parenStack.pop() : 'other';
+      out += ')';
+      i += 1;
+      atLineStart = false;
+      protectedLen = out.length;
+      prevType = parenKind === 'for' || parenKind === 'ctrl' ? 'op' : 'ident';
+      continue;
+    }
+    if (ch === '[') {
+      out += '[';
+      i += 1;
+      atLineStart = false;
+      protectedLen = out.length;
+      prevType = 'op';
+      continue;
+    }
+    if (ch === ']') {
+      out += ']';
+      i += 1;
+      atLineStart = false;
+      protectedLen = out.length;
+      prevType = 'ident';
+      continue;
+    }
+    if (ch === '{') {
+      if (templateStack.length > 0) {
+        templateStack[templateStack.length - 1].braceDepth += 1;
+      }
+      out += '{';
+      i += 1;
+      atLineStart = false;
+      protectedLen = out.length;
+      prevType = 'op';
+      continue;
+    }
+    if (ch === '}') {
+      if (templateStack.length > 0) {
+        const top = templateStack[templateStack.length - 1];
+        if (top.braceDepth > 0) {
+          top.braceDepth -= 1;
+          out += '}';
+          i += 1;
+          atLineStart = false;
+          protectedLen = out.length;
+          prevType = 'op';
+        } else {
+          templateStack.pop();
+          out += '}';
+          i += 1;
+          atLineStart = false;
+          protectedLen = out.length;
+          mode = 'template';
+        }
+      } else {
+        out += '}';
+        i += 1;
+        atLineStart = false;
+        protectedLen = out.length;
+        prevType = 'op';
+      }
+      continue;
+    }
+    if (ch === '.') {
+      out += '.';
+      i += 1;
+      atLineStart = false;
+      protectedLen = out.length;
+      prevType = 'dot';
+      continue;
+    }
+
+    // All other single operators/punctuators.
+    out += ch;
+    i += 1;
+    atLineStart = false;
+    protectedLen = out.length;
+    prevType = 'op';
+  }
+
+  // Trim trailing whitespace/newlines outside protected literals.
+  let end = out.length;
+  while (end > protectedLen && (out[end - 1] === ' ' || out[end - 1] === '\t' || out[end - 1] === '\n')) {
+    end -= 1;
+  }
+  return end === out.length ? out : out.slice(0, end);
+}
+
+export function minifyHtmlTemplate(html) {
+  const src = String(html).replace(/\r\n/g, '\n');
+  const protectedRe = /<(style|script|pre|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+
+  const stripNonBannerComments = (seg) =>
+    seg.replace(/<!--[\s\S]*?-->/g, (comment) => (comment === GENERATED_BANNER ? comment : ''));
+
+  const minifySegment = (seg, { preserveLeadingOnFirst = false, preserveTrailingOnLast = false } = {}) => {
+    const cleaned = stripNonBannerComments(seg);
+    const lines = cleaned.split('\n');
+    const kept = [];
+    for (let idx = 0; idx < lines.length; idx += 1) {
+      let line = lines[idx];
+      const keepStart = preserveLeadingOnFirst && idx === 0;
+      const keepEnd = preserveTrailingOnLast && idx === lines.length - 1;
+      if (!keepStart) line = line.replace(/^[ \t]+/, '');
+      if (!keepEnd) line = line.replace(/[ \t]+$/, '');
+      if (line.trim().length > 0 || (keepStart && keepEnd && line.length > 0)) {
+        kept.push(line);
+      }
+    }
+    return kept.join('\n');
+  };
+
+  let out = '';
+  let lastIdx = 0;
+  let prevWasProtected = false;
+  let match;
+
+  while ((match = protectedRe.exec(src))) {
+    const before = src.slice(lastIdx, match.index);
+    const beforeHasNewline = before.includes('\n');
+    const inlineBefore = before.length > 0 && !/\n[ \t]*$/.test(before) && before.trim().length > 0;
+    const inlineAfterPrev = prevWasProtected && before.length > 0 && !/^[ \t]*\n/.test(before);
+    const minBefore = minifySegment(before, {
+      preserveLeadingOnFirst: inlineAfterPrev,
+      preserveTrailingOnLast: inlineBefore,
+    });
+
+    if (minBefore) {
+      if (out && !inlineAfterPrev && !out.endsWith('\n')) out += '\n';
+      out += minBefore;
+    }
+    if (out && !inlineBefore && (beforeHasNewline || !out.endsWith('\n'))) {
+      if (!out.endsWith('\n')) out += '\n';
+    }
+    out += match[0];
+    lastIdx = match.index + match[0].length;
+    prevWasProtected = true;
+  }
+
+  const tail = src.slice(lastIdx);
+  const inlineAfterPrev = prevWasProtected && tail.length > 0 && !/^[ \t]*\n/.test(tail);
+  const minTail = minifySegment(tail, {
+    preserveLeadingOnFirst: inlineAfterPrev,
+    preserveTrailingOnLast: false,
+  });
+  if (minTail) {
+    if (out && !inlineAfterPrev && !out.endsWith('\n')) out += '\n';
+    out += minTail;
+  }
+  return out;
+}
+
 const REQUIRED_BLOCK_PLACEHOLDERS = [
   '/*__SHARED_CSS__*/',
   '/*__PAGE_CSS__*/',
@@ -242,19 +945,34 @@ const REQUIRED_BLOCK_PLACEHOLDERS = [
 ];
 const KNOWN_BLOCK_PLACEHOLDERS = new Set(REQUIRED_BLOCK_PLACEHOLDERS);
 
-export function assembleHtml({ template, sharedCss, pageCss, sharedScripts, pageScripts, version, rootDir = ROOT }) {
-  const templateHtml = readText(template, rootDir);
-  const sharedCssText = readText(sharedCss, rootDir).trim();
-  const pageCssText = readText(pageCss, rootDir).trim();
+export function assembleHtml({
+  template,
+  sharedCss,
+  pageCss,
+  sharedScripts,
+  pageScripts,
+  version,
+  rootDir = ROOT,
+  minify = true,
+}) {
+  const rawTemplateHtml = readText(template, rootDir);
+  const sharedCssEntries = toPathList(sharedCss).map((relPath) => ({
+    relPath,
+    css: readText(relPath, rootDir).trim(),
+  }));
+  const pageCssEntries = toPathList(pageCss).map((relPath) => ({
+    relPath,
+    css: readText(relPath, rootDir).trim(),
+  }));
   const sharedEntries = sharedScripts.map((relPath) => ({ relPath, code: readText(relPath, rootDir).trim() }));
   const pageEntries = pageScripts.map((relPath) => ({ relPath, code: readText(relPath, rootDir).trim() }));
 
   const allEntries = [...sharedEntries, ...pageEntries];
-  validateDomIds(templateHtml, allEntries, template);
+  validateDomIds(rawTemplateHtml, allEntries, template);
   validateAppToolCalls(allEntries);
   validateSharedExports(sharedEntries, pageEntries, template);
 
-  for (const [cssRel, cssText] of [[sharedCss, sharedCssText], [pageCss, pageCssText]]) {
+  for (const { relPath: cssRel, css: cssText } of [...sharedCssEntries, ...pageCssEntries]) {
     if (/<\/style(?=[\s/>])/i.test(cssText)) {
       throw new Error(`${cssRel}: CSS asset must not contain closing </style> tag`);
     }
@@ -265,19 +983,26 @@ export function assembleHtml({ template, sharedCss, pageCss, sharedScripts, page
     }
   }
 
-  for (const m of templateHtml.matchAll(/\/\*__[A-Z_]+__\*\//g)) {
+  for (const m of rawTemplateHtml.matchAll(/\/\*__[A-Z_]+__\*\//g)) {
     if (!KNOWN_BLOCK_PLACEHOLDERS.has(m[0])) {
       throw new Error(`Unreplaced build placeholder ${m[0]} in ${template}`);
     }
   }
 
-  const sharedJsText = sharedEntries
-    .map(({ relPath, code }) => wrapIife(relPath, code))
-    .join('\n\n');
-  const pageJsJoined = pageEntries
-    .map(({ relPath, code }) => `// --- ${relPath} ---\n${code}`)
-    .join('\n\n');
+  const sharedCssText = minify
+    ? sharedCssEntries.map((e) => minifyCss(e.css)).filter(Boolean).join('\n')
+    : sharedCssEntries.map((e) => e.css).filter(Boolean).join('\n\n');
+  const pageCssText = minify
+    ? pageCssEntries.map((e) => minifyCss(e.css)).filter(Boolean).join('\n')
+    : pageCssEntries.map((e) => e.css).filter(Boolean).join('\n\n');
+  const sharedJsText = minify
+    ? sharedEntries.map(({ code }) => `(function () {\n${minifyJs(code)}\n})();`).join('\n')
+    : sharedEntries.map(({ relPath, code }) => wrapIife(relPath, code)).join('\n\n');
+  const pageJsJoined = minify
+    ? pageEntries.map(({ code }) => minifyJs(code)).filter(Boolean).join('\n')
+    : pageEntries.map(({ relPath, code }) => `// --- ${relPath} ---\n${code}`).join('\n\n');
   const pageJsText = `(function () {\n${pageJsJoined}\n})();`;
+  const templateHtml = minify ? minifyHtmlTemplate(rawTemplateHtml) : rawTemplateHtml;
 
   const replaceVersion = (text) => text.replace(/__APP_VERSION__/g, () => version);
   const placeholderValues = {
@@ -341,12 +1066,12 @@ function findExtraDistEntries(rootDir, targets) {
   return extras;
 }
 
-export function buildAll({ checkOnly = false, rootDir = ROOT, targets = TARGETS } = {}) {
+export function buildAll({ checkOnly = false, minify = true, rootDir = ROOT, targets = TARGETS } = {}) {
   const version = getSyncedVersion(rootDir);
   validateUiSourceCoverage(rootDir, targets);
   const assembled = [];
   for (const target of targets) {
-    const html = assembleHtml({ ...target, version, rootDir });
+    const html = assembleHtml({ ...target, version, rootDir, minify });
     validateInlineScripts(html, target.outPath);
     assembled.push({ target, html });
   }
@@ -387,7 +1112,8 @@ export function buildAll({ checkOnly = false, rootDir = ROOT, targets = TARGETS 
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   const checkOnly = process.argv.includes('--check');
-  const results = buildAll({ checkOnly });
+  const minify = !process.argv.includes('--pretty');
+  const results = buildAll({ checkOnly, minify });
   const verb = checkOnly ? 'Verified' : 'Built';
   for (const r of results) {
     process.stdout.write(`[OK] ${verb} ${r.outPath} (${r.bytes} bytes, v${r.version})\n`);

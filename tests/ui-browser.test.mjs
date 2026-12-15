@@ -1244,8 +1244,6 @@ test('browser inline rename guards navigation/tab-switch and concurrent F2 races
   const input1 = listEl.querySelector('.inline-rename-input');
   assert.ok(input1);
   assert.equal(input1.getAttribute('autocomplete'), 'off');
-  assert.equal(input1.getAttribute('autocorrect'), 'off');
-  assert.equal(input1.getAttribute('autocapitalize'), 'none');
   assert.equal(input1.getAttribute('spellcheck'), 'false');
   input1.value = 'a1.txt';
   input1.dispatch('keydown', { key: 'Enter', preventDefault() {}, stopPropagation() {} });
@@ -4624,4 +4622,162 @@ test('browser Markdown Quick Look parses 4-space nested lists, blocks nested <a>
   assert.equal(row2Cells[0].textContent, 'lone`tick');
   assert.equal(row2Cells[1].textContent, 'a | b');
   assert.equal(row2Cells[2].textContent, 'plain');
+});
+
+test('browser large-directory (>80 items) lazy-mounts row-actions, toggles is-multi-select, renames single row in O(1), and restores row-action focus on F5', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  answerInitialize(env, { openFile: {}, updateModelContext: {} });
+  await flush();
+
+  const makeEntries = () => Array.from({ length: 120 }, (_, i) => {
+    const idx = String(i + 1).padStart(3, '0');
+    return {
+      name: `file-${idx}.txt`,
+      path: `D:\\big\\file-${idx}.txt`,
+      isDirectory: false,
+      size: 100 + i,
+      mtimeMs: 1700000000000 + i * 1000,
+      ext: '.txt',
+      fileUri: `file:///D:/big/file-${idx}.txt`,
+    };
+  });
+  const makePayload = (entries = makeEntries()) => ({
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\big',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'big', path: 'D:\\big' }],
+      entries,
+      totalCount: entries.length,
+      truncated: false,
+    },
+    roots: [{ label: 'D:', path: 'D:\\', category: 'drive', badge: '磁盘' }],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [], sortBy: 'name', sortDir: 'asc' },
+  });
+
+  emitToolResult(env, makePayload());
+
+  const listEl = env.elements.get('list-container');
+  const rows = listEl.querySelectorAll('.file-row');
+  assert.equal(rows.length, 120);
+
+  // 1) Initial render mounts .row-actions ONLY on the active first row; all other 119 rows stay unmounted.
+  assert.ok(rows[0].querySelector('.row-actions'), 'active first row must eagerly mount .row-actions');
+  assert.equal(
+    rows[0].querySelectorAll('.row-actions button').every((b) => b.tabIndex === 0),
+    true,
+    'active first row action buttons must expose Tab stop 0'
+  );
+  assert.equal(
+    listEl.querySelectorAll('.row-actions').length,
+    1,
+    'directories with >80 items must lazily defer .row-actions on non-active rows'
+  );
+  assert.equal(rows[49].querySelector('.row-actions'), null);
+  assert.equal(listEl.classList.contains('is-multi-select'), false);
+
+  // 2) pointerover on row 50 lazily mounts .row-actions with tabIndex === -1 (preserving single Tab stop).
+  rows[49].dispatch('pointerover');
+  const row50Actions = rows[49].querySelector('.row-actions');
+  assert.ok(row50Actions, 'pointerover on row 50 must lazily mount .row-actions');
+  const row50Btns = row50Actions.querySelectorAll('button');
+  assert.ok(row50Btns.length > 0);
+  assert.equal(
+    row50Btns.every((b) => b.tabIndex === -1),
+    true,
+    'lazily mounted hover .row-actions must keep tabIndex === -1 so single Tab stop is intact'
+  );
+  assert.equal(
+    rows[0].querySelectorAll('.row-actions button').every((b) => b.tabIndex === 0),
+    true,
+    'active first row must remain the sole Tab stop'
+  );
+
+  // 3) Single/multi selection toggles #list-container.is-multi-select; Ctrl+A across 120 items does not mount extra .row-actions.
+  rows[10].dispatch('click');
+  assert.equal(listEl.classList.contains('is-multi-select'), false);
+  assert.ok(rows[10].classList.contains('selected'));
+  assert.ok(rows[10].querySelector('.row-actions'), 'single-selected row must mount .row-actions for Tab navigation');
+  assert.equal(rows[10].querySelectorAll('.row-actions button').every((b) => b.tabIndex === 0), true);
+  assert.equal(rows[0].querySelectorAll('.row-actions button').every((b) => b.tabIndex === -1), true);
+
+  rows[11].dispatch('click', { ctrlKey: true });
+  assert.equal(listEl.classList.contains('is-multi-select'), true);
+  assert.equal(rows[10].querySelectorAll('.row-actions button').every((b) => b.tabIndex === -1), true);
+
+  const mountedBeforeSelectAll = listEl.querySelectorAll('.row-actions').length;
+  env.emitWindowEvent('keydown', { key: 'a', ctrlKey: true, target: listEl, preventDefault() {} });
+  assert.equal(listEl.classList.contains('is-multi-select'), true);
+  assert.equal(listEl.querySelectorAll('.file-row.selected').length, 120);
+  assert.equal(
+    listEl.querySelectorAll('.row-actions').length,
+    mountedBeforeSelectAll,
+    'Ctrl+A across 120 items must not construct .row-actions for untouched rows'
+  );
+
+  rows[49].dispatch('click');
+  assert.equal(listEl.classList.contains('is-multi-select'), false);
+
+  // 4) F2 inline rename replaces ONLY row 50 in O(1); all other 119 row DOM nodes preserve exact === identity.
+  const rowsBeforeRename = listEl.querySelectorAll('.file-row');
+  env.emitWindowEvent('keydown', { key: 'F2', preventDefault() {} });
+  const renameInput = listEl.querySelector('.inline-rename-input');
+  assert.ok(renameInput, 'F2 must open inline rename input on row 50');
+  const rowsDuringRename = listEl.querySelectorAll('.file-row');
+  assert.equal(rowsDuringRename.length, 120);
+  assert.strictEqual(rowsDuringRename[49].querySelector('.inline-rename-input'), renameInput);
+  for (let i = 0; i < 120; i += 1) {
+    if (i === 49) continue;
+    assert.strictEqual(
+      rowsDuringRename[i],
+      rowsBeforeRename[i],
+      `untouched row #${i} must keep exact DOM node identity during F2 inline rename`
+    );
+  }
+
+  // Cancelling inline rename also replaces ONLY row 50, preserving all other 119 DOM nodes.
+  renameInput.dispatch('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  assert.equal(listEl.querySelector('.inline-rename-input'), null);
+  const rowsAfterCancel = listEl.querySelectorAll('.file-row');
+  assert.equal(rowsAfterCancel.length, 120);
+  assert.equal(rowsAfterCancel[49].querySelector('.file-name')?.textContent, 'file-050.txt');
+  for (let i = 0; i < 120; i += 1) {
+    if (i === 49) continue;
+    assert.strictEqual(
+      rowsAfterCancel[i],
+      rowsBeforeRename[i],
+      `untouched row #${i} must keep exact DOM node identity after rename cancel`
+    );
+  }
+
+  // 5) Focus a .row-actions button on row 50 (while row 0 is active selected row) and press F5 -> focus restores to row 50's matching action button.
+  rowsAfterCancel[0].dispatch('click');
+  const row50 = rowsAfterCancel[49];
+  if (!row50.querySelector('.row-actions')) {
+    row50.dispatch('pointerover');
+  }
+  const openBtn = Array.from(row50.querySelectorAll('.row-actions button')).find(
+    (b) => b.dataset.rowAction === 'open'
+  );
+  assert.ok(openBtn, 'row 50 should expose open action button');
+  openBtn.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, openBtn);
+
+  env.emitWindowEvent('keydown', { key: 'F5', preventDefault() {} });
+  const refreshReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  assert.ok(refreshReq);
+  reply(env, refreshReq.id, { structuredContent: makePayload() });
+  await flush();
+
+  const refreshedRows = listEl.querySelectorAll('.file-row');
+  assert.equal(refreshedRows.length, 120);
+  const nextOpenBtn = Array.from(refreshedRows[49].querySelectorAll('.row-actions button')).find(
+    (b) => b.dataset.rowAction === 'open'
+  );
+  assert.ok(nextOpenBtn, 'F5 refresh must lazily mount .row-actions on focused row 50 for focus restoration');
+  assert.strictEqual(
+    env.sandbox.document.activeElement,
+    nextOpenBtn,
+    'F5 refresh in >80-item list must restore focus precisely to row 50 matching action button'
+  );
 });

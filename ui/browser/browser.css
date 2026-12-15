@@ -251,12 +251,12 @@ html, body {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .icon-btn:is([data-pressed="true"], :active):not(:disabled),
-  .pill-btn:is([data-pressed="true"], :active):not(:disabled),
-  .tab-btn:is([data-pressed="true"], :active),
-  .root-chip:is([data-pressed="true"], :active):not(.invalid),
-  .crumb-btn:is([data-pressed="true"], :active),
-  .toast-action:is([data-pressed="true"], :active) {
+  .icon-btn:active:not(:disabled),
+  .pill-btn:active:not(:disabled),
+  .tab-btn:active,
+  .root-chip:active:not(.invalid),
+  .crumb-btn:active,
+  .toast-action:active {
     transform: scale(0.965);
     transition-duration: var(--motion-dur-press);
     transition-timing-function: var(--motion-ease-press);
@@ -278,7 +278,7 @@ html, body {
     transition: opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
   }
 
-  :where(.icon-btn, .pill-btn, .tab-btn, .root-chip:not(.invalid), .crumb-btn, .ql-doc-tab, .toast-action):is([data-pressed="true"], :active):not(:disabled) {
+  :where(.icon-btn, .pill-btn, .tab-btn, .root-chip:not(.invalid), .crumb-btn, .ql-doc-tab, .toast-action):active:not(:disabled) {
     filter: var(--reduced-press-filter);
   }
 }
@@ -366,7 +366,7 @@ html, body {
   color: inherit;
 }
 
-/* Collapsible Preferences Drawer (zero-reflow clip-path + sibling FLIP driven by WinExplorerMotion) */
+/* Collapsible Preferences Drawer */
 .prefs-bar {
   --prefs-pad-x: var(--space-4);
   --prefs-pad-y: var(--space-2-5);
@@ -739,6 +739,8 @@ html, body {
 .file-row {
   min-block-size: var(--row-min-h);
   padding: var(--space-1-5) var(--space-2-5);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 44px;
 }
 
 .file-row.is-dir .file-icon {
@@ -803,12 +805,12 @@ html, body {
   color: var(--text-secondary);
 }
 
-.list-container:not(:has(.file-row.selected ~ .file-row.selected)) .row-actions:has(button[tabindex="0"]) {
+.list-container:not(.is-multi-select) .row-actions:has(button[tabindex="0"]) {
   visibility: visible;
 }
 
 .file-row:hover .row-actions,
-.list-container:not(:has(.file-row.selected ~ .file-row.selected)) .file-row.selected .row-actions,
+.list-container:not(.is-multi-select) .file-row.selected .row-actions,
 .file-row:focus-within .row-actions {
   opacity: 1;
   visibility: visible;
@@ -821,7 +823,7 @@ html, body {
 }
 
 .file-row:hover .file-meta,
-:where(.list-container:not(:has(.file-row.selected ~ .file-row.selected))) .file-row.selected .file-meta,
+:where(.list-container:not(.is-multi-select)) .file-row.selected .file-meta,
 .file-row:focus-within .file-meta {
   opacity: 0;
 }

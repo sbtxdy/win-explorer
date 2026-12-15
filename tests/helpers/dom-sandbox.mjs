@@ -257,6 +257,22 @@ function matchesSelectorList(el, selector) {
   return groups.some((group) => matchesSelectorChain(el, group));
 }
 
+const NON_BUBBLING_EVENTS = new Set([
+  'focus',
+  'blur',
+  'mouseenter',
+  'mouseleave',
+  'pointerenter',
+  'pointerleave',
+  'load',
+  'error',
+  'scroll',
+  'close',
+  'cancel',
+]);
+
+const ELEMENT_LISTENERS = new WeakMap();
+
 export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
   const hooks = typeof focusControl === 'function' ? { onFocus: focusControl } : focusControl || {};
   const listeners = new Map();
@@ -501,8 +517,55 @@ export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
       listeners.set(type, listeners.get(type).filter((handler) => handler !== fn));
     },
     dispatch(type, event = {}) {
-      const evt = { type, preventDefault() {}, stopPropagation() {}, target: el, ...event };
-      for (const fn of (listeners.get(type) || []).slice()) fn(evt);
+      const shouldBubble = event.bubbles !== undefined
+        ? Boolean(event.bubbles)
+        : !NON_BUBBLING_EVENTS.has(type);
+      const userStopPropagation = typeof event.stopPropagation === 'function'
+        ? event.stopPropagation
+        : null;
+      const userStopImmediatePropagation = typeof event.stopImmediatePropagation === 'function'
+        ? event.stopImmediatePropagation
+        : null;
+      let stopped = false;
+      let immediateStopped = false;
+      const evt = {
+        preventDefault() {},
+        ...event,
+        type,
+        bubbles: shouldBubble,
+        target: event.target ?? el,
+        currentTarget: el,
+        stopPropagation() {
+          stopped = true;
+          if (userStopPropagation) userStopPropagation.call(this);
+        },
+        stopImmediatePropagation() {
+          stopped = true;
+          immediateStopped = true;
+          if (userStopImmediatePropagation) userStopImmediatePropagation.call(this);
+        },
+      };
+
+      const path = [el];
+      if (shouldBubble) {
+        let cur = el.parentElement;
+        while (cur) {
+          path.push(cur);
+          cur = cur.parentElement;
+        }
+      }
+
+      for (const cur of path) {
+        evt.currentTarget = cur;
+        const curListeners = ELEMENT_LISTENERS.get(cur)?.get(type);
+        if (curListeners && curListeners.length > 0) {
+          for (const fn of curListeners.slice()) {
+            fn(evt);
+            if (immediateStopped) break;
+          }
+        }
+        if (stopped) break;
+      }
     },
     dispatchEvent(event) {
       if (!event || !event.type) return true;
@@ -608,6 +671,7 @@ export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
       el.dispatch('close');
     };
   }
+  ELEMENT_LISTENERS.set(el, listeners);
   return el;
 }
 

@@ -613,16 +613,73 @@ function bindToolbarEvents() {
 
   bindHorizontalWheel(el.rootsBar);
   bindHorizontalWheel(el.breadcrumbs);
-  if (window.WinExplorerMotion && typeof window.WinExplorerMotion.attachHorizontalRubberBand === 'function') {
-    const detachRootsRb = window.WinExplorerMotion.attachHorizontalRubberBand(el.rootsBar);
-    const detachCrumbsRb = window.WinExplorerMotion.attachHorizontalRubberBand(el.breadcrumbs);
-    rpc.onTeardown(() => {
-      detachRootsRb();
-      detachCrumbsRb();
-    });
-  }
 
   observeIndicatorResize(el.tabs, () => syncTabsIndicator({ immediate: true }), rpc.onTeardown);
+}
+
+function bindListEvents() {
+  const resolveRow = (e) => {
+    const row = e.target && typeof e.target.closest === 'function' ? e.target.closest('.file-row') : null;
+    if (!row || !el.listContainer.contains(row)) return null;
+    return row;
+  };
+  const isRenamingRow = (row) =>
+    Boolean(state.renamingPath && row?.dataset?.path && samePath(state.renamingPath, row.dataset.path));
+
+  el.listContainer.addEventListener('click', (e) => {
+    const row = resolveRow(e);
+    if (!row || isRenamingRow(row)) return;
+    if (e.target?.closest?.('button, input')) return;
+    const item = getBrowserItemByRow(row);
+    if (!item) return;
+    ctxMenu.close();
+    if (e.shiftKey) {
+      selectRangeToPath(item.path);
+    } else if (e.ctrlKey || e.metaKey) {
+      toggleSelectItem(item.path);
+    } else {
+      selectItemByPath(item.path, false);
+    }
+  });
+
+  el.listContainer.addEventListener('dblclick', (e) => {
+    const row = resolveRow(e);
+    if (!row || isRenamingRow(row)) return;
+    if (e.target?.closest?.('button') || e.target?.closest?.('input')) return;
+    const item = getBrowserItemByRow(row);
+    if (!item) return;
+    e.preventDefault();
+    ctxMenu.close();
+    openBrowserItemDefault(item, row);
+  });
+
+  el.listContainer.addEventListener('contextmenu', (e) => {
+    const row = resolveRow(e);
+    if (!row || isRenamingRow(row)) return;
+    const item = getBrowserItemByRow(row);
+    if (!item) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!state.selectedPaths.has(normalizeUiPath(item.path))) {
+      selectItemByPath(item.path, false);
+    } else {
+      state.selectedPath = item.path;
+      syncSelectionDom();
+    }
+    openBrowserItemMenu(item, row, e.clientX, e.clientY);
+  });
+
+  el.listContainer.addEventListener('pointerover', (e) => {
+    const row = resolveRow(e);
+    if (!row || isRenamingRow(row)) return;
+    ensureRowActions(row);
+  });
+
+  el.listContainer.addEventListener('focusin', (e) => {
+    const row = resolveRow(e);
+    if (!row || isRenamingRow(row)) return;
+    ensureRowActions(row);
+  });
 }
 
 function setPrefsDrawerOpen(nextOpen) {
@@ -633,23 +690,8 @@ function setPrefsDrawerOpen(nextOpen) {
     el.btnPrefs.setAttribute('aria-expanded', String(isOpen));
     if (isOpen) refreshCacheStatsUi();
   };
-  const motion = window.WinExplorerMotion;
-  if (motion && typeof motion.animateDrawerToggle === 'function') {
-    motion.animateDrawerToggle(
-      el.prefsBar,
-      isOpen,
-      [el.toolbar, el.hintStrip, el.listContainer],
-      {
-        key: 'browser-prefs',
-        overlayHost: el.app,
-        onMutate: applyState,
-        onDone: () => reportBrowserSizeForTransition(el.prefsBar),
-      }
-    );
-  } else {
-    applyState();
-    reportBrowserSizeForTransition(el.prefsBar);
-  }
+  applyState();
+  reportBrowserSizeForTransition(el.prefsBar);
 }
 
 function isAnyModalOpen() {
@@ -779,13 +821,13 @@ function handleGlobalKeydown(e) {
     const focusedRow = closestShortcutTarget(e, '.file-row');
     const focusedItem =
       focusedRow && el.listContainer.contains(focusedRow)
-        ? items.find((it) => samePath(it.path, focusedRow.dataset?.path))
+        ? getBrowserItemByRow(focusedRow)
         : null;
     const menuItem = focusedItem || (curIdx >= 0 ? items[curIdx] : null);
     const menuRow = focusedItem
       ? focusedRow
       : curIdx >= 0
-        ? findRowByPath(el.listContainer, '.file-row', menuItem.path) ||
+        ? getBrowserRowByPath(menuItem.path) ||
           el.listContainer.querySelector('.file-row.selected')
         : null;
     if (menuItem && menuRow) {
@@ -802,7 +844,7 @@ function handleGlobalKeydown(e) {
   if (curIdx < 0) return;
   const selectedItem = items[curIdx];
   const selectedRow =
-    findRowByPath(el.listContainer, '.file-row', selectedItem.path) ||
+    getBrowserRowByPath(selectedItem.path) ||
     el.listContainer.querySelector('.file-row.selected');
 
   const onInteractiveControl = isInteractiveControlTarget(e.target);
@@ -905,6 +947,7 @@ async function connectBrowser() {
 
 function init() {
   bindToolbarEvents();
+  bindListEvents();
   window.addEventListener('keydown', handleGlobalKeydown);
   connectBrowser();
 }
