@@ -61,6 +61,7 @@ const TOOL_PATH_POLICY = {
   open_in_system: { pathMode: 'literal-only', remoteMode: 'direct' },
   open_terminal: { pathMode: 'literal-only', remoteMode: 'direct' },
   copy_file_to_clipboard: { pathMode: 'literal-only', remoteMode: 'direct' },
+  copy_image_to_clipboard: { pathMode: 'literal-only', remoteMode: 'direct' },
   show_properties: { pathMode: 'literal-only', remoteMode: 'direct' },
   open_in_editor: { pathMode: 'literal-only', remoteMode: 'direct' },
   compare_files: { pathMode: 'literal-only', remoteMode: 'direct' },
@@ -1044,6 +1045,13 @@ test('CF_HDROP clipboard files and all TOOLS path-probing tools stay async and b
     {
       tool: 'compare_files',
       run: () => h.handle('compare_files', { leftPath: 'Z:\\offline\\a.txt', rightPath: 'Z:\\offline\\b.txt' }),
+      check: (res) => {
+        assert.equal(res.isError, true);
+      },
+    },
+    {
+      tool: 'copy_image_to_clipboard',
+      run: () => h.handle('copy_image_to_clipboard', { path: 'Z:\\offline\\shot.png' }),
       check: (res) => {
         assert.equal(res.isError, true);
       },
@@ -2078,6 +2086,7 @@ test('all TOOLS enforce their classified literalOnly vs suffix-stripping path co
     ['open_in_system', (s) => ({ path: `${siblingFile}${s}` })],
     ['open_terminal', (s) => ({ path: `${siblingDir}${s}` })],
     ['copy_file_to_clipboard', (s) => ({ paths: [`${siblingFile}${s}`] })],
+    ['copy_image_to_clipboard', (s) => ({ path: `${siblingPng}${s}` })],
     ['get_image_preview', (s) => ({ path: `${siblingPng}${s}`, maxDim: 160 })],
     ['set_browser_target', (s) => ({ path: `${siblingFile}${s}` })],
     ['git_stage_file', (s) => ({ paths: [`${siblingFile}${s}`], action: 'stage' })],
@@ -2895,4 +2904,153 @@ test('Batch 3C tools: create_file, cut/paste_entries, compress_to_zip, show_prop
   const cmpRes = await h.handle('compare_files', { leftPath: movedA, rightPath: fileB });
   assert.equal(cmpRes.isError, undefined);
   assert.ok(h.calls.some((c) => c[0] === 'compare_files'));
+});
+
+test('Batch 3 UX tail tools: multi-path reveal_in_explorer, copy_image_to_clipboard, compress_to_zip copyToClipboard, paste_entries image, list_directory pagination', async (t) => {
+  const tmpDir = useTempDir(t, 'win-explorer-batch3-tail-tools-');
+  const dirA = path.join(tmpDir, 'dir-a');
+  const dirB = path.join(tmpDir, 'dir-b');
+  fs.mkdirSync(dirA);
+  fs.mkdirSync(dirB);
+  const f1 = path.join(dirA, 'a1.txt');
+  const f2 = path.join(dirA, 'a2.txt');
+  const fOther = path.join(dirB, 'b1.txt');
+  const imgFile = path.join(dirA, 'pic.png');
+  fs.writeFileSync(f1, 'one', 'utf8');
+  fs.writeFileSync(f2, 'two', 'utf8');
+  fs.writeFileSync(fOther, 'other', 'utf8');
+  fs.writeFileSync(imgFile, ONE_PX_PNG);
+
+  const h = createToolHarness(tmpDir, { drives: SAMPLE_DRIVES });
+  const copyImgCalls = [];
+  h.shell.copyImageToSystemClipboard = async (p) => {
+    copyImgCalls.push(p);
+    return { engine: 'win_clipboard_image', path: p, width: 120, height: 80, bytes: 1024, formats: ['PNG', 'DIB'] };
+  };
+  h.shell.revealInSystemExplorer = async (arg) => {
+    h.calls.push(['reveal', arg]);
+    return Array.isArray(arg)
+      ? { engine: 'shell_multi', count: arg.length, paths: arg }
+      : { engine: 'sh_select' };
+  };
+
+  // 0) Visibility invariant: model-visible tool count stays 4; copy_image_to_clipboard is app-only
+  const modelVisibleTools = TOOLS.filter((tool) => {
+    const vis = tool._meta?.ui?.visibility;
+    return vis === undefined || vis.includes('model');
+  });
+  assert.equal(modelVisibleTools.length, 4);
+  const copyImgSchema = TOOLS.find((tool) => tool.name === 'copy_image_to_clipboard');
+  assert.deepEqual(copyImgSchema?._meta?.ui?.visibility, ['app']);
+  const revealSchema = TOOLS.find((tool) => tool.name === 'reveal_in_explorer');
+  assert.deepEqual(revealSchema.inputSchema.required, ['path']);
+  assert.equal(revealSchema.inputSchema.properties.paths?.type, 'array');
+
+  // 1) reveal_in_explorer multi-path same-directory vs cross-directory vs single
+  const multiRev = await h.handle('reveal_in_explorer', { path: f1, paths: [f1, f2, fOther] });
+  assert.equal(multiRev.isError, undefined);
+  assert.equal(multiRev.structuredContent.ok, true);
+  assert.equal(multiRev.structuredContent.count, 2);
+  assert.deepEqual(
+    multiRev.structuredContent.paths.map((p) => p.toLowerCase()),
+    [f1.toLowerCase(), f2.toLowerCase()]
+  );
+  assert.equal(multiRev.structuredContent.engine, 'shell_multi');
+  const lastRevealCall = h.calls.findLast((c) => c[0] === 'reveal');
+  assert.equal(Array.isArray(lastRevealCall[1]), true);
+  assert.equal(lastRevealCall[1].length, 2);
+
+  const crossDirRev = await h.handle('reveal_in_explorer', { path: f1, paths: [f1, fOther] });
+  assert.equal(crossDirRev.isError, undefined);
+  assert.equal(crossDirRev.structuredContent.count, 1);
+  assert.equal(crossDirRev.structuredContent.path.toLowerCase(), f1.toLowerCase());
+
+  // 2) copy_image_to_clipboard
+  const copyImgRes = await h.handle('copy_image_to_clipboard', { path: imgFile });
+  assert.equal(copyImgRes.isError, undefined);
+  assert.equal(copyImgRes.structuredContent.ok, true);
+  assert.equal(copyImgRes.structuredContent.action, 'copy_image');
+  assert.equal(copyImgRes.structuredContent.width, 120);
+  assert.equal(copyImgRes.structuredContent.height, 80);
+  assert.match(copyImgRes.content[0].text, /120×80/);
+  assert.equal(copyImgCalls.length, 1);
+
+  const copyDirErr = await h.handle('copy_image_to_clipboard', { path: dirA });
+  assert.equal(copyDirErr.isError, true);
+
+  // 3) compress_to_zip with copyToClipboard: true (success + graceful clipboard error degradation)
+  const zipCopyOk = await h.handle('compress_to_zip', {
+    paths: [f1, f2],
+    destDir: dirB,
+    archiveName: 'bundle-ok',
+    copyToClipboard: true,
+  });
+  assert.equal(zipCopyOk.isError, undefined);
+  assert.equal(zipCopyOk.structuredContent.copiedToClipboard, true);
+  assert.match(zipCopyOk.content[0].text, /并复制到剪贴板/);
+  const lastCopyFiles = h.calls.findLast((c) => c[0] === 'copy_files');
+  assert.equal(lastCopyFiles[1][0].toLowerCase(), zipCopyOk.structuredContent.path.toLowerCase());
+  assert.deepEqual(lastCopyFiles[2], { cut: false });
+
+  const origCopyFiles = h.shell.copyFilesToSystemClipboard;
+  h.shell.copyFilesToSystemClipboard = async () => {
+    throw new Error('剪贴板正被其他程序占用，请稍后重试');
+  };
+  const zipCopyFail = await h.handle('compress_to_zip', {
+    paths: [f1],
+    destDir: dirB,
+    archiveName: 'bundle-clip-fail',
+    copyToClipboard: true,
+  });
+  h.shell.copyFilesToSystemClipboard = origCopyFiles;
+  assert.equal(zipCopyFail.isError, undefined, 'clipboard failure must not fail ZIP creation');
+  assert.equal(zipCopyFail.structuredContent.ok, true);
+  assert.equal(fs.existsSync(zipCopyFail.structuredContent.path), true);
+  assert.equal(zipCopyFail.structuredContent.copiedToClipboard, false);
+  assert.match(zipCopyFail.structuredContent.clipboardError, /剪贴板正被其他程序占用/);
+  assert.match(zipCopyFail.content[0].text, /但复制到剪贴板失败/);
+
+  // 4) paste_entries from clipboard image saves directly into destDir with timestamp naming
+  const pastedPng = path.join(dirB, 'pasted-20261215-160000.png');
+  fs.writeFileSync(pastedPng, ONE_PX_PNG);
+  h.setClipboardMock({ kind: 'image', path: pastedPng, paths: [pastedPng], text: '', truncated: false });
+  const transfersBefore = h.calls.filter((c) => c[0] === 'transfer_files').length;
+  const pasteImgRes = await h.handle('paste_entries', { destDir: dirB });
+  assert.equal(pasteImgRes.isError, undefined);
+  assert.equal(pasteImgRes.structuredContent.ok, true);
+  assert.equal(pasteImgRes.structuredContent.mode, 'image');
+  assert.equal(pasteImgRes.structuredContent.count, 1);
+  assert.equal(pasteImgRes.structuredContent.skipped, 0);
+  assert.deepEqual(pasteImgRes.structuredContent.createdPaths, [pastedPng]);
+  assert.equal(pasteImgRes.structuredContent.highlightPath, pastedPng);
+  assert.match(pasteImgRes.content[0].text, /pasted-20261215-160000\.png/);
+  assert.equal(h.calls.filter((c) => c[0] === 'transfer_files').length, transfersBefore);
+  const clipReadCall = h.calls.findLast((c) => c[0] === 'read_clipboard');
+  assert.equal(clipReadCall[1].toLowerCase(), dirB.toLowerCase());
+  assert.deepEqual(clipReadCall[2], { preferText: false, imageNameStyle: 'timestamp' });
+
+  // 5) list_directory forwards offset & limit and returns pagination metadata
+  const pageDir = path.join(tmpDir, 'paged');
+  fs.mkdirSync(pageDir);
+  for (let i = 0; i < 15; i += 1) {
+    fs.writeFileSync(path.join(pageDir, `entry-${String(i).padStart(2, '0')}.txt`), 'x', 'utf8');
+  }
+  const page1 = await h.handle('list_directory', { path: pageDir, offset: 0, limit: 6 });
+  assert.equal(page1.isError, undefined);
+  assert.equal(page1.structuredContent.listing.totalCount, 15);
+  assert.equal(page1.structuredContent.listing.offset, 0);
+  assert.equal(page1.structuredContent.listing.limit, 6);
+  assert.equal(page1.structuredContent.listing.hasMore, true);
+  assert.equal(page1.structuredContent.listing.entries.length, 6);
+  assert.equal(page1.structuredContent.listing.entries[0].name, 'entry-00.txt');
+
+  const page3 = await h.handle('list_directory', { path: pageDir, offset: 12, limit: 6 });
+  assert.equal(page3.isError, undefined);
+  assert.equal(page3.structuredContent.listing.offset, 12);
+  assert.equal(page3.structuredContent.listing.hasMore, false);
+  assert.equal(page3.structuredContent.listing.truncated, false);
+  assert.deepEqual(
+    page3.structuredContent.listing.entries.map((e) => e.name),
+    ['entry-12.txt', 'entry-13.txt', 'entry-14.txt']
+  );
 });

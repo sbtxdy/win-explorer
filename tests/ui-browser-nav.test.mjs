@@ -1292,3 +1292,92 @@ test('Batch 3B browser: binary forced encoding decode, pinned & active artifact 
   await flush();
   assert.ok(el('ql-body').textContent.includes('Decoded UTF16'));
 });
+
+test('Batch 3 UX tail: breadcrumb right-click context menu and address-bar datalist path autocomplete', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {}, message: {} }, { theme: 'light' });
+  await flush();
+
+  const subDirs = [
+    { name: 'src', path: 'D:\\repo\\src', isDirectory: true, exists: true, size: 0, mtimeMs: 1000, ext: '' },
+    { name: 'tests', path: 'D:\\repo\\tests', isDirectory: true, exists: true, size: 0, mtimeMs: 1001, ext: '' },
+    { name: 'readme.md', path: 'D:\\repo\\readme.md', isDirectory: false, exists: true, size: 42, mtimeMs: 1002, ext: '.md' },
+  ];
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [
+        { name: 'D:\\', path: 'D:\\' },
+        { name: 'repo', path: 'D:\\repo' },
+      ],
+      entries: subDirs,
+      totalCount: 3,
+      truncated: false,
+    },
+    roots: [
+      { label: 'C:', path: 'C:\\', category: 'drive', badge: '磁盘' },
+      { label: 'repo', path: 'D:\\repo', category: 'pinned', badge: '收藏' },
+      { label: 'gone', path: 'D:\\gone-pin', category: 'pinned-invalid', badge: '已失效' },
+    ],
+    prefs: {
+      showHidden: false,
+      folderDoubleClick: 'enter',
+      pinnedPaths: ['D:\\repo', 'D:\\pinned-extra'],
+      recentDirs: ['D:\\recent-a', 'D:\\repo'],
+    },
+  });
+  await flush();
+
+  // 1) Address bar #path-input is wired to #path-suggestions <datalist> with deduplicated directory candidates (<= 40).
+  assert.equal(el('path-input').getAttribute('list'), 'path-suggestions');
+  const suggestionOpts = el('path-suggestions').querySelectorAll('option');
+  const suggestionValues = suggestionOpts.map((opt) => opt.value);
+  assert.ok(suggestionValues.includes('D:\\repo\\src'), 'datalist should include current listing subdirectories');
+  assert.ok(suggestionValues.includes('D:\\repo\\tests'));
+  assert.equal(suggestionValues.includes('D:\\repo\\readme.md'), false, 'datalist must not include non-directory files');
+  assert.ok(suggestionValues.includes('C:\\'), 'datalist should include valid quick roots');
+  assert.equal(suggestionValues.includes('D:\\gone-pin'), false, 'datalist must exclude invalid pin roots');
+  assert.ok(suggestionValues.includes('D:\\pinned-extra'), 'datalist should include pinnedPaths');
+  assert.ok(suggestionValues.includes('D:\\recent-a'), 'datalist should include recentDirs');
+  assert.equal(
+    suggestionValues.filter((v) => v.toLowerCase() === 'd:\\repo').length,
+    1,
+    'datalist options must deduplicate paths case-insensitively'
+  );
+  assert.ok(suggestionValues.length <= 40, 'datalist options must be capped at 40');
+
+  // 2) Right-clicking a breadcrumb segment opens folder context menu with standard folder actions.
+  const crumbs = el('breadcrumbs').querySelectorAll('.crumb-btn');
+  assert.equal(crumbs.length, 2);
+  crumbs[1].dispatch('contextmenu', { clientX: 60, clientY: 32, preventDefault() {}, stopPropagation() {} });
+  const ctxMenu = el('ctx-menu');
+  assert.equal(ctxMenu.classList.contains('open'), true);
+  const labels = Array.from(ctxMenu.querySelectorAll('.ctx-menuitem')).map((b) => b.textContent);
+  for (const expected of ['打开文件夹', '在此打开终端', '在资源管理器中定位', '复制完整路径', '取消收藏此目录', '查看属性', '新开对话分析此目录']) {
+    assert.ok(labels.some((lbl) => lbl.includes(expected)), `breadcrumb context menu must include "${expected}"`);
+  }
+
+  // Clicking "在此打开终端" calls open_terminal for the breadcrumb path.
+  Array.from(ctxMenu.querySelectorAll('.ctx-menuitem')).find((b) => b.textContent.includes('在此打开终端')).click();
+  const termReq = env.posted.findLast((m) => m.params?.name === 'open_terminal');
+  assert.equal(termReq?.params?.arguments?.path, 'D:\\repo');
+  reply(env, termReq.id, { structuredContent: { ok: true, path: 'D:\\repo' } });
+  await flush();
+
+  // Clicking "新开对话分析此目录" sends ui/message for the breadcrumb directory.
+  crumbs[0].dispatch('contextmenu', { clientX: 20, clientY: 32, preventDefault() {}, stopPropagation() {} });
+  Array.from(ctxMenu.querySelectorAll('.ctx-menuitem')).find((b) => b.textContent.includes('新开对话分析此目录')).click();
+  const convReq = env.posted.findLast((m) => m.method === 'ui/message');
+  assert.ok(convReq?.params?.content?.[0]?.text?.includes('D:\\'));
+  reply(env, convReq.id, { _meta: { 'com.google.antigravity/message': { conversationId: 'conv-crumb-1' } } });
+  await flush();
+
+  // Shift+F10 on a focused breadcrumb also opens its context menu.
+  crumbs[1].focus();
+  env.emitWindowEvent('keydown', { key: 'F10', shiftKey: true, target: crumbs[1], preventDefault() {} });
+  assert.equal(ctxMenu.classList.contains('open'), true);
+  assert.ok(ctxMenu.textContent.includes('打开文件夹'));
+});

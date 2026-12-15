@@ -1,4 +1,5 @@
 const {
+  getParentDirPath,
   normalizeUiPath,
   samePath,
   formatSize,
@@ -29,7 +30,7 @@ const {
 } = window.WinExplorerUtils;
 const {
   compactMenuSeparators,
-  openItemContextMenu,
+  buildItemContextMenu,
   createItemRowActions,
   getRowActionFocusCandidates,
 } = window.WinExplorerItemUi;
@@ -57,6 +58,11 @@ const state = {
   historyIdx: -1,
   totalCount: 0,
   truncated: false,
+  listOffset: 0,
+  listLimit: 800,
+  hasMore: false,
+  loadingMore: false,
+  recentDirs: [],
   recursiveSearch: false,
   lastSearchRecursive: false,
   lastSearchTimedOut: false,
@@ -97,6 +103,8 @@ const state = {
 };
 
 let listReqSeq = 0;
+let listPageGen = 0;
+const LIST_PAGE_LIMIT = 800;
 let quickLookReqSeq = 0;
 let quickLookSessionSeq = 0;
 let quickLookInFlight = false;
@@ -353,6 +361,7 @@ const el = {
   btnUp: document.getElementById('btn-up'),
   breadcrumbs: document.getElementById('breadcrumbs'),
   pathInput: document.getElementById('path-input'),
+  pathSuggestions: document.getElementById('path-suggestions'),
   btnEditPath: document.getElementById('btn-edit-path'),
   btnPin: document.getElementById('btn-pin'),
   searchInput: document.getElementById('search-input'),
@@ -377,6 +386,8 @@ const el = {
   btnBatchCopyFiles: document.getElementById('btn-batch-copy-files'),
   btnBatchCut: document.getElementById('btn-batch-cut'),
   btnBatchZip: document.getElementById('btn-batch-zip'),
+  btnBatchZipCopy: document.getElementById('btn-batch-zip-copy'),
+  btnBatchReveal: document.getElementById('btn-batch-reveal'),
   btnBatchCompare: document.getElementById('btn-batch-compare'),
   btnBatchCopyPaths: document.getElementById('btn-batch-copy-paths'),
   btnBatchTrash: document.getElementById('btn-batch-trash'),
@@ -386,6 +397,7 @@ const el = {
   qlSurface: document.getElementById('ql-surface'),
   qlTitle: document.getElementById('ql-title'),
   qlBadge: document.getElementById('ql-badge'),
+  btnQlCopyImage: document.getElementById('btn-ql-copy-image'),
   qlNavGroup: document.getElementById('ql-nav-group'),
   qlNavPos: document.getElementById('ql-nav-pos'),
   btnQlPrev: document.getElementById('btn-ql-prev'),
@@ -484,6 +496,7 @@ function clearQuickLookContent({ keepPlaceholder = false } = {}) {
   cleanupActiveHtmlPreview();
   cleanupQuickLookZoomPan();
   state.quickLookItem = null;
+  if (el.btnQlCopyImage) el.btnQlCopyImage.style.display = 'none';
   if (el.quickLookDialog) el.quickLookDialog.classList.remove('is-compact');
   if (el.qlBody) el.qlBody.replaceChildren();
   if (el.qlMeta) el.qlMeta.replaceChildren();
@@ -835,6 +848,8 @@ function focusPrefsFallback(primaryEl = null) {
 
 function cancelInFlightListLoad() {
   listReqSeq += 1;
+  listPageGen += 1;
+  state.loadingMore = false;
   endListLoading();
   pendingNavDirection = 'none';
 }
@@ -1232,7 +1247,7 @@ const actions = window.WinExplorerActions.createActions({
 const ctxMenu = window.WinExplorerMenu.createContextMenu({
   menuEl: el.ctxMenu,
   scrollContainer: el.listContainer,
-  rowSelector: '.file-row, .root-chip',
+  rowSelector: '.file-row, .root-chip, .crumb-btn',
   onTeardown: rpc.onTeardown,
 });
 
@@ -1257,6 +1272,16 @@ function syncTerminalPrefControls() {
   if (changed && el.prefsBar.classList.contains('open')) {
     reportBrowserSizeForTransition(el.prefsBar);
   }
+}
+
+function recordRecentDir(dirPath) {
+  if (typeof dirPath !== 'string') return;
+  const trimmed = dirPath.trim();
+  if (!trimmed) return;
+  state.recentDirs = [
+    trimmed,
+    ...state.recentDirs.filter((p) => !samePath(p, trimmed)),
+  ].slice(0, 20);
 }
 
 function pushHistory(dirPath) {
@@ -1383,19 +1408,31 @@ function handleStructuredPayload(
     syncSortControls();
   }
   if (sc.listing) {
+    listPageGen += 1;
+    state.loadingMore = false;
     state.currentPath = sc.listing.currentPath || '';
     state.parentPath = sc.listing.parentPath || null;
     state.breadcrumbs = sc.listing.breadcrumbs || [];
     state.entries = sc.listing.entries || [];
     state.totalCount = sc.listing.totalCount ?? state.entries.length;
     state.truncated = Boolean(sc.listing.truncated);
+    state.listOffset = typeof sc.listing.offset === 'number' && sc.listing.offset >= 0 ? sc.listing.offset : 0;
+    state.listLimit = typeof sc.listing.limit === 'number' && sc.listing.limit > 0 ? sc.listing.limit : LIST_PAGE_LIMIT;
+    state.hasMore = typeof sc.listing.hasMore === 'boolean'
+      ? sc.listing.hasMore
+      : Boolean(state.truncated && state.entries.length < state.totalCount);
     state.lastSearchRecursive = Boolean(sc.listing.recursive);
     state.lastSearchTimedOut = Boolean(sc.listing.searchTimedOut);
+    if (state.currentPath) {
+      recordRecentDir(state.currentPath);
+    }
     if (recordHistory && state.currentPath) {
       pushHistory(state.currentPath);
     }
   }
   if (sc.artifacts) {
+    listPageGen += 1;
+    state.loadingMore = false;
     state.artifacts = sc.artifacts.items || [];
     state.artifactConversations = Array.isArray(sc.artifacts.conversations) ? sc.artifacts.conversations : [];
     state.activeConversationId =
@@ -1526,6 +1563,8 @@ async function loadDirectory(targetPath, options = {}) {
     clearSearch: shouldClearSearch,
   };
   const seq = ++listReqSeq;
+  listPageGen += 1;
+  state.loadingMore = false;
   beginListLoading({ spinRefresh: forceRefresh });
   try {
     const res = await rpc.callServerTool('list_directory', {
@@ -1558,6 +1597,93 @@ async function loadDirectory(targetPath, options = {}) {
   }
 }
 
+function hasMoreDirectoryEntries() {
+  return (
+    state.mode === 'directory' &&
+    Boolean(state.currentPath) &&
+    Boolean(state.hasMore || (state.truncated && state.entries.length < state.totalCount))
+  );
+}
+
+function getBrowserBaseName(p) {
+  return String(p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '';
+}
+
+async function loadMoreDirectoryEntries() {
+  if (state.loadingMore || !hasMoreDirectoryEntries()) return false;
+  const targetDir = state.currentPath;
+  const offset = state.entries.length;
+  const limit = state.listLimit || LIST_PAGE_LIMIT;
+  const pageGen = listPageGen;
+  const reqQuery = state.query || '';
+  const reqRecursive = Boolean(state.recursiveSearch && reqQuery.trim());
+  state.loadingMore = true;
+  const moreBtn = el.listContainer?.querySelector?.('.list-load-more-btn');
+  if (moreBtn) {
+    moreBtn.disabled = true;
+    moreBtn.textContent = '正在加载更多…';
+  }
+  try {
+    const res = await rpc.callServerTool('list_directory', {
+      path: targetDir,
+      showHidden: state.prefs.showHidden,
+      sortBy: state.sortBy,
+      sortDir: state.sortDir,
+      query: reqQuery,
+      recursive: reqRecursive,
+      offset,
+      limit,
+    });
+    if (pageGen !== listPageGen || browserDisposed || !isStillInDirectoryView(targetDir)) {
+      return false;
+    }
+    const listing = res?.structuredContent?.listing;
+    if (!listing || !Array.isArray(listing.entries)) {
+      state.loadingMore = false;
+      renderList();
+      return false;
+    }
+    const seen = new Set(state.entries.map((it) => normalizeUiPath(it.path)));
+    const appended = [];
+    for (const entry of listing.entries) {
+      if (!entry || !entry.path) continue;
+      const key = normalizeUiPath(entry.path);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      appended.push(entry);
+    }
+    const added = appended.length;
+    if (added > 0) {
+      state.entries = state.entries.concat(appended);
+    }
+    if (typeof listing.totalCount === 'number' && listing.totalCount >= state.entries.length) {
+      state.totalCount = listing.totalCount;
+    } else {
+      state.totalCount = Math.max(state.totalCount, state.entries.length);
+    }
+    state.listOffset = offset;
+    if (typeof listing.limit === 'number' && listing.limit > 0) {
+      state.listLimit = listing.limit;
+    }
+    const nextHasMore = typeof listing.hasMore === 'boolean'
+      ? listing.hasMore
+      : Boolean(listing.truncated && state.entries.length < state.totalCount);
+    state.hasMore = added > 0 ? nextHasMore : false;
+    state.truncated = state.hasMore;
+    state.loadingMore = false;
+    renderList();
+    if (added > 0) renderPathSuggestions();
+    reportBrowserSize();
+    return true;
+  } catch (err) {
+    if (pageGen !== listPageGen || browserDisposed) return false;
+    state.loadingMore = false;
+    renderList();
+    showToast(`加载更多失败：${err.message}`, true);
+    return false;
+  }
+}
+
 async function loadArtifacts({ forceRefresh = false, preserveQuery = false } = {}) {
   prepareListLoad();
 
@@ -1573,6 +1699,8 @@ async function loadArtifacts({ forceRefresh = false, preserveQuery = false } = {
     clearSearch: shouldClearSearch,
   };
   const seq = ++listReqSeq;
+  listPageGen += 1;
+  state.loadingMore = false;
   beginListLoading({ spinRefresh: forceRefresh });
   try {
     const res = await rpc.callServerTool('get_recent_artifacts', {
@@ -2000,6 +2128,9 @@ function openQuickLook(item, triggerEl = null, { keepFocus = false, dir = null, 
   loading.textContent = '正在加载预览…';
   el.qlBody.appendChild(loading);
   el.qlMeta.textContent = item.path;
+  if (el.btnQlCopyImage) {
+    el.btnQlCopyImage.style.display = isImageFile(item) && !item.isBrokenLink && item.exists !== false ? 'inline-flex' : 'none';
+  }
   el.btnQlAux.style.display = !item.isDirectory && item.fileUri && rpc.canPreview() ? 'inline-flex' : 'none';
   if (el.btnQlEditor) {
     el.btnQlEditor.style.display = !item.isDirectory && !item.isBrokenLink && item.exists !== false ? 'inline-flex' : 'none';
@@ -2205,20 +2336,25 @@ async function pasteIntoCurrentDir() {
     const res = await rpc.callServerTool('paste_entries', { destDir }, { timeoutMs: 50000 });
     const sc = res?.structuredContent || {};
     clearCutVisualState();
-    const verb = sc.mode === 'move' ? '移动' : '复制';
-    const count = typeof sc.count === 'number' ? sc.count : 0;
-    const skipped = typeof sc.skipped === 'number' ? sc.skipped : 0;
-    const skipNote = skipped > 0 ? `（跳过 ${skipped} 项）` : '';
-    if (sc.mode === 'move' && count === 0 && skipped === 0) {
-      showToast('文件已在当前目录，无需移动');
+    if (sc.mode === 'image') {
+      const savedName = sc.name || (sc.highlightPath ? getBrowserBaseName(sc.highlightPath) : '剪贴板图片');
+      showToast(`已将剪贴板图片保存为 ${savedName}`);
     } else {
-      showToast(`已${verb} ${count} 项到当前目录${skipNote}`);
+      const verb = sc.mode === 'move' ? '移动' : '复制';
+      const count = typeof sc.count === 'number' ? sc.count : 0;
+      const skipped = typeof sc.skipped === 'number' ? sc.skipped : 0;
+      const skipNote = skipped > 0 ? `（跳过 ${skipped} 项）` : '';
+      if (sc.mode === 'move' && count === 0 && skipped === 0) {
+        showToast('文件已在当前目录，无需移动');
+      } else {
+        showToast(`已${verb} ${count} 项到当前目录${skipNote}`);
+      }
     }
     if (isStillInDirectoryView(destDir)) {
       await loadDirectory(state.currentPath, {
         recordHistory: false,
         preserveQuery: true,
-        highlightPath: sc.highlightPath || null,
+        highlightPath: sc.highlightPath || sc.path || null,
       });
     }
     return true;
@@ -2231,7 +2367,7 @@ async function pasteIntoCurrentDir() {
   }
 }
 
-async function compressBrowserItemsToZip(items) {
+async function compressBrowserItemsToZip(items, { copyToClipboard = false, triggerEl = null } = {}) {
   if (state.zipBusy) return false;
   const targets = (Array.isArray(items) ? items : [items])
     .filter((it) => it && it.path && it.exists !== false && !it.isBrokenLink);
@@ -2242,13 +2378,29 @@ async function compressBrowserItemsToZip(items) {
   const destDir = state.mode === 'directory' && state.currentPath ? state.currentPath : null;
   state.zipBusy = true;
   if (el.btnBatchZip) el.btnBatchZip.disabled = true;
-  showToast(`正在打包 ${targets.length} 项为 ZIP…`);
+  if (el.btnBatchZipCopy) el.btnBatchZipCopy.disabled = true;
+  showToast(copyToClipboard ? `正在打包 ${targets.length} 项并复制到剪贴板…` : `正在打包 ${targets.length} 项为 ZIP…`);
   try {
     const args = { paths: targets.map((it) => it.path) };
     if (destDir) args.destDir = destDir;
+    if (copyToClipboard) args.copyToClipboard = true;
     const res = await rpc.callServerTool('compress_to_zip', args, { timeoutMs: 65000 });
     const sc = res?.structuredContent || {};
-    showToast(`已打包生成 ${sc.name || 'archive.zip'}（共 ${sc.entryCount || targets.length} 项）`);
+    const zipName = sc.name || 'archive.zip';
+    const entryCount = sc.entryCount || targets.length;
+    if (copyToClipboard) {
+      if (sc.copiedToClipboard === false) {
+        showToast(`已打包生成 ${zipName}（共 ${entryCount} 项），但复制到剪贴板失败`, true);
+      } else {
+        clearCutVisualState();
+        showToast(`已打包生成 ${zipName}（共 ${entryCount} 项）并复制到剪贴板`);
+        if (triggerEl && String(triggerEl.tagName || '').toUpperCase() === 'BUTTON') {
+          flashButtonCopied(triggerEl);
+        }
+      }
+    } else {
+      showToast(`已打包生成 ${zipName}（共 ${entryCount} 项）`);
+    }
     if (destDir && isStillInDirectoryView(destDir)) {
       await loadDirectory(state.currentPath, {
         recordHistory: false,
@@ -2263,6 +2415,7 @@ async function compressBrowserItemsToZip(items) {
   } finally {
     state.zipBusy = false;
     if (el.btnBatchZip) el.btnBatchZip.disabled = false;
+    if (el.btnBatchZipCopy) el.btnBatchZipCopy.disabled = false;
   }
 }
 

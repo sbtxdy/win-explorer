@@ -1205,3 +1205,87 @@ test('browser Batch 3A: Quick Look tail/encoding/line-numbers, Markdown anchor &
   assert.equal(el('list-container').querySelectorAll('.artifact-group-header').length, 0);
   assert.equal(el('list-container').querySelectorAll('.file-row').length, 3);
 });
+
+test('Batch 3 UX tail: copy image pixels from image row context menu, Quick Look modal header, and split preview pane', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} }, { theme: 'light' });
+  await flush();
+
+  const imgItem = { name: 'hero.png', path: 'D:\\pics\\hero.png', isDirectory: false, exists: true, size: 12000, mtimeMs: 1000, ext: '.png' };
+  const txtItem = { name: 'notes.txt', path: 'D:\\pics\\notes.txt', isDirectory: false, exists: true, size: 128, mtimeMs: 1001, ext: '.txt' };
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\pics',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'pics', path: 'D:\\pics' }],
+      entries: [imgItem, txtItem],
+      totalCount: 2,
+      truncated: false,
+    },
+    roots: [{ label: 'D:', path: 'D:\\', category: 'drive', badge: '磁盘' }],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  await flush();
+
+  const rows = el('list-container').querySelectorAll('.file-row');
+
+  // 1) Non-image file context menu must NOT show "复制图片像素".
+  rows[1].dispatch('contextmenu', { clientX: 20, clientY: 20, preventDefault() {}, stopPropagation() {} });
+  assert.equal(
+    Array.from(el('ctx-menu').querySelectorAll('.ctx-menuitem')).some((b) => b.textContent.includes('复制图片像素')),
+    false,
+    'non-image row context menu must not show copy image pixels'
+  );
+  env.emitWindowEvent('keydown', { key: 'Escape', preventDefault() {} });
+
+  // 2) Image file context menu shows "复制图片像素" and calls copy_image_to_clipboard.
+  rows[0].dispatch('contextmenu', { clientX: 20, clientY: 20, preventDefault() {}, stopPropagation() {} });
+  const copyImgMenuItem = Array.from(el('ctx-menu').querySelectorAll('.ctx-menuitem')).find((b) =>
+    b.textContent.includes('复制图片像素')
+  );
+  assert.ok(copyImgMenuItem, 'image row context menu must expose 复制图片像素');
+  copyImgMenuItem.click();
+  const copyImgReq1 = env.posted.findLast((m) => m.params?.name === 'copy_image_to_clipboard');
+  assert.equal(copyImgReq1?.params?.arguments?.path, imgItem.path);
+  reply(env, copyImgReq1.id, { structuredContent: { ok: true, width: 1920, height: 1080 } });
+  await flush();
+  assert.match(el('toast').textContent, /已复制图片像素到剪贴板（1920×1080）/);
+
+  // 3) Quick Look modal header shows #btn-ql-copy-image for images and hides it for text files.
+  rows[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ', target: el('list-container'), preventDefault() {} });
+  const prevImgReq = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  reply(env, prevImgReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: { kind: 'image', meta: imgItem, dataUrl: 'data:image/png;base64,AAA=', width: 800, height: 600 },
+    },
+  });
+  await flush();
+
+  const btnQlCopyImg = el('btn-ql-copy-image');
+  assert.equal(btnQlCopyImg.style.display, 'inline-flex');
+  assert.equal(btnQlCopyImg.getAttribute('title'), '复制图片像素到剪贴板');
+  btnQlCopyImg.click();
+  const copyImgReq2 = env.posted.findLast((m) => m.params?.name === 'copy_image_to_clipboard');
+  assert.equal(copyImgReq2?.params?.arguments?.path, imgItem.path);
+  reply(env, copyImgReq2.id, { structuredContent: { ok: true, width: 800, height: 600 } });
+  await flush();
+  assert.equal(btnQlCopyImg.classList.contains('is-copied'), true);
+  assert.match(el('toast').textContent, /已复制图片像素到剪贴板（800×600）/);
+
+  // Stepping to text file hides #btn-ql-copy-image.
+  el('btn-ql-next').click();
+  const prevTxtReq = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  reply(env, prevTxtReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: { kind: 'text', meta: txtItem, text: 'hello', lineCount: 1, truncated: false },
+    },
+  });
+  await flush();
+  assert.equal(btnQlCopyImg.style.display, 'none');
+  el('btn-ql-close').click();
+});

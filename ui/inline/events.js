@@ -93,6 +93,21 @@ if (elBtnInlineLbOpen) {
     if (state.lightboxItem?.path) actions.openDefault(state.lightboxItem.path);
   });
 }
+const inlineLbCopyImgBtn = ensureInlineLbCopyImageBtn();
+if (inlineLbCopyImgBtn) {
+  inlineLbCopyImgBtn.addEventListener('click', async () => {
+    const currentItem = state.lightboxItem;
+    if (!currentItem || !currentItem.path) return;
+    try {
+      const ok = await actions.copyImagePixels(currentItem, inlineLbCopyImgBtn);
+      if (ok && !inlineLbCopyImgBtn.classList.contains('is-copied')) {
+        flashButtonCopied(inlineLbCopyImgBtn);
+      }
+    } catch (err) {
+      showStatus(`复制图片失败：${err?.message || '未知错误'}`, true);
+    }
+  });
+}
 if (elBtnInlineLbCopy) {
   elBtnInlineLbCopy.addEventListener('click', async () => {
     if (!state.lightboxItem) return;
@@ -111,6 +126,15 @@ elBtnChatSelected.addEventListener('click', () => {
   if (checkedItems.length < 2) return;
   actions.startNewConversationMany(checkedItems, elBtnChatSelected, '文件卡片');
 });
+
+const inlineRevealSelectedBtn = ensureInlineRevealSelectedBtn();
+if (inlineRevealSelectedBtn) {
+  inlineRevealSelectedBtn.addEventListener('click', () => {
+    const targets = getSameDirRevealableItems(getVisibleCheckedItems());
+    if (targets.length < 2) return;
+    actions.revealMany(targets, inlineRevealSelectedBtn);
+  });
+}
 
 elBtnCopyFiles.addEventListener('click', async () => {
   const existing = dedupeItemPaths(
@@ -398,7 +422,7 @@ function handleWindowKeydown(e) {
       e.preventDefault();
       openAnchoredMenu(
         menuRow,
-        (x, y, options) => openItemContextMenu({ ctxMenu, rpc, actions, item: menuItem, rowEl: menuRow, clientX: x, clientY: y, options, ...getDiffMenuOptions(menuItem) }),
+        (x, y, options) => openInlineItemContextMenu({ item: menuItem, rowEl: menuRow, clientX: x, clientY: y, options }),
         { offsetX: 48, offsetY: -4 }
       );
     }

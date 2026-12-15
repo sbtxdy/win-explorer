@@ -829,7 +829,8 @@ html, body {
   padding: var(--space-2) var(--space-3) var(--space-4);
 }
 
-.list-container.is-grid-view .empty-state {
+.list-container.is-grid-view .empty-state,
+.list-container.is-grid-view .list-load-more {
   grid-column: 1 / -1;
 }
 
@@ -1127,6 +1128,17 @@ html, body {
   text-align: center;
   gap: var(--space-3);
   overflow-wrap: anywhere;
+}
+
+.list-load-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-3) var(--space-2) var(--space-2);
+}
+
+.list-load-more-btn {
+  color: var(--text-secondary);
 }
 
 .inline-rename-input {

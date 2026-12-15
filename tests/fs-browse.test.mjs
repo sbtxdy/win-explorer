@@ -1601,3 +1601,81 @@ test('collectRecentArtifacts extracts metadata summaries, Markdown H1 / HTML tit
   assert.equal(imgItem.artifactCategory, 'image');
   assert.equal(imgItem.conversationTitle, 'bbbbbbbb');
 });
+
+test('readDirectoryEntries supports offset/limit pagination with hasMore, truncated, and windowed pre-lstat', async (t) => {
+  const dir = useTempDir(t, 'win-explorer-page-');
+  for (let i = 0; i < 25; i += 1) {
+    fs.writeFileSync(path.join(dir, `file-${String(i).padStart(2, '0')}.txt`), `body-${i}`, 'utf8');
+  }
+
+  let lstatCalls = 0;
+  const origLstat = fs.promises.lstat;
+  t.mock.method(fs.promises, 'lstat', async (target, ...rest) => {
+    const s = String(target);
+    if (s.toLowerCase().startsWith(dir.toLowerCase()) && !samePath(s, dir)) {
+      lstatCalls += 1;
+    }
+    return origLstat(target, ...rest);
+  });
+
+  // Page 1: [0, 10)
+  const p1 = await readDirectoryEntries(dir, { sortBy: 'name', sortDir: 'asc', offset: 0, limit: 10 });
+  assert.equal(p1.totalCount, 25);
+  assert.equal(p1.offset, 0);
+  assert.equal(p1.limit, 10);
+  assert.equal(p1.hasMore, true);
+  assert.equal(p1.truncated, true);
+  assert.equal(p1.entries.length, 10);
+  assert.equal(p1.entries[0].name, 'file-00.txt');
+  assert.equal(p1.entries[9].name, 'file-09.txt');
+  assert.equal(lstatCalls, 10, 'page 1 must only lstat the [0, 10) window');
+
+  // Page 2: [10, 20)
+  lstatCalls = 0;
+  const p2 = await readDirectoryEntries(dir, { sortBy: 'name', sortDir: 'asc', offset: 10, limit: 10 });
+  assert.equal(p2.totalCount, 25);
+  assert.equal(p2.offset, 10);
+  assert.equal(p2.limit, 10);
+  assert.equal(p2.hasMore, true);
+  assert.equal(p2.truncated, true);
+  assert.equal(p2.entries.length, 10);
+  assert.equal(p2.entries[0].name, 'file-10.txt');
+  assert.equal(p2.entries[9].name, 'file-19.txt');
+  assert.equal(lstatCalls, 10, 'page 2 must only lstat the [10, 20) window');
+
+  // Page 3 (tail): [20, 25)
+  lstatCalls = 0;
+  const p3 = await readDirectoryEntries(dir, { sortBy: 'name', sortDir: 'asc', offset: 20, limit: 10 });
+  assert.equal(p3.totalCount, 25);
+  assert.equal(p3.offset, 20);
+  assert.equal(p3.limit, 10);
+  assert.equal(p3.hasMore, false);
+  assert.equal(p3.truncated, false);
+  assert.equal(p3.entries.length, 5);
+  assert.equal(p3.entries[0].name, 'file-20.txt');
+  assert.equal(p3.entries[4].name, 'file-24.txt');
+  assert.equal(lstatCalls, 5, 'tail page must only lstat remaining 5 entries');
+
+  // Past end: offset >= totalCount returns [] with 0 lstats
+  lstatCalls = 0;
+  const pastEnd = await readDirectoryEntries(dir, { sortBy: 'name', offset: 100, limit: 10 });
+  assert.equal(pastEnd.totalCount, 25);
+  assert.equal(pastEnd.offset, 100);
+  assert.equal(pastEnd.hasMore, false);
+  assert.equal(pastEnd.truncated, false);
+  assert.deepEqual(pastEnd.entries, []);
+  assert.equal(lstatCalls, 0);
+
+  // sortBy=size pagination + clamping edge cases
+  const bySizePage = await readDirectoryEntries(dir, { sortBy: 'size', offset: -5, limit: 99999 });
+  assert.equal(bySizePage.offset, 0);
+  assert.equal(bySizePage.limit, 5000);
+  assert.equal(bySizePage.hasMore, false);
+  assert.equal(bySizePage.entries.length, 25);
+
+  const clampedMin = await readDirectoryEntries(dir, { sortBy: 'size', offset: 5, limit: 0 });
+  assert.equal(clampedMin.offset, 5);
+  assert.equal(clampedMin.limit, 1);
+  assert.equal(clampedMin.entries.length, 1);
+  assert.equal(clampedMin.hasMore, true);
+});

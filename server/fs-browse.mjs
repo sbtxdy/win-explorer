@@ -639,6 +639,7 @@ export async function readDirectoryEntries(dirPath, options = {}) {
     sortBy = 'name',
     sortDir = 'asc',
     query = '',
+    offset = 0,
     limit = 800,
     recursive = false,
     maxDepth = 4,
@@ -648,6 +649,10 @@ export async function readDirectoryEntries(dirPath, options = {}) {
     symlinkTimeoutMs = SYMLINK_TARGET_TIMEOUT_MS,
     bypassRemoteCache = false,
   } = options;
+
+  const safeOffset = Number.isFinite(Number(offset)) ? Math.max(0, Math.trunc(Number(offset))) : 0;
+  const rawLimit = Number.isFinite(Number(limit)) ? Math.trunc(Number(limit)) : 800;
+  const safeLimit = Math.max(1, Math.min(5000, rawLimit));
 
   const resolvedDir = normalizePathValue(dirPath);
   const normalizedQuery = query.trim().toLowerCase();
@@ -700,6 +705,7 @@ export async function readDirectoryEntries(dirPath, options = {}) {
   let entries = null;
   let sliced = null;
   let totalCount = 0;
+  let hasMore = false;
   let truncated = false;
   let searchTimedOut = false;
 
@@ -709,7 +715,7 @@ export async function readDirectoryEntries(dirPath, options = {}) {
       normalizedQuery,
       maxDepth: Math.max(1, Math.min(8, Number.isInteger(maxDepth) ? maxDepth : 4)),
       timeBudgetMs,
-      maxMatches: Math.max(limit * 2, 1600),
+      maxMatches: Math.min(10000, Math.max((safeOffset + safeLimit) * 2, 1600)),
       ioTimeoutMs,
       isSlowRemote,
       bypassRemoteCache,
@@ -756,10 +762,11 @@ export async function readDirectoryEntries(dirPath, options = {}) {
 
       candidates.sort(compareEntries);
       totalCount = candidates.length;
-      truncated = totalCount > limit;
-      const topCandidates = truncated ? candidates.slice(0, limit) : candidates;
+      const pageCandidates = candidates.slice(safeOffset, safeOffset + safeLimit);
+      hasMore = safeOffset + pageCandidates.length < totalCount;
+      truncated = hasMore;
 
-      sliced = await mapWithConcurrency(topCandidates, metaConcurrency, async (c) => {
+      sliced = await mapWithConcurrency(pageCandidates, metaConcurrency, async (c) => {
         const fullPath = c.fullPath || normalizePathValue(path.join(resolvedDir, c.name));
         return buildDirEntry(c.name, fullPath, c.meta || (await readMeta(fullPath, c.dirent)));
       });
@@ -774,8 +781,9 @@ export async function readDirectoryEntries(dirPath, options = {}) {
   if (sliced === null) {
     entries.sort(compareEntries);
     totalCount = entries.length;
-    truncated = totalCount > limit;
-    sliced = truncated ? entries.slice(0, limit) : entries;
+    sliced = entries.slice(safeOffset, safeOffset + safeLimit);
+    hasMore = safeOffset + sliced.length < totalCount;
+    truncated = hasMore;
   }
   const parentCandidate = normalizePathValue(path.dirname(resolvedDir));
   const parentPath = !samePath(parentCandidate, resolvedDir) ? parentCandidate : null;
@@ -786,6 +794,9 @@ export async function readDirectoryEntries(dirPath, options = {}) {
     breadcrumbs: buildBreadcrumbs(resolvedDir),
     entries: sliced,
     totalCount,
+    offset: safeOffset,
+    limit: safeLimit,
+    hasMore,
     truncated,
     ...(useRecursive ? { recursive: true, searchTimedOut } : {}),
   };

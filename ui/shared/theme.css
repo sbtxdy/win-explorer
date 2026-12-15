@@ -526,6 +526,7 @@ html[data-host-ready] body {
 [data-icon-start="cut"] { --icon-start: var(--icon-cut); }
 [data-icon-start="archive"] { --icon-start: var(--icon-archive); }
 [data-icon-start="code"] { --icon-start: var(--icon-code); }
+[data-icon-start="image"] { --icon-start: var(--icon-image); }
 
 @container style(--icon-start) {
   ::before {

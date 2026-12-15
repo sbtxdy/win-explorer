@@ -228,6 +228,9 @@ public static class WinExplorerNative {
     public static extern void ILFree(IntPtr pidl);
 
     [DllImport("shell32.dll")]
+    public static extern IntPtr ILFindLastID(IntPtr pidl);
+
+    [DllImport("shell32.dll")]
     public static extern int SHOpenFolderAndSelectItems(
         IntPtr pidlFolder,
         uint cidl,
@@ -1106,6 +1109,47 @@ public static class WinExplorerNative {
         }
     }
 
+    public static int RevealItems(string parentDir, string[] paths) {
+        if (paths == null || paths.Length == 0) {
+            return unchecked((int)0x80070057);
+        }
+        if (paths.Length == 1) {
+            return RevealItem(paths[0]);
+        }
+        string parentShell = ToShellPath(parentDir);
+        IntPtr parentPidl = ILCreateFromPathW(parentShell);
+        if (parentPidl == IntPtr.Zero) {
+            return unchecked((int)0x80070002);
+        }
+        List<IntPtr> fullPidls = new List<IntPtr>(paths.Length);
+        List<IntPtr> childPidls = new List<IntPtr>(paths.Length);
+        try {
+            for (int i = 0; i < paths.Length; i++) {
+                string childShell = ToShellPath(paths[i]);
+                if (string.IsNullOrEmpty(childShell)) continue;
+                IntPtr fullPidl = ILCreateFromPathW(childShell);
+                if (fullPidl == IntPtr.Zero) continue;
+                fullPidls.Add(fullPidl);
+                IntPtr relPidl = ILFindLastID(fullPidl);
+                if (relPidl != IntPtr.Zero) {
+                    childPidls.Add(relPidl);
+                }
+            }
+            if (childPidls.Count == 0) {
+                return unchecked((int)0x80070002);
+            }
+            AllowSetForegroundWindow(ASFW_ANY);
+            return SHOpenFolderAndSelectItems(parentPidl, (uint)childPidls.Count, childPidls.ToArray(), 0);
+        } finally {
+            for (int i = 0; i < fullPidls.Count; i++) {
+                if (fullPidls[i] != IntPtr.Zero) {
+                    ILFree(fullPidls[i]);
+                }
+            }
+            ILFree(parentPidl);
+        }
+    }
+
     private static readonly Guid CLSID_FileOperation = new Guid("3ad05575-8857-4850-9277-11b85bdb8e09");
     private static readonly Guid IID_IShellItem = new Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe");
     public const uint FOF_SILENT = 0x0004;
@@ -1655,6 +1699,7 @@ function Open-ExplorerFolder([string]$folderPath) {
 
 $MaxClipboardImageBytes = 33554432
 $MaxClipboardImagePixels = [int64]67108864
+$MaxCopyImageFileBytes = 26214400
 
 function Read-ClipboardPngBytes($dataObj) {
     if ($null -eq $dataObj) { return $null }
@@ -1774,8 +1819,33 @@ function Get-ClipboardPngHash12([byte[]]$pngBytes) {
     }
 }
 
-function Save-ClipboardPngBytes([string]$imageDir, [byte[]]$pngBytes) {
+function Save-ClipboardPngBytes([string]$imageDir, [byte[]]$pngBytes, [string]$nameStyle = 'hash') {
     [void][System.IO.Directory]::CreateDirectory($imageDir)
+    if ($nameStyle -eq 'timestamp') {
+        $stamp = [DateTime]::Now.ToString('yyyyMMdd-HHmmss')
+        $baseName = 'pasted-' + $stamp
+        $tmpPath = [System.IO.Path]::Combine($imageDir, ('.win-explorer-' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.png.tmp'))
+        try {
+            [System.IO.File]::WriteAllBytes($tmpPath, $pngBytes)
+            for ($idx = 1; $idx -le 999; $idx++) {
+                $candName = if ($idx -eq 1) { $baseName + '.png' } else { $baseName + '-' + $idx + '.png' }
+                $outPath = [System.IO.Path]::Combine($imageDir, $candName)
+                if ([System.IO.File]::Exists($outPath)) { continue }
+                try {
+                    [System.IO.File]::Move($tmpPath, $outPath)
+                    return $outPath
+                } catch [System.IO.IOException] {
+                    if ([System.IO.File]::Exists($outPath)) { continue }
+                    throw
+                }
+            }
+            throw 'Too many pasted image filename collisions'
+        } finally {
+            if ([System.IO.File]::Exists($tmpPath)) {
+                try { [System.IO.File]::Delete($tmpPath) } catch {}
+            }
+        }
+    }
     $hash12 = Get-ClipboardPngHash12 $pngBytes
     $outPath = [System.IO.Path]::Combine($imageDir, ('clipboard-' + $hash12 + '.png'))
     if ([System.IO.File]::Exists($outPath)) {
@@ -2032,6 +2102,79 @@ function New-ImageThumbnailDataUrl([string]$filePath, [int]$maxDim) {
     }
 }
 
+function Copy-ImageFileToClipboard([string]$filePath) {
+    if ([string]::IsNullOrWhiteSpace($filePath)) {
+        throw 'Missing path for copy_image'
+    }
+    $full = Convert-ToShellPath $filePath
+    if (-not [WinExplorerNative]::FileExists($full)) {
+        throw ('Image file does not exist: ' + $full)
+    }
+    $fs = [WinExplorerNative]::OpenFileRead($full)
+    $src = $null
+    $bmp = $null
+    $g = $null
+    $pngStream = $null
+    try {
+        if ($fs.Length -gt $MaxCopyImageFileBytes) {
+            throw 'Image file exceeds 25 MB limit'
+        }
+        try {
+            $src = [System.Drawing.Image]::FromStream($fs, $false, $false)
+        } catch {
+            throw 'Unsupported or invalid image file'
+        }
+        $rawW = [int]$src.Width
+        $rawH = [int]$src.Height
+        if ($rawW -le 0 -or $rawH -le 0) {
+            throw 'Unsupported or invalid image file'
+        }
+        if (([int64]$rawW * [int64]$rawH) -gt $MaxClipboardImagePixels) {
+            throw ('Clipboard image dimensions exceed safety limit: ' + $rawW + 'x' + $rawH)
+        }
+        Invoke-ApplyExifOrientation $src
+        $w = [int]$src.Width
+        $h = [int]$src.Height
+        $bmp = New-Object System.Drawing.Bitmap($w, $h, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $g.CompositingMode = [System.Drawing.Drawing2D.CompositingMode]::SourceCopy
+        $destRect = New-Object System.Drawing.Rectangle(0, 0, $w, $h)
+        $g.DrawImage($src, $destRect, 0, 0, $w, $h, [System.Drawing.GraphicsUnit]::Pixel)
+        $g.Dispose()
+        $g = $null
+        # Release source image and file stream immediately so the source file is unlocked before clipboard I/O.
+        $src.Dispose()
+        $src = $null
+        $fs.Dispose()
+        $fs = $null
+
+        $pngStream = New-Object System.IO.MemoryStream
+        $bmp.Save($pngStream, [System.Drawing.Imaging.ImageFormat]::Png)
+        $pngLen = [int64]$pngStream.Length
+        if ($pngLen -gt $MaxClipboardImageBytes) {
+            throw 'Clipboard image exceeds 32 MB limit'
+        }
+        $pngStream.Position = 0
+        $dataObj = New-Object System.Windows.Forms.DataObject
+        $dataObj.SetData('PNG', $false, $pngStream)
+        $dataObj.SetImage($bmp)
+        [System.Windows.Forms.Clipboard]::SetDataObject($dataObj, $true, 8, 80)
+        return @{
+            path = $full
+            width = $w
+            height = $h
+            bytes = $pngLen
+            formats = @('PNG', 'DIB')
+        }
+    } finally {
+        if ($null -ne $g) { $g.Dispose() }
+        if ($null -ne $src) { $src.Dispose() }
+        if ($null -ne $fs) { $fs.Dispose() }
+        if ($null -ne $pngStream) { $pngStream.Dispose() }
+        if ($null -ne $bmp) { $bmp.Dispose() }
+    }
+}
+
 function Format-RecycleFailureMessage([string]$reason, [string]$itemPath, [int]$movedCount) {
     $movedPrefix = if ($movedCount -gt 0) { "already moved $movedCount, " } else { '' }
     return "Failed to move to Recycle Bin ($movedPrefix$reason): $itemPath"
@@ -2152,25 +2295,96 @@ while ($true) {
         }
 
         if ($action -eq 'reveal') {
-            $full = Convert-ToShellPath $target
-            $root = [WinExplorerNative]::GetPathRootSafe($full)
-            $isDriveRoot = (-not [string]::IsNullOrEmpty($root)) -and ($full.TrimEnd('\').Equals($root.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase))
+            $rawList = Get-ReqPathList $req $target 'reveal'
+            $maxReveal = 100
+            $normList = New-Object 'System.Collections.Generic.List[string]'
+            $seenReveal = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($itemPath in $rawList) {
+                if ($normList.Count -ge $maxReveal) { break }
+                try { $pFull = Convert-ToShellPath $itemPath }
+                catch { continue }
+                if ([string]::IsNullOrWhiteSpace($pFull)) { continue }
+                if ($seenReveal.Add($pFull)) {
+                    $normList.Add($pFull)
+                }
+            }
+            if ($normList.Count -eq 0) {
+                throw 'No paths provided for reveal'
+            }
 
-            if ($isDriveRoot) {
-                Open-ExplorerFolder $full
-                Write-B64Response @{ id = $reqId; ok = $true; action = 'reveal'; mode = 'root' }
+            if ($normList.Count -eq 1) {
+                $full = $normList[0]
+                $root = [WinExplorerNative]::GetPathRootSafe($full)
+                $isDriveRoot = (-not [string]::IsNullOrEmpty($root)) -and ($full.TrimEnd('\').Equals($root.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase))
+
+                if ($isDriveRoot) {
+                    Open-ExplorerFolder $full
+                    Write-B64Response @{ id = $reqId; ok = $true; action = 'reveal'; mode = 'root'; count = 1; paths = @($full) }
+                    continue
+                }
+
+                $hr = [WinExplorerNative]::RevealItem($full)
+                if ($hr -ne 0) {
+                    throw ("SHOpenFolderAndSelectItems failed with HRESULT 0x{0:X8}" -f ($hr -band 0xFFFFFFFF))
+                }
+                $parentDir = [WinExplorerNative]::GetDirectoryNameSafe($full)
+                if ($parentDir) {
+                    Focus-ExplorerFolderWithRetry $parentDir | Out-Null
+                }
+                Write-B64Response @{ id = $reqId; ok = $true; action = 'reveal'; mode = 'sh_select'; count = 1; paths = @($full) }
                 continue
             }
 
-            $hr = [WinExplorerNative]::RevealItem($full)
+            $existingList = New-Object 'System.Collections.Generic.List[string]'
+            foreach ($pFull in $normList) {
+                if ([WinExplorerNative]::PathExists($pFull)) {
+                    $existingList.Add($pFull)
+                }
+            }
+            if ($existingList.Count -eq 0) {
+                throw ('Path does not exist: ' + $normList[0])
+            }
+
+            $firstPath = $existingList[0]
+            $firstRoot = [WinExplorerNative]::GetPathRootSafe($firstPath)
+            $firstIsDriveRoot = (-not [string]::IsNullOrEmpty($firstRoot)) -and ($firstPath.TrimEnd('\').Equals($firstRoot.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase))
+            if ($firstIsDriveRoot) {
+                Open-ExplorerFolder $firstPath
+                Write-B64Response @{ id = $reqId; ok = $true; action = 'reveal'; mode = 'root'; count = 1; paths = @($firstPath) }
+                continue
+            }
+
+            $firstParent = [WinExplorerNative]::GetDirectoryNameSafe($firstPath)
+            $firstParentNorm = Normalize-WinPath $firstParent
+            $sameDirPaths = New-Object 'System.Collections.Generic.List[string]'
+            foreach ($pFull in $existingList) {
+                $pParent = [WinExplorerNative]::GetDirectoryNameSafe($pFull)
+                if (-not [string]::IsNullOrEmpty($pParent) -and (Normalize-WinPath $pParent) -eq $firstParentNorm) {
+                    $sameDirPaths.Add($pFull)
+                }
+            }
+            if ($sameDirPaths.Count -gt 1) {
+                $pathArr = $sameDirPaths.ToArray()
+                $hr = [WinExplorerNative]::RevealItems($firstParent, $pathArr)
+                if ($hr -ne 0) {
+                    throw ("SHOpenFolderAndSelectItems failed with HRESULT 0x{0:X8}" -f ($hr -band 0xFFFFFFFF))
+                }
+                if ($firstParent) {
+                    Focus-ExplorerFolderWithRetry $firstParent | Out-Null
+                }
+                Write-B64Response @{ id = $reqId; ok = $true; action = 'reveal'; mode = 'shell_multi'; count = $pathArr.Length; paths = @($pathArr) }
+                continue
+            }
+
+            $singlePath = if ($sameDirPaths.Count -eq 1) { $sameDirPaths[0] } else { $firstPath }
+            $hr = [WinExplorerNative]::RevealItem($singlePath)
             if ($hr -ne 0) {
-                throw ("SHOpenFolderAndSelectItems failed with HRESULT 0x{0:X8}" -f $hr)
+                throw ("SHOpenFolderAndSelectItems failed with HRESULT 0x{0:X8}" -f ($hr -band 0xFFFFFFFF))
             }
-            $parentDir = [WinExplorerNative]::GetDirectoryNameSafe($full)
-            if ($parentDir) {
-                Focus-ExplorerFolderWithRetry $parentDir | Out-Null
+            if ($firstParent) {
+                Focus-ExplorerFolderWithRetry $firstParent | Out-Null
             }
-            Write-B64Response @{ id = $reqId; ok = $true; action = 'reveal'; mode = 'sh_select' }
+            Write-B64Response @{ id = $reqId; ok = $true; action = 'reveal'; mode = 'sh_select'; count = 1; paths = @($singlePath) }
             continue
         }
 
@@ -2531,6 +2745,21 @@ while ($true) {
             continue
         }
 
+        if ($action -eq 'copy_image') {
+            $imgMeta = Copy-ImageFileToClipboard $target
+            Write-B64Response @{
+                id = $reqId
+                ok = $true
+                action = 'copy_image'
+                path = $imgMeta.path
+                width = $imgMeta.width
+                height = $imgMeta.height
+                bytes = $imgMeta.bytes
+                formats = $imgMeta.formats
+            }
+            continue
+        }
+
         if ($action -eq 'copy_text') {
             $textVal = if ($null -ne $req.text) { [string]$req.text } else { $target }
             if ($textVal.Length -eq 0) {
@@ -2547,6 +2776,7 @@ while ($true) {
         if ($action -eq 'get_clipboard_files') {
             $imageDir = if ($null -ne $req.imageDir) { [string]$req.imageDir } else { '' }
             $preferText = [bool]$req.preferText
+            $imageNameStyle = if ($null -ne $req.imageNameStyle -and [string]$req.imageNameStyle -eq 'timestamp') { 'timestamp' } else { 'hash' }
             $result = @{
                 id = $reqId
                 ok = $true
@@ -2584,7 +2814,7 @@ while ($true) {
             } elseif ($snapshot.kind -eq 'png_bytes' -and $null -ne $snapshot.bytes) {
                 $pngBytes = [byte[]]$snapshot.bytes
                 if ($pngBytes.Length -gt $MaxClipboardImageBytes) { throw 'Clipboard image exceeds 32 MB limit' }
-                $outFile = Save-ClipboardPngBytes $imageDir $pngBytes
+                $outFile = Save-ClipboardPngBytes $imageDir $pngBytes $imageNameStyle
                 $result.kind = 'image'
                 $result.paths = @($outFile)
             } elseif ($snapshot.kind -eq 'image' -and $null -ne $snapshot.image) {
@@ -2604,7 +2834,7 @@ while ($true) {
                     if ($pngBytes.Length -gt $maxClipBytes) {
                         throw 'Clipboard image exceeds 32 MB limit'
                     }
-                    $outFile = Save-ClipboardPngBytes $imageDir $pngBytes
+                    $outFile = Save-ClipboardPngBytes $imageDir $pngBytes $imageNameStyle
                     $result.kind = 'image'
                     $result.paths = @($outFile)
                 } finally {

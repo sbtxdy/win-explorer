@@ -4,6 +4,19 @@ function getBaseName(p) {
   return parts.length ? parts[parts.length - 1] : String(p);
 }
 
+function getParentDirPath(p) {
+  if (!p) return '';
+  let str = String(p).replace(/\//g, '\\');
+  if (str.length > 3) {
+    str = str.replace(/\\+$/, '');
+  }
+  if (/^[a-zA-Z]:\\?$/.test(str) || str === '\\') return '';
+  const idx = str.lastIndexOf('\\');
+  if (idx < 0) return '';
+  if (idx === 2 && /^[a-zA-Z]:/.test(str)) return `${str.slice(0, 2)}\\`;
+  return str.slice(0, idx);
+}
+
 function normalizeUiPath(p) {
   let str = String(p || '').replace(/\//g, '\\');
   if (str.length > 3) {
@@ -848,6 +861,56 @@ function createActions({ rpc, notify }) {
     });
   }
 
+  function revealMany(items, triggerEl) {
+    const rawList = Array.isArray(items) ? items : [items];
+    const valid = [];
+    const seen = new Set();
+    for (const raw of rawList) {
+      if (!raw) continue;
+      const isObj = typeof raw === 'object';
+      if (isObj && (raw.exists === false || raw.isBrokenLink)) continue;
+      const p = isObj ? raw.path : (typeof raw === 'string' ? raw : '');
+      if (typeof p !== 'string' || !p.trim()) continue;
+      const key = normalizeUiPath(p);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      valid.push({ path: p, name: isObj ? (raw.name || getBaseName(p)) : getBaseName(p) });
+    }
+    if (!valid.length) {
+      notify('没有可定位的现存文件或目录', true);
+      return Promise.resolve(false);
+    }
+    const firstParent = normalizeUiPath(getParentDirPath(valid[0].path));
+    const sameParent = Boolean(
+      firstParent &&
+      valid.length > 1 &&
+      valid.every((it) => normalizeUiPath(getParentDirPath(it.path)) === firstParent)
+    );
+    if (!sameParent) {
+      return reveal(valid[0].path, triggerEl);
+    }
+    const paths = valid.map((it) => it.path);
+    const key = `revealMany:${firstParent}`;
+    return runTrackedAction(key, '正在资源管理器中定位…', async (emit) => {
+      try {
+        const res = await rpc.callServerTool('reveal_in_explorer', { path: paths[0], paths });
+        const count = res?.structuredContent?.count || paths.length;
+        emit(`已在资源管理器中定位 ${count} 项`);
+        if (triggerEl) {
+          if (String(triggerEl.tagName || '').toUpperCase() === 'BUTTON') {
+            flashButtonCopied(triggerEl);
+          } else {
+            flashRow(triggerEl);
+          }
+        }
+        return true;
+      } catch (err) {
+        emit(`定位失败：${err.message}`, true);
+        return false;
+      }
+    }, false);
+  }
+
   function openFolder(targetPath, rowEl) {
     const key = `openFolder:${normalizeUiPath(targetPath).toLowerCase()}`;
     return runTrackedAction(key, '正在资源管理器中打开目录…', async (emit) => {
@@ -970,6 +1033,34 @@ function createActions({ rpc, notify }) {
         return true;
       } catch (err) {
         emit(`批量${cut ? '剪切' : '复制'}文件失败：${err.message}`, true);
+        return false;
+      }
+    }, false);
+  }
+
+  function copyImagePixels(itemOrPath, triggerEl) {
+    const targetPath = typeof itemOrPath === 'string' ? itemOrPath : itemOrPath?.path;
+    if (!targetPath) {
+      notify('没有可复制像素的图片路径', true);
+      return Promise.resolve(false);
+    }
+    const key = `copyImagePixels:${normalizeUiPath(targetPath)}`;
+    return runTrackedAction(key, '正在复制图片像素到剪贴板…', async (emit) => {
+      try {
+        const res = await rpc.callServerTool('copy_image_to_clipboard', { path: targetPath });
+        const sc = res?.structuredContent || {};
+        const dims = sc.width && sc.height ? `（${sc.width}×${sc.height}）` : '';
+        emit(`已复制图片像素到剪贴板${dims}`);
+        if (triggerEl) {
+          if (String(triggerEl.tagName || '').toUpperCase() === 'BUTTON') {
+            flashButtonCopied(triggerEl);
+          } else {
+            flashRow(triggerEl);
+          }
+        }
+        return true;
+      } catch (err) {
+        emit(`复制图片像素失败：${err.message}`, true);
         return false;
       }
     }, false);
@@ -1101,6 +1192,26 @@ function createActions({ rpc, notify }) {
     );
   }
 
+  function buildOpenConversationToastOpts(convId) {
+    if (!convId) return undefined;
+    const caps = rpc && typeof rpc.getHostCapabilities === 'function' ? rpc.getHostCapabilities() : null;
+    if (!caps || !(caps.openLink || caps.openLinks)) return undefined;
+    return {
+      actionLabel: '打开会话',
+      onAction: () => {
+        Promise.resolve(rpc.sendRequest('ui/open-link', { url: `conversation://${convId}` }))
+          .then((openRes) => {
+            if (openRes && openRes.isError) {
+              notify('打开会话失败：宿主拒绝打开链接', true);
+            }
+          })
+          .catch((err) => {
+            notify(`打开会话失败：${err?.message || '未知错误'}`, true);
+          });
+      },
+    };
+  }
+
   function startNewConversation(item, rowEl, sourceLabel = '文件卡片') {
     if (!item || !item.path) return Promise.resolve();
     const kindLabel = item.isDirectory ? '目录' : '文件';
@@ -1127,7 +1238,7 @@ function createActions({ rpc, notify }) {
         const meta = res && res._meta && res._meta['com.google.antigravity/message'];
         const convId = meta && typeof meta.conversationId === 'string' ? meta.conversationId : '';
         const suffix = convId ? `（${convId.slice(0, 8)}）` : '';
-        emit(`已针对此${kindLabel}新开后台对话${suffix}：${item.name}`);
+        emit(`已针对此${kindLabel}新开后台对话${suffix}：${item.name}`, false, buildOpenConversationToastOpts(convId));
         flashRow(rowEl);
       } catch (err) {
         emit(`新开对话失败：${err.message}`, true);
@@ -1187,7 +1298,7 @@ function createActions({ rpc, notify }) {
         const meta = res && res._meta && res._meta['com.google.antigravity/message'];
         const convId = meta && typeof meta.conversationId === 'string' ? meta.conversationId : '';
         const suffix = convId ? `（${convId.slice(0, 8)}）` : '';
-        emit(`已针对这 ${included.length} 项新开后台对话${suffix}`);
+        emit(`已针对这 ${included.length} 项新开后台对话${suffix}`, false, buildOpenConversationToastOpts(convId));
         if (triggerEl) {
           if (String(triggerEl.tagName || '').toUpperCase() === 'BUTTON') {
             flashButtonCopied(triggerEl);
@@ -1205,12 +1316,14 @@ function createActions({ rpc, notify }) {
 
   return {
     reveal,
+    revealMany,
     openFolder,
     previewInAuxPane,
     openDefault,
     openTerminal,
     copyFile,
     copyFiles,
+    copyImagePixels,
     copyText,
     showProperties,
     openInEditor,
@@ -1225,6 +1338,7 @@ function createActions({ rpc, notify }) {
 }
 
 window.WinExplorerUtils = {
+  getParentDirPath,
   normalizeUiPath,
   samePath,
   formatSize,

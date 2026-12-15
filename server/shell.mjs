@@ -495,9 +495,19 @@ function formatBatchPathResult(engine, res, { fallbackPaths = [], fallbackCount 
   };
 }
 
-export async function revealInSystemExplorer(targetPath) {
+export async function revealInSystemExplorer(targetPathOrPaths) {
   assertWindows();
-  const res = await winShell.send('reveal', { path: targetPath });
+  if (Array.isArray(targetPathOrPaths)) {
+    const list = requirePathList(targetPathOrPaths, '缺少要定位的文件路径');
+    const payload = list.length > 1 ? { path: list[0], paths: list } : { path: list[0] };
+    const res = await winShell.send('reveal', payload);
+    return {
+      engine: res.mode || (list.length > 1 ? 'shell_multi' : 'sh_select'),
+      count: res.count || list.length,
+      paths: Array.isArray(res.paths) ? res.paths : list,
+    };
+  }
+  const res = await winShell.send('reveal', { path: targetPathOrPaths });
   return { engine: res.mode || 'sh_select' };
 }
 
@@ -535,8 +545,17 @@ function formatClipboardHelperError(err) {
   if (/Clipboard image exceeds 32 MB limit/i.test(msg)) {
     return new Error('剪贴板图片体积超过 32 MB 上限');
   }
+  if (/Image file exceeds 25 MB limit/i.test(msg)) {
+    return new Error('图片文件体积超过 25 MB 上限');
+  }
   if (/Clipboard image dimensions exceed safety limit/i.test(msg)) {
     return new Error('剪贴板图片分辨率超过 6400 万像素上限');
+  }
+  if (/Unsupported or invalid image file/i.test(msg)) {
+    return new Error('不支持或已损坏的图片格式');
+  }
+  if (/^CLOUD_PLACEHOLDER:\s*/i.test(msg)) {
+    return new Error(msg.replace(/^CLOUD_PLACEHOLDER:\s*/i, '').trim() || '该文件为 OneDrive 仅联机占位文件，未下载到本地');
   }
   return err;
 }
@@ -568,15 +587,37 @@ export async function copyTextToSystemClipboard(text) {
   return { engine: 'win_clipboard' };
 }
 
-export async function readFilesFromSystemClipboard(imageDir = '', { preferText = false } = {}) {
+export async function copyImageToSystemClipboard(imagePath) {
+  assertWindows();
+  if (typeof imagePath !== 'string' || !imagePath.trim()) {
+    throw new Error('缺少图片文件路径');
+  }
+  const res = await sendClipboardAction('copy_image', { path: imagePath });
+  return {
+    engine: 'win_clipboard_image',
+    path: res.path || imagePath,
+    width: Number(res.width) || 0,
+    height: Number(res.height) || 0,
+    bytes: Number(res.bytes) || 0,
+    formats: Array.isArray(res.formats) ? res.formats : ['PNG', 'DIB'],
+  };
+}
+
+export async function readFilesFromSystemClipboard(
+  imageDir = '',
+  { preferText = false, imageNameStyle = '' } = {}
+) {
   assertWindows();
   const payload = { imageDir: imageDir || '' };
   if (preferText) payload.preferText = true;
+  if (imageNameStyle === 'timestamp') payload.imageNameStyle = 'timestamp';
   const res = await sendClipboardAction('get_clipboard_files', payload);
+  const paths = filterNonEmptyStrings(res.paths);
   return {
     engine: 'win_clipboard',
     kind: res.kind || 'empty',
-    paths: filterNonEmptyStrings(res.paths),
+    paths,
+    ...(res.kind === 'image' && paths[0] ? { path: paths[0] } : {}),
     text: typeof res.text === 'string' ? res.text : '',
     truncated: Boolean(res.truncated),
     dropEffect: res.dropEffect === 'move' ? 'move' : 'copy',

@@ -17,6 +17,7 @@ import { PASTED_IMAGE_RECENT_GRACE_MS, createQuestionStore, prunePastedImages } 
 import {
   compareTwoFiles,
   copyFilesToSystemClipboard,
+  copyImageToSystemClipboard,
   copyTextToSystemClipboard,
   createZipArchive,
   disposeActivePickers,
@@ -83,6 +84,7 @@ const shellApi = {
   openWithDefaultApp,
   openTerminalInDir,
   copyFilesToSystemClipboard,
+  copyImageToSystemClipboard,
   copyTextToSystemClipboard,
   readFilesFromSystemClipboard,
   pickLocalFiles,

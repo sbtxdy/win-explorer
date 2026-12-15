@@ -693,6 +693,22 @@ function bindToolbarEvents() {
       if (selected.length) compressBrowserItemsToZip(selected);
     });
   }
+  if (el.btnBatchZipCopy) {
+    el.btnBatchZipCopy.addEventListener('click', () => {
+      const selected = getSelectedItems();
+      if (selected.length) {
+        compressBrowserItemsToZip(selected, { copyToClipboard: true, triggerEl: el.btnBatchZipCopy });
+      }
+    });
+  }
+  if (el.btnBatchReveal) {
+    el.btnBatchReveal.addEventListener('click', () => {
+      const existing = getSelectedItems().filter((it) => it.exists !== false && !it.isBrokenLink);
+      if (existing.length > 1 && typeof actions.revealMany === 'function') {
+        actions.revealMany(existing, el.btnBatchReveal);
+      }
+    });
+  }
   if (el.btnBatchCompare) {
     el.btnBatchCompare.addEventListener('click', () => {
       const files = getSelectedItems().filter((it) => !it.isDirectory && it.exists !== false && !it.isBrokenLink);
@@ -714,6 +730,13 @@ function bindToolbarEvents() {
   bindBatchToolbarRovingTabindex();
 
   // Quick Look dialog events.
+  if (el.btnQlCopyImage) {
+    el.btnQlCopyImage.addEventListener('click', () => {
+      if (state.quickLookItem && typeof actions.copyImagePixels === 'function') {
+        actions.copyImagePixels(state.quickLookItem, el.btnQlCopyImage);
+      }
+    });
+  }
   if (el.btnQlPrev) {
     el.btnQlPrev.addEventListener('click', () => stepQuickLookItem(-1));
   }
@@ -815,6 +838,7 @@ function bindToolbarEvents() {
     cleanupActiveHtmlPreview();
     cleanupQuickLookZoomPan();
     state.quickLookItem = null;
+    if (el.btnQlCopyImage) el.btnQlCopyImage.style.display = 'none';
     el.quickLookDialog.classList.remove('is-compact');
     const clearClosedQuickLookDom = () => {
       if (closeSeq !== quickLookReqSeq || el.quickLookDialog.open || isSplitPreviewActive()) return;
@@ -1155,6 +1179,19 @@ function handleGlobalKeydown(e) {
         openAnchoredMenu(
           focusedChip,
           (x, y, options) => openRootContextMenu(root, focusedChip, x, y, options),
+          { offsetX: 8, offsetY: 2, scrollOptions: { block: 'nearest', inline: 'nearest' } }
+        );
+        return;
+      }
+    }
+    const focusedCrumb = closestShortcutTarget(e, '.crumb-btn');
+    if (focusedCrumb && el.breadcrumbs.contains(focusedCrumb)) {
+      const crumb = state.breadcrumbs.find((c) => samePath(c.path, focusedCrumb.dataset?.path));
+      if (crumb) {
+        e.preventDefault();
+        openAnchoredMenu(
+          focusedCrumb,
+          (x, y, options) => openBreadcrumbContextMenu(crumb, focusedCrumb, x, y, options),
           { offsetX: 8, offsetY: 2, scrollOptions: { block: 'nearest', inline: 'nearest' } }
         );
         return;

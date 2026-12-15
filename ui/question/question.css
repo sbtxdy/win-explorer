@@ -1441,6 +1441,10 @@
   margin-inline-start: auto;
 }
 
+.img-lightbox-actions .hdr-btn {
+  --icon-style-size: 13px;
+}
+
 @media (forced-colors: active) {
   .q-kind-badge {
     border: 1px solid CanvasText;

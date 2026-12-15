@@ -171,13 +171,16 @@ async function handleListDirectory(args, { stateStore, shell, browserService, re
   const showHidden = typeof args.showHidden === 'boolean' ? args.showHidden : appState.showHidden;
   const nextSortBy = VALID_SORT_BY.has(args.sortBy) ? args.sortBy : (appState.sortBy || 'name');
   const nextSortDir = args.sortDir === 'desc' ? 'desc' : args.sortDir === 'asc' ? 'asc' : (appState.sortDir || 'asc');
+  const offset = Number.isInteger(args.offset) && args.offset >= 0 ? args.offset : 0;
+  const limit = Number.isInteger(args.limit) && args.limit > 0 ? Math.min(5000, args.limit) : 800;
   const listOpts = {
     showHidden,
     sortBy: nextSortBy,
     sortDir: nextSortDir,
     query: args.query || '',
     recursive: Boolean(args.recursive),
-    limit: 800,
+    offset,
+    limit,
   };
 
   const hasExplicitPath = typeof args.path === 'string' && Boolean(args.path.trim());
@@ -473,6 +476,7 @@ async function handlePasteEntriesInner(args, { shell, remoteTimeoutMs = REMOTE_A
     return errorResult('粘贴目标路径不是文件夹');
   }
 
+  const destDir = destCheck.targetPath;
   let rawSources = collectRawInputPaths(args);
   let mode = args.mode === 'move' ? 'move' : args.mode === 'copy' ? 'copy' : null;
   let fromClipboard = false;
@@ -481,9 +485,32 @@ async function handlePasteEntriesInner(args, { shell, remoteTimeoutMs = REMOTE_A
     if (typeof shell.readFilesFromSystemClipboard !== 'function') {
       return errorResult('当前环境不支持读取剪贴板文件');
     }
-    const clip = await shell.readFilesFromSystemClipboard('', { preferText: false });
+    const clip = await shell.readFilesFromSystemClipboard(destDir, {
+      preferText: false,
+      imageNameStyle: 'timestamp',
+    });
+    if (clip && clip.kind === 'image') {
+      const clipImagePath = (typeof clip.path === 'string' && clip.path.trim())
+        ? clip.path.trim()
+        : (Array.isArray(clip.paths) && typeof clip.paths[0] === 'string' ? clip.paths[0].trim() : '');
+      if (clipImagePath) {
+        const savedPath = normalizePathValue(clipImagePath);
+        return {
+          content: [{ type: 'text', text: `已将剪贴板图片保存为 ${path.basename(savedPath)}` }],
+          structuredContent: {
+            ok: true,
+            mode: 'image',
+            destDir,
+            count: 1,
+            skipped: 0,
+            createdPaths: [savedPath],
+            highlightPath: savedPath,
+          },
+        };
+      }
+    }
     if (!clip || clip.kind !== 'files' || !Array.isArray(clip.paths) || clip.paths.length === 0) {
-      return errorResult('剪贴板中没有可粘贴的文件或文件夹');
+      return errorResult('剪贴板中没有可粘贴的文件、文件夹或图片');
     }
     rawSources = clip.paths;
     if (!mode) {
@@ -502,7 +529,6 @@ async function handlePasteEntriesInner(args, { shell, remoteTimeoutMs = REMOTE_A
   );
   if (!check.ok) return check.error;
 
-  const destDir = destCheck.targetPath;
   const meta = await shell.transferFiles(check.paths, destDir, {
     mode,
     renameOnCollision: args.renameOnCollision !== false,
@@ -628,15 +654,38 @@ async function handleCompressToZip(args, { shell, remoteTimeoutMs = REMOTE_ACTIO
   if (!dest.ok) return dest.error;
 
   const meta = await shell.createZipArchive(check.paths, dest.zipPath);
+  const zipPath = meta.path || dest.zipPath;
+  const entryCount = meta.entryCount || check.paths.length;
+  const wantCopy = Boolean(args.copyToClipboard);
+  let copiedToClipboard = false;
+  let clipboardError = '';
+  if (wantCopy) {
+    if (typeof shell.copyFilesToSystemClipboard === 'function') {
+      try {
+        await shell.copyFilesToSystemClipboard([zipPath], { cut: false });
+        copiedToClipboard = true;
+      } catch (err) {
+        clipboardError = err?.message || String(err);
+      }
+    } else {
+      clipboardError = '当前环境不支持复制文件到剪贴板';
+    }
+  }
+  const text = wantCopy
+    ? copiedToClipboard
+      ? `已打包生成 ${dest.zipName} 并复制到剪贴板（共 ${entryCount} 项）`
+      : `已打包生成 ${dest.zipName}（共 ${entryCount} 项），但复制到剪贴板失败：${clipboardError}`
+    : `已打包生成 ${dest.zipName}（共 ${entryCount} 项）`;
   return {
-    content: [{ type: 'text', text: `已打包生成 ${dest.zipName}（共 ${meta.entryCount || check.paths.length} 项）` }],
+    content: [{ type: 'text', text }],
     structuredContent: {
       ok: true,
-      path: meta.path || dest.zipPath,
+      path: zipPath,
       name: dest.zipName,
-      entryCount: meta.entryCount || check.paths.length,
+      entryCount,
       bytes: meta.bytes || 0,
       skipped: check.skipped,
+      ...(wantCopy ? { copiedToClipboard, ...(clipboardError ? { clipboardError } : {}) } : {}),
     },
   };
 }
@@ -1033,6 +1082,8 @@ export const BROWSER_TOOLS = [
           query: { type: 'string' },
           recursive: { type: 'boolean' },
           forceRefresh: { type: 'boolean' },
+          offset: { type: 'integer', description: '可选：分页偏移量（默认 0）' },
+          limit: { type: 'integer', description: '可选：每页返回条数（1-5000，默认 800）' },
         },
       },
       _meta: { ui: { visibility: ['app'] } },
@@ -1125,7 +1176,7 @@ export const BROWSER_TOOLS = [
     schema: {
       name: 'paste_entries',
       title: '粘贴文件或文件夹',
-      description: '从系统 CF_HDROP 剪贴板或指定路径列表，使用 Windows 原生 IFileOperation 复制或移动项目到目标目录。',
+      description: '从系统剪贴板（CF_HDROP 文件或位图/PNG 图片）或指定路径列表，使用 Windows 原生 IFileOperation 复制/移动项目，或将剪贴板图片保存为 PNG 到目标目录。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -1152,6 +1203,7 @@ export const BROWSER_TOOLS = [
           paths: { type: 'array', items: { type: 'string' } },
           destDir: { type: 'string' },
           archiveName: { type: 'string' },
+          copyToClipboard: { type: 'boolean', description: '可选：打包成功后同时将生成的 ZIP 文件复制到系统剪贴板' },
         },
       },
       _meta: { ui: { visibility: ['app'] } },

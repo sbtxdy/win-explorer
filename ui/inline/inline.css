@@ -1358,6 +1358,10 @@ button.diffstat.is-clickable[aria-expanded="true"] {
   flex-wrap: wrap;
 }
 
+.inline-lb-actions .hdr-btn {
+  --icon-style-size: 13px;
+}
+
 @media (forced-colors: active) {
   .status-dot,
   .status-badge::before {

@@ -58,6 +58,10 @@ export function createToolHarness(tmpDir, { drives } = {}) {
       calls.push(['copy_files', paths, opts]);
       return { engine: 'mock', count: paths.length, effect: opts?.cut ? 'move' : 'copy' };
     },
+    copyImageToSystemClipboard: async (imagePath) => {
+      calls.push(['copy_image', imagePath]);
+      return { engine: 'mock', path: imagePath, width: 1, height: 1, bytes: 68, formats: ['PNG', 'DIB'] };
+    },
     copyTextToSystemClipboard: async (text) => {
       calls.push(['copy_text', text]);
       return { engine: 'mock' };

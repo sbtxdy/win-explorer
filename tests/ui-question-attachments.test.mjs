@@ -1236,3 +1236,70 @@ test('WP-2B-3: Lightbox supports multi-image navigation, 2-up side-by-side compa
   assert.equal(lbImgB.getAttribute('src'), null);
   assert.equal(lbImgB.style.display, 'none');
 });
+
+test('question reference image lightbox exposes 复制图片 calling copy_image_to_clipboard with active path and clear status feedback', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  answerInitialize(env, { message: {}, updateModelContext: {} });
+  await flush();
+
+  const el = (id) => env.elements.get(id);
+  const img1 = { name: 'before.png', path: 'D:\\imgs\\before.png', exists: true, size: 1024, ext: '.png', thumbDataUrl: 'data:image/png;base64,AA==' };
+  const img2 = { name: 'after.png', path: 'D:\\imgs\\after.png', exists: true, size: 2048, ext: '.png', thumbDataUrl: 'data:image/png;base64,BB==' };
+
+  emitToolResult(env, {
+    card: {
+      cardId: 'qcard_lb_copy_img_01',
+      title: '灯箱复制图片测试',
+      files: [img1, img2],
+      questions: [{ id: 'q1', prompt: '确认截图', type: 'text' }],
+    },
+    submission: null,
+  });
+  const initReq = env.posted.findLast((m) => m.params?.name === 'get_question_state');
+  if (initReq) {
+    reply(env, initReq.id, { structuredContent: { submission: null } });
+    await flush();
+  }
+
+  // Open lightbox on before.png -> click 复制图片 -> calls copy_image_to_clipboard with img1.path.
+  el('ref-files-list').querySelector('.file-chip-thumb-btn').click();
+  assert.equal(el('img-lightbox').open, true);
+
+  const copyImgBtn = el('img-lightbox').querySelector('.img-lightbox-copy-img-btn');
+  assert.ok(copyImgBtn, 'question lightbox must render 复制图片 button');
+  assert.equal(copyImgBtn.textContent, '复制图片');
+  assert.equal(copyImgBtn.title, '复制图片像素到剪贴板');
+
+  copyImgBtn.click();
+  const req1 = env.posted.filter((m) => m.params?.name === 'copy_image_to_clipboard').at(-1);
+  assert.ok(req1, 'clicking 复制图片 must call copy_image_to_clipboard');
+  assert.equal(req1.params.arguments.path, img1.path);
+
+  reply(env, req1.id, {
+    structuredContent: { ok: true, path: img1.path, width: 1024, height: 768, formats: ['PNG', 'DIB'] },
+  });
+  await flush();
+  assert.equal(copyImgBtn.classList.contains('is-copied'), true);
+  assert.ok(el('img-lightbox-status').textContent.length > 0);
+  assert.equal(el('img-lightbox-status').classList.contains('error'), false);
+
+  // Switch to after.png and enter 2-up compare mode -> copies active primary image (after.png) and handles errors gracefully.
+  el('btn-lightbox-next').click();
+  el('btn-lightbox-compare').click();
+  assert.equal(copyImgBtn.title, '复制左侧当前图片像素到剪贴板');
+
+  copyImgBtn.click();
+  const req2 = env.posted.filter((m) => m.params?.name === 'copy_image_to_clipboard').at(-1);
+  assert.ok(req2 && req2.id !== req1.id);
+  assert.equal(req2.params.arguments.path, img2.path);
+
+  reply(env, req2.id, { isError: true, content: [{ type: 'text', text: '无法解码图片' }] });
+  await flush();
+  assert.equal(el('img-lightbox-status').classList.contains('error'), true);
+  assert.match(el('img-lightbox-status').textContent, /无法解码图片/);
+
+  // Closing lightbox resets button title back to single-image mode.
+  el('btn-lightbox-close').click();
+  assert.equal(el('img-lightbox').open, false);
+  assert.equal(copyImgBtn.title, '复制图片像素到剪贴板');
+});

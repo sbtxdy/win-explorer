@@ -1,6 +1,70 @@
+import { win32 as path } from 'node:path';
+import { copyImageToSystemClipboard } from '../shell.mjs';
 import { requireExistingFile, requireExistingPath, resolveBatchExistingPaths } from './common.mjs';
 
+const MAX_REVEAL_PATHS = 100;
+
 async function handleRevealInExplorer(args, { shell }) {
+  if (Array.isArray(args.paths) && args.paths.length > 1) {
+    const batch = await resolveBatchExistingPaths(
+      { paths: args.paths.slice(0, MAX_REVEAL_PATHS) },
+      { shell, literalOnly: false }
+    );
+    if (batch.ok && batch.paths.length > 1) {
+      const firstParent = path.dirname(batch.paths[0]).toLowerCase();
+      const sameDirPaths = batch.paths.filter((p) => {
+        const parent = path.dirname(p);
+        return parent && parent.toLowerCase() === firstParent && parent.toLowerCase() !== p.toLowerCase();
+      });
+      if (sameDirPaths.length > 1) {
+        const meta = await shell.revealInSystemExplorer(sameDirPaths);
+        const revealedPaths = Array.isArray(meta?.paths) && meta.paths.length > 0 ? meta.paths : sameDirPaths;
+        const count = meta?.count || revealedPaths.length;
+        return {
+          content: [{ type: 'text', text: `已在资源管理器中定位高亮 ${count} 项` }],
+          structuredContent: {
+            ok: true,
+            path: revealedPaths[0],
+            paths: revealedPaths,
+            count,
+            action: 'reveal',
+            ...meta,
+          },
+        };
+      }
+      const singleTarget = sameDirPaths[0] || batch.paths[0];
+      const meta = await shell.revealInSystemExplorer(singleTarget);
+      return {
+        content: [{ type: 'text', text: `已在资源管理器中定位显示：${singleTarget}` }],
+        structuredContent: {
+          ok: true,
+          path: singleTarget,
+          paths: [singleTarget],
+          count: 1,
+          action: 'reveal',
+          ...meta,
+        },
+      };
+    }
+    if (batch.ok && batch.paths.length === 1) {
+      const singleTarget = batch.paths[0];
+      const meta = await shell.revealInSystemExplorer(singleTarget);
+      return {
+        content: [{ type: 'text', text: `已在资源管理器中定位显示：${singleTarget}` }],
+        structuredContent: {
+          ok: true,
+          path: singleTarget,
+          paths: [singleTarget],
+          count: 1,
+          action: 'reveal',
+          ...meta,
+        },
+      };
+    }
+    if (typeof args.path !== 'string' || !args.path.trim()) {
+      return batch.error;
+    }
+  }
   const check = await requireExistingPath(args.path, '文件或目录不存在', { shell });
   if (!check.ok) return check.error;
   const meta = await shell.revealInSystemExplorer(check.targetPath);
@@ -140,6 +204,29 @@ async function handleCopyTextToClipboard(args, { shell }) {
   };
 }
 
+async function handleCopyImageToClipboard(args, { shell }) {
+  const check = await requireExistingFile(args.path, {
+    notFoundPrefix: '图片文件不存在',
+    dirError: '目标是文件夹，无法作为图片复制',
+    shell,
+  });
+  if (!check.ok) return check.error;
+  const copyImg = typeof shell?.copyImageToSystemClipboard === 'function'
+    ? shell.copyImageToSystemClipboard
+    : copyImageToSystemClipboard;
+  const meta = await copyImg(check.targetPath);
+  const dimText = meta?.width && meta?.height ? `（${meta.width}×${meta.height}）` : '';
+  return {
+    content: [{ type: 'text', text: `已复制图片像素到剪贴板${dimText}` }],
+    structuredContent: {
+      ok: true,
+      path: check.targetPath,
+      action: 'copy_image',
+      ...meta,
+    },
+  };
+}
+
 export const SHELL_TOOLS = [
   {
     schema: {
@@ -150,6 +237,11 @@ export const SHELL_TOOLS = [
         type: 'object',
         properties: {
           path: { type: 'string', description: '文件或目录绝对路径' },
+          paths: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '可选：同目录下需要一次高亮选中的多个绝对路径',
+          },
         },
         required: ['path'],
       },
@@ -284,5 +376,19 @@ export const SHELL_TOOLS = [
       _meta: { ui: { visibility: ['app'] } },
     },
     handler: handleCopyTextToClipboard,
+  },
+  {
+    schema: {
+      name: 'copy_image_to_clipboard',
+      title: '复制图片像素到系统剪贴板',
+      description: '将本地图片以 PNG 与 DIB 双格式写入 Windows 系统剪贴板（保留透明通道并自动校正 EXIF 方向）。',
+      inputSchema: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+        required: ['path'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleCopyImageToClipboard,
   },
 ];

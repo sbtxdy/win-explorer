@@ -1,4 +1,140 @@
 let filterIndicatorEl = null;
+let elBtnRevealSelected = null;
+let elBtnInlineLbCopyImg = null;
+
+function getInlineParentDirKey(item) {
+  if (!item) return '';
+  if (typeof item.parentDir === 'string' && item.parentDir.trim()) {
+    return normalizeUiPath(item.parentDir.trim());
+  }
+  const raw = String(item.path || '').trim().replace(/\//g, '\\').replace(/\\+$/, '');
+  if (!raw) return '';
+  const idx = raw.lastIndexOf('\\');
+  if (idx < 0) return '';
+  if (idx === 2 && /^[a-zA-Z]:/.test(raw)) {
+    return raw.slice(0, 3).toLowerCase();
+  }
+  if (idx === 0) return '\\';
+  return normalizeUiPath(raw.slice(0, idx));
+}
+
+function getSameDirRevealableItems(items) {
+  const existing = [];
+  const seen = new Set();
+  for (const it of items || []) {
+    if (!it || !it.path || it.exists === false || it.isBrokenLink) continue;
+    const norm = normalizeUiPath(it.path);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    existing.push(it);
+  }
+  if (existing.length < 2) return [];
+  const firstParent = getInlineParentDirKey(existing[0]);
+  if (!firstParent) return [];
+  for (let i = 1; i < existing.length; i += 1) {
+    if (getInlineParentDirKey(existing[i]) !== firstParent) return [];
+  }
+  return existing;
+}
+
+function ensureInlineRevealSelectedBtn() {
+  if (elBtnRevealSelected) return elBtnRevealSelected;
+  const headerActions = elBtnCopyFiles?.parentElement || elCard?.querySelector?.('.header-actions');
+  if (!headerActions) return null;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'hdr-btn btn-reveal-selected';
+  btn.dataset.iconStart = 'locate';
+  btn.style.display = 'none';
+  btn.title = '在资源管理器中同时定位已选同目录项目';
+  setScopedButtonLabel(btn, '定位', '');
+  if (elBtnCopyFiles && elBtnCopyFiles.parentElement === headerActions) {
+    headerActions.insertBefore(btn, elBtnCopyFiles);
+  } else {
+    headerActions.appendChild(btn);
+  }
+  elBtnRevealSelected = btn;
+  return btn;
+}
+
+function ensureInlineLbCopyImageBtn() {
+  if (elBtnInlineLbCopyImg) return elBtnInlineLbCopyImg;
+  const actionsWrap = elBtnInlineLbCopy?.parentElement || elInlineLightbox?.querySelector?.('.inline-lb-actions');
+  if (!actionsWrap) return null;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'hdr-btn inline-lb-copy-img-btn';
+  btn.dataset.iconStart = 'copy';
+  btn.textContent = '复制图片';
+  btn.title = '复制图片像素到剪贴板';
+  btn.setAttribute('aria-label', '复制图片像素到剪贴板');
+  if (elBtnInlineLbCopy && elBtnInlineLbCopy.parentElement === actionsWrap) {
+    actionsWrap.insertBefore(btn, elBtnInlineLbCopy);
+  } else {
+    actionsWrap.appendChild(btn);
+  }
+  elBtnInlineLbCopyImg = btn;
+  return btn;
+}
+
+function openInlineItemContextMenu({ item, rowEl, clientX, clientY, options }) {
+  const caps = rpc.getHostCapabilities();
+  const entries = window.WinExplorerItemUi.buildItemContextMenu({
+    item,
+    rowEl,
+    mode: 'inline',
+    canPreview: rpc.canPreview(),
+    canAttach: Boolean(caps && caps.updateModelContext),
+    canStartNewChat: Boolean(caps && caps.message),
+    actions,
+    ...getDiffMenuOptions(item),
+  });
+
+  const itemKey = inlineItemKey(item);
+  const checkedItems = state.checkedPaths.has(itemKey) ? getVisibleCheckedItems() : [];
+  const sameDirRevealItems = getSameDirRevealableItems(checkedItems);
+  if (sameDirRevealItems.length >= 2) {
+    const count = sameDirRevealItems.length;
+    let patchedReveal = false;
+    for (const entry of entries) {
+      if (entry && entry.type === 'bar' && Array.isArray(entry.items)) {
+        for (const barItem of entry.items) {
+          if (barItem && barItem.label === '定位') {
+            barItem.title = `在资源管理器中同时定位已选 ${count} 项`;
+            barItem.action = () => actions.revealMany(sameDirRevealItems, rowEl);
+            patchedReveal = true;
+            break;
+          }
+        }
+      } else if (!patchedReveal && entry && entry.icon === 'locate' && typeof entry.action === 'function') {
+        entry.label = `定位已选 ${count} 项`;
+        entry.action = () => actions.revealMany(sameDirRevealItems, rowEl);
+        patchedReveal = true;
+      }
+      if (patchedReveal) break;
+    }
+  }
+
+  const exists = item && item.exists !== false;
+  const broken = Boolean(item && item.isBrokenLink);
+  if (exists && !broken && isImageFile(item) && !entries.some((e) => e && e.label === '复制图片像素')) {
+    const copyImgEntry = {
+      label: '复制图片像素',
+      icon: 'image',
+      action: () => actions.copyImagePixels(item, rowEl),
+    };
+    const copyFileIdx = entries.findIndex((e) => e && (e.label === '复制文件' || e.label === '复制文件夹'));
+    if (copyFileIdx >= 0) {
+      entries.splice(copyFileIdx + 1, 0, copyImgEntry);
+    } else {
+      const mdIdx = entries.findIndex((e) => e && e.label === '复制 Markdown 链接');
+      if (mdIdx >= 0) entries.splice(mdIdx + 1, 0, copyImgEntry);
+      else entries.push(copyImgEntry);
+    }
+  }
+
+  ctxMenu.open(clientX, clientY, window.WinExplorerItemUi.compactMenuSeparators(entries), options);
+}
 
 function ensureFilterIndicator() {
   if (!filterIndicatorEl) {
@@ -452,7 +588,7 @@ function createInlineRow(item, { grouped = false } = {}) {
     e.preventDefault();
     e.stopPropagation();
     selectInlineRowByPath(itemKey, false);
-    openItemContextMenu({ ctxMenu, rpc, actions, item, rowEl: row, clientX: e.clientX, clientY: e.clientY, ...getDiffMenuOptions(item) });
+    openInlineItemContextMenu({ item, rowEl: row, clientX: e.clientX, clientY: e.clientY });
   });
 
   return row;
@@ -1229,10 +1365,12 @@ function syncInlineHeaderAndCounts(viewState) {
     }
   }
 
+  const revealSelectedBtn = ensureInlineRevealSelectedBtn();
   const checkedVisibilityChanged = (checkedCount > 0) !== (lastCheckedCount > 0);
   const hdrFlipBtns = [
     elBtnAttachAll,
     elBtnChatSelected,
+    revealSelectedBtn,
     elBtnCopyFiles,
     elBtnCopyAll,
     elBtnToggleAllDiffs,
@@ -1247,6 +1385,7 @@ function syncInlineHeaderAndCounts(viewState) {
 
   const isSingleUnchecked = totalAll === 1 && checkedCount === 0 && !isFiltered;
   const existingUniqueCount = dedupeItemPaths(existingScope).length;
+  const sameDirRevealItems = checkedCount >= 2 ? getSameDirRevealableItems(checkedItems) : [];
   elBtnClearCheck.style.display = checkedCount > 0 ? 'inline-flex' : 'none';
   if (elBtnStageSelected) {
     const stageableCount = checkedCount > 0 ? checkedItems.filter(canStageItem).length : 0;
@@ -1263,6 +1402,14 @@ function syncInlineHeaderAndCounts(viewState) {
   elBtnAttachAll.style.display = Boolean(caps && caps.updateModelContext) && actionScope.length > 0 ? 'inline-flex' : 'none';
   if (elBtnChatSelected) {
     elBtnChatSelected.style.display = Boolean(caps && caps.message) && checkedCount >= 2 ? 'inline-flex' : 'none';
+  }
+  if (revealSelectedBtn) {
+    const showBatchReveal = sameDirRevealItems.length >= 2;
+    setScopedButtonLabel(revealSelectedBtn, '定位', showBatchReveal ? `（已选 ${sameDirRevealItems.length}）` : '');
+    revealSelectedBtn.style.display = showBatchReveal ? 'inline-flex' : 'none';
+    revealSelectedBtn.title = showBatchReveal
+      ? `在资源管理器中同时定位并选中这 ${sameDirRevealItems.length} 项`
+      : '在资源管理器中同时定位已选同目录项目';
   }
   setScopedButtonLabel(elBtnCopyFiles, '复制文件', checkedCount > 0 ? `（已选 ${existingUniqueCount}）` : (isSingleUnchecked ? '' : `（${scopeLabel}）`));
   elBtnCopyFiles.style.display = existingUniqueCount > 0 ? 'inline-flex' : 'none';

@@ -10,6 +10,7 @@ import {
   appendFriendlyWin32Hint,
   collectFallbackDriveLetters,
   copyFilesToSystemClipboard,
+  copyImageToSystemClipboard,
   copyTextToSystemClipboard,
   disposeActivePickers,
   getCachedWindowsDrives,
@@ -1031,4 +1032,78 @@ test('pickLocalFiles passes initialDir, enables DPI awareness + cursor screen po
   } finally {
     disposeActivePickers();
   }
+});
+
+test('Batch 3 UX tail shell wrappers: multi-path revealInSystemExplorer, copyImageToSystemClipboard, and imageNameStyle forwarding', async (t) => {
+  if (process.platform !== 'win32') return t.skip('Windows shell actions');
+  const sent = [];
+  t.mock.method(winShell, 'send', async (action, payload) => {
+    sent.push([action, payload]);
+    if (action === 'reveal') {
+      return payload.paths
+        ? { ok: true, mode: 'shell_multi', count: payload.paths.length, paths: payload.paths }
+        : { ok: true, mode: 'sh_select', count: 1, paths: [payload.path] };
+    }
+    if (action === 'copy_image') {
+      return { ok: true, path: payload.path, width: 320, height: 180, bytes: 4096, formats: ['PNG', 'DIB'] };
+    }
+    if (action === 'get_clipboard_files') {
+      return { ok: true, kind: 'image', paths: ['C:\\dir\\pasted-20261215-120000.png'], text: '', truncated: false };
+    }
+    return { ok: true };
+  });
+
+  // 1) revealInSystemExplorer accepts string (backwards compat) and string[] (multi-path)
+  const singleReveal = await revealInSystemExplorer('C:\\dir\\a.txt');
+  assert.deepEqual(singleReveal, { engine: 'sh_select' });
+
+  const multiReveal = await revealInSystemExplorer(['C:\\dir\\a.txt', 'C:\\dir\\b.txt']);
+  assert.deepEqual(multiReveal, {
+    engine: 'shell_multi',
+    count: 2,
+    paths: ['C:\\dir\\a.txt', 'C:\\dir\\b.txt'],
+  });
+
+  const singleArrReveal = await revealInSystemExplorer(['C:\\dir\\only.txt']);
+  assert.equal(singleArrReveal.engine, 'sh_select');
+  assert.equal(singleArrReveal.count, 1);
+
+  await assert.rejects(() => revealInSystemExplorer([]), /缺少要定位的文件路径/);
+
+  // 2) copyImageToSystemClipboard sends copy_image and validates empty path
+  const imgMeta = await copyImageToSystemClipboard('C:\\dir\\shot.png');
+  assert.deepEqual(imgMeta, {
+    engine: 'win_clipboard_image',
+    path: 'C:\\dir\\shot.png',
+    width: 320,
+    height: 180,
+    bytes: 4096,
+    formats: ['PNG', 'DIB'],
+  });
+  await assert.rejects(() => copyImageToSystemClipboard('   '), /缺少图片文件路径/);
+
+  // 3) readFilesFromSystemClipboard forwards imageNameStyle='timestamp' and exposes path for kind='image'
+  const clipImg = await readFilesFromSystemClipboard('C:\\dir', { preferText: false, imageNameStyle: 'timestamp' });
+  assert.equal(clipImg.kind, 'image');
+  assert.equal(clipImg.path, 'C:\\dir\\pasted-20261215-120000.png');
+  assert.deepEqual(clipImg.paths, ['C:\\dir\\pasted-20261215-120000.png']);
+
+  assert.deepEqual(sent, [
+    ['reveal', { path: 'C:\\dir\\a.txt' }],
+    ['reveal', { path: 'C:\\dir\\a.txt', paths: ['C:\\dir\\a.txt', 'C:\\dir\\b.txt'] }],
+    ['reveal', { path: 'C:\\dir\\only.txt' }],
+    ['copy_image', { path: 'C:\\dir\\shot.png' }],
+    ['get_clipboard_files', { imageDir: 'C:\\dir', imageNameStyle: 'timestamp' }],
+  ]);
+
+  // 4) copyImageToSystemClipboard translates helper error messages into friendly Chinese errors
+  t.mock.method(winShell, 'send', async () => {
+    throw new Error('Image file exceeds 25 MB limit');
+  });
+  await assert.rejects(() => copyImageToSystemClipboard('C:\\dir\\huge.png'), /25 MB 上限/);
+
+  t.mock.method(winShell, 'send', async () => {
+    throw new Error('Unsupported or invalid image file');
+  });
+  await assert.rejects(() => copyImageToSystemClipboard('C:\\dir\\bad.txt'), /不支持或已损坏的图片格式/);
 });

@@ -679,7 +679,10 @@ if (elBtnLightboxNext) {
   elBtnLightboxNext.addEventListener('click', () => stepLightboxImage(1));
 }
 if (elBtnLightboxCompare) {
-  elBtnLightboxCompare.addEventListener('click', () => toggleLightboxCompare());
+  elBtnLightboxCompare.addEventListener('click', () => {
+    toggleLightboxCompare();
+    syncQuestionLightboxCopyImageBtn();
+  });
 }
 elBtnLightboxClose.addEventListener('click', () => closeModalDialog(elLightbox));
 if (elBtnLightboxPreview) {
@@ -693,6 +696,21 @@ elBtnLightboxReveal.addEventListener('click', () => {
 elBtnLightboxOpen.addEventListener('click', () => {
   if (state.lightboxItem) actions.openDefault(state.lightboxItem.path);
 });
+const lightboxCopyImgBtn = ensureQuestionLightboxCopyImageBtn();
+if (lightboxCopyImgBtn) {
+  lightboxCopyImgBtn.addEventListener('click', async () => {
+    const currentItem = state.lightboxItem;
+    if (!currentItem || !currentItem.path) return;
+    try {
+      const ok = await actions.copyImagePixels(currentItem, lightboxCopyImgBtn);
+      if (ok && !lightboxCopyImgBtn.classList.contains('is-copied')) {
+        flashButtonCopied(lightboxCopyImgBtn);
+      }
+    } catch (err) {
+      showLightboxStatus(`复制图片失败：${err?.message || '未知错误'}`, true);
+    }
+  });
+}
 if (elBtnLightboxCopy) {
   elBtnLightboxCopy.addEventListener('click', async () => {
     if (!state.lightboxItem) return;
@@ -729,6 +747,7 @@ elLightbox.addEventListener('keydown', (e) => {
 });
 elLightbox.addEventListener('close', () => {
   resetLightboxStateOnClose();
+  syncQuestionLightboxCopyImageBtn();
   clearLightboxStatus();
   const seq = ++lightboxCloseSeq;
   if (!sizeReporter) return;

@@ -1102,3 +1102,143 @@ test('browser regressions: null previewPaneWidth fallback, split-pane focus reco
     'focus lost inside split #preview-pane must recover to #preview-pane'
   );
 });
+
+test('Batch 3 UX tail: >800 listing load-more pagination appends deduped entries, preserves scroll/selection, and drops stale pages', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} }, { theme: 'light' });
+  await flush();
+
+  const page1 = [
+    { name: 'item-1.txt', path: 'D:\\huge\\item-1.txt', isDirectory: false, exists: true, size: 10, mtimeMs: 100, ext: '.txt' },
+    { name: 'item-2.txt', path: 'D:\\huge\\item-2.txt', isDirectory: false, exists: true, size: 20, mtimeMs: 101, ext: '.txt' },
+    { name: 'item-3.txt', path: 'D:\\huge\\item-3.txt', isDirectory: false, exists: true, size: 30, mtimeMs: 102, ext: '.txt' },
+  ];
+  const page2 = [
+    { name: 'item-3.txt', path: 'D:\\huge\\item-3.txt', isDirectory: false, exists: true, size: 30, mtimeMs: 102, ext: '.txt' },
+    { name: 'item-4.txt', path: 'D:\\huge\\item-4.txt', isDirectory: false, exists: true, size: 40, mtimeMs: 103, ext: '.txt' },
+    { name: 'item-5.txt', path: 'D:\\huge\\item-5.txt', isDirectory: false, exists: true, size: 50, mtimeMs: 104, ext: '.txt' },
+  ];
+
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\huge',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'huge', path: 'D:\\huge' }],
+      entries: page1,
+      totalCount: 5,
+      truncated: true,
+      hasMore: true,
+      offset: 0,
+      limit: 800,
+    },
+    roots: [{ label: 'D:', path: 'D:\\', category: 'drive', badge: '磁盘' }],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  await flush();
+
+  const listEl = el('list-container');
+  const moreBtn = listEl.querySelector('.list-load-more-btn');
+  assert.ok(moreBtn, 'truncated listing must render load-more button');
+  assert.equal(moreBtn.textContent, '加载更多（已显示 3 / 5 项）');
+
+  // Preserve scrollTop & selection across pagination append.
+  listEl.querySelectorAll('.file-row')[1].dispatch('click');
+  listEl.scrollTop = 180;
+
+  // Duplicate clicks while in flight issue only ONE list_directory request with offset=3, limit=800.
+  const listCountBefore = env.posted.filter((m) => m.params?.name === 'list_directory').length;
+  moreBtn.click();
+  moreBtn.click();
+  const loadMoreReqs = env.posted.filter((m) => m.params?.name === 'list_directory').slice(listCountBefore);
+  assert.equal(loadMoreReqs.length, 1, 'concurrent load-more clicks must be deduplicated');
+  assert.equal(loadMoreReqs[0].params.arguments.path, 'D:\\huge');
+  assert.equal(loadMoreReqs[0].params.arguments.offset, 3);
+  assert.equal(loadMoreReqs[0].params.arguments.limit, 800);
+  assert.equal(moreBtn.disabled, true);
+
+  reply(env, loadMoreReqs[0].id, {
+    structuredContent: {
+      mode: 'directory',
+      listing: {
+        currentPath: 'D:\\huge',
+        parentPath: 'D:\\',
+        entries: page2,
+        totalCount: 5,
+        truncated: false,
+        hasMore: false,
+        offset: 3,
+        limit: 800,
+      },
+    },
+  });
+  await flush();
+
+  const rowsAfter = listEl.querySelectorAll('.file-row');
+  assert.equal(rowsAfter.length, 5, 'load-more must append deduped entries');
+  assert.equal(listEl.querySelector('.list-load-more-btn'), null, 'footer button must disappear once hasMore is false');
+  assert.equal(listEl.scrollTop, 180, 'scrollTop must be preserved on load-more append');
+  assert.equal(listEl.querySelector('.file-row.selected')?.dataset.path, 'D:\\huge\\item-2.txt');
+  assert.equal(el('count-text').textContent, '5 项');
+
+  // Stale load-more response arriving after navigating away must be discarded cleanly.
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\huge',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'huge', path: 'D:\\huge' }],
+      entries: page1,
+      totalCount: 1000,
+      truncated: true,
+      hasMore: true,
+      offset: 0,
+      limit: 800,
+    },
+    roots: [{ label: 'D:', path: 'D:\\', category: 'drive', badge: '磁盘' }],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  await flush();
+
+  listEl.querySelector('.list-load-more-btn').click();
+  const staleMoreReq = env.posted.findLast((m) => m.params?.name === 'list_directory');
+  assert.equal(staleMoreReq.params.arguments.offset, 3);
+
+  // Navigate to D:\ while load-more is in flight.
+  el('btn-up').click();
+  const upReq = env.posted.findLast((m) => m.params?.name === 'list_directory');
+  reply(env, upReq.id, {
+    structuredContent: {
+      mode: 'directory',
+      listing: {
+        currentPath: 'D:\\',
+        parentPath: null,
+        breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }],
+        entries: [{ name: 'only.txt', path: 'D:\\only.txt', isDirectory: false, exists: true, size: 1, mtimeMs: 1, ext: '.txt' }],
+        totalCount: 1,
+        truncated: false,
+        hasMore: false,
+      },
+    },
+  });
+  await flush();
+
+  // Late response from stale load-more must NOT append D:\huge items into D:\.
+  reply(env, staleMoreReq.id, {
+    structuredContent: {
+      mode: 'directory',
+      listing: {
+        currentPath: 'D:\\huge',
+        parentPath: 'D:\\',
+        entries: page2,
+        totalCount: 1000,
+        truncated: true,
+        hasMore: true,
+      },
+    },
+  });
+  await flush();
+  assert.equal(listEl.querySelectorAll('.file-row').length, 1);
+  assert.equal(listEl.querySelector('.file-row').dataset.path, 'D:\\only.txt');
+});

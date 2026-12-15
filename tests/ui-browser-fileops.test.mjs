@@ -1348,3 +1348,184 @@ test('Batch 3C browser: new file, cut/paste, compress ZIP, compare 2 files, Alt+
   assert.equal(afterEmptyPaste.length, beforeEmptyPaste + 1, 'Ctrl+V in empty dir must trigger paste_entries');
   assert.equal(afterEmptyPaste.at(-1).params.arguments.destDir, 'D:\\empty-dir');
 });
+
+test('Batch 3 UX tail: ZIP+copy, clipboard image paste, same-dir revealMany, and toast open-conversation action', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {}, message: {}, openLink: {} }, { theme: 'dark' });
+  await flush();
+
+  const fileA = { name: 'a.txt', path: 'D:\\work\\a.txt', isDirectory: false, exists: true, size: 100, mtimeMs: 1000, ext: '.txt' };
+  const fileB = { name: 'b.txt', path: 'D:\\work\\b.txt', isDirectory: false, exists: true, size: 200, mtimeMs: 2000, ext: '.txt' };
+  const makeDirPayload = (entries = [fileA, fileB]) => ({
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\work',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'work', path: 'D:\\work' }],
+      entries,
+      totalCount: entries.length,
+      truncated: false,
+    },
+    roots: [{ label: 'D:', path: 'D:\\', category: 'drive', badge: '磁盘' }],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  emitToolResult(env, makeDirPayload());
+  await flush();
+
+  // 1) Multi-select same-dir items -> batch bar shows ZIP+copy & revealMany, context menu exposes both.
+  const rows = el('list-container').querySelectorAll('.file-row');
+  rows[0].dispatch('click');
+  rows[1].dispatch('click', { ctrlKey: true });
+  assert.equal(el('btn-batch-zip-copy').style.display, 'inline-flex');
+  assert.equal(el('btn-batch-reveal').style.display, 'inline-flex');
+
+  // Batch bar "打包并复制" sends compress_to_zip with copyToClipboard: true, reloads & highlights .zip.
+  el('btn-batch-zip-copy').click();
+  const zipCopyReq = env.posted.findLast((m) => m.params?.name === 'compress_to_zip');
+  assert.deepEqual([...zipCopyReq.params.arguments.paths], ['D:\\work\\a.txt', 'D:\\work\\b.txt']);
+  assert.equal(zipCopyReq.params.arguments.destDir, 'D:\\work');
+  assert.equal(zipCopyReq.params.arguments.copyToClipboard, true);
+  reply(env, zipCopyReq.id, {
+    structuredContent: {
+      ok: true,
+      name: 'work.zip',
+      path: 'D:\\work\\work.zip',
+      entryCount: 2,
+      copiedToClipboard: true,
+    },
+  });
+  await flush();
+  assert.match(el('toast').textContent, /已打包生成 work\.zip.*并复制到剪贴板/);
+  assert.equal(el('toast').classList.contains('error'), false);
+  const zipFile = { name: 'work.zip', path: 'D:\\work\\work.zip', isDirectory: false, exists: true, size: 512, mtimeMs: 3000, ext: '.zip' };
+  const reloadAfterZip = env.posted.findLast((m) => m.params?.name === 'list_directory');
+  reply(env, reloadAfterZip.id, { structuredContent: makeDirPayload([fileA, fileB, zipFile]) });
+  await flush();
+  assert.equal(el('list-container').querySelector('.file-row.selected')?.dataset.path, 'D:\\work\\work.zip');
+
+  // Fallback error toast when copiedToClipboard === false (triggered via multi-select context menu).
+  const rows2 = el('list-container').querySelectorAll('.file-row');
+  rows2[0].dispatch('click');
+  rows2[1].dispatch('click', { ctrlKey: true });
+  rows2[0].dispatch('contextmenu', { clientX: 24, clientY: 24, preventDefault() {}, stopPropagation() {} });
+  const zipCopyMenuItem = Array.from(el('ctx-menu').querySelectorAll('.ctx-menuitem')).find((b) =>
+    b.textContent.includes('打包为 ZIP 并复制到剪贴板')
+  );
+  assert.ok(zipCopyMenuItem, 'multi-select context menu must expose ZIP+copy item');
+  zipCopyMenuItem.click();
+  const zipCopyReq2 = env.posted.findLast((m) => m.params?.name === 'compress_to_zip');
+  assert.equal(zipCopyReq2.params.arguments.copyToClipboard, true);
+  reply(env, zipCopyReq2.id, {
+    structuredContent: {
+      ok: true,
+      name: 'work-2.zip',
+      path: 'D:\\work\\work-2.zip',
+      entryCount: 2,
+      copiedToClipboard: false,
+    },
+  });
+  await flush();
+  assert.match(el('toast').textContent, /复制到剪贴板失败/);
+  assert.equal(el('toast').classList.contains('error'), true);
+  const reloadAfterZip2 = env.posted.findLast((m) => m.params?.name === 'list_directory');
+  reply(env, reloadAfterZip2.id, { structuredContent: makeDirPayload([fileA, fileB]) });
+  await flush();
+
+  // 2) Same-dir multi-select "在资源管理器中定位" calls reveal_in_explorer with paths[].
+  const rows3 = el('list-container').querySelectorAll('.file-row');
+  rows3[0].dispatch('click');
+  rows3[1].dispatch('click', { ctrlKey: true });
+  el('btn-batch-reveal').click();
+  const revealManyReq = env.posted.findLast((m) => m.params?.name === 'reveal_in_explorer');
+  assert.equal(revealManyReq.params.arguments.path, 'D:\\work\\a.txt');
+  assert.deepEqual([...revealManyReq.params.arguments.paths], ['D:\\work\\a.txt', 'D:\\work\\b.txt']);
+  reply(env, revealManyReq.id, { structuredContent: { ok: true, count: 2 } });
+  await flush();
+  assert.match(el('toast').textContent, /已在资源管理器中定位 2 项/);
+
+  // Multi-select items from different parent directories hide #btn-batch-reveal.
+  const crossDirEntries = [
+    { name: 'one.txt', path: 'D:\\work\\sub1\\one.txt', relativePath: 'sub1\\one.txt', isDirectory: false, exists: true, size: 10, mtimeMs: 100, ext: '.txt' },
+    { name: 'two.txt', path: 'D:\\work\\sub2\\two.txt', relativePath: 'sub2\\two.txt', isDirectory: false, exists: true, size: 20, mtimeMs: 200, ext: '.txt' },
+  ];
+  emitToolResult(env, makeDirPayload(crossDirEntries));
+  const crossRows = el('list-container').querySelectorAll('.file-row');
+  crossRows[0].dispatch('click');
+  crossRows[1].dispatch('click', { ctrlKey: true });
+  assert.equal(el('btn-batch-reveal').style.display, 'none');
+
+  // 3) Ctrl+V paste_entries returning mode: 'image' clears cut state, shows image toast, reloads & highlights pasted PNG.
+  emitToolResult(env, makeDirPayload([fileA, fileB]));
+  const rows4 = el('list-container').querySelectorAll('.file-row');
+  rows4[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: 'x', ctrlKey: true, target: el('list-container'), preventDefault() {} });
+  const cutReq = env.posted.findLast((m) => m.params?.name === 'copy_file_to_clipboard');
+  reply(env, cutReq.id, { structuredContent: { ok: true, count: 1, effect: 'move' } });
+  await flush();
+  assert.equal(el('list-container').querySelectorAll('.file-row')[0].classList.contains('is-cut'), true);
+
+  env.emitWindowEvent('keydown', { key: 'v', ctrlKey: true, target: el('list-container'), preventDefault() {} });
+  const pasteImgReq = env.posted.findLast((m) => m.params?.name === 'paste_entries');
+  assert.equal(pasteImgReq.params.arguments.destDir, 'D:\\work');
+  const pastedPng = {
+    name: 'pasted-20261215-160000.png',
+    path: 'D:\\work\\pasted-20261215-160000.png',
+    isDirectory: false,
+    exists: true,
+    size: 4096,
+    mtimeMs: 4000,
+    ext: '.png',
+  };
+  reply(env, pasteImgReq.id, {
+    structuredContent: {
+      ok: true,
+      mode: 'image',
+      name: pastedPng.name,
+      highlightPath: pastedPng.path,
+    },
+  });
+  await flush();
+  assert.match(el('toast').textContent, /已将剪贴板图片保存为 pasted-20261215-160000\.png/);
+  const reloadAfterPasteImg = env.posted.findLast((m) => m.params?.name === 'list_directory');
+  reply(env, reloadAfterPasteImg.id, { structuredContent: makeDirPayload([fileA, fileB, pastedPng]) });
+  await flush();
+  assert.equal(el('list-container').querySelectorAll('.file-row')[0].classList.contains('is-cut'), false);
+  assert.equal(el('list-container').querySelector('.file-row.selected')?.dataset.path, pastedPng.path);
+
+  // 4) New conversation toast shows "打开会话" action button when host supports openLink & returns conversationId.
+  const rows5 = el('list-container').querySelectorAll('.file-row');
+  rows5[0].dispatch('click');
+  rows5[1].dispatch('click', { ctrlKey: true });
+  el('btn-batch-chat').click();
+  const chatReq = env.posted.findLast((m) => m.method === 'ui/message');
+  reply(env, chatReq.id, {
+    _meta: { 'com.google.antigravity/message': { conversationId: 'conv-abc12345-xyz' } },
+  });
+  await flush();
+  const openConvBtn = el('toast').querySelector('.toast-action');
+  assert.ok(openConvBtn, 'toast must show 打开会话 action button when openLink is supported');
+  assert.equal(openConvBtn.textContent, '打开会话');
+  openConvBtn.click();
+  const openLinkReq = env.posted.findLast((m) => m.method === 'ui/open-link');
+  assert.equal(openLinkReq?.params?.url, 'conversation://conv-abc12345-xyz');
+  reply(env, openLinkReq.id, {});
+  await flush();
+
+  // Without openLink capability, plain toast renders without .toast-action.
+  const envNoLink = createPageSandbox(getTarget('browser'));
+  answerInitialize(envNoLink, { message: {} }, { theme: 'light' });
+  await flush();
+  emitToolResult(envNoLink, makeDirPayload([fileA, fileB]));
+  const rowsNoLink = envNoLink.elements.get('list-container').querySelectorAll('.file-row');
+  rowsNoLink[0].dispatch('click');
+  rowsNoLink[1].dispatch('click', { ctrlKey: true });
+  envNoLink.elements.get('btn-batch-chat').click();
+  const chatReqNoLink = envNoLink.posted.findLast((m) => m.method === 'ui/message');
+  reply(envNoLink, chatReqNoLink.id, {
+    _meta: { 'com.google.antigravity/message': { conversationId: 'conv-no-link-1' } },
+  });
+  await flush();
+  assert.equal(envNoLink.elements.get('toast').querySelector('.toast-action'), null);
+  assert.match(envNoLink.elements.get('toast').textContent, /新开后台对话/);
+});

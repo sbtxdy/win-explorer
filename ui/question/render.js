@@ -1,4 +1,33 @@
 const ASCII_ALNUM_RE = /^[A-Za-z0-9]$/;
+let elBtnLightboxCopyImg = null;
+
+function ensureQuestionLightboxCopyImageBtn() {
+  if (elBtnLightboxCopyImg) return elBtnLightboxCopyImg;
+  const actionsWrap = elBtnLightboxCopy?.parentElement || elLightbox?.querySelector?.('.img-lightbox-actions');
+  if (!actionsWrap) return null;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'hdr-btn img-lightbox-copy-img-btn';
+  btn.dataset.iconStart = 'copy';
+  btn.textContent = '复制图片';
+  btn.title = '复制图片像素到剪贴板';
+  btn.setAttribute('aria-label', '复制图片像素到剪贴板');
+  if (elBtnLightboxCopy && elBtnLightboxCopy.parentElement === actionsWrap) {
+    actionsWrap.insertBefore(btn, elBtnLightboxCopy);
+  } else {
+    actionsWrap.appendChild(btn);
+  }
+  elBtnLightboxCopyImg = btn;
+  return btn;
+}
+
+function syncQuestionLightboxCopyImageBtn() {
+  const btn = ensureQuestionLightboxCopyImageBtn();
+  if (!btn) return;
+  const isCompare = Boolean(state.lightboxCompare && state.lightboxImages.length >= 2);
+  btn.title = isCompare ? '复制左侧当前图片像素到剪贴板' : '复制图片像素到剪贴板';
+  btn.setAttribute('aria-label', btn.title);
+}
 
 function isAsciiAlnum(ch) {
   return Boolean(ch && ASCII_ALNUM_RE.test(ch));

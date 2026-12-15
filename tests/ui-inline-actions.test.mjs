@@ -1087,3 +1087,160 @@ test('inline card isolates same-file multi-line bookmarks across check, arrow na
   assert.match(updatedRows[0].querySelector('.sub').textContent, /入口函数.*L10/);
   assert.match(updatedRows[1].querySelector('.sub').textContent, /出口清理.*L85/);
 });
+
+test('inline image row context menu and lightbox expose copy-image-pixels action calling copy_image_to_clipboard', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  const items = [
+    { name: 'photo.png', path: 'D:\\repo\\photo.png', exists: true, isDirectory: false, size: 2048, ext: '.png', fileUri: 'file:///D:/repo/photo.png' },
+    { name: 'missing.png', path: 'D:\\repo\\missing.png', exists: false, isDirectory: false, size: 0, ext: '.png' },
+    { name: 'notes.md', path: 'D:\\repo\\notes.md', exists: true, isDirectory: false, size: 120, ext: '.md', fileUri: 'file:///D:/repo/notes.md' },
+  ];
+  emitToolResult(env, { title: '图片复制测试', sourceDir: 'D:\\repo', maxVisible: 5, items });
+
+  const rows = el('list').querySelectorAll('.row');
+  const getMenuLabels = () => el('ctx-menu').querySelectorAll('.ctx-item').map((b) => b.children[0].textContent);
+
+  // Non-image row must NOT show 复制图片像素.
+  rows[2].dispatch('contextmenu', { clientX: 12, clientY: 12 });
+  assert.equal(getMenuLabels().includes('复制图片像素'), false);
+  env.emitWindowEvent('keydown', { key: 'Escape' });
+
+  // Missing image row must NOT show 复制图片像素.
+  rows[1].dispatch('contextmenu', { clientX: 12, clientY: 12 });
+  assert.equal(getMenuLabels().includes('复制图片像素'), false);
+  env.emitWindowEvent('keydown', { key: 'Escape' });
+
+  // Existing image row shows 复制图片像素 and calls copy_image_to_clipboard.
+  rows[0].dispatch('contextmenu', { clientX: 12, clientY: 12 });
+  assert.equal(getMenuLabels().includes('复制图片像素'), true);
+  const copyPixelsItem = el('ctx-menu')
+    .querySelectorAll('.ctx-item')
+    .find((b) => b.children[0].textContent === '复制图片像素');
+  assert.ok(copyPixelsItem);
+  assert.equal(copyPixelsItem.querySelector('.ctx-item-ico')?.dataset?.icon, 'image');
+  copyPixelsItem.click();
+
+  const copyImgReq1 = env.posted.filter((m) => m.params?.name === 'copy_image_to_clipboard').at(-1);
+  assert.ok(copyImgReq1, 'clicking 复制图片像素 must call copy_image_to_clipboard');
+  assert.equal(copyImgReq1.params.arguments.path, 'D:\\repo\\photo.png');
+  reply(env, copyImgReq1.id, {
+    structuredContent: { ok: true, path: 'D:\\repo\\photo.png', width: 800, height: 600, formats: ['PNG', 'DIB'] },
+  });
+  await flush();
+  assert.equal(el('status-bar').classList.contains('show'), true);
+  assert.equal(el('status-bar').classList.contains('error'), false);
+
+  // Open inline image lightbox -> 复制图片 button calls copy_image_to_clipboard and flashes copied state.
+  rows[0].querySelector('.row-thumb-btn').click();
+  assert.equal(el('inline-img-lightbox').open, true);
+  const previewReq = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  if (previewReq) {
+    reply(env, previewReq.id, {
+      structuredContent: { preview: { kind: 'image', dataUrl: 'data:image/png;base64,AA==', width: 800, height: 600 } },
+    });
+    await flush();
+  }
+
+  const lbCopyImgBtn = el('inline-img-lightbox').querySelector('.inline-lb-copy-img-btn');
+  assert.ok(lbCopyImgBtn, 'inline image lightbox must render 复制图片 button');
+  assert.equal(lbCopyImgBtn.textContent, '复制图片');
+  assert.equal(lbCopyImgBtn.title, '复制图片像素到剪贴板');
+  lbCopyImgBtn.click();
+
+  const copyImgReq2 = env.posted.filter((m) => m.params?.name === 'copy_image_to_clipboard').at(-1);
+  assert.ok(copyImgReq2 && copyImgReq2.id !== copyImgReq1.id);
+  assert.equal(copyImgReq2.params.arguments.path, 'D:\\repo\\photo.png');
+  reply(env, copyImgReq2.id, {
+    structuredContent: { ok: true, path: 'D:\\repo\\photo.png', width: 800, height: 600, formats: ['PNG', 'DIB'] },
+  });
+  await flush();
+  assert.equal(lbCopyImgBtn.classList.contains('is-copied'), true);
+});
+
+test('inline multi-select same-dir reveal calls reveal_in_explorer with path and paths while single or cross-dir stays single-path', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  const items = [
+    { name: 'a.png', path: 'D:\\repo\\img\\a.png', exists: true, isDirectory: false, size: 100, ext: '.png' },
+    { name: 'b.png', path: 'D:\\repo\\img\\b.png', exists: true, isDirectory: false, size: 200, ext: '.png' },
+    { name: 'c.txt', path: 'D:\\repo\\other\\c.txt', exists: true, isDirectory: false, size: 50, ext: '.txt' },
+    { name: 'gone.png', path: 'D:\\repo\\img\\gone.png', exists: false, isDirectory: false, size: 0, ext: '.png' },
+  ];
+  emitToolResult(env, { title: '多选定位测试', sourceDir: 'D:\\repo', maxVisible: 5, items });
+
+  const revealSelectedBtn = el('card').querySelector('.btn-reveal-selected');
+  assert.ok(revealSelectedBtn, 'inline header must mount batch reveal button');
+  assert.equal(revealSelectedBtn.style.display, 'none');
+
+  const rows = () => el('list').querySelectorAll('.row');
+
+  // 1) Single checked item keeps single-item reveal unchanged.
+  rows()[0].querySelector('.row-check').checked = true;
+  rows()[0].querySelector('.row-check').dispatch('change');
+  assert.equal(revealSelectedBtn.style.display, 'none');
+
+  rows()[0].dispatch('contextmenu', { clientX: 10, clientY: 10 });
+  const singleRevealBtn = el('ctx-menu').querySelectorAll('.ctx-bar-btn').find((b) => b.textContent === '定位');
+  assert.ok(singleRevealBtn);
+  singleRevealBtn.click();
+  const revealReq1 = env.posted.filter((m) => m.params?.name === 'reveal_in_explorer').at(-1);
+  assert.ok(revealReq1);
+  assert.equal(revealReq1.params.arguments.path, 'D:\\repo\\img\\a.png');
+  assert.equal(revealReq1.params.arguments.paths, undefined);
+  reply(env, revealReq1.id, { structuredContent: { ok: true } });
+  await flush();
+
+  // 2) Two checked existing items in the same parent dir enable batch reveal and upgrade context-menu reveal.
+  rows()[1].querySelector('.row-check').checked = true;
+  rows()[1].querySelector('.row-check').dispatch('change');
+  assert.equal(revealSelectedBtn.style.display, 'inline-flex');
+  assert.equal(revealSelectedBtn.textContent, '定位（已选 2）');
+
+  revealSelectedBtn.click();
+  const revealReq2 = env.posted.filter((m) => m.params?.name === 'reveal_in_explorer').at(-1);
+  assert.ok(revealReq2 && revealReq2.id !== revealReq1.id);
+  assert.equal(revealReq2.params.arguments.path, 'D:\\repo\\img\\a.png');
+  assert.deepEqual(Array.from(revealReq2.params.arguments.paths || []), [
+    'D:\\repo\\img\\a.png',
+    'D:\\repo\\img\\b.png',
+  ]);
+  reply(env, revealReq2.id, { structuredContent: { ok: true } });
+  await flush();
+
+  rows()[0].dispatch('contextmenu', { clientX: 10, clientY: 10 });
+  const multiRevealBtn = el('ctx-menu').querySelectorAll('.ctx-bar-btn').find((b) => b.textContent === '定位');
+  assert.ok(multiRevealBtn);
+  multiRevealBtn.click();
+  const revealReq3 = env.posted.filter((m) => m.params?.name === 'reveal_in_explorer').at(-1);
+  assert.ok(revealReq3 && revealReq3.id !== revealReq2.id);
+  assert.equal(revealReq3.params.arguments.path, 'D:\\repo\\img\\a.png');
+  assert.deepEqual(Array.from(revealReq3.params.arguments.paths || []), [
+    'D:\\repo\\img\\a.png',
+    'D:\\repo\\img\\b.png',
+  ]);
+  reply(env, revealReq3.id, { structuredContent: { ok: true } });
+  await flush();
+
+  // 3) Adding a third checked item in a different directory hides batch reveal and falls back to single-path reveal.
+  rows()[2].querySelector('.row-check').checked = true;
+  rows()[2].querySelector('.row-check').dispatch('change');
+  assert.equal(revealSelectedBtn.style.display, 'none');
+
+  rows()[0].dispatch('contextmenu', { clientX: 10, clientY: 10 });
+  const fallbackRevealBtn = el('ctx-menu').querySelectorAll('.ctx-bar-btn').find((b) => b.textContent === '定位');
+  assert.ok(fallbackRevealBtn);
+  fallbackRevealBtn.click();
+  const revealReq4 = env.posted.filter((m) => m.params?.name === 'reveal_in_explorer').at(-1);
+  assert.ok(revealReq4 && revealReq4.id !== revealReq3.id);
+  assert.equal(revealReq4.params.arguments.path, 'D:\\repo\\img\\a.png');
+  assert.equal(revealReq4.params.arguments.paths, undefined);
+  reply(env, revealReq4.id, { structuredContent: { ok: true } });
+  await flush();
+});

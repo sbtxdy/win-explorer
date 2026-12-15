@@ -104,6 +104,9 @@ test('win-shell-helper.ps1 is strictly pure ASCII for Windows PowerShell 5.1 loc
   assert.equal(ps1.includes('render_pdf_page'), false, 'render_pdf_page action must be removed from win-shell-helper.ps1');
   assert.equal(ps1.includes('FileShare.Delete'), true, 'OpenFileRead must include FileShare.Delete');
   assert.equal(ps1.includes('GetShortPathNameW'), true, 'ToShellPath must support 8.3 short-path fallback for >=260 paths');
+  assert.equal(ps1.includes('ILFindLastID') && ps1.includes('RevealItems'), true, 'reveal must support multi-file SHOpenFolderAndSelectItems via ILFindLastID');
+  assert.equal(ps1.includes('Copy-ImageFileToClipboard') && ps1.includes("if ($action -eq 'copy_image')"), true, 'must expose copy_image action');
+  assert.equal(ps1.includes("'pasted-'"), true, 'Save-ClipboardPngBytes must support pasted-YYYYMMDD-HHMMSS.png naming');
 });
 
 test('RecycleOnlyProgressSink aborts permanent deletion in live Win32 IFileOperation without deleting target file', { skip: SKIP_PS_SPAWN }, () => {
@@ -1530,6 +1533,121 @@ test('Batch 3C win-shell-helper: transfer_items (copy/collision/move/self-nest g
     assert.equal(clipRes.dropEffect, 'move');
     assert.equal(clipRes.paths[0].toLowerCase(), zipPath.toLowerCase());
   } finally {
+    await disposeWorkerAndWaitExit(worker);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Batch 3 UX tail win-shell-helper: copy_image PNG+DIB+EXIF roundtrip, timestamp pasted image naming, and reveal multi-path guards', { skip: SKIP_PS_SPAWN }, async () => {
+  checkPowerShellHelper({ parseAst: true });
+  const tmpDir = fs.realpathSync.native(makeTempDir('win-explorer-batch3-tail-'));
+  const worker = new WinShellWorker();
+
+  try {
+    // 1) copy_image writes PNG + DIB dual format, applies EXIF Orientation=6, and immediately unlocks source file.
+    const plainJpg = path.join(tmpDir, 'plain-40x20.jpg');
+    const exifJpg = path.join(tmpDir, 'exif6-40x20.jpg');
+    const genRes = spawnSync(
+      'powershell.exe',
+      [
+        '-NoLogo',
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        'Add-Type -AssemblyName System.Drawing; $bmp = New-Object System.Drawing.Bitmap(40, 20); try { $g = [System.Drawing.Graphics]::FromImage($bmp); try { $g.Clear([System.Drawing.Color]::Teal) } finally { $g.Dispose() }; $bmp.Save($env:OUT_JPG, [System.Drawing.Imaging.ImageFormat]::Jpeg) } finally { $bmp.Dispose() }',
+      ],
+      { encoding: 'utf8', windowsHide: true, timeout: 15000, env: { ...process.env, OUT_JPG: plainJpg } }
+    );
+    assert.equal(genRes.status, 0, genRes.stderr || genRes.stdout);
+    fs.writeFileSync(exifJpg, injectExifOrientation(fs.readFileSync(plainJpg), 6));
+
+    const copyImgRes = await worker.send('copy_image', { path: exifJpg }, 15000);
+    assert.equal(copyImgRes.ok, true);
+    assert.equal(copyImgRes.action, 'copy_image');
+    assert.equal(copyImgRes.width, 20, 'EXIF Orientation=6 must rotate 40x20 to 20x40');
+    assert.equal(copyImgRes.height, 40, 'EXIF Orientation=6 must rotate 40x20 to 20x40');
+    assert.ok(copyImgRes.bytes > 0);
+    assert.deepEqual(copyImgRes.formats, ['PNG', 'DIB']);
+
+    // Source image must be unlocked immediately so it can be renamed/deleted right after copy_image.
+    const movedJpg = path.join(tmpDir, 'exif6-moved.jpg');
+    fs.renameSync(exifJpg, movedJpg);
+    assert.equal(fs.existsSync(movedJpg), true);
+
+    // Inspect live Windows clipboard: both PNG and Bitmap/DIB formats must be present with matching 20x40 dimensions.
+    const inspectClip = spawnSync(
+      'powershell.exe',
+      [
+        '-NoLogo',
+        '-NoProfile',
+        '-NonInteractive',
+        '-STA',
+        '-Command',
+        [
+          "$ErrorActionPreference = 'Stop'",
+          'Add-Type -AssemblyName System.Windows.Forms',
+          'Add-Type -AssemblyName System.Drawing',
+          '$d = [System.Windows.Forms.Clipboard]::GetDataObject()',
+          '$hasPng = $d.GetDataPresent("PNG", $false)',
+          '$hasBmp = $d.GetDataPresent([System.Windows.Forms.DataFormats]::Bitmap, $true)',
+          '$hasDib = $d.GetDataPresent([System.Windows.Forms.DataFormats]::Dib, $true)',
+          '$pngOk = $false; $bmpW = 0; $bmpH = 0',
+          'if ($hasPng) { $s = $d.GetData("PNG", $false); try { $b = $s.ToArray(); $pngOk = ($b.Length -ge 8 -and $b[0] -eq 0x89 -and $b[1] -eq 0x50 -and $b[2] -eq 0x4E -and $b[3] -eq 0x47) } finally { if ($s -is [System.IDisposable]) { $s.Dispose() } } }',
+          'if ($hasBmp) { $im = $d.GetData([System.Windows.Forms.DataFormats]::Bitmap, $true); try { $bmpW = $im.Width; $bmpH = $im.Height } finally { $im.Dispose() } }',
+          '@{ hasPng = $hasPng; hasBmp = $hasBmp; hasDib = $hasDib; pngOk = $pngOk; bmpW = $bmpW; bmpH = $bmpH } | ConvertTo-Json -Compress',
+        ].join('\n'),
+      ],
+      { encoding: 'utf8', windowsHide: true, timeout: 15000 }
+    );
+    assert.equal(inspectClip.status, 0, inspectClip.stderr || inspectClip.stdout);
+    const clipInfo = JSON.parse(inspectClip.stdout.trim());
+    assert.equal(clipInfo.hasPng, true, 'clipboard must contain PNG format');
+    assert.equal(clipInfo.pngOk, true, 'PNG clipboard payload must have valid PNG magic header');
+    assert.equal(clipInfo.hasBmp, true, 'clipboard must contain Bitmap format');
+    assert.equal(clipInfo.hasDib, true, 'clipboard must contain DIB format');
+    assert.equal(clipInfo.bmpW, 20);
+    assert.equal(clipInfo.bmpH, 40);
+
+    // 2) get_clipboard_files with imageNameStyle='timestamp' saves pasted-YYYYMMDD-HHMMSS.png and resolves collisions with -2.
+    const pasteDir = path.join(tmpDir, 'paste-dest');
+    fs.mkdirSync(pasteDir);
+    const saved1 = await worker.send('get_clipboard_files', { imageDir: pasteDir, imageNameStyle: 'timestamp' }, 15000);
+    assert.equal(saved1.ok, true);
+    assert.equal(saved1.kind, 'image');
+    assert.equal(saved1.paths.length, 1);
+    const name1 = path.basename(saved1.paths[0]);
+    assert.match(name1, /^pasted-\d{8}-\d{6}\.png$/);
+    assert.equal(fs.existsSync(saved1.paths[0]), true);
+
+    const saved2 = await worker.send('get_clipboard_files', { imageDir: pasteDir, imageNameStyle: 'timestamp' }, 15000);
+    assert.equal(saved2.ok, true);
+    assert.equal(saved2.kind, 'image');
+    const name2 = path.basename(saved2.paths[0]);
+    assert.match(name2, /^pasted-\d{8}-\d{6}(?:-2)?\.png$/);
+    assert.notEqual(saved2.paths[0].toLowerCase(), saved1.paths[0].toLowerCase());
+    assert.equal(fs.readdirSync(pasteDir).filter((f) => f.endsWith('.tmp')).length, 0, 'no leftover .tmp files');
+
+    // 3) copy_image guards: invalid non-image file and missing file reject cleanly.
+    const notImg = path.join(tmpDir, 'plain.txt');
+    fs.writeFileSync(notImg, 'not an image', 'utf8');
+    await assert.rejects(() => worker.send('copy_image', { path: notImg }), /Unsupported or invalid image file/);
+    await assert.rejects(
+      () => worker.send('copy_image', { path: path.join(tmpDir, 'missing.png') }),
+      /Image file does not exist/
+    );
+
+    // 4) reveal multi-path guards reject empty and all-missing lists cleanly without opening Explorer.
+    await assert.rejects(() => worker.send('reveal', { paths: [] }), /No paths provided for reveal/);
+    await assert.rejects(
+      () => worker.send('reveal', { paths: [path.join(tmpDir, 'nope-1.txt'), path.join(tmpDir, 'nope-2.txt')] }),
+      /Path does not exist/
+    );
+  } finally {
+    try {
+      await worker.send('copy_text', { text: '' }, 3000);
+    } catch {
+      // Ignore clipboard cleanup error.
+    }
     await disposeWorkerAndWaitExit(worker);
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
