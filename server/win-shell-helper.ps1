@@ -256,9 +256,61 @@ public static class WinExplorerNative {
         [MarshalAs(UnmanagedType.Interface)] out IShellItemImageFactory ppv
     );
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct GDI_BITMAP {
+        public int bmType;
+        public int bmWidth;
+        public int bmHeight;
+        public int bmWidthBytes;
+        public ushort bmPlanes;
+        public ushort bmBitsPixel;
+        public IntPtr bmBits;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct BITMAPINFOHEADER {
+        public uint biSize;
+        public int biWidth;
+        public int biHeight;
+        public ushort biPlanes;
+        public ushort biBitCount;
+        public uint biCompression;
+        public uint biSizeImage;
+        public int biXPelsPerMeter;
+        public int biYPelsPerMeter;
+        public uint biClrUsed;
+        public uint biClrImportant;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct BITMAPINFO {
+        public BITMAPINFOHEADER bmiHeader;
+        public uint bmiColors;
+    }
+
     [DllImport("gdi32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool DeleteObject(IntPtr hObject);
+
+    [DllImport("gdi32.dll", EntryPoint = "GetObjectW")]
+    public static extern int GetObjectBitmap(IntPtr hgdiobj, int cbBuffer, out GDI_BITMAP lpvObject);
+
+    [DllImport("gdi32.dll")]
+    public static extern int GetDIBits(
+        IntPtr hdc,
+        IntPtr hbm,
+        uint start,
+        uint cLines,
+        byte[] lpvBits,
+        ref BITMAPINFO lpbmi,
+        uint usage
+    );
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetDC(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
 
     [DllImport("user32.dll")]
     public static extern uint GetClipboardSequenceNumber();
@@ -2094,6 +2146,82 @@ public static class WinExplorerNative {
         }
     }
 
+    private static Bitmap BitmapFromHbitmapPreservingAlpha(IntPtr hbm) {
+        GDI_BITMAP bm;
+        int got = GetObjectBitmap(hbm, Marshal.SizeOf(typeof(GDI_BITMAP)), out bm);
+        if (got > 0 && bm.bmWidth > 0 && bm.bmHeight > 0 && bm.bmBitsPixel == 32) {
+            int w = bm.bmWidth;
+            int h = bm.bmHeight;
+            long byteLen = (long)w * (long)h * 4L;
+            if (w <= 8192 && h <= 8192 && byteLen > 0 && byteLen <= 268435456L) {
+                byte[] pixels = new byte[(int)byteLen];
+                BITMAPINFO bmi = new BITMAPINFO();
+                bmi.bmiHeader.biSize = (uint)Marshal.SizeOf(typeof(BITMAPINFOHEADER));
+                bmi.bmiHeader.biWidth = w;
+                bmi.bmiHeader.biHeight = -h;
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 32;
+                bmi.bmiHeader.biCompression = 0;
+
+                int lines = 0;
+                IntPtr hdc = GetDC(IntPtr.Zero);
+                try {
+                    if (hdc != IntPtr.Zero) {
+                        lines = GetDIBits(hdc, hbm, 0, (uint)h, pixels, ref bmi, 0);
+                    }
+                } finally {
+                    if (hdc != IntPtr.Zero) {
+                        ReleaseDC(IntPtr.Zero, hdc);
+                    }
+                }
+
+                if (lines > 0) {
+                    bool hasNonZeroAlpha = false;
+                    for (int i = 3; i < pixels.Length; i += 4) {
+                        if (pixels[i] != 0) {
+                            hasNonZeroAlpha = true;
+                            break;
+                        }
+                    }
+                    if (hasNonZeroAlpha) {
+                        Bitmap argbBmp = null;
+                        BitmapData bmpData = null;
+                        try {
+                            argbBmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+                            bmpData = argbBmp.LockBits(
+                                new Rectangle(0, 0, w, h),
+                                ImageLockMode.WriteOnly,
+                                PixelFormat.Format32bppArgb
+                            );
+                            int rowBytes = w * 4;
+                            if (bmpData.Stride == rowBytes) {
+                                Marshal.Copy(pixels, 0, bmpData.Scan0, pixels.Length);
+                            } else {
+                                for (int y = 0; y < h; y++) {
+                                    IntPtr dstRow = new IntPtr(bmpData.Scan0.ToInt64() + (long)y * bmpData.Stride);
+                                    Marshal.Copy(pixels, y * rowBytes, dstRow, rowBytes);
+                                }
+                            }
+                            argbBmp.UnlockBits(bmpData);
+                            bmpData = null;
+                            Bitmap result = argbBmp;
+                            argbBmp = null;
+                            return result;
+                        } finally {
+                            if (bmpData != null && argbBmp != null) {
+                                try { argbBmp.UnlockBits(bmpData); } catch {}
+                            }
+                            if (argbBmp != null) {
+                                try { argbBmp.Dispose(); } catch {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return Image.FromHbitmap(hbm);
+    }
+
     public static ShellThumbResult MakeShellThumbnailPng(string path, int maxEdge) {
         return MakeShellThumbnailPng(path, maxEdge, false);
     }
@@ -2143,7 +2271,7 @@ public static class WinExplorerNative {
                 throw new InvalidOperationException("NO_SHELL_THUMB");
             }
 
-            rawBmp = Image.FromHbitmap(hbm);
+            rawBmp = BitmapFromHbitmapPreservingAlpha(hbm);
             Bitmap outBmp = rawBmp;
             int origW = rawBmp.Width;
             int origH = rawBmp.Height;
@@ -2154,6 +2282,7 @@ public static class WinExplorerNative {
                 int th = Math.Max(1, (int)Math.Round(origH * scale));
                 resizedBmp = new Bitmap(tw, th, PixelFormat.Format32bppArgb);
                 g = Graphics.FromImage(resizedBmp);
+                g.Clear(Color.Transparent);
                 g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                 g.SmoothingMode = SmoothingMode.HighQuality;
                 g.PixelOffsetMode = PixelOffsetMode.HighQuality;

@@ -1792,6 +1792,92 @@ test('Batch 4B: readDirectoryEntries uses listDirectoryFast with zero lstat call
   assert.equal(fastCalls.length, callsBeforeSkip, 'remote and recursive listings must skip listDirectoryFast');
 });
 
+test('readDirectoryEntries resolves symlinks in listDirectoryFast while keeping regular entries zero-lstat', async (t) => {
+  const dir = useTempDir(t, 'win-explorer-fast-symlink-');
+  const realDirTarget = path.join(dir, 'target-dir');
+  fs.mkdirSync(realDirTarget);
+  const dirJunction = path.join(dir, 'dir-link');
+  fs.symlinkSync(realDirTarget, dirJunction, 'junction');
+
+  const brokenDirTarget = path.join(dir, 'missing-dir-target');
+  fs.mkdirSync(brokenDirTarget);
+  const brokenLink = path.join(dir, 'broken-link');
+  fs.symlinkSync(brokenDirTarget, brokenLink, 'junction');
+  fs.rmdirSync(brokenDirTarget);
+
+  const fileLink = path.join(dir, 'file-link.txt');
+  const probedPaths = [];
+  const origLstat = fs.promises.lstat;
+  const origStat = fs.promises.stat;
+  t.mock.method(fs.promises, 'lstat', async (p, ...rest) => {
+    probedPaths.push(String(p));
+    if (samePath(String(p), fileLink)) {
+      return {
+        isSymbolicLink: () => true,
+        isDirectory: () => false,
+        size: 0,
+        mtimeMs: 1700000100000,
+      };
+    }
+    return origLstat.call(fs.promises, p, ...rest);
+  });
+  t.mock.method(fs.promises, 'stat', async (p, ...rest) => {
+    if (samePath(String(p), fileLink)) {
+      return {
+        isSymbolicLink: () => false,
+        isDirectory: () => false,
+        size: 4096,
+        mtimeMs: 1700000200000,
+      };
+    }
+    return origStat.call(fs.promises, p, ...rest);
+  });
+
+  const listing = await readDirectoryEntries(dir, {
+    showHidden: false,
+    listDirectoryFast: async () => [
+      { name: 'regular.txt', isDirectory: false, isHidden: false, isSystem: false, size: 123, mtimeMs: 1000, isSymlink: false, reparseTag: 0, isCloudPlaceholder: false },
+      { name: 'file-link.txt', isDirectory: false, isHidden: false, isSystem: false, size: 0, mtimeMs: 2000, isSymlink: true, reparseTag: 0xa000000c, isCloudPlaceholder: false },
+      { name: 'dir-link', isDirectory: true, isHidden: false, isSystem: false, size: 0, mtimeMs: 3000, isSymlink: true, reparseTag: 0xa0000003, isCloudPlaceholder: false },
+      { name: 'broken-link', isDirectory: true, isHidden: false, isSystem: false, size: 0, mtimeMs: 4000, isSymlink: true, reparseTag: 0xa0000003, isCloudPlaceholder: false },
+    ],
+  });
+
+  assert.equal(
+    probedPaths.some((p) => p.toLowerCase().endsWith('regular.txt')),
+    false,
+    'regular non-symlink entries in listDirectoryFast must remain zero-lstat'
+  );
+  assert.equal(probedPaths.length, 3, 'only the 3 symlink entries should be probed');
+
+  const byName = new Map(listing.entries.map((e) => [e.name, e]));
+  const regular = byName.get('regular.txt');
+  const fileSym = byName.get('file-link.txt');
+  const dirSym = byName.get('dir-link');
+  const brokenSym = byName.get('broken-link');
+
+  assert.equal(regular.size, 123);
+  assert.equal(regular.isBrokenLink, false);
+  assert.ok(regular.fileUri);
+
+  assert.equal(fileSym.isSymlink, true);
+  assert.equal(fileSym.isDirectory, false);
+  assert.equal(fileSym.isBrokenLink, false);
+  assert.equal(fileSym.size, 4096, 'file symlink must resolve real target size instead of 0');
+  assert.ok(fileSym.fileUri);
+
+  assert.equal(dirSym.isSymlink, true);
+  assert.equal(dirSym.isDirectory, true);
+  assert.equal(dirSym.isBrokenLink, false);
+  assert.equal(dirSym.size, 0);
+  assert.equal(dirSym.ext, '');
+  assert.ok(dirSym.fileUri);
+
+  assert.equal(brokenSym.isSymlink, true);
+  assert.equal(brokenSym.isBrokenLink, true);
+  assert.equal(brokenSym.fileUri, null, 'broken symlink must omit fileUri (null)');
+});
+
 test('readDirectoryEntries integrates runFastFileSearch (es/rg) with pagination, hidden filtering, and BFS fallback', async (t) => {
   const dir = useTempDir(t, 'win-explorer-fast-search-');
   const subA = path.join(dir, 'alpha');
@@ -1905,4 +1991,25 @@ test('readDirectoryEntries integrates runFastFileSearch (es/rg) with pagination,
   assert.equal(searchCalls.length, callsBeforeRemote, 'remote directories must skip runFastFileSearch');
   assert.equal(remoteRes.searchEngine, undefined);
   assert.equal(remoteRes.totalCount, 3);
+
+  // 5) Truncation from runFastFileSearch propagates to truncated/searchTruncated/searchTimedOut even when totalCount <= limit.
+  const truncRes = await readDirectoryEntries(dir, {
+    query: 'match',
+    recursive: true,
+    offset: 0,
+    limit: 50,
+    runFastFileSearch: async () => ({
+      ok: true,
+      engine: 'es',
+      paths: [f1, f2],
+      truncated: true,
+    }),
+  });
+  assert.equal(truncRes.searchEngine, 'es');
+  assert.equal(truncRes.totalCount, 2);
+  assert.equal(truncRes.entries.length, 2);
+  assert.equal(truncRes.hasMore, false);
+  assert.equal(truncRes.truncated, true);
+  assert.equal(truncRes.searchTruncated, true);
+  assert.equal(truncRes.searchTimedOut, true);
 });

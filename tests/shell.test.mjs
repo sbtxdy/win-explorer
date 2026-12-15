@@ -1146,14 +1146,14 @@ test('Batch 4B: encodeAsciiJsonLine, MTA winThumbWorker routing for makeImageThu
   assert.equal(encoded.includes(`"dataUrl":"data:image/png;base64,${'A'.repeat(1000)}"`), true, 'ASCII dataUrl must have zero Base64 re-encoding bloat');
   assert.deepEqual(JSON.parse(encoded), sample);
 
-  // 2) winThumbWorker uses -MTA, -ThumbWorker, -IdleTimeoutMs 60000 and is NOT warmed up at import.
+  // 2) winThumbWorker uses -MTA, -ThumbWorker, Node idleTimeoutMs 60000, PS -IdleTimeoutMs 65000 (+5s safety net) and is NOT warmed up at import.
   assert.equal(winThumbWorker.apartment, 'MTA');
   assert.ok(winThumbWorker.args.includes('-MTA'));
   assert.equal(winThumbWorker.args.includes('-STA'), false);
   assert.ok(winThumbWorker.args.includes('-ThumbWorker'));
   assert.equal(winThumbWorker.idleTimeoutMs, 60000);
   const idleFlagIdx = winThumbWorker.args.indexOf('-IdleTimeoutMs');
-  assert.ok(idleFlagIdx >= 0 && winThumbWorker.args[idleFlagIdx + 1] === '60000');
+  assert.ok(idleFlagIdx >= 0 && winThumbWorker.args[idleFlagIdx + 1] === '65000');
 
   // 3) makeImageThumb and listDirectoryFast route to winThumbWorker without blocking on main STA winShell.
   let staCalls = 0;
@@ -1413,10 +1413,43 @@ test('Batch 4C: detectFastSearchTools and runFastFileSearch (es->rg fallback, gl
       ok: true,
       engine: 'es',
       paths: [path.join(tmpDir, 'beta.md')],
+      truncated: false,
     });
-    assert.deepEqual(execCalls[0].args, ['-path', tmpDir, '-n', '50', '--', 'beta']);
+    assert.deepEqual(execCalls[0].args, ['-path', tmpDir, '-n', '51', '--', 'beta']);
 
-    // Mocked es.exe IPC failure -> automatic fallback to rg.exe with glob metachar escaping
+    // Mocked es.exe truncation detection: limit + 1 lines -> truncated: true & sliced to limit
+    const esTruncated = await runFastFileSearch(tmpDir, 'beta', {
+      detected: { es: 'C:\\Tools\\es.exe', rg: null },
+      maxMatches: 2,
+      execFileImpl: (_exe, args, _opts, cb) => {
+        assert.deepEqual(args, ['-path', tmpDir, '-n', '3', '--', 'beta']);
+        cb(null, `${path.join(tmpDir, 'a.md')}\r\n${path.join(tmpDir, 'b.md')}\r\n${path.join(tmpDir, 'c.md')}\r\n`, '');
+      },
+    });
+    assert.deepEqual(esTruncated, {
+      ok: true,
+      engine: 'es',
+      paths: [path.join(tmpDir, 'a.md'), path.join(tmpDir, 'b.md')],
+      truncated: true,
+    });
+
+    // Leading-dash query still uses es.exe (protected by '--') when rg.exe is unavailable
+    const dashEsCalls = [];
+    const esDash = await runFastFileSearch(tmpDir, '-draft', {
+      detected: { es: 'C:\\Tools\\es.exe', rg: null },
+      maxMatches: 10,
+      execFileImpl: (exe, args, _opts, cb) => {
+        dashEsCalls.push({ exe, args });
+        cb(null, `${path.join(tmpDir, '-draft.md')}\r\n`, '');
+      },
+    });
+    assert.equal(esDash.ok, true);
+    assert.equal(esDash.engine, 'es');
+    assert.equal(esDash.truncated, false);
+    assert.equal(dashEsCalls.length, 1);
+    assert.deepEqual(dashEsCalls[0].args, ['-path', tmpDir, '-n', '11', '--', '-draft']);
+
+    // Mocked es.exe IPC failure -> automatic fallback to rg.exe with --no-ignore & glob metachar escaping
     const fallbackCalls = [];
     const mockEsFailRgOk = (exe, args, opts, cb) => {
       fallbackCalls.push({ exe, args, opts });
@@ -1435,12 +1468,31 @@ test('Batch 4C: detectFastSearchTools and runFastFileSearch (es->rg fallback, gl
     });
     assert.equal(rgFallback.ok, true);
     assert.equal(rgFallback.engine, 'rg');
+    assert.equal(rgFallback.truncated, false);
     assert.deepEqual(rgFallback.paths, [path.join(tmpDir, 'nested', 'alpha [1].txt')]);
     assert.equal(fallbackCalls.length, 2);
+    assert.ok(fallbackCalls[1].args.includes('--no-ignore'));
     assert.ok(fallbackCalls[1].args.includes('--hidden'));
     assert.ok(fallbackCalls[1].args.includes('*alpha [[]1[]]*'));
 
-    // Mocked rg.exe zero matches (exit code 1 with empty stderr) returns ok: true, paths: []
+    // Mocked rg.exe truncation detection
+    const rgTruncated = await runFastFileSearch(tmpDir, 'item', {
+      tool: 'rg',
+      maxMatches: 2,
+      detected: { es: null, rg: 'C:\\Tools\\rg.exe' },
+      execFileImpl: (_exe, args, _opts, cb) => {
+        assert.ok(args.includes('--no-ignore'));
+        cb(null, 'item1.txt\nitem2.txt\nitem3.txt\n', '');
+      },
+    });
+    assert.deepEqual(rgTruncated, {
+      ok: true,
+      engine: 'rg',
+      paths: [path.join(tmpDir, 'item1.txt'), path.join(tmpDir, 'item2.txt')],
+      truncated: true,
+    });
+
+    // Mocked rg.exe zero matches (exit code 1 with empty stderr) returns ok: true, paths: [], truncated: false
     const mockRgZero = (_exe, _args, _opts, cb) => {
       const err = new Error('exit 1');
       err.code = 1;
@@ -1451,19 +1503,32 @@ test('Batch 4C: detectFastSearchTools and runFastFileSearch (es->rg fallback, gl
       detected: { es: null, rg: 'C:\\Tools\\rg.exe' },
       execFileImpl: mockRgZero,
     });
-    assert.deepEqual(rgEmpty, { ok: true, engine: 'rg', paths: [] });
+    assert.deepEqual(rgEmpty, { ok: true, engine: 'rg', paths: [], truncated: false });
 
-    // Real rg.exe smoke test when installed on the host
+    // Real rg.exe smoke test when installed on the host (including .gitignore'd files via --no-ignore)
     if (detected.rg) {
+      fs.writeFileSync(path.join(tmpDir, '.gitignore'), 'ignored-alpha.txt\n', 'utf8');
+      fs.writeFileSync(path.join(tmpDir, 'ignored-alpha.txt'), 'ignored', 'utf8');
       const realRg = await runFastFileSearch(tmpDir, 'alpha [1]', {
         tool: 'rg',
         detected,
       });
       assert.equal(realRg.ok, true);
       assert.equal(realRg.engine, 'rg');
+      assert.equal(realRg.truncated, false);
       assert.deepEqual(
         realRg.paths.map((p) => p.toLowerCase()),
         [path.join(tmpDir, 'nested', 'alpha [1].txt').toLowerCase()]
+      );
+      const realRgIgnored = await runFastFileSearch(tmpDir, 'ignored-alpha', {
+        tool: 'rg',
+        detected,
+      });
+      assert.equal(realRgIgnored.ok, true);
+      assert.equal(realRgIgnored.engine, 'rg');
+      assert.deepEqual(
+        realRgIgnored.paths.map((p) => p.toLowerCase()),
+        [path.join(tmpDir, 'ignored-alpha.txt').toLowerCase()]
       );
     }
   } finally {

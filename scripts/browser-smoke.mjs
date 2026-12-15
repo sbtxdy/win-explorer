@@ -1431,48 +1431,78 @@ async function launchChromiumCdp(browserBinary, { launchTimeoutMs = 15000 } = {}
     'about:blank',
   ];
 
-  const child = spawn(browserBinary, args, {
-    stdio: ['ignore', 'pipe', 'pipe'],
-    windowsHide: true,
-  });
-
-  let stderrBuf = '';
-  const wsUrl = await new Promise((resolve, reject) => {
-    let settled = false;
-    const finish = (fn, val) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      fn(val);
-    };
-    const timer = setTimeout(() => {
-      finish(reject, new Error(`Timed out waiting for DevTools WebSocket URL. stderr:\n${stderrBuf}`));
-    }, launchTimeoutMs);
-
-    const onData = (chunk) => {
-      stderrBuf += chunk.toString('utf8');
-      const m = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderrBuf);
-      if (m) finish(resolve, m[1].trim());
-    };
-    child.stderr.on('data', onData);
-    child.on('error', (err) => finish(reject, err));
-    child.on('exit', (code, signal) => {
-      finish(reject, new Error(`Browser exited before DevTools ready (code=${code}, signal=${signal}). stderr:\n${stderrBuf}`));
+  let child = null;
+  let ws = null;
+  let wsUrl = null;
+  try {
+    child = spawn(browserBinary, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
     });
-  });
 
-  const ws = new globalThis.WebSocket(wsUrl);
-  await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`Timed out connecting to ${wsUrl}`)), 10000);
-    ws.addEventListener('open', () => {
-      clearTimeout(timer);
-      resolve();
-    }, { once: true });
-    ws.addEventListener('error', (err) => {
-      clearTimeout(timer);
-      reject(new Error(`CDP WebSocket error: ${err?.message || 'connection failed'}`));
-    }, { once: true });
-  });
+    let stderrBuf = '';
+    wsUrl = await new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (fn, val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        fn(val);
+      };
+      const timer = setTimeout(() => {
+        finish(reject, new Error(`Timed out waiting for DevTools WebSocket URL. stderr:\n${stderrBuf}`));
+      }, launchTimeoutMs);
+
+      const onData = (chunk) => {
+        stderrBuf += chunk.toString('utf8');
+        const m = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderrBuf);
+        if (m) finish(resolve, m[1].trim());
+      };
+      child.stderr.on('data', onData);
+      child.on('error', (err) => finish(reject, err));
+      child.on('exit', (code, signal) => {
+        finish(reject, new Error(`Browser exited before DevTools ready (code=${code}, signal=${signal}). stderr:\n${stderrBuf}`));
+      });
+    });
+
+    ws = new globalThis.WebSocket(wsUrl);
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`Timed out connecting to ${wsUrl}`)), 10000);
+      ws.addEventListener('open', () => {
+        clearTimeout(timer);
+        resolve();
+      }, { once: true });
+      ws.addEventListener('error', (err) => {
+        clearTimeout(timer);
+        reject(new Error(`CDP WebSocket error: ${err?.message || 'connection failed'}`));
+      }, { once: true });
+    });
+  } catch (err) {
+    if (ws) {
+      try {
+        ws.close();
+      } catch {
+        // Ignore close errors.
+      }
+    }
+    if (child && child.exitCode === null && !child.killed) {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        try {
+          child.kill();
+        } catch {
+          // Ignore kill errors.
+        }
+      }
+      await new Promise((resolve) => {
+        child.once('exit', () => resolve());
+        setTimeout(resolve, 1500);
+      });
+    }
+    await removeDirWithRetry(userDataDir);
+    throw err;
+  }
 
   let nextId = 1;
   const pending = new Map();
@@ -2063,10 +2093,11 @@ export async function runSmokeSuite(options = {}) {
 
   const distHtmlCache = new Map();
   const server = await startHarnessServer({ rootDir, distHtmlCache });
-  const cdp = await launchChromiumCdp(browserBinary);
+  let cdp = null;
 
   const results = [];
   try {
+    cdp = await launchChromiumCdp(browserBinary);
     for (const card of cards) {
       for (const theme of themes) {
         try {
@@ -2094,7 +2125,7 @@ export async function runSmokeSuite(options = {}) {
       }
     }
   } finally {
-    await cdp.close();
+    await cdp?.close();
     await server.close();
   }
 

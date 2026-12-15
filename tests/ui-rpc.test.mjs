@@ -2268,3 +2268,82 @@ test('context-menu uses native popover="auto" Top Layer lifecycle, toggle light-
   assert.equal(fbCloseCalls, 1);
   fbMenu.destroy();
 });
+
+test('openAnchoredMenu suppresses the async scroll event from scrollIntoView while still closing on subsequent user scrolls', async () => {
+  const env = createBrowserSandbox(['menu', 'list']);
+  const raf = installManualRaf(env);
+  env.loadScript('ui/shared/context-menu.js');
+
+  const menuEl = env.elements.get('menu');
+  const listEl = env.elements.get('list');
+  const anchorEl = env.sandbox.document.createElement('div');
+  anchorEl.className = 'row';
+  anchorEl.getBoundingClientRect = () => ({ left: 20, top: 40, right: 200, bottom: 68, width: 180, height: 28 });
+  listEl.appendChild(anchorEl);
+
+  let closeCalls = 0;
+  const menu = env.sandbox.window.WinExplorerMenu.createContextMenu({
+    menuEl,
+    scrollContainer: listEl,
+    rowSelector: '.row',
+    onClose: () => {
+      closeCalls += 1;
+    },
+  });
+  const entries = [{ label: '复制路径', action() {} }];
+
+  // 1) Programmatic scrollIntoView scrolls listEl and queues an async scroll event right after openAnchoredMenu.
+  let pendingAsyncScroll = null;
+  anchorEl.scrollIntoView = () => {
+    listEl.scrollTop = 120;
+    pendingAsyncScroll = Promise.resolve().then(() => {
+      listEl.dispatchEvent({ type: 'scroll' });
+    });
+  };
+  const opened1 = env.sandbox.window.WinExplorerMenu.openAnchoredMenu(
+    anchorEl,
+    (x, y, options) => menu.open(x, y, entries, options)
+  );
+  assert.equal(opened1, true);
+  assert.equal(menu.isOpen(), true);
+
+  // Async scroll event triggered by scrollIntoView must NOT close the newly opened menu.
+  await pendingAsyncScroll;
+  assert.equal(menu.isOpen(), true);
+  assert.equal(closeCalls, 0);
+
+  // Subsequent user scroll must close the menu normally.
+  listEl.scrollTop = 164;
+  listEl.dispatchEvent({ type: 'scroll' });
+  assert.equal(menu.isOpen(), false);
+  assert.equal(closeCalls, 1);
+
+  // 2) If scrollIntoView scrolled but no scroll event arrived before the next animation frame, suppression expires on rAF.
+  anchorEl.scrollIntoView = () => {
+    listEl.scrollTop = 240;
+  };
+  env.sandbox.window.WinExplorerMenu.openAnchoredMenu(
+    anchorEl,
+    (x, y, options) => menu.open(x, y, entries, options)
+  );
+  assert.equal(menu.isOpen(), true);
+  raf.flush();
+  listEl.scrollTop = 240;
+  listEl.dispatchEvent({ type: 'scroll' });
+  assert.equal(menu.isOpen(), false);
+  assert.equal(closeCalls, 2);
+
+  // 3) When scrollIntoView does NOT change scroll position, menu opens synchronously and any immediate scroll closes it.
+  anchorEl.scrollIntoView = () => {};
+  env.sandbox.window.WinExplorerMenu.openAnchoredMenu(
+    anchorEl,
+    (x, y, options) => menu.open(x, y, entries, options)
+  );
+  assert.equal(menu.isOpen(), true);
+  listEl.dispatchEvent({ type: 'scroll' });
+  assert.equal(menu.isOpen(), false);
+  assert.equal(closeCalls, 3);
+
+  menu.destroy();
+  raf.restore();
+});

@@ -710,6 +710,7 @@ export async function readDirectoryEntries(dirPath, options = {}) {
   let hasMore = false;
   let truncated = false;
   let searchTimedOut = false;
+  let searchTruncated = false;
   let searchEngine = null;
 
   if (useRecursive) {
@@ -732,6 +733,7 @@ export async function readDirectoryEntries(dirPath, options = {}) {
         });
         if (fastRes && fastRes.ok && Array.isArray(fastRes.paths)) {
           searchEngine = typeof fastRes.engine === 'string' && fastRes.engine ? fastRes.engine : 'fast';
+          searchTruncated = Boolean(fastRes.truncated);
           searchTimedOut = Boolean(fastRes.timedOut || fastRes.truncated);
           const seenKeys = new Set();
           const candidates = [];
@@ -773,6 +775,7 @@ export async function readDirectoryEntries(dirPath, options = {}) {
         fastSearchEntries = null;
         searchEngine = null;
         searchTimedOut = false;
+        searchTruncated = false;
       }
     }
 
@@ -804,7 +807,8 @@ export async function readDirectoryEntries(dirPath, options = {}) {
           ? fastRaw
           : (Array.isArray(fastRaw?.entries) ? fastRaw.entries : null);
         if (fastList !== null) {
-          fastEntries = [];
+          const candidates = [];
+          const symlinkIndices = [];
           for (const item of fastList) {
             if (!item || typeof item.name !== 'string' || !item.name) continue;
             if (!showHidden && (item.isHidden || item.isSystem || isHiddenName(item.name, resolvedDir))) {
@@ -819,18 +823,51 @@ export async function readDirectoryEntries(dirPath, options = {}) {
             const isBrokenLink = Boolean(item.isBrokenLink);
             const size = isDirectory ? 0 : (Number.isFinite(Number(item.size)) ? Number(item.size) : 0);
             const mtimeMs = Number.isFinite(Number(item.mtimeMs)) ? Number(item.mtimeMs) : 0;
-            const entry = buildDirEntry(item.name, fullPath, {
+            if (isSymlink) {
+              symlinkIndices.push(candidates.length);
+            }
+            candidates.push({
+              name: item.name,
+              fullPath,
               isDirectory,
               isSymlink,
               isBrokenLink,
               size,
               mtimeMs,
+              isCloudPlaceholder: Boolean(item.isCloudPlaceholder),
             });
-            if (item.isCloudPlaceholder) {
+          }
+          if (symlinkIndices.length > 0) {
+            await mapWithConcurrency(symlinkIndices, metaConcurrency, async (idx) => {
+              const c = candidates[idx];
+              const probe = await probeEntryMetadata(c.fullPath, null, {
+                symlinkTimeoutMs,
+                ioTimeoutMs: symlinkTimeoutMs,
+                isRemote: false,
+              });
+              if (probe.metadata.exists) {
+                c.isDirectory = probe.metadata.isDirectory;
+                c.isBrokenLink = probe.metadata.isBrokenLink;
+                c.size = probe.metadata.isDirectory ? 0 : probe.metadata.size;
+                if (probe.metadata.mtimeMs > 0) {
+                  c.mtimeMs = probe.metadata.mtimeMs;
+                }
+              }
+            });
+          }
+          fastEntries = candidates.map((c) => {
+            const entry = buildDirEntry(c.name, c.fullPath, {
+              isDirectory: c.isDirectory,
+              isSymlink: c.isSymlink,
+              isBrokenLink: c.isBrokenLink,
+              size: c.size,
+              mtimeMs: c.mtimeMs,
+            });
+            if (c.isCloudPlaceholder) {
               entry.isCloudPlaceholder = true;
             }
-            fastEntries.push(entry);
-          }
+            return entry;
+          });
         }
       } catch {
         fastEntries = null;
@@ -898,7 +935,7 @@ export async function readDirectoryEntries(dirPath, options = {}) {
     totalCount = entries.length;
     sliced = entries.slice(safeOffset, safeOffset + safeLimit);
     hasMore = safeOffset + sliced.length < totalCount;
-    truncated = hasMore;
+    truncated = hasMore || searchTruncated;
   }
   const parentCandidate = normalizePathValue(path.dirname(resolvedDir));
   const parentPath = !samePath(parentCandidate, resolvedDir) ? parentCandidate : null;
@@ -913,7 +950,7 @@ export async function readDirectoryEntries(dirPath, options = {}) {
     limit: safeLimit,
     hasMore,
     truncated,
-    ...(useRecursive ? { recursive: true, searchTimedOut, ...(searchEngine ? { searchEngine } : {}) } : {}),
+    ...(useRecursive ? { recursive: true, searchTimedOut, ...(searchTruncated ? { searchTruncated: true } : {}), ...(searchEngine ? { searchEngine } : {}) } : {}),
   };
 }
 

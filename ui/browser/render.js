@@ -1930,7 +1930,7 @@ function renderList() {
   const activeGroupPin = activeElInList ? activeElInList.closest('.artifact-group-pin') : null;
   const activeGroupHeader = activeElInList ? activeElInList.closest('.artifact-group-header') : null;
   const focusedArtifactConvId =
-    activeGroupPin?.closest?.('.artifact-group-row')?.querySelector?.('.artifact-group-header')?.dataset?.convId ||
+    activeGroupPin?.closest?.('.artifact-group-bar')?.querySelector?.('.artifact-group-header')?.dataset?.convId ||
     activeGroupHeader?.dataset?.convId ||
     null;
   const focusedArtifactWasPin = Boolean(activeGroupPin);
@@ -2191,7 +2191,7 @@ function renderList() {
       (btn) => btn.dataset?.convId === focusedArtifactConvId
     );
     const nextPin = focusedArtifactWasPin
-      ? nextHeader?.closest?.('.artifact-group-row')?.querySelector?.('.artifact-group-pin')
+      ? nextHeader?.closest?.('.artifact-group-bar')?.querySelector?.('.artifact-group-pin')
       : null;
     if (!focusIfAvailable(nextPin) && !focusIfAvailable(nextHeader)) {
       focusIfAvailable(container);

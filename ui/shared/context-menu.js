@@ -1,3 +1,6 @@
+const activeScrollMenuWatchers = new Set();
+let pendingAnchoredScrollContainers = null;
+
 function createContextMenu({
   menuEl,
   scrollContainer,
@@ -15,9 +18,57 @@ function createContextMenu({
   let lastExpandedH = 0;
   let pendingCloseNotify = false;
   let destroyed = false;
+  let suppressScrollClose = false;
+  let suppressScrollTop = 0;
+  let suppressScrollLeft = 0;
+  let suppressScrollRafId = 0;
+  let suppressScrollTimerId = 0;
   const listenerController = typeof AbortController === 'function' ? new AbortController() : null;
   const listenerSignal = listenerController ? listenerController.signal : undefined;
   const detachListeners = [];
+  const scrollWatcher = scrollContainer
+    ? { scrollContainer, watchingSyncScroll: false, syncScrollSeen: false }
+    : null;
+  if (scrollWatcher) {
+    activeScrollMenuWatchers.add(scrollWatcher);
+  }
+
+  function clearScrollCloseSuppression() {
+    suppressScrollClose = false;
+    const caf = typeof cancelAnimationFrame === 'function'
+      ? cancelAnimationFrame
+      : (typeof window.cancelAnimationFrame === 'function' ? window.cancelAnimationFrame.bind(window) : null);
+    if (suppressScrollRafId && caf) {
+      caf(suppressScrollRafId);
+    }
+    suppressScrollRafId = 0;
+    if (suppressScrollTimerId && typeof clearTimeout === 'function') {
+      clearTimeout(suppressScrollTimerId);
+    }
+    suppressScrollTimerId = 0;
+  }
+
+  function armScrollCloseSuppression() {
+    if (!scrollContainer) return;
+    clearScrollCloseSuppression();
+    suppressScrollClose = true;
+    suppressScrollTop = scrollContainer.scrollTop || 0;
+    suppressScrollLeft = scrollContainer.scrollLeft || 0;
+    const raf = typeof requestAnimationFrame === 'function'
+      ? requestAnimationFrame
+      : (typeof window.requestAnimationFrame === 'function' ? window.requestAnimationFrame.bind(window) : null);
+    if (raf) {
+      suppressScrollRafId = raf(() => {
+        suppressScrollRafId = 0;
+        clearScrollCloseSuppression();
+      });
+    } else if (typeof setTimeout === 'function') {
+      suppressScrollTimerId = setTimeout(() => {
+        suppressScrollTimerId = 0;
+        clearScrollCloseSuppression();
+      }, 100);
+    }
+  }
 
   function bindListener(target, type, handler, capture = false) {
     if (!target || typeof target.addEventListener !== 'function') return;
@@ -100,6 +151,7 @@ function createContextMenu({
   }
 
   function closeMenu(notifyClose, { restoreFocus = false, immediate = false } = {}) {
+    clearScrollCloseSuppression();
     if (!menuOpen) return;
     menuOpen = false;
     menuFocusIdx = -1;
@@ -347,6 +399,9 @@ function createContextMenu({
     } else {
       menuEl.classList.remove('kb-focus');
     }
+    if (scrollContainer && pendingAnchoredScrollContainers && pendingAnchoredScrollContainers.has(scrollContainer)) {
+      armScrollCloseSuppression();
+    }
   }
 
   function handleKeydown(e) {
@@ -426,12 +481,30 @@ function createContextMenu({
 
   bindListener(window, 'blur', close);
   if (scrollContainer) {
-    bindListener(scrollContainer, 'scroll', close);
+    bindListener(scrollContainer, 'scroll', () => {
+      if (scrollWatcher && scrollWatcher.watchingSyncScroll) {
+        scrollWatcher.syncScrollSeen = true;
+      }
+      if (!menuOpen) return;
+      if (suppressScrollClose) {
+        const curTop = scrollContainer.scrollTop || 0;
+        const curLeft = scrollContainer.scrollLeft || 0;
+        clearScrollCloseSuppression();
+        if (curTop === suppressScrollTop && curLeft === suppressScrollLeft) {
+          return;
+        }
+      }
+      close();
+    });
   }
 
   function destroy() {
     if (destroyed) return;
     destroyed = true;
+    clearScrollCloseSuppression();
+    if (scrollWatcher) {
+      activeScrollMenuWatchers.delete(scrollWatcher);
+    }
     const shouldNotifyClose = menuOpen || pendingCloseNotify || hasExpandedHeight;
     closeCleanupSeq += 1;
     menuOpen = false;
@@ -491,11 +564,44 @@ function openAnchoredMenu(
   { offsetX = 8, offsetY = 2, scrollOptions = { block: 'nearest' } } = {}
 ) {
   if (!anchorEl || typeof openFn !== 'function') return false;
+  const snapshots = [];
   if (typeof anchorEl.scrollIntoView === 'function') {
-    anchorEl.scrollIntoView(scrollOptions);
+    for (const watcher of activeScrollMenuWatchers) {
+      const sc = watcher.scrollContainer;
+      if (!sc) continue;
+      watcher.watchingSyncScroll = true;
+      watcher.syncScrollSeen = false;
+      snapshots.push({
+        watcher,
+        scrollContainer: sc,
+        top: sc.scrollTop || 0,
+        left: sc.scrollLeft || 0,
+      });
+    }
+    try {
+      anchorEl.scrollIntoView(scrollOptions);
+    } finally {
+      for (const snap of snapshots) {
+        snap.watcher.watchingSyncScroll = false;
+      }
+    }
+  }
+  const scrolledContainers = new Set();
+  for (const snap of snapshots) {
+    const curTop = snap.scrollContainer.scrollTop || 0;
+    const curLeft = snap.scrollContainer.scrollLeft || 0;
+    if ((curTop !== snap.top || curLeft !== snap.left) && !snap.watcher.syncScrollSeen) {
+      scrolledContainers.add(snap.scrollContainer);
+    }
   }
   const r = anchorEl.getBoundingClientRect();
-  openFn(r.left + offsetX, r.bottom + offsetY, { focusFirst: true });
+  const prevPending = pendingAnchoredScrollContainers;
+  pendingAnchoredScrollContainers = scrolledContainers.size > 0 ? scrolledContainers : null;
+  try {
+    openFn(r.left + offsetX, r.bottom + offsetY, { focusFirst: true });
+  } finally {
+    pendingAnchoredScrollContainers = prevPending;
+  }
   return true;
 }
 

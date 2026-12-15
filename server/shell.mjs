@@ -77,7 +77,9 @@ export class WinShellWorker {
         ...this.extraArgs,
       ];
       if (this.idleTimeoutMs > 0 && !psArgs.some((arg) => String(arg).toLowerCase() === '-idletimeoutms')) {
-        psArgs.push('-IdleTimeoutMs', String(this.idleTimeoutMs));
+        // Give the PowerShell self-exit a 5s safety margin so Node's idle recycle
+        // cleanly retires idle workers before PS can exit out from under a new send().
+        psArgs.push('-IdleTimeoutMs', String(this.idleTimeoutMs + 5000));
       }
       this.args = psArgs;
     }
@@ -114,8 +116,8 @@ export class WinShellWorker {
     const timer = setTimeout(() => {
       if (this.idleTimer === timer) this.idleTimer = null;
       if (this.disposed || this.isBusy || !this.proc || this.proc.killed) return;
-      this.recycle('Win32 Shell helper idle timeout');
-    }, this.idleTimeoutMs + 2000);
+      this.recycle('Win32 Shell helper idle timeout', { graceful: true });
+    }, this.idleTimeoutMs);
     timer.unref?.();
     this.idleTimer = timer;
   }
@@ -325,7 +327,7 @@ export class WinShellWorker {
     });
   }
 
-  recycle(reason = 'Win32 Shell helper recycled') {
+  recycle(reason = 'Win32 Shell helper recycled', { graceful = false } = {}) {
     this.clearIdleTimer();
     if (this.readyTimer) {
       clearTimeout(this.readyTimer);
@@ -339,22 +341,37 @@ export class WinShellWorker {
       }
       this.rlOut = null;
     }
-    if (this.proc && !this.proc.killed) {
-      try {
-        this.proc.stdin.end();
-      } catch {
-        // Ignore stdin end errors.
-      }
-      try {
-        this.proc.kill();
-      } catch {
-        // Ignore kill errors.
-      }
-    }
+    const child = this.proc;
     this.rejectAllPending(reason);
     this.proc = null;
     this.readyPromise = null;
     this.isReady = false;
+    if (child && !child.killed) {
+      try {
+        child.stdin.end();
+      } catch {
+        // Ignore stdin end errors.
+      }
+      if (graceful) {
+        const killFallback = setTimeout(() => {
+          if (child.exitCode === null && !child.killed) {
+            try {
+              child.kill();
+            } catch {
+              // Ignore kill errors.
+            }
+          }
+        }, 2000);
+        killFallback.unref?.();
+        child.once('exit', () => clearTimeout(killFallback));
+      } else {
+        try {
+          child.kill();
+        } catch {
+          // Ignore kill errors.
+        }
+      }
+    }
   }
 
   rejectAllPending(message) {
@@ -1101,20 +1118,21 @@ export async function runFastFileSearch(
       if (!esPath) continue;
       if (trimmedRoot.startsWith('-')) continue;
       const hasLeadingDashToken = trimmedQuery.split(/\s+/).some((tok) => tok.startsWith('-'));
-      if (hasLeadingDashToken && order.includes('rg')) continue;
+      if (hasLeadingDashToken && order.includes('rg') && Boolean(tools.rg)) continue;
       try {
         const { stdout } = await execFileAsync(
           execFileImpl,
           esPath,
-          ['-path', trimmedRoot, '-n', String(limit), '--', trimmedQuery],
+          ['-path', trimmedRoot, '-n', String(limit + 1), '--', trimmedQuery],
           { windowsHide: true, timeout, maxBuffer }
         );
-        const paths = stdout
+        const rawLines = stdout
           .split(/\r?\n/)
           .map((line) => line.trim())
-          .filter(Boolean)
-          .slice(0, limit);
-        return { ok: true, engine: 'es', paths };
+          .filter(Boolean);
+        const truncated = rawLines.length > limit;
+        const paths = rawLines.slice(0, limit);
+        return { ok: true, engine: 'es', paths, truncated };
       } catch {
         // Everything IPC service may be stopped or unavailable; fall through to rg.exe.
       }
@@ -1130,6 +1148,7 @@ export async function runFastFileSearch(
         '--color',
         'never',
         '--no-messages',
+        '--no-ignore',
         ...(includeHidden ? ['--hidden'] : []),
         '--iglob',
         `*${safeGlob}*`,
@@ -1141,18 +1160,20 @@ export async function runFastFileSearch(
           timeout,
           maxBuffer,
         });
-        const paths = stdout
+        const rawLines = stdout
           .split(/\r?\n/)
           .map((line) => line.trim())
-          .filter(Boolean)
+          .filter(Boolean);
+        const truncated = rawLines.length > limit;
+        const paths = rawLines
           .slice(0, limit)
           .map((line) => (path.isAbsolute(line) ? line : path.resolve(trimmedRoot, line)));
-        return { ok: true, engine: 'rg', paths };
+        return { ok: true, engine: 'rg', paths, truncated };
       } catch (err) {
         // ripgrep exits with code 1 when zero files match and stderr is empty.
         const stderrText = typeof err?.stderr === 'string' ? err.stderr.trim() : '';
         if (err?.code === 1 && !stderrText) {
-          return { ok: true, engine: 'rg', paths: [] };
+          return { ok: true, engine: 'rg', paths: [], truncated: false };
         }
       }
     }

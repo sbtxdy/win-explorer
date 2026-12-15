@@ -3178,8 +3178,8 @@ test('Batch 4C: ocr_image, capture_screen_clip, get_clipboard_history, and lock-
   h.shell.findLockingProcesses = async (paths, opts) => {
     lockProbes.push([paths, opts]);
     return [
-      { pid: 4321, name: 'WINWORD.EXE', appName: 'Microsoft Word' },
-      { pid: 8765, name: 'Code.exe' },
+      { pid: 4321, name: 'WINWORD.EXE', appName: 'Microsoft Word', appType: 'main_window' },
+      { pid: 8765, name: 'Code.exe', type: 'other_window' },
     ];
   };
 
@@ -3197,6 +3197,8 @@ test('Batch 4C: ocr_image, capture_screen_clip, get_clipboard_history, and lock-
   assert.match(rnLocked.content[0].text, /占用进程：WINWORD\.EXE \(PID 4321\)、Code\.exe \(PID 8765\)/);
   assert.equal(rnLocked.structuredContent.lockingProcesses.length, 2);
   assert.equal(rnLocked.structuredContent.lockingProcesses[0].pid, 4321);
+  assert.equal(rnLocked.structuredContent.lockingProcesses[0].appType, 'main_window');
+  assert.equal(rnLocked.structuredContent.lockingProcesses[1].appType, 'other_window');
 
   // 4b) trash_entries throwing SHARING_VIOLATION + returning failed lock items
   const origTrash = h.shell.moveToRecycleBin;

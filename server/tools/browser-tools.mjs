@@ -386,11 +386,14 @@ function normalizeLockingProcesses(raw) {
     const key = `${pid ?? ''}:${name.toLowerCase()}`;
     if (seen.has(key)) continue;
     seen.add(key);
+    const appType = typeof item.appType === 'string' && item.appType.trim()
+      ? item.appType.trim()
+      : (typeof item.type === 'string' && item.type.trim() ? item.type.trim() : '');
     out.push({
       ...(pid !== null ? { pid } : {}),
       name: name || `PID ${pid}`,
       ...(typeof item.appName === 'string' && item.appName.trim() ? { appName: item.appName.trim() } : {}),
-      ...(typeof item.type === 'string' && item.type.trim() ? { type: item.type.trim() } : {}),
+      ...(appType ? { appType } : {}),
     });
   }
   return out;
