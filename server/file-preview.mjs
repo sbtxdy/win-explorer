@@ -6,7 +6,14 @@ import {
   getRemoteProbeTimeoutMs,
   isRemoteOrNetworkPath,
 } from './fs-browse.mjs';
-import { SYMLINK_TARGET_TIMEOUT_MS, TIMEOUT_SENTINEL, inspectFilePathAsync, runRemoteIo } from './paths.mjs';
+import {
+  SYMLINK_TARGET_TIMEOUT_MS,
+  TIMEOUT_SENTINEL,
+  inspectFilePathAsync,
+  mapWithConcurrency,
+  normalizePathValue,
+  runRemoteIo,
+} from './paths.mjs';
 import {
   closeHandle,
   decodeTextChunk,
@@ -38,6 +45,24 @@ const MAX_GDI_DIRECT_IMAGE_BYTES = 512 * 1024;
 const MAX_NON_GDI_IMAGE_BYTES = 700 * 1024;
 const MAX_GDI_THUMB_BYTES = 32 * 1024 * 1024;
 const NON_GDI_IMAGE_EXTS = new Set(['.svg', '.gif', '.webp', '.ico']);
+export const SHELL_THUMB_EXTS = new Set([
+  '.pdf', '.mp4', '.mkv', '.mov', '.avi', '.wmv', '.webm',
+  '.docx', '.xlsx', '.pptx', '.psd', '.heic', '.heif', '.avif', '.ico',
+]);
+const STRUCTURED_FORMAT_MAP = new Map([
+  ['.csv', 'csv'],
+  ['.tsv', 'tsv'],
+  ['.json', 'json'],
+  ['.jsonl', 'jsonl'],
+  ['.ndjson', 'jsonl'],
+  ['.svg', 'svg'],
+]);
+const MAX_SVG_RENDER_BYTES = 512 * 1024;
+const DIR_SIZE_BUDGET_MS = 600;
+const DIR_SIZE_MAX_ENTRIES_PER_SUBDIR = 500;
+const DIR_SIZE_MAX_DEPTH = 3;
+const DIR_TOP_CHILDREN_LIMIT = 8;
+const DIR_CHILD_COLLATOR = new Intl.Collator('zh-Hans-CN', { numeric: true, sensitivity: 'base' });
 const IMAGE_TOO_LARGE_ERROR = '图片体积过大，请使用侧栏或默认程序查看';
 const CLOUD_PLACEHOLDER_ERROR = '该文件为 OneDrive 仅联机占位文件，未下载到本地，请先在资源管理器中下载后再预览';
 const REMOTE_IMAGE_TIMEOUT_ERROR = '读取网络图片超时，请稍后重试或用默认程序查看';
@@ -62,6 +87,10 @@ async function checkCloudPlaceholder(ioTarget, { shell = null, effectiveRemote =
 
 export function isImageExt(ext) {
   return IMAGE_MIME_MAP.has(String(ext || '').toLowerCase());
+}
+
+export function isShellThumbExt(ext) {
+  return SHELL_THUMB_EXTS.has(String(ext || '').toLowerCase());
 }
 
 export function getImageMimeType(ext) {
@@ -174,7 +203,8 @@ export async function readImagePreviewDataUrl(
 ) {
   const ext = path.extname(targetPath).toLowerCase();
   const mime = getImageMimeType(ext);
-  if (!mime) {
+  const isShellThumb = SHELL_THUMB_EXTS.has(ext);
+  if (!mime && !isShellThumb) {
     return { ok: false, error: '不支持的图片格式' };
   }
   const remote = typeof isRemote === 'boolean' ? isRemote : isRemoteOrNetworkPath(targetPath, knownDrives);
@@ -205,6 +235,47 @@ export async function readImagePreviewDataUrl(
     return { ok: false, error: '目标不是图片文件' };
   }
   const clampedMaxDim = Math.max(48, Math.min(1920, Number.isFinite(maxDim) ? Math.round(maxDim) : 256));
+
+  if (isShellThumb && typeof shell?.makeShellThumb === 'function') {
+    if (effectiveRemote) {
+      if (!mime) {
+        return { ok: false, error: '网络路径暂不支持系统缩略图生成' };
+      }
+    } else {
+      if (await checkCloudPlaceholder(ioTarget, { shell, effectiveRemote })) {
+        return { ok: false, error: CLOUD_PLACEHOLDER_ERROR };
+      }
+      try {
+        const thumb = await shell.makeShellThumb(ioTarget, { maxEdge: clampedMaxDim });
+        if (thumb && thumb.dataUrl) {
+          return {
+            ok: true,
+            dataUrl: thumb.dataUrl,
+            width: thumb.width || null,
+            height: thumb.height || null,
+            ext,
+            mimeType: thumb.mimeType || 'image/png',
+            size: meta.size,
+            mtimeMs: Number.isFinite(meta.mtimeMs) ? meta.mtimeMs : null,
+            thumbSource: 'shell',
+          };
+        }
+        if (!mime) {
+          return { ok: false, error: '无法生成系统缩略图' };
+        }
+      } catch (err) {
+        const errMsg = err?.message || '';
+        if (/CLOUD_PLACEHOLDER/i.test(errMsg)) {
+          return { ok: false, error: CLOUD_PLACEHOLDER_ERROR };
+        }
+        if (!mime) {
+          return { ok: false, error: errMsg || '无法生成系统缩略图' };
+        }
+      }
+    }
+  } else if (!mime) {
+    return { ok: false, error: '不支持的图片格式' };
+  }
   const isThumbRequest = clampedMaxDim <= 320;
   const isGdiFormat = !NON_GDI_IMAGE_EXTS.has(ext);
   const gdiTriggerLimit = isThumbRequest ? MAX_DIRECT_THUMB_BYTES : MAX_GDI_DIRECT_IMAGE_BYTES;
@@ -387,6 +458,182 @@ function binaryPreview(meta, reason, { canForceEncoding = false } = {}) {
   };
 }
 
+async function computeBoundedSubtreeSize(
+  rootSubdir,
+  { deadline, maxEntries = DIR_SIZE_MAX_ENTRIES_PER_SUBDIR, maxDepth = DIR_SIZE_MAX_DEPTH }
+) {
+  let totalBytes = 0;
+  let visited = 0;
+  let partial = false;
+  const stack = [{ dir: rootSubdir, depth: 1 }];
+
+  while (stack.length > 0) {
+    if (Date.now() >= deadline) {
+      partial = true;
+      break;
+    }
+    const { dir, depth } = stack.pop();
+    let entries;
+    try {
+      entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    } catch {
+      partial = true;
+      continue;
+    }
+    for (const entry of entries) {
+      if (Date.now() >= deadline || visited >= maxEntries) {
+        partial = true;
+        break;
+      }
+      visited += 1;
+      if (entry.isSymbolicLink?.()) continue;
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory?.()) {
+        if (depth < maxDepth) {
+          stack.push({ dir: fullPath, depth: depth + 1 });
+        } else {
+          partial = true;
+        }
+      } else if (entry.isFile?.()) {
+        try {
+          const st = await fs.promises.lstat(fullPath);
+          if (Number.isFinite(st?.size)) totalBytes += st.size;
+        } catch {
+          partial = true;
+        }
+      }
+    }
+    if (visited >= maxEntries || Date.now() >= deadline) {
+      partial = true;
+      break;
+    }
+  }
+  return { size: totalBytes, partial };
+}
+
+async function inspectDirectoryQuickLook(
+  dirPath,
+  {
+    timeoutMs = 0,
+    isRemote = false,
+    budgetMs = DIR_SIZE_BUDGET_MS,
+    maxEntriesPerSubdir = DIR_SIZE_MAX_ENTRIES_PER_SUBDIR,
+    maxDepth = DIR_SIZE_MAX_DEPTH,
+  } = {}
+) {
+  let dirEntries;
+  try {
+    dirEntries = await runRemoteIo(dirPath, timeoutMs, () => fs.promises.readdir(dirPath, { withFileTypes: true }));
+    if (dirEntries === TIMEOUT_SENTINEL || !Array.isArray(dirEntries)) {
+      return { childCount: null, dirCount: 0, fileCount: 0, topChildren: [] };
+    }
+  } catch {
+    return { childCount: null, dirCount: 0, fileCount: 0, topChildren: [] };
+  }
+
+  const childCount = dirEntries.length;
+  let dirCount = 0;
+  let fileCount = 0;
+  const effectiveRemote = Boolean(isRemote || timeoutMs > 0);
+  const deadline = Date.now() + Math.max(50, budgetMs);
+
+  const fileItems = [];
+  const dirItems = [];
+  for (const dirent of dirEntries) {
+    const name = dirent.name;
+    const fullPath = normalizePathValue(path.join(dirPath, name));
+    const isSymlink = Boolean(dirent.isSymbolicLink?.());
+    const isDirectory = !isSymlink && Boolean(dirent.isDirectory?.());
+    if (isDirectory) {
+      dirCount += 1;
+      dirItems.push({ name, path: fullPath, isDirectory: true, ext: '' });
+    } else {
+      fileCount += 1;
+      fileItems.push({
+        name,
+        path: fullPath,
+        isDirectory: false,
+        isSymlink,
+        ext: path.extname(name).toLowerCase(),
+      });
+    }
+  }
+
+  const measuredFiles = await mapWithConcurrency(fileItems, 16, async (item) => {
+    if (effectiveRemote || Date.now() >= deadline) {
+      return {
+        name: item.name,
+        path: item.path,
+        isDirectory: false,
+        size: 0,
+        ext: item.ext,
+        partial: true,
+      };
+    }
+    try {
+      const st = await fs.promises.lstat(item.path);
+      return {
+        name: item.name,
+        path: item.path,
+        isDirectory: false,
+        size: Number.isFinite(st?.size) ? st.size : 0,
+        ext: item.ext,
+        partial: false,
+      };
+    } catch {
+      return {
+        name: item.name,
+        path: item.path,
+        isDirectory: false,
+        size: 0,
+        ext: item.ext,
+        partial: true,
+      };
+    }
+  });
+
+  const measuredDirs = [];
+  for (const item of dirItems) {
+    if (effectiveRemote || Date.now() >= deadline) {
+      measuredDirs.push({
+        name: item.name,
+        path: item.path,
+        isDirectory: true,
+        size: 0,
+        ext: '',
+        partial: true,
+      });
+      continue;
+    }
+    const { size, partial } = await computeBoundedSubtreeSize(item.path, {
+      deadline,
+      maxEntries: maxEntriesPerSubdir,
+      maxDepth,
+    });
+    measuredDirs.push({
+      name: item.name,
+      path: item.path,
+      isDirectory: true,
+      size,
+      ext: '',
+      partial,
+    });
+  }
+
+  const allMeasured = [...measuredFiles, ...measuredDirs];
+  allMeasured.sort((a, b) => {
+    if (b.size !== a.size) return b.size - a.size;
+    return DIR_CHILD_COLLATOR.compare(a.name, b.name);
+  });
+
+  return {
+    childCount,
+    dirCount,
+    fileCount,
+    topChildren: allMeasured.slice(0, DIR_TOP_CHILDREN_LIMIT),
+  };
+}
+
 export async function readQuickLookPreview(
   targetPath,
   {
@@ -398,6 +645,9 @@ export async function readQuickLookPreview(
     cursor = undefined,
     mode = 'head',
     encoding: requestedEncodingRaw = 'auto',
+    dirSizeBudgetMs = DIR_SIZE_BUDGET_MS,
+    dirSizeMaxEntries = DIR_SIZE_MAX_ENTRIES_PER_SUBDIR,
+    dirSizeMaxDepth = DIR_SIZE_MAX_DEPTH,
   } = {}
 ) {
   const requestedMode = VALID_PREVIEW_MODES.has(mode) ? mode : 'head';
@@ -410,28 +660,33 @@ export async function readQuickLookPreview(
   if (!meta.exists) {
     return { ok: false, error: `文件或目录不存在：${targetPath}` };
   }
+  const metaExtLower = String(meta.ext || '').toLowerCase();
+  const isImageQuickLook = isImageExt(metaExtLower) && metaExtLower !== '.svg';
   const continuation = cursor === undefined ? null : parseTextCursor(meta, cursor);
   if (
     cursor !== undefined &&
-    (!continuation || meta.isDirectory || meta.isBrokenLink || isImageExt(meta.ext))
+    (!continuation || meta.isDirectory || meta.isBrokenLink || isImageQuickLook)
   ) {
     return { ok: false, error: INVALID_CURSOR_REASON };
   }
   const offset = continuation?.offset ?? 0;
   if (meta.isDirectory) {
-    let childCount = null;
-    try {
-      const dirEntries = await runRemoteIo(meta.path, timeoutMs, () => fs.promises.readdir(meta.path));
-      childCount = dirEntries === TIMEOUT_SENTINEL ? null : dirEntries.length;
-    } catch {
-      childCount = null;
-    }
+    const dirInfo = await inspectDirectoryQuickLook(meta.path, {
+      timeoutMs,
+      isRemote: remote,
+      budgetMs: dirSizeBudgetMs,
+      maxEntriesPerSubdir: dirSizeMaxEntries,
+      maxDepth: dirSizeMaxDepth,
+    });
     return {
       ok: true,
       preview: {
         kind: 'directory',
         meta,
-        childCount,
+        childCount: dirInfo.childCount,
+        dirCount: dirInfo.dirCount,
+        fileCount: dirInfo.fileCount,
+        topChildren: dirInfo.topChildren,
       },
     };
   }
@@ -439,7 +694,7 @@ export async function readQuickLookPreview(
     return binaryPreview(meta, '符号链接目标已失效');
   }
 
-  if (isImageExt(meta.ext)) {
+  if (isImageQuickLook) {
     const img = await readImagePreviewDataUrl(meta.path, {
       maxDim: 1200,
       shell,
@@ -465,6 +720,50 @@ export async function readQuickLookPreview(
 
   const explicitEncoding = !continuation && requestedEncoding !== 'auto' ? requestedEncoding : null;
   const forcedDecode = Boolean(explicitEncoding || continuation?.forced);
+
+  if (!forcedDecode && metaExtLower === '.lnk' && typeof shell?.resolveLnkTarget === 'function') {
+    if (!remote && (await checkCloudPlaceholder(meta.path, { shell, effectiveRemote: false }))) {
+      return binaryPreview(meta, CLOUD_PLACEHOLDER_ERROR);
+    }
+    try {
+      const info = await shell.resolveLnkTarget(meta.path);
+      if (info && typeof info === 'object' && info.ok !== false) {
+        const resolvedTarget = typeof info.targetPath === 'string' ? info.targetPath.trim() : '';
+        let targetExists = false;
+        let targetIsDirectory = false;
+        if (resolvedTarget) {
+          const targetRemote = isRemoteOrNetworkPath(resolvedTarget, knownDrives);
+          const targetTimeoutMs = targetRemote
+            ? Math.min(remoteTimeoutMs || REMOTE_ACTION_TIMEOUT_MS, 1000)
+            : SYMLINK_TARGET_TIMEOUT_MS;
+          const targetMeta = await inspectFilePathAsync(resolvedTarget, { timeoutMs: targetTimeoutMs });
+          targetExists = Boolean(targetMeta?.exists && !targetMeta?.isBrokenLink);
+          targetIsDirectory = Boolean(targetExists && targetMeta?.isDirectory);
+        }
+        return {
+          ok: true,
+          preview: {
+            kind: 'shortcut',
+            meta,
+            path: meta.path,
+            name: meta.name,
+            size: meta.size,
+            mtimeMs: meta.mtimeMs,
+            ext: '.lnk',
+            targetPath: resolvedTarget,
+            targetExists,
+            targetIsDirectory,
+            arguments: typeof info.arguments === 'string' ? info.arguments : '',
+            workingDirectory: typeof info.workingDirectory === 'string' ? info.workingDirectory : '',
+            description: typeof info.description === 'string' ? info.description : '',
+          },
+        };
+      }
+    } catch {
+      // Non-fatal shortcut resolution error: fall back to standard binary preview.
+    }
+  }
+
   if (isBinaryExt(meta.ext) && !forcedDecode) {
     return binaryPreview(meta, BINARY_FILE_REASON, { canForceEncoding: true });
   }
@@ -551,6 +850,50 @@ export async function readQuickLookPreview(
       (explicitEncoding === 'utf-8' || continuation?.encoding === 'utf-8-strict') && chunk.encoding === 'utf-8'
         ? 'utf-8-strict'
         : chunk.encoding;
+    const structuredFormat = STRUCTURED_FORMAT_MAP.get(metaExtLower) || null;
+    let svgDataUrl = null;
+    if (structuredFormat === 'svg' && !continuation && !isTail && meta.size > 0 && meta.size <= MAX_SVG_RENDER_BYTES) {
+      if (!truncated && effectiveOffset === 0 && bytesRead === meta.size) {
+        svgDataUrl = `data:image/svg+xml;base64,${rawSlice.toString('base64')}`;
+      } else {
+        try {
+          const liveStat = ioTimeoutMs > 0
+            ? await runRemoteIo(ioTarget, ioTimeoutMs, () => handle.stat())
+            : await handle.stat();
+          const liveSize = liveStat !== TIMEOUT_SENTINEL && Number.isFinite(liveStat?.size) ? liveStat.size : 0;
+          if (liveSize > 0 && liveSize <= MAX_SVG_RENDER_BYTES) {
+            const fullBuf = Buffer.allocUnsafe(MAX_SVG_RENDER_BYTES + 1);
+            rawSlice.copy(fullBuf, 0, 0, bytesRead);
+            let totalRead = bytesRead;
+            let svgTimedOut = false;
+            while (totalRead <= MAX_SVG_RENDER_BYTES) {
+              const moreRes = await readHandleAt(
+                handle,
+                ioTarget,
+                ioTimeoutMs,
+                fullBuf,
+                totalRead,
+                MAX_SVG_RENDER_BYTES + 1 - totalRead,
+                totalRead
+              );
+              if (moreRes === TIMEOUT_SENTINEL) {
+                timedOutIo = true;
+                svgTimedOut = true;
+                break;
+              }
+              const n = moreRes?.bytesRead || 0;
+              if (n <= 0) break;
+              totalRead += n;
+            }
+            if (!svgTimedOut && totalRead > 0 && totalRead <= MAX_SVG_RENDER_BYTES) {
+              svgDataUrl = `data:image/svg+xml;base64,${fullBuf.subarray(0, totalRead).toString('base64')}`;
+            }
+          }
+        } catch {
+          // Non-fatal: still return SVG source preview.
+        }
+      }
+    }
     return {
       ok: true,
       preview: {
@@ -565,6 +908,8 @@ export async function readQuickLookPreview(
         lineCount,
         bytesRead: isTail ? chunk.consumed : end,
         nextCursor: truncated ? makeTextCursor(meta, end, cursorEncoding, forcedDecode) : null,
+        ...(structuredFormat ? { structuredFormat } : {}),
+        ...(svgDataUrl ? { svgDataUrl } : {}),
       },
     };
   } catch (err) {

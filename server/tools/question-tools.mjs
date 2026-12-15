@@ -503,6 +503,140 @@ async function handlePickLocalFiles(args, { shell, signal } = {}) {
   };
 }
 
+async function handleCaptureScreenClip(args, { shell, questionStore, pastedImagesDir, signal } = {}) {
+  if (!shell || typeof shell.captureScreenClip !== 'function') {
+    return errorResult('当前环境不支持系统截图捕获');
+  }
+  const rawTimeout = Number(args?.timeoutMs);
+  const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0
+    ? Math.max(100, Math.min(180000, Math.trunc(rawTimeout)))
+    : 45000;
+  let res;
+  try {
+    res = await shell.captureScreenClip(pastedImagesDir || '', {
+      timeoutMs,
+      ...(signal ? { signal } : {}),
+    });
+  } catch (err) {
+    return errorResult(err instanceof Error ? err.message : String(err || '截图捕获失败'));
+  }
+  if (signal?.aborted || !res || !res.ok || res.cancelled || res.timedOut || !res.path) {
+    return {
+      content: [{ type: 'text', text: '已取消或超时未捕获截图' }],
+      structuredContent: {
+        ok: false,
+        cancelled: true,
+        ...(res?.timedOut ? { timedOut: true } : {}),
+        items: [],
+      },
+    };
+  }
+  const resolved = await resolveFileListWithMeta([res.path], {
+    maxLen: 1,
+    literalOnly: true,
+  });
+  const items = resolved.items;
+  const savedPath = items[0]?.path || res.path;
+  if (items.length > 0 && items[0].exists) {
+    await attachImageThumb(items[0], { shell });
+  }
+  trackSessionPastedImage(savedPath);
+  if (pastedImagesDir) {
+    const keepPaths = [
+      ...(questionStore?.getReferencedFilePaths?.() || []),
+      ...getSessionPastedImages(),
+      savedPath,
+    ];
+    prunePastedImages(pastedImagesDir, { keepPaths, minAgeMs: PASTED_IMAGE_RECENT_GRACE_MS });
+  }
+  return {
+    content: [{ type: 'text', text: '已捕获屏幕截图' }],
+    structuredContent: {
+      ok: true,
+      kind: 'image',
+      path: savedPath,
+      paths: [savedPath],
+      items,
+      ...(items[0]?.thumbDataUrl ? { thumbDataUrl: items[0].thumbDataUrl } : {}),
+      ...(Number.isFinite(res.width) ? { width: res.width } : {}),
+      ...(Number.isFinite(res.height) ? { height: res.height } : {}),
+    },
+  };
+}
+
+async function handleGetClipboardHistory(args, { shell, questionStore, pastedImagesDir } = {}) {
+  if (!shell || typeof shell.getClipboardHistory !== 'function') {
+    return errorResult('当前环境不支持读取 Windows 剪贴板历史');
+  }
+  const rawLimit = Number(args?.limit);
+  const limit = Number.isFinite(rawLimit)
+    ? Math.max(1, Math.min(25, Math.trunc(rawLimit)))
+    : 12;
+  const materializeId = typeof args?.materializeId === 'string' && args.materializeId.trim()
+    ? args.materializeId.trim()
+    : undefined;
+  let res;
+  try {
+    res = await shell.getClipboardHistory({
+      limit,
+      saveDir: pastedImagesDir || '',
+      ...(materializeId !== undefined ? { materializeId } : {}),
+    });
+  } catch (err) {
+    return errorResult(err instanceof Error ? err.message : String(err || '读取剪贴板历史失败'));
+  }
+  const enabled = Boolean(res?.enabled);
+  const items = Array.isArray(res?.items) ? res.items : [];
+  let materialized = res?.materialized && typeof res.materialized === 'object'
+    ? { ...res.materialized }
+    : null;
+  if (materialized?.kind === 'image' && typeof materialized.path === 'string' && materialized.path.trim()) {
+    const resolved = await resolveFileListWithMeta([materialized.path], {
+      maxLen: 1,
+      literalOnly: true,
+    });
+    const item = resolved.items[0] || null;
+    const savedPath = item?.path || materialized.path;
+    trackSessionPastedImage(savedPath);
+    if (item && item.exists) {
+      await attachImageThumb(item, { shell });
+      materialized.path = savedPath;
+      if (item.thumbDataUrl) materialized.thumbDataUrl = item.thumbDataUrl;
+      materialized.item = item;
+    } else {
+      const thumbTarget = { path: savedPath };
+      await attachImageThumb(thumbTarget, { shell });
+      if (thumbTarget.thumbDataUrl) materialized.thumbDataUrl = thumbTarget.thumbDataUrl;
+    }
+    if (pastedImagesDir) {
+      const keepPaths = [
+        ...(questionStore?.getReferencedFilePaths?.() || []),
+        ...getSessionPastedImages(),
+        savedPath,
+      ];
+      prunePastedImages(pastedImagesDir, { keepPaths, minAgeMs: PASTED_IMAGE_RECENT_GRACE_MS });
+    }
+  }
+  return {
+    content: [
+      {
+        type: 'text',
+        text: materialized
+          ? '已读取剪贴板历史条目'
+          : enabled
+            ? `已读取 ${items.length} 条剪贴板历史`
+            : 'Windows 剪贴板历史未开启',
+      },
+    ],
+    structuredContent: {
+      ok: true,
+      enabled,
+      items,
+      materialized,
+    },
+  };
+}
+
 export const QUESTION_TOOLS = [
   {
     schema: {
@@ -687,5 +821,36 @@ export const QUESTION_TOOLS = [
       _meta: { ui: { visibility: ['app'] } },
     },
     handler: handlePickLocalFiles,
+  },
+  {
+    schema: {
+      name: 'capture_screen_clip',
+      title: '捕获屏幕截图',
+      description: '唤起 Windows 屏幕截图工具并等待新截图落盘后返回图片附件信息。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          timeoutMs: { type: 'integer', description: '可选：等待截图超时毫秒数' },
+        },
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleCaptureScreenClip,
+  },
+  {
+    schema: {
+      name: 'get_clipboard_history',
+      title: '读取 Windows 剪贴板历史',
+      description: '读取 Windows 系统剪贴板历史列表，或按 ID 将历史图片条目落盘为本地文件。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          limit: { type: 'integer', description: '可选：最多返回条数（1-25，默认 12）' },
+          materializeId: { type: 'string', description: '可选：指定要落盘提取的历史条目 ID' },
+        },
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleGetClipboardHistory,
   },
 ];

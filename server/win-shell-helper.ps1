@@ -19,11 +19,28 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
+
+[StructLayout(LayoutKind.Sequential)]
+public struct SHELL_SIZE {
+    public int cx;
+    public int cy;
+}
+
+[ComImport]
+[Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IShellItemImageFactory {
+    [PreserveSig]
+    int GetImage(SHELL_SIZE size, int flags, out IntPtr phbm);
+}
 
 [ComImport]
 [Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe")]
@@ -230,6 +247,100 @@ public static class WinExplorerNative {
         [In] ref Guid riid,
         [MarshalAs(UnmanagedType.Interface)] out IShellItem ppv
     );
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = true, EntryPoint = "SHCreateItemFromParsingName")]
+    public static extern int SHCreateItemImageFactoryFromParsingName(
+        [MarshalAs(UnmanagedType.LPWStr)] string pszPath,
+        IntPtr pbc,
+        [In] ref Guid riid,
+        [MarshalAs(UnmanagedType.Interface)] out IShellItemImageFactory ppv
+    );
+
+    [DllImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool DeleteObject(IntPtr hObject);
+
+    [DllImport("user32.dll")]
+    public static extern uint GetClipboardSequenceNumber();
+
+    public const int CCH_RM_MAX_APP_NAME = 255;
+    public const int CCH_RM_MAX_SVC_NAME = 63;
+    public const int RM_ERROR_MORE_DATA = 234;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RM_UNIQUE_PROCESS {
+        public int dwProcessId;
+        public FILETIME_NATIVE ProcessStartTime;
+    }
+
+    public enum RM_APP_TYPE {
+        RmUnknownApp = 0,
+        RmMainWindow = 1,
+        RmOtherWindow = 2,
+        RmService = 3,
+        RmExplorer = 4,
+        RmConsole = 5,
+        RmCritical = 1000
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct RM_PROCESS_INFO {
+        public RM_UNIQUE_PROCESS Process;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = CCH_RM_MAX_APP_NAME + 1)]
+        public string strAppName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = CCH_RM_MAX_SVC_NAME + 1)]
+        public string strServiceShortName;
+        public RM_APP_TYPE ApplicationType;
+        public uint AppStatus;
+        public uint TSSessionId;
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool bRestartable;
+    }
+
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+    public static extern int RmStartSession(out uint pSessionHandle, int dwSessionFlags, StringBuilder strSessionKey);
+
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+    public static extern int RmRegisterResources(
+        uint pSessionHandle,
+        uint nFiles,
+        string[] rgsFilenames,
+        uint nApplications,
+        IntPtr rgApplications,
+        uint nServices,
+        string[] rgsServiceNames
+    );
+
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+    public static extern int RmGetList(
+        uint dwSessionHandle,
+        out uint pnProcInfoNeeded,
+        ref uint pnProcInfo,
+        [In, Out] RM_PROCESS_INFO[] rgAffectedApps,
+        ref uint lpdwRebootReasons
+    );
+
+    [DllImport("rstrtmgr.dll")]
+    public static extern int RmEndSession(uint pSessionHandle);
+
+    public sealed class LockingProcessInfo {
+        public int pid;
+        public string name;
+        public string appType;
+    }
+
+    public sealed class ShellThumbResult {
+        public string dataUrl;
+        public int width;
+        public int height;
+    }
+
+    private static readonly Guid IID_IShellItemImageFactory = new Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b");
+    public const int SIIGBF_RESIZETOFIT = 0x00;
+    public const int SIIGBF_BIGGERSIZEOK = 0x01;
+    public const int SIIGBF_MEMORYONLY = 0x02;
+    public const int SIIGBF_ICONONLY = 0x04;
+    public const int SIIGBF_THUMBNAILONLY = 0x08;
 
     [DllImport("shell32.dll")]
     public static extern void ILFree(IntPtr pidl);
@@ -1873,6 +1984,201 @@ public static class WinExplorerNative {
             }
         }
     }
+
+    private static string FormatRmAppType(RM_APP_TYPE appType) {
+        switch (appType) {
+            case RM_APP_TYPE.RmMainWindow: return "main_window";
+            case RM_APP_TYPE.RmOtherWindow: return "other_window";
+            case RM_APP_TYPE.RmService: return "service";
+            case RM_APP_TYPE.RmExplorer: return "explorer";
+            case RM_APP_TYPE.RmConsole: return "console";
+            case RM_APP_TYPE.RmCritical: return "critical";
+            default: return "unknown";
+        }
+    }
+
+    private static string ResolveLockingProcessName(int pid, string appName, string svcName) {
+        try {
+            using (Process proc = Process.GetProcessById(pid)) {
+                string procName = proc.ProcessName;
+                if (!string.IsNullOrWhiteSpace(procName)) {
+                    return procName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                        ? procName
+                        : (procName + ".exe");
+                }
+            }
+        } catch {
+            // Fall back to Restart Manager reported app or service name.
+        }
+        if (!string.IsNullOrWhiteSpace(appName)) return appName.Trim();
+        if (!string.IsNullOrWhiteSpace(svcName)) return svcName.Trim();
+        return "PID " + pid;
+    }
+
+    public static LockingProcessInfo[] FindLockingProcesses(string[] paths) {
+        if (paths == null || paths.Length == 0) {
+            return new LockingProcessInfo[0];
+        }
+        List<string> validPaths = new List<string>(paths.Length);
+        HashSet<string> seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < paths.Length; i++) {
+            string raw = paths[i];
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            string shellPath = ToShellPath(raw);
+            if (string.IsNullOrWhiteSpace(shellPath)) continue;
+            if (seenPaths.Add(shellPath)) {
+                validPaths.Add(shellPath);
+            }
+        }
+        if (validPaths.Count == 0) {
+            return new LockingProcessInfo[0];
+        }
+
+        uint sessionHandle = 0;
+        bool sessionStarted = false;
+        StringBuilder sessionKey = new StringBuilder(64);
+        sessionKey.Append(Guid.NewGuid().ToString("N"));
+        try {
+            int rc = RmStartSession(out sessionHandle, 0, sessionKey);
+            if (rc != 0) {
+                return new LockingProcessInfo[0];
+            }
+            sessionStarted = true;
+
+            rc = RmRegisterResources(
+                sessionHandle,
+                (uint)validPaths.Count,
+                validPaths.ToArray(),
+                0u,
+                IntPtr.Zero,
+                0u,
+                null
+            );
+            if (rc != 0) {
+                return new LockingProcessInfo[0];
+            }
+
+            uint needed = 0;
+            uint count = 0;
+            uint rebootReasons = 0;
+            RM_PROCESS_INFO[] infos = null;
+            rc = RmGetList(sessionHandle, out needed, ref count, null, ref rebootReasons);
+            for (int attempt = 0; attempt < 5 && rc == RM_ERROR_MORE_DATA; attempt++) {
+                uint alloc = needed > 0 ? needed : (count + 16u);
+                if (alloc > 4096u) alloc = 4096u;
+                count = alloc;
+                infos = new RM_PROCESS_INFO[alloc];
+                rc = RmGetList(sessionHandle, out needed, ref count, infos, ref rebootReasons);
+            }
+            if (rc != 0 || infos == null || count == 0) {
+                return new LockingProcessInfo[0];
+            }
+
+            List<LockingProcessInfo> results = new List<LockingProcessInfo>(Math.Min((int)count, 10));
+            HashSet<int> seenPids = new HashSet<int>();
+            int limit = (int)Math.Min(count, (uint)infos.Length);
+            for (int i = 0; i < limit && results.Count < 10; i++) {
+                int pid = infos[i].Process.dwProcessId;
+                if (pid <= 0 || !seenPids.Add(pid)) continue;
+                LockingProcessInfo entry = new LockingProcessInfo();
+                entry.pid = pid;
+                entry.name = ResolveLockingProcessName(pid, infos[i].strAppName, infos[i].strServiceShortName);
+                entry.appType = FormatRmAppType(infos[i].ApplicationType);
+                results.Add(entry);
+            }
+            return results.ToArray();
+        } finally {
+            if (sessionStarted) {
+                try { RmEndSession(sessionHandle); } catch {}
+            }
+        }
+    }
+
+    public static ShellThumbResult MakeShellThumbnailPng(string path, int maxEdge) {
+        return MakeShellThumbnailPng(path, maxEdge, false);
+    }
+
+    public static ShellThumbResult MakeShellThumbnailPng(string path, int maxEdge, bool allowIconFallback) {
+        if (string.IsNullOrWhiteSpace(path)) {
+            throw new ArgumentException("Missing path for make_shell_thumb");
+        }
+        string shellPath = ToShellPath(path);
+        if (string.IsNullOrWhiteSpace(shellPath)) {
+            throw new ArgumentException("Missing path for make_shell_thumb");
+        }
+        if (IsCloudPlaceholder(shellPath)) {
+            throw new IOException("CLOUD_PLACEHOLDER: \u8be5\u6587\u4ef6\u4e3a OneDrive \u4ec5\u8054\u673a\u5360\u4f4d\u6587\u4ef6\uff0c\u672a\u4e0b\u8f7d\u5230\u672c\u5730");
+        }
+        if (!PathExists(shellPath)) {
+            throw new FileNotFoundException("Path does not exist: " + shellPath);
+        }
+        if (maxEdge < 32) maxEdge = 32;
+        if (maxEdge > 1024) maxEdge = 1024;
+
+        IShellItemImageFactory factory = null;
+        IntPtr hbm = IntPtr.Zero;
+        Bitmap rawBmp = null;
+        Bitmap resizedBmp = null;
+        Graphics g = null;
+        MemoryStream ms = null;
+        try {
+            Guid iid = IID_IShellItemImageFactory;
+            int hr = SHCreateItemImageFactoryFromParsingName(shellPath, IntPtr.Zero, ref iid, out factory);
+            if (hr < 0 || factory == null) {
+                throw new InvalidOperationException("NO_SHELL_THUMB");
+            }
+            SHELL_SIZE sz;
+            sz.cx = maxEdge;
+            sz.cy = maxEdge;
+            int flags = SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK;
+            hr = factory.GetImage(sz, flags, out hbm);
+            if ((hr < 0 || hbm == IntPtr.Zero) && allowIconFallback) {
+                if (hbm != IntPtr.Zero) {
+                    DeleteObject(hbm);
+                    hbm = IntPtr.Zero;
+                }
+                hr = factory.GetImage(sz, SIIGBF_RESIZETOFIT | SIIGBF_ICONONLY, out hbm);
+            }
+            if (hr < 0 || hbm == IntPtr.Zero) {
+                throw new InvalidOperationException("NO_SHELL_THUMB");
+            }
+
+            rawBmp = Image.FromHbitmap(hbm);
+            Bitmap outBmp = rawBmp;
+            int origW = rawBmp.Width;
+            int origH = rawBmp.Height;
+            int longest = Math.Max(origW, origH);
+            if (longest > maxEdge) {
+                double scale = (double)maxEdge / (double)longest;
+                int tw = Math.Max(1, (int)Math.Round(origW * scale));
+                int th = Math.Max(1, (int)Math.Round(origH * scale));
+                resizedBmp = new Bitmap(tw, th, PixelFormat.Format32bppArgb);
+                g = Graphics.FromImage(resizedBmp);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.SmoothingMode = SmoothingMode.HighQuality;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.DrawImage(rawBmp, 0, 0, tw, th);
+                outBmp = resizedBmp;
+            }
+
+            ms = new MemoryStream();
+            outBmp.Save(ms, ImageFormat.Png);
+            ShellThumbResult res = new ShellThumbResult();
+            res.dataUrl = "data:image/png;base64," + Convert.ToBase64String(ms.ToArray());
+            res.width = outBmp.Width;
+            res.height = outBmp.Height;
+            return res;
+        } finally {
+            if (ms != null) { try { ms.Dispose(); } catch {} }
+            if (g != null) { try { g.Dispose(); } catch {} }
+            if (resizedBmp != null) { try { resizedBmp.Dispose(); } catch {} }
+            if (rawBmp != null) { try { rawBmp.Dispose(); } catch {} }
+            if (hbm != IntPtr.Zero) { try { DeleteObject(hbm); } catch {} }
+            if (factory != null && Marshal.IsComObject(factory)) {
+                try { Marshal.ReleaseComObject(factory); } catch {}
+            }
+        }
+    }
 }
 '@
 
@@ -1907,7 +2213,7 @@ if (-not [string]::IsNullOrWhiteSpace($env:WIN_EXPLORER_CACHE_DIR)) {
         if (-not ('WinExplorerNative' -as [type])) {
             New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
             $tmpDll = Join-Path $cacheDir ("WinExplorerNative-{0}.{1}.{2}.tmp.dll" -f $codeHash, $PID, ([Guid]::NewGuid().ToString('N').Substring(0, 8)))
-            Add-Type -TypeDefinition $code -Language CSharp -OutputAssembly $tmpDll -OutputType Library
+            Add-Type -TypeDefinition $code -Language CSharp -ReferencedAssemblies System.Drawing -OutputAssembly $tmpDll -OutputType Library
             try {
                 [System.IO.File]::Move($tmpDll, $dllPath)
             } catch {
@@ -1927,7 +2233,7 @@ if (-not [string]::IsNullOrWhiteSpace($env:WIN_EXPLORER_CACHE_DIR)) {
 }
 
 if (-not ('WinExplorerNative' -as [type])) {
-    Add-Type -TypeDefinition $code -Language CSharp
+    Add-Type -TypeDefinition $code -Language CSharp -ReferencedAssemblies System.Drawing
 }
 
 try {
@@ -2532,6 +2838,308 @@ function Format-RecycleFailureMessage([string]$reason, [string]$itemPath, [int]$
     return "Failed to move to Recycle Bin ($movedPrefix$reason): $itemPath"
 }
 
+$script:WinRtInitialized = $false
+$script:WinRtAsTaskGeneric = $null
+
+function Initialize-WinRtRuntime {
+    if ($script:WinRtInitialized) { return }
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $script:WinRtAsTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+        $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+    } | Select-Object -First 1)
+    if ($null -eq $script:WinRtAsTaskGeneric) {
+        throw 'WINRT_UNAVAILABLE: System.WindowsRuntimeSystemExtensions.AsTask not found'
+    }
+    $script:WinRtInitialized = $true
+}
+
+function Invoke-WinRtAsync($asyncOp, [type]$resultType) {
+    Initialize-WinRtRuntime
+    $asTask = $script:WinRtAsTaskGeneric.MakeGenericMethod($resultType)
+    $task = $asTask.Invoke($null, @($asyncOp))
+    return $task.GetAwaiter().GetResult()
+}
+
+function Resolve-LnkShortcut([string]$filePath) {
+    if ([string]::IsNullOrWhiteSpace($filePath)) {
+        throw 'Missing path for resolve_lnk'
+    }
+    $full = Convert-ToShellPath $filePath
+    if (-not $full.EndsWith('.lnk', [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw ('Not a .lnk shortcut file: ' + $full)
+    }
+    if (-not [WinExplorerNative]::FileExists($full)) {
+        throw ('Shortcut file does not exist: ' + $full)
+    }
+    if ([WinExplorerNative]::IsCloudPlaceholder($full)) {
+        throw 'CLOUD_PLACEHOLDER: Shortcut file is a OneDrive cloud-only placeholder'
+    }
+    $wsh = $null
+    $sc = $null
+    try {
+        $wsh = New-Object -ComObject WScript.Shell
+        $sc = $wsh.CreateShortcut($full)
+        return @{
+            path = $full
+            targetPath = if ($null -ne $sc.TargetPath) { [string]$sc.TargetPath } else { '' }
+            arguments = if ($null -ne $sc.Arguments) { [string]$sc.Arguments } else { '' }
+            workingDirectory = if ($null -ne $sc.WorkingDirectory) { [string]$sc.WorkingDirectory } else { '' }
+            description = if ($null -ne $sc.Description) { [string]$sc.Description } else { '' }
+            iconLocation = if ($null -ne $sc.IconLocation) { [string]$sc.IconLocation } else { '' }
+        }
+    } finally {
+        Release-ComObj $sc
+        Release-ComObj $wsh
+    }
+}
+
+function Invoke-OcrImageFile([string]$filePath) {
+    if ([string]::IsNullOrWhiteSpace($filePath)) {
+        throw 'Missing path for ocr_image'
+    }
+    $full = Convert-ToShellPath $filePath
+    if (-not [WinExplorerNative]::FileExists($full)) {
+        throw ('Image file does not exist: ' + $full)
+    }
+    if ([WinExplorerNative]::IsCloudPlaceholder($full)) {
+        throw 'CLOUD_PLACEHOLDER: Image file is a OneDrive cloud-only placeholder'
+    }
+    $fi = New-Object System.IO.FileInfo($full)
+    if ($fi.Length -gt $MaxCopyImageFileBytes) {
+        throw 'Image file exceeds 25 MB limit'
+    }
+
+    try {
+        Initialize-WinRtRuntime
+        [void][Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
+        [void][Windows.Storage.FileAccessMode, Windows.Storage, ContentType=WindowsRuntime]
+        [void][Windows.Storage.Streams.IRandomAccessStream, Windows.Storage.Streams, ContentType=WindowsRuntime]
+        [void][Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
+        [void][Windows.Graphics.Imaging.SoftwareBitmap, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
+        [void][Windows.Graphics.Imaging.BitmapPixelFormat, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
+        [void][Windows.Graphics.Imaging.BitmapAlphaMode, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
+        [void][Windows.Media.Ocr.OcrEngine, Windows.Media.Ocr, ContentType=WindowsRuntime]
+        [void][Windows.Media.Ocr.OcrResult, Windows.Media.Ocr, ContentType=WindowsRuntime]
+    } catch {
+        throw ('OCR_UNAVAILABLE: Windows Runtime OCR API is not available: ' + $_.Exception.Message)
+    }
+
+    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+    if ($null -eq $engine) {
+        $langs = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages
+        if ($null -ne $langs -and $langs.Count -gt 0) {
+            $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langs[0])
+        }
+    }
+    if ($null -eq $engine) {
+        throw 'OCR_UNAVAILABLE: No Windows OCR language pack installed'
+    }
+
+    $stream = $null
+    $softBmp = $null
+    $ocrBmp = $null
+    try {
+        $storageFile = Invoke-WinRtAsync ([Windows.Storage.StorageFile]::GetFileFromPathAsync($full)) ([Windows.Storage.StorageFile])
+        $stream = Invoke-WinRtAsync ($storageFile.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+        $decoder = Invoke-WinRtAsync ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+        $pw = [int64]$decoder.PixelWidth
+        $ph = [int64]$decoder.PixelHeight
+        if ($pw -le 0 -or $ph -le 0) {
+            throw 'Unsupported or invalid image file'
+        }
+        if (($pw * $ph) -gt $MaxClipboardImagePixels) {
+            throw ('Image dimensions exceed safety limit: ' + $pw + 'x' + $ph)
+        }
+        $maxOcrDim = [int64][Windows.Media.Ocr.OcrEngine]::MaxImageDimension
+        if ($maxOcrDim -gt 0 -and ($pw -gt $maxOcrDim -or $ph -gt $maxOcrDim)) {
+            throw ('Image dimensions exceed Windows OCR limit: ' + $pw + 'x' + $ph)
+        }
+        $softBmp = Invoke-WinRtAsync ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+        $targetBmp = $softBmp
+        if (
+            $softBmp.BitmapPixelFormat -ne [Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8 -and
+            $softBmp.BitmapPixelFormat -ne [Windows.Graphics.Imaging.BitmapPixelFormat]::Gray8
+        ) {
+            $ocrBmp = [Windows.Graphics.Imaging.SoftwareBitmap]::Convert(
+                $softBmp,
+                [Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8,
+                [Windows.Graphics.Imaging.BitmapAlphaMode]::Premultiplied
+            )
+            $targetBmp = $ocrBmp
+        }
+        $ocrResult = Invoke-WinRtAsync ($engine.RecognizeAsync($targetBmp)) ([Windows.Media.Ocr.OcrResult])
+        $lines = New-Object 'System.Collections.Generic.List[string]'
+        if ($null -ne $ocrResult -and $null -ne $ocrResult.Lines) {
+            foreach ($ln in $ocrResult.Lines) {
+                if ($null -ne $ln -and $null -ne $ln.Text) {
+                    $lines.Add([string]$ln.Text)
+                }
+            }
+        }
+        $langTag = if ($null -ne $engine.RecognizerLanguage -and -not [string]::IsNullOrWhiteSpace([string]$engine.RecognizerLanguage.LanguageTag)) {
+            [string]$engine.RecognizerLanguage.LanguageTag
+        } else {
+            ''
+        }
+        return @{
+            text = [string]::Join("`n", $lines.ToArray())
+            language = $langTag
+            lineCount = $lines.Count
+        }
+    } finally {
+        if ($null -ne $ocrBmp) { try { $ocrBmp.Dispose() } catch {} }
+        if ($null -ne $softBmp) { try { $softBmp.Dispose() } catch {} }
+        if ($null -ne $stream) { try { $stream.Dispose() } catch {} }
+    }
+}
+
+function Save-WinRtClipboardBitmap($content, [string]$saveDir) {
+    if ([string]::IsNullOrWhiteSpace($saveDir)) {
+        throw 'Missing saveDir for clipboard history image materialization'
+    }
+    $bmpRef = Invoke-WinRtAsync ($content.GetBitmapAsync()) ([Windows.Storage.Streams.RandomAccessStreamReference])
+    $winrtStream = $null
+    $netStream = $null
+    $img = $null
+    $pngMs = $null
+    try {
+        $winrtStream = Invoke-WinRtAsync ($bmpRef.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
+        $netStream = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($winrtStream)
+        $img = [System.Drawing.Image]::FromStream($netStream, $false, $false)
+        $w = [int64]$img.Width
+        $h = [int64]$img.Height
+        if ($w -le 0 -or $h -le 0 -or ($w * $h) -gt $MaxClipboardImagePixels) {
+            throw ('Clipboard image dimensions exceed safety limit: ' + $w + 'x' + $h)
+        }
+        $pngMs = New-Object System.IO.MemoryStream
+        $img.Save($pngMs, [System.Drawing.Imaging.ImageFormat]::Png)
+        $pngBytes = $pngMs.ToArray()
+        if ($pngBytes.Length -gt $MaxClipboardImageBytes) {
+            throw 'Clipboard image exceeds 32 MB limit'
+        }
+        return (Save-ClipboardPngBytes $saveDir $pngBytes 'timestamp')
+    } finally {
+        if ($null -ne $pngMs) { try { $pngMs.Dispose() } catch {} }
+        if ($null -ne $img) { try { $img.Dispose() } catch {} }
+        if ($null -ne $netStream) { try { $netStream.Dispose() } catch {} }
+        if ($null -ne $winrtStream) { try { $winrtStream.Dispose() } catch {} }
+    }
+}
+
+function Get-WinRtClipboardHistory([int]$limit, [string]$saveDir, [string]$materializeId) {
+    if ($limit -le 0) { $limit = 12 }
+    if ($limit -gt 50) { $limit = 50 }
+    try {
+        Initialize-WinRtRuntime
+        [void][Windows.ApplicationModel.DataTransfer.Clipboard, Windows.ApplicationModel.DataTransfer, ContentType=WindowsRuntime]
+        [void][Windows.ApplicationModel.DataTransfer.ClipboardHistoryItemsResult, Windows.ApplicationModel.DataTransfer, ContentType=WindowsRuntime]
+        [void][Windows.ApplicationModel.DataTransfer.ClipboardHistoryItem, Windows.ApplicationModel.DataTransfer, ContentType=WindowsRuntime]
+        [void][Windows.ApplicationModel.DataTransfer.StandardDataFormats, Windows.ApplicationModel.DataTransfer, ContentType=WindowsRuntime]
+        [void][Windows.Storage.Streams.RandomAccessStreamReference, Windows.Storage.Streams, ContentType=WindowsRuntime]
+        [void][Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType=WindowsRuntime]
+    } catch {
+        return @{ enabled = $false; items = @(); materialized = $null }
+    }
+
+    $isEnabled = $false
+    try {
+        $isEnabled = [bool][Windows.ApplicationModel.DataTransfer.Clipboard]::IsHistoryEnabled()
+    } catch {
+        return @{ enabled = $false; items = @(); materialized = $null }
+    }
+    if (-not $isEnabled) {
+        return @{ enabled = $false; items = @(); materialized = $null }
+    }
+
+    $histRes = Invoke-WinRtAsync ([Windows.ApplicationModel.DataTransfer.Clipboard]::GetHistoryItemsAsync()) ([Windows.ApplicationModel.DataTransfer.ClipboardHistoryItemsResult])
+    if ($null -eq $histRes) {
+        return @{ enabled = $true; items = @(); materialized = $null }
+    }
+    $statusStr = [string]$histRes.Status
+    if ($statusStr -ne 'Success') {
+        return @{
+            enabled = ($statusStr -ne 'ClipboardHistoryDisabled')
+            items = @()
+            materialized = $null
+        }
+    }
+
+    $itemsOut = New-Object 'System.Collections.Generic.List[object]'
+    $materialized = $null
+    $wantMaterialize = -not [string]::IsNullOrWhiteSpace($materializeId)
+    $textFmt = [Windows.ApplicationModel.DataTransfer.StandardDataFormats]::Text
+    $bmpFmt = [Windows.ApplicationModel.DataTransfer.StandardDataFormats]::Bitmap
+
+    $allItems = $histRes.Items
+    if ($null -ne $allItems) {
+        foreach ($entry in $allItems) {
+            if ($itemsOut.Count -ge $limit -and (-not $wantMaterialize -or $null -ne $materialized)) {
+                break
+            }
+            $itemId = if ($null -ne $entry.Id) { [string]$entry.Id } else { '' }
+            $isTarget = $wantMaterialize -and $itemId -eq $materializeId
+            if ($itemsOut.Count -ge $limit -and -not $isTarget) {
+                continue
+            }
+            $tsMs = [int64]0
+            try { $tsMs = [int64]$entry.Timestamp.ToUnixTimeMilliseconds() } catch {}
+            $content = $entry.Content
+            $kind = 'other'
+            $preview = ''
+            $fullText = $null
+            $hasText = $false
+            $hasBmp = $false
+            if ($null -ne $content) {
+                try { $hasText = [bool]$content.Contains($textFmt) } catch {}
+                try { $hasBmp = [bool]$content.Contains($bmpFmt) } catch {}
+                if ($hasText) {
+                    try {
+                        $fullText = Invoke-WinRtAsync ($content.GetTextAsync()) ([string])
+                    } catch {
+                        $fullText = $null
+                    }
+                    if ($null -ne $fullText -and (-not $hasBmp -or -not [string]::IsNullOrWhiteSpace($fullText))) {
+                        $kind = 'text'
+                        $preview = if ($fullText.Length -gt 240) { $fullText.Substring(0, 240) } else { $fullText }
+                    } elseif ($hasBmp) {
+                        $kind = 'image'
+                        $preview = '[Image]'
+                    }
+                } elseif ($hasBmp) {
+                    $kind = 'image'
+                    $preview = '[Image]'
+                }
+            }
+
+            if ($itemsOut.Count -lt $limit) {
+                $itemsOut.Add(@{
+                    id = $itemId
+                    timestampMs = $tsMs
+                    kind = $kind
+                    preview = $preview
+                })
+            }
+
+            if ($isTarget -and $null -eq $materialized) {
+                if ($kind -eq 'text' -and $null -ne $fullText) {
+                    $materialized = @{ id = $itemId; kind = 'text'; text = $fullText }
+                } elseif ($hasBmp -and $null -ne $content) {
+                    $savedPath = Save-WinRtClipboardBitmap $content $saveDir
+                    $materialized = @{ id = $itemId; kind = 'image'; path = $savedPath }
+                } elseif ($hasText -and $null -ne $fullText) {
+                    $materialized = @{ id = $itemId; kind = 'text'; text = $fullText }
+                }
+            }
+        }
+    }
+
+    return @{
+        enabled = $true
+        items = @($itemsOut.ToArray())
+        materialized = $materialized
+    }
+}
+
 function Get-ReqPathList($req, [string]$target, [string]$actionName) {
     $rawList = New-Object 'System.Collections.Generic.List[string]'
     if ($null -ne $req.paths) {
@@ -2637,7 +3245,7 @@ while ($true) {
         $action = [string]$req.action
         $target = if ($null -ne $req.path) { [string]$req.path } else { '' }
 
-        if ($ThumbWorker -and $action -notin @('ping', 'make_image_thumb', 'list_dir_fast', 'is_cloud_placeholder')) {
+        if ($ThumbWorker -and $action -notin @('ping', 'make_image_thumb', 'list_dir_fast', 'is_cloud_placeholder', 'find_locking_processes', 'ocr_image')) {
             Write-JsonResponse @{ id = $reqId; ok = $false; error = "Action not supported in ThumbWorker mode: $action" }
             continue
         }
@@ -2878,6 +3486,136 @@ while ($true) {
                 ok = $true
                 action = 'is_cloud_placeholder'
                 isCloudPlaceholder = [bool]$isCloud
+            }
+            continue
+        }
+
+        if ($action -eq 'find_locking_processes') {
+            $rawList = New-Object 'System.Collections.Generic.List[string]'
+            if ($null -ne $req.paths) {
+                foreach ($p in @($req.paths)) {
+                    if ($null -ne $p -and -not [string]::IsNullOrWhiteSpace([string]$p)) {
+                        $rawList.Add([string]$p)
+                    }
+                }
+            }
+            if ($rawList.Count -eq 0 -and -not [string]::IsNullOrWhiteSpace($target)) {
+                $rawList.Add($target)
+            }
+            $procList = @()
+            if ($rawList.Count -gt 0) {
+                $nativeProcs = [WinExplorerNative]::FindLockingProcesses($rawList.ToArray())
+                foreach ($np in @($nativeProcs)) {
+                    if ($null -eq $np) { continue }
+                    $procList += @{
+                        pid = [int]$np.pid
+                        name = [string]$np.name
+                        appType = [string]$np.appType
+                    }
+                }
+            }
+            Write-JsonResponse @{
+                id = $reqId
+                ok = $true
+                action = 'find_locking_processes'
+                processes = @($procList)
+            }
+            continue
+        }
+
+        if ($action -eq 'resolve_lnk') {
+            $resolved = Resolve-LnkShortcut $target
+            Write-JsonResponse @{
+                id = $reqId
+                ok = $true
+                action = 'resolve_lnk'
+                path = $resolved.path
+                targetPath = $resolved.targetPath
+                arguments = $resolved.arguments
+                workingDirectory = $resolved.workingDirectory
+                description = $resolved.description
+                iconLocation = $resolved.iconLocation
+            }
+            continue
+        }
+
+        if ($action -eq 'make_shell_thumb') {
+            $maxEdge = if ($null -ne $req.maxEdge) { [int]$req.maxEdge } else { 256 }
+            $allowIconFallback = [bool]$req.allowIconFallback
+            $thumb = [WinExplorerNative]::MakeShellThumbnailPng($target, $maxEdge, $allowIconFallback)
+            Write-JsonResponse @{
+                id = $reqId
+                ok = $true
+                action = 'make_shell_thumb'
+                dataUrl = $thumb.dataUrl
+                width = [int]$thumb.width
+                height = [int]$thumb.height
+            }
+            continue
+        }
+
+        if ($action -eq 'ocr_image') {
+            $ocr = Invoke-OcrImageFile $target
+            Write-JsonResponse @{
+                id = $reqId
+                ok = $true
+                action = 'ocr_image'
+                text = $ocr.text
+                language = $ocr.language
+                lineCount = [int]$ocr.lineCount
+            }
+            continue
+        }
+
+        if ($action -eq 'get_clipboard_seq') {
+            $seq = [int64][WinExplorerNative]::GetClipboardSequenceNumber()
+            Write-JsonResponse @{
+                id = $reqId
+                ok = $true
+                action = 'get_clipboard_seq'
+                seq = $seq
+            }
+            continue
+        }
+
+        if ($action -eq 'launch_uri') {
+            $uri = if ($null -ne $req.uri) { ([string]$req.uri).Trim() } else { '' }
+            if (
+                [string]::IsNullOrWhiteSpace($uri) -or
+                -not $uri.StartsWith('ms-screenclip:', [System.StringComparison]::OrdinalIgnoreCase) -or
+                $uri.IndexOfAny([char[]]@("`r", "`n", [char]0)) -ge 0
+            ) {
+                throw 'Unsupported URI scheme for launch_uri'
+            }
+            [WinExplorerNative]::AllowSetForegroundWindow([WinExplorerNative]::ASFW_ANY) | Out-Null
+            $rc = Invoke-ShellOpen $uri $null $null
+            if ($rc -le 32) {
+                if ($rc -lt 0) {
+                    throw ("ShellExecuteExW failed with HRESULT 0x{0:X8}" -f ($rc -band 0xFFFFFFFF))
+                }
+                throw ("ShellExecuteExW failed with code {0}" -f $rc)
+            }
+            Write-JsonResponse @{
+                id = $reqId
+                ok = $true
+                action = 'launch_uri'
+                uri = $uri
+            }
+            continue
+        }
+
+        if ($action -eq 'get_clipboard_history') {
+            $limit = if ($null -ne $req.limit) { [int]$req.limit } else { 12 }
+            $saveDir = if ($null -ne $req.saveDir) { [string]$req.saveDir } else { '' }
+            $materializeId = if ($null -ne $req.materializeId) { [string]$req.materializeId } else { '' }
+            $hist = Get-WinRtClipboardHistory $limit $saveDir $materializeId
+            Write-JsonResponse @{
+                id = $reqId
+                ok = $true
+                action = 'get_clipboard_history'
+                enabled = [bool]$hist.enabled
+                items = @($hist.items)
+                materialized = $hist.materialized
             }
             continue
         }
@@ -3243,8 +3981,11 @@ while ($true) {
         Write-JsonResponse @{ id = $reqId; ok = $false; error = "Unknown action: $action" }
     } catch {
         $errMsg = $_.Exception.Message
-        if ($null -ne $_.Exception.InnerException -and $null -ne $_.Exception.InnerException.Message -and $_.Exception.InnerException.Message.StartsWith('CLOUD_PLACEHOLDER:')) {
-            $errMsg = $_.Exception.InnerException.Message
+        if ($null -ne $_.Exception.InnerException -and $null -ne $_.Exception.InnerException.Message) {
+            $innerMsg = $_.Exception.InnerException.Message
+            if ($innerMsg.StartsWith('CLOUD_PLACEHOLDER:') -or $innerMsg -eq 'NO_SHELL_THUMB' -or $innerMsg.StartsWith('OCR_UNAVAILABLE:')) {
+                $errMsg = $innerMsg
+            }
         }
         Write-JsonResponse @{ id = $reqId; ok = $false; error = $errMsg }
     }

@@ -66,6 +66,7 @@ const state = {
   recursiveSearch: false,
   lastSearchRecursive: false,
   lastSearchTimedOut: false,
+  lastSearchEngine: null,
   prefs: {
     showHidden: false,
     folderDoubleClick: 'enter',
@@ -108,6 +109,8 @@ const LIST_PAGE_LIMIT = 800;
 let quickLookReqSeq = 0;
 let quickLookSessionSeq = 0;
 let quickLookInFlight = false;
+let quickLookOcrReqSeq = 0;
+let quickLookOcrInFlight = false;
 let actionDialogReqSeq = 0;
 let inlineRenameSeq = 0;
 const WIDE_VIEWPORT_MIN_WIDTH = 860;
@@ -397,6 +400,7 @@ const el = {
   qlSurface: document.getElementById('ql-surface'),
   qlTitle: document.getElementById('ql-title'),
   qlBadge: document.getElementById('ql-badge'),
+  btnQlOcr: document.getElementById('btn-ql-ocr'),
   btnQlCopyImage: document.getElementById('btn-ql-copy-image'),
   qlNavGroup: document.getElementById('ql-nav-group'),
   qlNavPos: document.getElementById('ql-nav-pos'),
@@ -490,6 +494,8 @@ function clearQuickLookContent({ keepPlaceholder = false } = {}) {
   quickLookReqSeq += 1;
   quickLookSessionSeq += 1;
   quickLookInFlight = false;
+  quickLookOcrReqSeq += 1;
+  quickLookOcrInFlight = false;
   cancelSplitPreviewTimer();
   pendingQuickLookDir = null;
   lastQlNavIndex = null;
@@ -497,6 +503,11 @@ function clearQuickLookContent({ keepPlaceholder = false } = {}) {
   cleanupQuickLookZoomPan();
   state.quickLookItem = null;
   if (el.btnQlCopyImage) el.btnQlCopyImage.style.display = 'none';
+  if (el.btnQlOcr) {
+    el.btnQlOcr.style.display = 'none';
+    el.btnQlOcr.disabled = false;
+    el.btnQlOcr.textContent = '识别文字';
+  }
   if (el.quickLookDialog) el.quickLookDialog.classList.remove('is-compact');
   if (el.qlBody) el.qlBody.replaceChildren();
   if (el.qlMeta) el.qlMeta.replaceChildren();
@@ -1299,6 +1310,7 @@ function pushHistory(dirPath) {
 
 function clearSearchState() {
   cancelSearchTimer();
+  state.lastSearchEngine = null;
   const hadQuery = Boolean(state.query || el.searchInput.value);
   const hadRecursive = Boolean(state.recursiveSearch);
   if (!hadQuery && !hadRecursive) return;
@@ -1423,6 +1435,10 @@ function handleStructuredPayload(
       : Boolean(state.truncated && state.entries.length < state.totalCount);
     state.lastSearchRecursive = Boolean(sc.listing.recursive);
     state.lastSearchTimedOut = Boolean(sc.listing.searchTimedOut);
+    state.lastSearchEngine =
+      sc.listing.searchEngine === 'es' || sc.listing.searchEngine === 'rg'
+        ? sc.listing.searchEngine
+        : null;
     if (state.currentPath) {
       recordRecentDir(state.currentPath);
     }
@@ -2117,6 +2133,8 @@ function openQuickLook(item, triggerEl = null, { keepFocus = false, dir = null, 
   );
   state.quickLookItem = item;
   quickLookInFlight = true;
+  quickLookOcrReqSeq += 1;
+  quickLookOcrInFlight = false;
   if (el.quickLookDialog) {
     el.quickLookDialog.classList.toggle('is-compact', Boolean(item.isDirectory));
   }
@@ -2128,8 +2146,14 @@ function openQuickLook(item, triggerEl = null, { keepFocus = false, dir = null, 
   loading.textContent = '正在加载预览…';
   el.qlBody.appendChild(loading);
   el.qlMeta.textContent = item.path;
+  const showInitialImgActions = isImageFile(item) && !item.isBrokenLink && item.exists !== false;
   if (el.btnQlCopyImage) {
-    el.btnQlCopyImage.style.display = isImageFile(item) && !item.isBrokenLink && item.exists !== false ? 'inline-flex' : 'none';
+    el.btnQlCopyImage.style.display = showInitialImgActions ? 'inline-flex' : 'none';
+  }
+  if (el.btnQlOcr) {
+    el.btnQlOcr.style.display = showInitialImgActions ? 'inline-flex' : 'none';
+    el.btnQlOcr.disabled = false;
+    el.btnQlOcr.textContent = '识别文字';
   }
   el.btnQlAux.style.display = !item.isDirectory && item.fileUri && rpc.canPreview() ? 'inline-flex' : 'none';
   if (el.btnQlEditor) {

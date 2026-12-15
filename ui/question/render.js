@@ -1,5 +1,7 @@
 const ASCII_ALNUM_RE = /^[A-Za-z0-9]$/;
 let elBtnLightboxCopyImg = null;
+let elBtnLightboxOcr = null;
+let elLightboxOcrPanel = null;
 
 function ensureQuestionLightboxCopyImageBtn() {
   if (elBtnLightboxCopyImg) return elBtnLightboxCopyImg;
@@ -27,6 +29,109 @@ function syncQuestionLightboxCopyImageBtn() {
   const isCompare = Boolean(state.lightboxCompare && state.lightboxImages.length >= 2);
   btn.title = isCompare ? '复制左侧当前图片像素到剪贴板' : '复制图片像素到剪贴板';
   btn.setAttribute('aria-label', btn.title);
+}
+
+function ensureQuestionLightboxOcrBtn() {
+  if (elBtnLightboxOcr) return elBtnLightboxOcr;
+  const actionsWrap = elBtnLightboxCopy?.parentElement || elLightbox?.querySelector?.('.img-lightbox-actions');
+  if (!actionsWrap) return null;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'hdr-btn img-lightbox-ocr-btn';
+  btn.dataset.iconStart = 'ocr';
+  btn.textContent = '识别文字';
+  btn.title = '离线 OCR 识别图片中的文字';
+  btn.setAttribute('aria-label', '离线 OCR 识别图片中的文字');
+  const anchor = elBtnLightboxCopyImg?.parentElement === actionsWrap ? elBtnLightboxCopyImg : elBtnLightboxCopy;
+  if (anchor && anchor.parentElement === actionsWrap) {
+    actionsWrap.insertBefore(btn, anchor);
+  } else {
+    actionsWrap.appendChild(btn);
+  }
+  elBtnLightboxOcr = btn;
+  return btn;
+}
+
+function syncQuestionLightboxOcrBtn() {
+  const btn = ensureQuestionLightboxOcrBtn();
+  if (!btn) return;
+  const isCompare = Boolean(state.lightboxCompare && state.lightboxImages.length >= 2);
+  btn.title = isCompare ? '离线 OCR 识别左侧当前图片文字' : '离线 OCR 识别图片中的文字';
+  btn.setAttribute('aria-label', btn.title);
+}
+
+function clearQuestionLightboxOcrPanel() {
+  if (elLightboxOcrPanel && typeof elLightboxOcrPanel.remove === 'function') {
+    elLightboxOcrPanel.remove();
+  }
+  elLightboxOcrPanel = null;
+}
+
+function showQuestionLightboxOcrPanel(ocrData) {
+  clearQuestionLightboxOcrPanel();
+  if (!elLightbox) return null;
+  const text = typeof ocrData?.text === 'string' ? ocrData.text : '';
+  const panel = document.createElement('div');
+  panel.className = 'img-lightbox-ocr-panel';
+  panel.setAttribute('role', 'region');
+  panel.setAttribute('aria-label', '图片文字识别结果');
+
+  const head = document.createElement('div');
+  head.className = 'img-lightbox-ocr-head';
+
+  const title = document.createElement('span');
+  title.className = 'img-lightbox-ocr-title';
+  title.textContent = 'OCR 识别结果';
+  head.appendChild(title);
+
+  const metaParts = [];
+  if (ocrData?.language) metaParts.push(ocrData.language);
+  if (typeof ocrData?.lineCount === 'number') metaParts.push(`${ocrData.lineCount} 行`);
+  if (metaParts.length > 0) {
+    const meta = document.createElement('span');
+    meta.className = 'img-lightbox-ocr-meta';
+    meta.textContent = metaParts.join(' · ');
+    head.appendChild(meta);
+  }
+
+  const tools = document.createElement('div');
+  tools.className = 'img-lightbox-ocr-tools';
+  if (text.trim()) {
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'mini-btn img-lightbox-ocr-copy';
+    copyBtn.dataset.iconStart = 'copy';
+    copyBtn.textContent = '复制文字';
+    copyBtn.addEventListener('click', async () => {
+      const ok = await actions.copyText(text, '已复制 OCR 识别文字');
+      if (ok) flashButtonCopied(copyBtn);
+    });
+    tools.appendChild(copyBtn);
+  }
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'mini-btn ui-icon img-lightbox-ocr-close';
+  closeBtn.dataset.icon = 'close';
+  closeBtn.title = '收起 OCR 结果';
+  closeBtn.setAttribute('aria-label', '收起 OCR 结果');
+  closeBtn.addEventListener('click', () => clearQuestionLightboxOcrPanel());
+  tools.appendChild(closeBtn);
+  head.appendChild(tools);
+  panel.appendChild(head);
+
+  const pre = document.createElement('pre');
+  pre.className = 'img-lightbox-ocr-text';
+  pre.textContent = text;
+  panel.appendChild(pre);
+
+  const foot = elLightbox.querySelector('.img-lightbox-foot');
+  if (foot && foot.parentElement === elLightbox && typeof elLightbox.insertBefore === 'function') {
+    elLightbox.insertBefore(panel, foot);
+  } else {
+    elLightbox.appendChild(panel);
+  }
+  elLightboxOcrPanel = panel;
+  return panel;
 }
 
 function isAsciiAlnum(ch) {
@@ -666,7 +771,7 @@ function renderInputBox({ questionId, label, promptText, value, placeholder, fil
   box.addEventListener('click', (e) => {
     if (state.submission || state.submitting) return;
     const hitInteractive = e.target && typeof e.target.closest === 'function'
-      ? e.target.closest('button, .file-chip, textarea')
+      ? e.target.closest('button, .file-chip, textarea, .q-cliphist-panel')
       : null;
     if (!hitInteractive) {
       focusIfAvailable(ta);
@@ -716,6 +821,35 @@ function renderInputBox({ questionId, label, promptText, value, placeholder, fil
   btnPick.disabled = locked;
   btnPick.addEventListener('click', () => pickLocalFilesForTarget({ questionId }));
   btnGroup.appendChild(btnPick);
+
+  const btnSnip = document.createElement('button');
+  btnSnip.type = 'button';
+  btnSnip.className = 'mini-btn q-paste-btn q-snip-btn';
+  btnSnip.dataset.qid = questionId;
+  btnSnip.dataset.btnKind = 'snip';
+  btnSnip.dataset.iconStart = 'snip';
+  btnSnip.textContent = '框选截图';
+  btnSnip.title = '调用 Windows 截图工具框选并自动附加';
+  if (multiQ && qCtx) btnSnip.setAttribute('aria-label', `框选截图到「${qCtx}」`);
+  btnSnip.disabled = locked;
+  btnSnip.addEventListener('click', () => captureScreenSnipForTarget({ questionId }));
+  btnGroup.appendChild(btnSnip);
+
+  const btnClipHist = document.createElement('button');
+  btnClipHist.type = 'button';
+  btnClipHist.className = 'mini-btn q-paste-btn q-cliphist-btn';
+  btnClipHist.dataset.qid = questionId;
+  btnClipHist.dataset.btnKind = 'cliphist';
+  btnClipHist.dataset.iconStart = 'history';
+  btnClipHist.textContent = '剪贴板历史';
+  btnClipHist.title = '查看并插入 Windows 最近剪贴板历史';
+  btnClipHist.setAttribute('aria-expanded', 'false');
+  if (multiQ && qCtx) btnClipHist.setAttribute('aria-label', `剪贴板历史到「${qCtx}」`);
+  btnClipHist.disabled = locked;
+  btnClipHist.addEventListener('click', () =>
+    toggleClipboardHistoryPanel({ box, btn: btnClipHist, questionId, textareaEl: ta })
+  );
+  btnGroup.appendChild(btnClipHist);
 
   const charCount = document.createElement('span');
   charCount.className = 'q-char-count';

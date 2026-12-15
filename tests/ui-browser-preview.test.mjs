@@ -1289,3 +1289,382 @@ test('Batch 3 UX tail: copy image pixels from image row context menu, Quick Look
   assert.equal(btnQlCopyImg.style.display, 'none');
   el('btn-ql-close').click();
 });
+
+test('Batch 4C browser previewers: CSV/TSV table, JSON/JSONL tree + invalid fallback, and safe SVG preview with mode toggles', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} }, { theme: 'light' });
+  await flush();
+
+  const csvItem = { name: 'report.csv', path: 'D:\\data\\report.csv', exists: true, isDirectory: false, size: 120, ext: '.csv', mtimeMs: 100 };
+  const tsvItem = { name: 'wide.tsv', path: 'D:\\data\\wide.tsv', exists: true, isDirectory: false, size: 5000, ext: '.tsv', mtimeMs: 101 };
+  const jsonItem = { name: 'pkg.json', path: 'D:\\data\\pkg.json', exists: true, isDirectory: false, size: 220, ext: '.json', mtimeMs: 102 };
+  const jsonlItem = { name: 'events.jsonl', path: 'D:\\data\\events.jsonl', exists: true, isDirectory: false, size: 180, ext: '.jsonl', mtimeMs: 103 };
+  const badJsonItem = { name: 'broken.json', path: 'D:\\data\\broken.json', exists: true, isDirectory: false, size: 64, ext: '.json', mtimeMs: 104 };
+  const svgItem = { name: 'logo.svg', path: 'D:\\data\\logo.svg', exists: true, isDirectory: false, size: 300, ext: '.svg', mtimeMs: 105 };
+
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\data',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'data', path: 'D:\\data' }],
+      entries: [csvItem, tsvItem, jsonItem, jsonlItem, badJsonItem, svgItem],
+      totalCount: 6,
+      truncated: false,
+    },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  await flush();
+
+  const openIdx = (idx) => {
+    const rows = el('list-container').querySelectorAll('.file-row');
+    rows[idx].dispatch('click');
+    env.emitWindowEvent('keydown', { key: ' ', target: el('list-container'), preventDefault() {} });
+    return env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  };
+
+  // 1) CSV RFC 4180 quote-aware table + 表格/源码 toggle.
+  const csvReq = openIdx(0);
+  reply(env, csvReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'text',
+        structuredFormat: 'csv',
+        meta: csvItem,
+        text: 'Name,Note,Count\r\n"Alice, A","Says ""hi""\nline2",42\r\nBob,Plain,7\r\n',
+        truncated: false,
+        lineCount: 4,
+      },
+    },
+  });
+  await flush();
+
+  const csvTable = el('ql-body').querySelector('table.ql-csv-table');
+  assert.ok(csvTable, 'CSV preview must render .ql-csv-table');
+  const thTexts = Array.from(csvTable.querySelectorAll('thead th')).map((th) => th.textContent);
+  assert.deepEqual(thTexts, ['Name', 'Note', 'Count']);
+  const trs = csvTable.querySelectorAll('tbody tr');
+  assert.equal(trs.length, 2);
+  const row0Cells = Array.from(trs[0].querySelectorAll('td')).map((td) => td.textContent);
+  assert.deepEqual(row0Cells, ['Alice, A', 'Says "hi"\nline2', '42']);
+
+  const csvTabs = el('ql-body').querySelectorAll('.ql-doc-tab');
+  assert.equal(csvTabs[0].textContent, '表格');
+  assert.equal(csvTabs[1].textContent, '源码');
+  const csvStage = el('ql-body').querySelector('.ql-table-view');
+  const csvCode = el('ql-body').querySelector('.ql-code');
+  assert.equal(csvCode.style.display, 'none');
+  csvTabs[1].click();
+  assert.equal(csvStage.style.display, 'none');
+  assert.equal(csvCode.style.display, 'block');
+  assert.ok(csvCode.textContent.includes('"Alice, A"'));
+  el('btn-ql-close').click();
+
+  // 2) TSV with >200 rows & >50 cols shows truncation notice.
+  const tsvReq = openIdx(1);
+  const bigHeader = Array.from({ length: 55 }, (_, c) => `C${c + 1}`).join('\t');
+  const bigRows = Array.from({ length: 205 }, (_, r) => `R${r + 1}\tval`).join('\n');
+  reply(env, tsvReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'text',
+        structuredFormat: 'tsv',
+        meta: tsvItem,
+        text: `${bigHeader}\n${bigRows}`,
+        truncated: false,
+        lineCount: 206,
+      },
+    },
+  });
+  await flush();
+  assert.equal(el('ql-body').querySelectorAll('table.ql-csv-table thead th').length, 50);
+  assert.equal(el('ql-body').querySelectorAll('table.ql-csv-table tbody tr').length, 200);
+  assert.match(el('ql-body').querySelector('.ql-struct-notice')?.textContent || '', /前 200 行.*前 50 列/);
+  el('btn-ql-close').click();
+
+  // 3) Valid JSON renders interactive <details open> collapsible tree + 树状/源码 toggle.
+  const jsonReq = openIdx(2);
+  reply(env, jsonReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'text',
+        structuredFormat: 'json',
+        meta: jsonItem,
+        text: JSON.stringify({ name: 'win-explorer', count: 3, ok: true, empty: null, tags: ['a', 'b'] }),
+        truncated: false,
+        lineCount: 1,
+      },
+    },
+  });
+  await flush();
+  const jsonTree = el('ql-body').querySelector('.ql-json-tree');
+  assert.ok(jsonTree, 'JSON preview must render .ql-json-tree');
+  const openDetails = jsonTree.querySelectorAll('details[open]');
+  assert.ok(openDetails.length >= 2, 'JSON root and nested array should render as <details open>');
+  assert.ok(jsonTree.textContent.includes('{5}'));
+  assert.ok(jsonTree.textContent.includes('[2]'));
+  assert.equal(jsonTree.querySelector('.ql-json-val.is-string')?.textContent, '"win-explorer"');
+  assert.equal(jsonTree.querySelector('.ql-json-val.is-number')?.textContent, '3');
+  assert.equal(jsonTree.querySelector('.ql-json-val.is-boolean')?.textContent, 'true');
+  assert.equal(jsonTree.querySelector('.ql-json-val.is-null')?.textContent, 'null');
+  const jsonTabs = el('ql-body').querySelectorAll('.ql-doc-tab');
+  assert.equal(jsonTabs[0].textContent, '树状');
+  assert.equal(jsonTabs[1].textContent, '源码');
+  jsonTabs[1].click();
+  assert.equal(el('ql-body').querySelector('.ql-json-stage').style.display, 'none');
+  assert.equal(el('ql-body').querySelector('.ql-code').style.display, 'block');
+  el('btn-ql-close').click();
+
+  // 4) Valid JSONL renders per-line <details> entries.
+  const jsonlReq = openIdx(3);
+  reply(env, jsonlReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'text',
+        structuredFormat: 'jsonl',
+        meta: jsonlItem,
+        text: '{"id":1,"msg":"first"}\n{"id":2,"msg":"second"}\n',
+        truncated: false,
+        lineCount: 2,
+      },
+    },
+  });
+  await flush();
+  const jsonlDetails = el('ql-body').querySelectorAll('.ql-json-tree details.ql-json-node');
+  assert.equal(jsonlDetails.length, 2);
+  assert.ok(jsonlDetails[0].textContent.includes('#1'));
+  assert.ok(jsonlDetails[1].textContent.includes('#2'));
+  el('btn-ql-close').click();
+
+  // 5) Invalid JSON falls back cleanly to source view with notice.
+  const badJsonReq = openIdx(4);
+  reply(env, badJsonReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'text',
+        structuredFormat: 'json',
+        meta: badJsonItem,
+        text: '{"truncated": [1, 2,',
+        truncated: true,
+        lineCount: 1,
+      },
+    },
+  });
+  await flush();
+  assert.equal(el('ql-body').querySelector('.ql-json-tree'), null, 'invalid JSON must not render broken tree');
+  assert.ok(el('ql-body').querySelector('.ql-struct-notice'), 'invalid JSON must show fallback notice');
+  assert.ok(el('ql-body').querySelector('.ql-code')?.textContent.includes('{"truncated": [1, 2,'));
+  el('btn-ql-close').click();
+
+  // 6) Safe SVG preview renders <img class="ql-svg-img"> with data URL and 渲染/源码 toggle.
+  const svgReq = openIdx(5);
+  const svgUrl = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg==';
+  reply(env, svgReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'text',
+        structuredFormat: 'svg',
+        svgDataUrl: svgUrl,
+        meta: svgItem,
+        text: '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+        truncated: false,
+        lineCount: 1,
+      },
+    },
+  });
+  await flush();
+  const svgImg = el('ql-body').querySelector('img.ql-svg-img');
+  assert.ok(svgImg, 'SVG preview must render safe <img> element');
+  assert.equal(svgImg.getAttribute('src'), svgUrl);
+  assert.equal(el('ql-body').querySelector('svg'), null, 'SVG preview must never inject raw <svg> DOM');
+  const svgTabs = el('ql-body').querySelectorAll('.ql-doc-tab');
+  assert.equal(svgTabs[0].textContent, '渲染');
+  assert.equal(svgTabs[1].textContent, '源码');
+  svgTabs[1].click();
+  assert.equal(el('ql-body').querySelector('.ql-svg-stage').style.display, 'none');
+  assert.equal(el('ql-body').querySelector('.ql-code').style.display, 'block');
+  el('btn-ql-close').click();
+});
+
+test('Batch 4C browser previewers: .lnk shortcut card, directory Top-8 bar list, Quick Look OCR, and searchEngine badge', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} }, { theme: 'light' });
+  await flush();
+
+  const lnkItem = { name: 'App.lnk', path: 'D:\\work\\App.lnk', exists: true, isDirectory: false, size: 1024, ext: '.lnk', mtimeMs: 100 };
+  const dirItem = { name: 'assets', path: 'D:\\work\\assets', exists: true, isDirectory: true, ext: '', mtimeMs: 101 };
+  const imgItem = { name: 'scan.png', path: 'D:\\work\\scan.png', exists: true, isDirectory: false, size: 4096, ext: '.png', mtimeMs: 102 };
+
+  // 1) searchEngine: 'rg' displays Ripgrep badge; 'es' displays Everything badge.
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\work',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'work', path: 'D:\\work' }],
+      entries: [lnkItem, dirItem, imgItem],
+      totalCount: 3,
+      truncated: false,
+      recursive: true,
+      searchEngine: 'rg',
+    },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  await flush();
+  assert.equal(el('count-text').querySelector('.search-engine-badge')?.textContent, 'Ripgrep');
+
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\work',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'work', path: 'D:\\work' }],
+      entries: [lnkItem, dirItem, imgItem],
+      totalCount: 3,
+      truncated: false,
+      recursive: true,
+      searchEngine: 'es',
+    },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  await flush();
+  assert.equal(el('count-text').querySelector('.search-engine-badge')?.textContent, 'Everything');
+
+  const openIdx = (idx) => {
+    const rows = el('list-container').querySelectorAll('.file-row');
+    rows[idx].dispatch('click');
+    env.emitWindowEvent('keydown', { key: ' ', target: el('list-container'), preventDefault() {} });
+    return env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  };
+
+  // 2) .lnk shortcut metadata card + navigate-to-target button.
+  const lnkReq = openIdx(0);
+  reply(env, lnkReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'shortcut',
+        path: lnkItem.path,
+        name: lnkItem.name,
+        size: lnkItem.size,
+        mtimeMs: lnkItem.mtimeMs,
+        targetPath: 'D:\\tools\\runner.exe',
+        targetExists: true,
+        targetIsDirectory: false,
+        arguments: '--verbose',
+        workingDirectory: 'D:\\tools',
+        description: 'CLI Runner',
+      },
+    },
+  });
+  await flush();
+  const shortcutCard = el('ql-body').querySelector('.ql-shortcut-card');
+  assert.ok(shortcutCard, '.lnk preview must render .ql-shortcut-card');
+  assert.ok(shortcutCard.textContent.includes('D:\\tools\\runner.exe'));
+  assert.ok(shortcutCard.textContent.includes('--verbose'));
+  assert.ok(shortcutCard.textContent.includes('CLI Runner'));
+
+  const copyTargetBtn = shortcutCard.querySelector('.ql-shortcut-copy');
+  copyTargetBtn.click();
+  const copyTargetReq = env.posted.findLast((m) => m.params?.name === 'copy_text_to_clipboard');
+  assert.equal(copyTargetReq?.params?.arguments?.text, 'D:\\tools\\runner.exe');
+  reply(env, copyTargetReq.id, { structuredContent: { ok: true } });
+  await flush();
+
+  const gotoBtn = shortcutCard.querySelector('.ql-shortcut-goto');
+  gotoBtn.click();
+  assert.equal(el('quick-look-dialog').open, false, 'clicking 跳转至目标 closes Quick Look modal');
+  const listReqAfterGoto = env.posted.findLast((m) => m.params?.name === 'list_directory');
+  assert.equal(listReqAfterGoto?.params?.arguments?.path, 'D:\\tools');
+
+  // 3) Directory Top-8 direct children by size bar list + click navigation.
+  const dirReq = openIdx(1);
+  reply(env, dirReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'directory',
+        meta: dirItem,
+        childCount: 12,
+        topChildren: [
+          { name: 'video.mp4', path: 'D:\\work\\assets\\video.mp4', isDirectory: false, size: 10485760, ext: '.mp4', partial: false },
+          { name: 'models', path: 'D:\\work\\assets\\models', isDirectory: true, size: 5242880, ext: '', partial: true },
+        ],
+      },
+    },
+  });
+  await flush();
+  const topRows = el('ql-body').querySelectorAll('.ql-dir-top-row');
+  assert.equal(topRows.length, 2, 'directory Top-8 list should render all provided children');
+  assert.ok(el('ql-body').querySelector('.ql-dir-top-head')?.textContent.includes('Top-8'));
+  assert.equal(topRows[0].querySelector('.ql-dir-top-bar-fill')?.style?.width, '100%');
+  assert.equal(topRows[1].querySelector('.ql-dir-top-bar-fill')?.style?.width, '50%');
+  assert.ok(topRows[1].querySelector('.ql-dir-top-size')?.textContent.endsWith('+'), 'partial dir size shows + suffix');
+
+  topRows[1].click();
+  assert.equal(el('quick-look-dialog').open, false);
+  const navDirReq = env.posted.findLast((m) => m.params?.name === 'list_directory');
+  assert.equal(navDirReq?.params?.arguments?.path, 'D:\\work\\assets\\models');
+
+  // 4) Quick Look OCR button calls ocr_image and renders .ql-ocr-panel with copy button.
+  const imgReq = openIdx(2);
+  reply(env, imgReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'image',
+        meta: imgItem,
+        dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+        width: 640,
+        height: 480,
+      },
+    },
+  });
+  await flush();
+
+  const btnOcr = el('btn-ql-ocr');
+  assert.equal(btnOcr.style.display, 'inline-flex', 'image Quick Look must show #btn-ql-ocr');
+  btnOcr.click();
+  btnOcr.click(); // duplicate click while in flight must be ignored
+  const ocrCalls = env.posted.filter((m) => m.params?.name === 'ocr_image');
+  assert.equal(ocrCalls.length, 1);
+  assert.equal(ocrCalls[0].params.arguments.path, imgItem.path);
+  assert.equal(btnOcr.disabled, true);
+
+  reply(env, ocrCalls[0].id, {
+    structuredContent: {
+      ok: true,
+      path: imgItem.path,
+      text: 'Hello OCR\n第二行文字',
+      language: 'zh-Hans-CN',
+      lineCount: 2,
+    },
+  });
+  await flush();
+
+  assert.equal(btnOcr.disabled, false);
+  const ocrPanel = el('ql-body').querySelector('.ql-ocr-panel');
+  assert.ok(ocrPanel, 'OCR response must render .ql-ocr-panel');
+  assert.equal(ocrPanel.querySelector('.ql-ocr-text')?.textContent, 'Hello OCR\n第二行文字');
+  assert.match(ocrPanel.querySelector('.ql-ocr-meta')?.textContent || '', /zh-Hans-CN.*2 行/);
+
+  ocrPanel.querySelector('.ql-ocr-copy').click();
+  const ocrCopyReq = env.posted.findLast((m) => m.params?.name === 'copy_text_to_clipboard');
+  assert.equal(ocrCopyReq?.params?.arguments?.text, 'Hello OCR\n第二行文字');
+  reply(env, ocrCopyReq.id, { structuredContent: { ok: true } });
+  await flush();
+
+  el('btn-ql-close').click();
+  assert.equal(btnOcr.style.display, 'none');
+});

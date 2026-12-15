@@ -26,6 +26,7 @@ export const RUNTIME_ENTRIES = [
   'dist',
   'rules',
   'server',
+  'skills',
 ];
 
 function hashFile(filePath) {

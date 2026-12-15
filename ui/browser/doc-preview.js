@@ -3,6 +3,11 @@
 const DOC_HTML_EXTS = new Set(['.html', '.htm']);
 const DOC_MARKDOWN_EXTS = new Set(['.md', '.markdown', '.mkd']);
 const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp|bmp|x-icon|vnd\.microsoft\.icon);base64,[a-z0-9+/=\s]+$/i;
+const SAFE_SVG_DATA_URL_RE = /^data:image\/svg\+xml;base64,[a-z0-9+/=\s]+$/i;
+const MAX_STRUCT_CSV_ROWS = 200;
+const MAX_STRUCT_CSV_COLS = 50;
+const MAX_STRUCT_JSONL_LINES = 100;
+const MAX_STRUCT_JSON_NODES = 1500;
 const GITHUB_ALERT_TYPES = new Map([
   ['NOTE', { cls: 'note', label: 'NOTE' }],
   ['TIP', { cls: 'tip', label: 'TIP' }],
@@ -58,7 +63,7 @@ function syncHtmlQuickLookTheme() {
   }
 }
 
-function createDocModeSwitch(initialMode, onChange) {
+function createDocModeSwitch(initialMode, onChange, { renderLabel = '渲染', sourceLabel = '源码' } = {}) {
   const group = document.createElement('div');
   group.className = 'ql-doc-mode-group';
   group.setAttribute('role', 'group');
@@ -73,13 +78,13 @@ function createDocModeSwitch(initialMode, onChange) {
   btnRender.type = 'button';
   btnRender.className = 'ql-doc-tab';
   btnRender.dataset.docMode = 'render';
-  btnRender.textContent = '渲染';
+  btnRender.textContent = renderLabel;
 
   const btnSource = document.createElement('button');
   btnSource.type = 'button';
   btnSource.className = 'ql-doc-tab';
   btnSource.dataset.docMode = 'source';
-  btnSource.textContent = '源码';
+  btnSource.textContent = sourceLabel;
 
   group.appendChild(btnRender);
   group.appendChild(btnSource);
@@ -1313,4 +1318,497 @@ function openHtmlQuickLook(item, seq, sessionSeq = seq) {
   });
 
   loadSandboxFrame(allowScripts, currentTheme);
+}
+
+// RFC 4180 quote-aware delimited text parser (CSV / TSV).
+function parseDelimitedText(text, delimiter = ',', { maxRows = MAX_STRUCT_CSV_ROWS, maxCols = MAX_STRUCT_CSV_COLS } = {}) {
+  const input = String(text || '');
+  if (!input) {
+    return { rows: [], colCount: 0, truncatedRows: false, truncatedCols: false };
+  }
+  const delim = delimiter || ',';
+  const rowCap = Math.max(1, Number(maxRows) || MAX_STRUCT_CSV_ROWS);
+  const colCap = Math.max(1, Number(maxCols) || MAX_STRUCT_CSV_COLS);
+  // Keep 1 header row + up to rowCap data rows.
+  const totalRowLimit = rowCap + 1;
+  const rows = [];
+  let row = [];
+  let field = '';
+  let inQuotes = false;
+  let colIndex = 0;
+  let maxSeenCols = 0;
+  let truncatedRows = false;
+  let truncatedCols = false;
+
+  const pushField = () => {
+    if (colIndex < colCap) {
+      row.push(field);
+    } else {
+      truncatedCols = true;
+    }
+    colIndex += 1;
+    field = '';
+  };
+
+  const commitRow = () => {
+    pushField();
+    if (rows.length >= totalRowLimit) {
+      truncatedRows = true;
+      row = [];
+      colIndex = 0;
+      return false;
+    }
+    if (row.length > maxSeenCols) maxSeenCols = row.length;
+    rows.push(row);
+    row = [];
+    colIndex = 0;
+    return true;
+  };
+
+  const len = input.length;
+  for (let i = 0; i < len; i += 1) {
+    const ch = input[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (i + 1 < len && input[i + 1] === '"') {
+          field += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+      continue;
+    }
+    if (ch === '"' && field.length === 0) {
+      inQuotes = true;
+      continue;
+    }
+    if (ch === delim) {
+      pushField();
+      continue;
+    }
+    if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && i + 1 < len && input[i + 1] === '\n') {
+        i += 1;
+      }
+      if (!commitRow()) {
+        return { rows, colCount: maxSeenCols, truncatedRows, truncatedCols };
+      }
+      // If EOF immediately follows a trailing newline, do not emit an extra empty row.
+      if (i + 1 >= len) {
+        return { rows, colCount: maxSeenCols, truncatedRows, truncatedCols };
+      }
+      continue;
+    }
+    field += ch;
+  }
+
+  if (field.length > 0 || row.length > 0 || colIndex > 0) {
+    commitRow();
+  }
+  return { rows, colCount: maxSeenCols, truncatedRows, truncatedCols };
+}
+
+function createStructuredSourcePre(rawText, truncated = false) {
+  const pre = document.createElement('pre');
+  pre.className = 'ql-code';
+  pre.style.display = 'none';
+  const code = document.createElement('code');
+  code.textContent = rawText || (truncated ? '' : '（空文件）');
+  pre.appendChild(code);
+  return pre;
+}
+
+function createStructuredCopyButton(getText, toastLabel = '已复制预览内容', btnLabel = '复制内容') {
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'pill-btn ql-text-copy';
+  copyBtn.dataset.iconStart = 'copy';
+  copyBtn.textContent = btnLabel;
+  copyBtn.addEventListener('click', async () => {
+    const text = typeof getText === 'function' ? getText() : '';
+    if (!text) return;
+    const ok = await actions.copyText(text, toastLabel);
+    if (ok) flashButtonCopied(copyBtn);
+  });
+  return copyBtn;
+}
+
+function renderDelimitedQuickLook(container, preview) {
+  const rawText = typeof preview.text === 'string' ? preview.text : '';
+  const isTsv = preview.structuredFormat === 'tsv';
+  const parsed = parseDelimitedText(rawText, isTsv ? '\t' : ',', {
+    maxRows: MAX_STRUCT_CSV_ROWS,
+    maxCols: MAX_STRUCT_CSV_COLS,
+  });
+
+  const stage = document.createElement('div');
+  stage.className = 'ql-table-view ql-content-enter';
+
+  const dataRowCount = Math.max(0, parsed.rows.length - 1);
+  if (parsed.truncatedRows || parsed.truncatedCols || preview.truncated) {
+    const notice = document.createElement('div');
+    notice.className = 'ql-struct-notice';
+    const reasons = [];
+    if (parsed.truncatedRows) reasons.push(`仅展示前 ${MAX_STRUCT_CSV_ROWS} 行数据`);
+    if (parsed.truncatedCols) reasons.push(`仅展示前 ${MAX_STRUCT_CSV_COLS} 列`);
+    if (preview.truncated) reasons.push('源文件较大，仅读取前段内容');
+    notice.textContent = `${reasons.join(' · ')}，可切换「源码」查看原始文本`;
+    stage.appendChild(notice);
+  }
+
+  if (parsed.rows.length === 0 || parsed.colCount === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'ql-placeholder';
+    empty.textContent = '（空表格文件）';
+    stage.appendChild(empty);
+  } else {
+    const wrap = document.createElement('div');
+    wrap.className = 'ql-csv-wrap';
+    const table = document.createElement('table');
+    table.className = 'ql-csv-table';
+
+    const thead = document.createElement('thead');
+    const headTr = document.createElement('tr');
+    const headerRow = parsed.rows[0] || [];
+    for (let c = 0; c < parsed.colCount; c += 1) {
+      const th = document.createElement('th');
+      th.textContent = headerRow[c] !== undefined ? headerRow[c] : '';
+      headTr.appendChild(th);
+    }
+    thead.appendChild(headTr);
+    table.appendChild(thead);
+
+    const tbody = document.createElement('tbody');
+    for (let r = 1; r < parsed.rows.length; r += 1) {
+      const tr = document.createElement('tr');
+      const cells = parsed.rows[r];
+      for (let c = 0; c < parsed.colCount; c += 1) {
+        const td = document.createElement('td');
+        td.textContent = cells[c] !== undefined ? cells[c] : '';
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    wrap.appendChild(table);
+    stage.appendChild(wrap);
+  }
+
+  const pre = createStructuredSourcePre(rawText, preview.truncated);
+  const toolbar = document.createElement('div');
+  toolbar.className = 'ql-text-toolbar ql-doc-toolbar';
+
+  const modeSwitch = createDocModeSwitch(
+    'render',
+    (nextMode) => {
+      const isTable = nextMode === 'render';
+      stage.style.display = isTable ? 'block' : 'none';
+      pre.style.display = isTable ? 'none' : 'block';
+    },
+    { renderLabel: '表格', sourceLabel: '源码' }
+  );
+  toolbar.appendChild(modeSwitch.el);
+
+  const status = document.createElement('span');
+  status.className = 'ql-text-status';
+  status.textContent = `${isTsv ? 'TSV' : 'CSV'} · ${dataRowCount}${parsed.truncatedRows ? '+' : ''} 行 · ${parsed.colCount}${parsed.truncatedCols ? '+' : ''} 列`;
+  toolbar.appendChild(status);
+
+  if (rawText) {
+    toolbar.appendChild(createStructuredCopyButton(() => rawText, `已复制 ${isTsv ? 'TSV' : 'CSV'} 原文`));
+  }
+
+  container.appendChild(toolbar);
+  container.appendChild(stage);
+  container.appendChild(pre);
+  scheduleRaf(() => modeSwitch.sync(true));
+}
+
+function buildJsonTreeNode(key, value, depth, ctx) {
+  if (ctx.count >= MAX_STRUCT_JSON_NODES) {
+    ctx.truncated = true;
+    return null;
+  }
+  ctx.count += 1;
+
+  const isArray = Array.isArray(value);
+  const isObj = value !== null && typeof value === 'object';
+  if (isObj) {
+    const entries = isArray ? value : Object.entries(value);
+    const size = entries.length;
+    const details = document.createElement('details');
+    details.className = 'ql-json-node';
+    if (depth < 2) {
+      details.open = true;
+      details.setAttribute('open', '');
+    }
+
+    const summary = document.createElement('summary');
+    summary.className = 'ql-json-summary';
+    if (key !== null) {
+      const keySpan = document.createElement('span');
+      keySpan.className = 'ql-json-key';
+      keySpan.textContent = key;
+      const punct = document.createElement('span');
+      punct.className = 'ql-json-punct';
+      punct.textContent = ': ';
+      summary.appendChild(keySpan);
+      summary.appendChild(punct);
+    }
+    const metaSpan = document.createElement('span');
+    metaSpan.className = 'ql-json-meta';
+    metaSpan.textContent = isArray ? `[${size}]` : `{${size}}`;
+    summary.appendChild(metaSpan);
+    details.appendChild(summary);
+
+    const childrenWrap = document.createElement('div');
+    childrenWrap.className = 'ql-json-children';
+    if (isArray) {
+      for (let i = 0; i < size; i += 1) {
+        const child = buildJsonTreeNode(String(i), value[i], depth + 1, ctx);
+        if (!child) break;
+        childrenWrap.appendChild(child);
+      }
+    } else {
+      for (const [k, v] of entries) {
+        const child = buildJsonTreeNode(k, v, depth + 1, ctx);
+        if (!child) break;
+        childrenWrap.appendChild(child);
+      }
+    }
+    if (ctx.truncated) {
+      const limitNote = document.createElement('div');
+      limitNote.className = 'ql-json-limit';
+      limitNote.textContent = `… 已达 ${MAX_STRUCT_JSON_NODES.toLocaleString()} 节点展示上限`;
+      childrenWrap.appendChild(limitNote);
+    }
+    details.appendChild(childrenWrap);
+    return details;
+  }
+
+  const leaf = document.createElement('div');
+  leaf.className = 'ql-json-leaf';
+  if (key !== null) {
+    const keySpan = document.createElement('span');
+    keySpan.className = 'ql-json-key';
+    keySpan.textContent = key;
+    const punct = document.createElement('span');
+    punct.className = 'ql-json-punct';
+    punct.textContent = ': ';
+    leaf.appendChild(keySpan);
+    leaf.appendChild(punct);
+  }
+  const valSpan = document.createElement('span');
+  if (value === null) {
+    valSpan.className = 'ql-json-val is-null';
+    valSpan.textContent = 'null';
+  } else if (typeof value === 'string') {
+    valSpan.className = 'ql-json-val is-string';
+    valSpan.textContent = JSON.stringify(value);
+  } else if (typeof value === 'number') {
+    valSpan.className = 'ql-json-val is-number';
+    valSpan.textContent = String(value);
+  } else if (typeof value === 'boolean') {
+    valSpan.className = 'ql-json-val is-boolean';
+    valSpan.textContent = String(value);
+  } else {
+    valSpan.className = 'ql-json-val';
+    valSpan.textContent = String(value);
+  }
+  leaf.appendChild(valSpan);
+  return leaf;
+}
+
+function renderJsonQuickLook(container, preview, item, seq, sessionSeq) {
+  const rawText = typeof preview.text === 'string' ? preview.text : '';
+  const isJsonl = preview.structuredFormat === 'jsonl';
+
+  let parsedRoot = null;
+  let parseOk = false;
+  let jsonlTotalLines = 0;
+  let jsonlTruncatedLines = false;
+  let jsonlErrorCount = 0;
+
+  if (rawText.trim()) {
+    if (isJsonl) {
+      const nonEmptyLines = rawText.split(/\r?\n/).filter((line) => line.trim().length > 0);
+      jsonlTotalLines = nonEmptyLines.length;
+      jsonlTruncatedLines = nonEmptyLines.length > MAX_STRUCT_JSONL_LINES;
+      const sample = nonEmptyLines.slice(0, MAX_STRUCT_JSONL_LINES);
+      const parsedLines = [];
+      for (const line of sample) {
+        try {
+          parsedLines.push({ ok: true, value: JSON.parse(line) });
+        } catch {
+          jsonlErrorCount += 1;
+          parsedLines.push({ ok: false, raw: line });
+        }
+      }
+      if (parsedLines.some((entry) => entry.ok)) {
+        parsedRoot = parsedLines;
+        parseOk = true;
+      }
+    } else {
+      try {
+        parsedRoot = JSON.parse(rawText);
+        parseOk = true;
+      } catch {
+        parseOk = false;
+      }
+    }
+  }
+
+  if (!parseOk) {
+    const notice = document.createElement('div');
+    notice.className = 'ql-struct-notice';
+    notice.textContent = preview.truncated
+      ? 'JSON 文件较大已被截断，无法完整构建树状视图，已切换为源码显示'
+      : 'JSON 解析失败或内容为空，已自动回退为源码视图';
+    container.appendChild(notice);
+    renderQuickLookText(container, preview, item, seq, { forcePlain: true, sessionSeq });
+    return;
+  }
+
+  const ctx = { count: 0, truncated: false };
+  const treeWrap = document.createElement('div');
+  treeWrap.className = 'ql-json-tree ql-content-enter';
+
+  if (isJsonl) {
+    parsedRoot.forEach((entry, idx) => {
+      if (ctx.count >= MAX_STRUCT_JSON_NODES) {
+        ctx.truncated = true;
+        return;
+      }
+      if (entry.ok) {
+        const node = buildJsonTreeNode(`#${idx + 1}`, entry.value, 0, ctx);
+        if (node) treeWrap.appendChild(node);
+      } else {
+        ctx.count += 1;
+        const leaf = document.createElement('div');
+        leaf.className = 'ql-json-leaf';
+        const keySpan = document.createElement('span');
+        keySpan.className = 'ql-json-key';
+        keySpan.textContent = `#${idx + 1}: `;
+        const errSpan = document.createElement('span');
+        errSpan.className = 'ql-json-val is-error';
+        errSpan.textContent = `[无效 JSON] ${entry.raw}`;
+        leaf.appendChild(keySpan);
+        leaf.appendChild(errSpan);
+        treeWrap.appendChild(leaf);
+      }
+    });
+  } else {
+    const rootNode = buildJsonTreeNode(null, parsedRoot, 0, ctx);
+    if (rootNode) treeWrap.appendChild(rootNode);
+  }
+
+  const stage = document.createElement('div');
+  stage.className = 'ql-json-stage';
+  if (ctx.truncated || jsonlTruncatedLines || jsonlErrorCount > 0 || preview.truncated) {
+    const notice = document.createElement('div');
+    notice.className = 'ql-struct-notice';
+    const notes = [];
+    if (jsonlTruncatedLines) notes.push(`仅解析前 ${MAX_STRUCT_JSONL_LINES} 条记录`);
+    if (jsonlErrorCount > 0) notes.push(`${jsonlErrorCount} 行解析失败`);
+    if (ctx.truncated) notes.push(`树状视图已达 ${MAX_STRUCT_JSON_NODES.toLocaleString()} 节点上限`);
+    if (preview.truncated) notes.push('源文件已截断');
+    notice.textContent = `${notes.join(' · ')}，可切换「源码」查看原文`;
+    stage.appendChild(notice);
+  }
+  stage.appendChild(treeWrap);
+
+  const pre = createStructuredSourcePre(rawText, preview.truncated);
+  const toolbar = document.createElement('div');
+  toolbar.className = 'ql-text-toolbar ql-doc-toolbar';
+
+  const modeSwitch = createDocModeSwitch(
+    'render',
+    (nextMode) => {
+      const isTree = nextMode === 'render';
+      stage.style.display = isTree ? 'block' : 'none';
+      pre.style.display = isTree ? 'none' : 'block';
+    },
+    { renderLabel: '树状', sourceLabel: '源码' }
+  );
+  toolbar.appendChild(modeSwitch.el);
+
+  const status = document.createElement('span');
+  status.className = 'ql-text-status';
+  status.textContent = isJsonl
+    ? `JSONL · ${Math.min(jsonlTotalLines, MAX_STRUCT_JSONL_LINES)}${jsonlTruncatedLines ? '+' : ''} 条`
+    : `JSON · ${ctx.count}${ctx.truncated ? '+' : ''} 节点`;
+  toolbar.appendChild(status);
+
+  if (rawText) {
+    toolbar.appendChild(createStructuredCopyButton(() => rawText, `已复制 ${isJsonl ? 'JSONL' : 'JSON'} 原文`));
+  }
+
+  container.appendChild(toolbar);
+  container.appendChild(stage);
+  container.appendChild(pre);
+  scheduleRaf(() => modeSwitch.sync(true));
+}
+
+function renderSvgQuickLook(container, preview, item) {
+  const rawText = typeof preview.text === 'string' ? preview.text : '';
+  const stage = document.createElement('div');
+  stage.className = 'ql-svg-stage ql-content-enter';
+
+  const checker = document.createElement('div');
+  checker.className = 'ql-svg-checker';
+  const img = document.createElement('img');
+  img.className = 'ql-svg-img';
+  img.setAttribute('src', preview.svgDataUrl);
+  img.setAttribute('alt', item?.name || preview.meta?.name || 'SVG 预览');
+  checker.appendChild(img);
+  stage.appendChild(checker);
+
+  const pre = createStructuredSourcePre(rawText, preview.truncated);
+  const toolbar = document.createElement('div');
+  toolbar.className = 'ql-text-toolbar ql-doc-toolbar';
+
+  const modeSwitch = createDocModeSwitch(
+    'render',
+    (nextMode) => {
+      const isRender = nextMode === 'render';
+      stage.style.display = isRender ? 'flex' : 'none';
+      pre.style.display = isRender ? 'none' : 'block';
+    },
+    { renderLabel: '渲染', sourceLabel: '源码' }
+  );
+  toolbar.appendChild(modeSwitch.el);
+
+  const status = document.createElement('span');
+  status.className = 'ql-text-status';
+  status.textContent = 'SVG 安全静态渲染';
+  toolbar.appendChild(status);
+
+  if (rawText) {
+    toolbar.appendChild(createStructuredCopyButton(() => rawText, '已复制 SVG 源码', '复制源码'));
+  }
+
+  container.appendChild(toolbar);
+  container.appendChild(stage);
+  container.appendChild(pre);
+  scheduleRaf(() => modeSwitch.sync(true));
+}
+
+function renderStructuredQuickLook(container, preview, item, seq, sessionSeq = seq) {
+  const fmt = preview?.structuredFormat;
+  if (fmt === 'csv' || fmt === 'tsv') {
+    renderDelimitedQuickLook(container, preview);
+    return true;
+  }
+  if (fmt === 'json' || fmt === 'jsonl') {
+    renderJsonQuickLook(container, preview, item, seq, sessionSeq);
+    return true;
+  }
+  if (fmt === 'svg' && typeof preview.svgDataUrl === 'string' && SAFE_SVG_DATA_URL_RE.test(preview.svgDataUrl)) {
+    renderSvgQuickLook(container, preview, item);
+    return true;
+  }
+  return false;
 }

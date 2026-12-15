@@ -730,6 +730,45 @@ function bindToolbarEvents() {
   bindBatchToolbarRovingTabindex();
 
   // Quick Look dialog events.
+  if (el.btnQlOcr) {
+    el.btnQlOcr.addEventListener('click', async () => {
+      const targetItem = state.quickLookItem;
+      if (!targetItem || !targetItem.path || quickLookOcrInFlight) return;
+      const sessionSeq = quickLookSessionSeq;
+      const ocrSeq = ++quickLookOcrReqSeq;
+      quickLookOcrInFlight = true;
+      el.btnQlOcr.disabled = true;
+      el.btnQlOcr.textContent = '识别中…';
+      try {
+        const res = await rpc.callServerTool('ocr_image', { path: targetItem.path });
+        if (
+          ocrSeq !== quickLookOcrReqSeq ||
+          sessionSeq !== quickLookSessionSeq ||
+          state.quickLookItem !== targetItem ||
+          !isQuickLookActive()
+        ) {
+          return;
+        }
+        renderQuickLookOcrPanel(res?.structuredContent || {});
+      } catch (err) {
+        if (
+          ocrSeq !== quickLookOcrReqSeq ||
+          sessionSeq !== quickLookSessionSeq ||
+          state.quickLookItem !== targetItem ||
+          !isQuickLookActive()
+        ) {
+          return;
+        }
+        showToast(`文字识别失败：${err.message}`, true);
+      } finally {
+        if (ocrSeq === quickLookOcrReqSeq) {
+          quickLookOcrInFlight = false;
+          el.btnQlOcr.disabled = false;
+          el.btnQlOcr.textContent = '识别文字';
+        }
+      }
+    });
+  }
   if (el.btnQlCopyImage) {
     el.btnQlCopyImage.addEventListener('click', () => {
       if (state.quickLookItem && typeof actions.copyImagePixels === 'function') {
@@ -833,12 +872,19 @@ function bindToolbarEvents() {
     const closeSeq = ++quickLookReqSeq;
     quickLookSessionSeq += 1;
     quickLookInFlight = false;
+    quickLookOcrReqSeq += 1;
+    quickLookOcrInFlight = false;
     pendingQuickLookDir = null;
     lastQlNavIndex = null;
     cleanupActiveHtmlPreview();
     cleanupQuickLookZoomPan();
     state.quickLookItem = null;
     if (el.btnQlCopyImage) el.btnQlCopyImage.style.display = 'none';
+    if (el.btnQlOcr) {
+      el.btnQlOcr.style.display = 'none';
+      el.btnQlOcr.disabled = false;
+      el.btnQlOcr.textContent = '识别文字';
+    }
     el.quickLookDialog.classList.remove('is-compact');
     const clearClosedQuickLookDom = () => {
       if (closeSeq !== quickLookReqSeq || el.quickLookDialog.open || isSplitPreviewActive()) return;

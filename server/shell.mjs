@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { win32 as path } from 'node:path';
 import readline from 'node:readline';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { SERVER_DIR, isDirectoryPathAsync } from './paths.mjs';
 
 const WIN_HELPER_SCRIPT = path.join(SERVER_DIR, 'win-shell-helper.ps1');
@@ -755,6 +755,185 @@ export async function createZipArchive(paths, destZip, { timeoutMs = 60000 } = {
   };
 }
 
+export async function findLockingProcesses(paths, { timeoutMs = 2000 } = {}) {
+  const list = Array.isArray(paths)
+    ? filterNonEmptyStrings(paths)
+    : typeof paths === 'string' && paths.trim()
+      ? [paths.trim()]
+      : [];
+  if (list.length === 0) return [];
+  try {
+    const res = await winShell.send('find_locking_processes', { paths: list }, timeoutMs);
+    if (!Array.isArray(res?.processes)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const item of res.processes) {
+      const pid = Number(item?.pid);
+      if (!Number.isInteger(pid) || pid <= 0 || seen.has(pid)) continue;
+      seen.add(pid);
+      const name = typeof item?.name === 'string' && item.name.trim() ? item.name.trim() : `PID ${pid}`;
+      const appType = typeof item?.appType === 'string' && item.appType.trim() ? item.appType.trim() : undefined;
+      out.push(appType ? { pid, name, appType } : { pid, name });
+      if (out.length >= 10) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function formatLockingProcessesHint(procs) {
+  if (!Array.isArray(procs) || procs.length === 0) return '';
+  const seen = new Set();
+  const parts = [];
+  for (const item of procs) {
+    if (!item || typeof item !== 'object') continue;
+    const pid = Number(item.pid);
+    const hasPid = Number.isInteger(pid) && pid > 0;
+    if (hasPid && seen.has(pid)) continue;
+    if (hasPid) seen.add(pid);
+    const name = typeof item.name === 'string' ? item.name.trim() : '';
+    if (name && hasPid) {
+      parts.push(`${name} (PID ${pid})`);
+    } else if (name) {
+      parts.push(name);
+    } else if (hasPid) {
+      parts.push(`PID ${pid}`);
+    }
+  }
+  return parts.length > 0 ? `占用进程：${parts.join('、')}` : '';
+}
+
+export async function resolveLnkTarget(lnkPath, { timeoutMs = 3000 } = {}) {
+  if (typeof lnkPath !== 'string' || !lnkPath.trim()) {
+    throw new Error('缺少快捷方式路径');
+  }
+  const res = await winShell.send('resolve_lnk', { path: lnkPath }, timeoutMs);
+  return {
+    targetPath: typeof res.targetPath === 'string' ? res.targetPath : '',
+    arguments: typeof res.arguments === 'string' ? res.arguments : '',
+    workingDirectory: typeof res.workingDirectory === 'string' ? res.workingDirectory : '',
+    description: typeof res.description === 'string' ? res.description : '',
+    iconLocation: typeof res.iconLocation === 'string' ? res.iconLocation : '',
+  };
+}
+
+export async function makeShellThumb(filePath, { maxEdge = 256, timeoutMs = 4000 } = {}) {
+  if (typeof filePath !== 'string' || !filePath.trim()) {
+    throw new Error('缺少文件路径');
+  }
+  const res = await winShell.send('make_shell_thumb', { path: filePath, maxEdge }, timeoutMs);
+  return {
+    dataUrl: typeof res.dataUrl === 'string' ? res.dataUrl : null,
+    width: Number(res.width) || 0,
+    height: Number(res.height) || 0,
+  };
+}
+
+export async function ocrImageFile(imagePath, { timeoutMs = 12000 } = {}) {
+  if (typeof imagePath !== 'string' || !imagePath.trim()) {
+    throw new Error('缺少图片文件路径');
+  }
+  const res = await winThumbWorker.send('ocr_image', { path: imagePath }, timeoutMs);
+  return {
+    text: typeof res.text === 'string' ? res.text : '',
+    language: typeof res.language === 'string' ? res.language : '',
+    lineCount: Number(res.lineCount) || 0,
+  };
+}
+
+function sleepAbortable(ms, signal) {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (signal && typeof signal.removeEventListener === 'function') {
+        signal.removeEventListener('abort', onAbort);
+      }
+      resolve();
+    };
+    const onAbort = () => finish();
+    const timer = setTimeout(finish, ms);
+    if (signal && typeof signal.addEventListener === 'function') {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
+export async function captureScreenClip(
+  imageDir,
+  { timeoutMs = 45000, pollMs = 250, signal = null } = {}
+) {
+  if (signal?.aborted) {
+    return { ok: false, cancelled: true };
+  }
+  const initRes = await winShell.send('get_clipboard_seq', {}, 3000);
+  const initialSeq = Number(initRes?.seq) || 0;
+  if (signal?.aborted) {
+    return { ok: false, cancelled: true };
+  }
+  await winShell.send('launch_uri', { uri: 'ms-screenclip:' }, 5000);
+
+  const stepMs = Math.max(10, Math.min(2000, Number(pollMs) || 250));
+  const budgetMs = Math.max(50, Number(timeoutMs) || 45000);
+  const deadline = Date.now() + budgetMs;
+
+  while (!signal?.aborted) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      return { ok: false, cancelled: true };
+    }
+    await sleepAbortable(Math.min(stepMs, remaining), signal);
+    if (signal?.aborted) {
+      return { ok: false, cancelled: true };
+    }
+    let seqRes;
+    try {
+      seqRes = await winShell.send('get_clipboard_seq', {}, 3000);
+    } catch {
+      continue;
+    }
+    const nextSeq = Number(seqRes?.seq) || 0;
+    if (nextSeq !== initialSeq) {
+      const clip = await readFilesFromSystemClipboard(imageDir, {
+        preferText: false,
+        imageNameStyle: 'timestamp',
+      });
+      if (clip.kind === 'image') {
+        return { ok: true, ...clip };
+      }
+      return { ok: false, cancelled: true };
+    }
+  }
+  return { ok: false, cancelled: true };
+}
+
+export async function getClipboardHistory({
+  limit = 12,
+  saveDir = '',
+  materializeId = '',
+  timeoutMs = 4000,
+} = {}) {
+  const safeLimit = Number.isInteger(limit) && limit > 0 ? Math.min(limit, 50) : 12;
+  const res = await winShell.send(
+    'get_clipboard_history',
+    {
+      limit: safeLimit,
+      saveDir: typeof saveDir === 'string' ? saveDir : '',
+      materializeId: typeof materializeId === 'string' ? materializeId : '',
+    },
+    timeoutMs
+  );
+  return {
+    enabled: Boolean(res?.enabled),
+    items: Array.isArray(res?.items) ? res.items : [],
+    materialized: res?.materialized || null,
+  };
+}
+
 function firstExistingExecutable(candidates) {
   for (const cand of candidates) {
     if (!cand) continue;
@@ -833,6 +1012,153 @@ export function detectExternalTools({ forceRefresh = false } = {}) {
   cachedExternalTools = { vscode, cursor, notepadpp, winmerge, bcompare };
   cachedExternalToolsAt = now;
   return cachedExternalTools;
+}
+
+let cachedFastSearchTools = null;
+let cachedFastSearchToolsAt = 0;
+
+export function resetFastSearchToolsCache() {
+  cachedFastSearchTools = null;
+  cachedFastSearchToolsAt = 0;
+}
+
+export function detectFastSearchTools({ forceRefresh = false } = {}) {
+  const now = Date.now();
+  if (!forceRefresh && cachedFastSearchTools && now - cachedFastSearchToolsAt < 60_000) {
+    return cachedFastSearchTools;
+  }
+  const localApp = process.env.LOCALAPPDATA || '';
+  const progFiles = process.env.ProgramFiles || 'C:\\Program Files';
+  const progFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+
+  const es =
+    findInPathSync(['es.exe']) ||
+    firstExistingExecutable([
+      path.join(progFiles, 'Everything', 'es.exe'),
+      path.join(progFilesX86, 'Everything', 'es.exe'),
+      localApp && path.join(localApp, 'Everything', 'es.exe'),
+    ]);
+
+  const rg = findInPathSync(['rg.exe']);
+
+  cachedFastSearchTools = { es, rg };
+  cachedFastSearchToolsAt = now;
+  return cachedFastSearchTools;
+}
+
+function execFileAsync(execFileImpl, exePath, args, options) {
+  return new Promise((resolve, reject) => {
+    try {
+      execFileImpl(exePath, args, options, (err, stdout, stderr) => {
+        if (err) {
+          err.stdout = stdout;
+          err.stderr = stderr;
+          reject(err);
+          return;
+        }
+        resolve({ stdout: typeof stdout === 'string' ? stdout : String(stdout || ''), stderr: typeof stderr === 'string' ? stderr : String(stderr || '') });
+      });
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+function escapeRgGlobLiteral(query) {
+  return query.replace(/\\/g, '/').replace(/[*?[\]{}!]/g, '[$&]');
+}
+
+export async function runFastFileSearch(
+  rootDir,
+  query,
+  {
+    tool = 'auto',
+    includeHidden = false,
+    maxMatches = 800,
+    timeoutMs = 2000,
+    detected = null,
+    execFileImpl = execFile,
+  } = {}
+) {
+  const trimmedQuery = typeof query === 'string' ? query.trim() : '';
+  const trimmedRoot = typeof rootDir === 'string' ? rootDir.trim() : '';
+  if (!trimmedQuery || !trimmedRoot) {
+    return { ok: false, engine: null, paths: [] };
+  }
+  if (!(await isDirectoryPathAsync(trimmedRoot))) {
+    return { ok: false, engine: null, paths: [] };
+  }
+
+  const limit = Number.isInteger(maxMatches) && maxMatches > 0 ? maxMatches : 800;
+  const timeout = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Math.trunc(Number(timeoutMs)) : 2000;
+  const tools = detected && typeof detected === 'object' ? detected : detectFastSearchTools();
+  const order = tool === 'es' ? ['es'] : tool === 'rg' ? ['rg'] : ['es', 'rg'];
+  const maxBuffer = 4 * 1024 * 1024;
+
+  for (const engine of order) {
+    if (engine === 'es') {
+      const esPath = tools.es;
+      if (!esPath) continue;
+      if (trimmedRoot.startsWith('-')) continue;
+      const hasLeadingDashToken = trimmedQuery.split(/\s+/).some((tok) => tok.startsWith('-'));
+      if (hasLeadingDashToken && order.includes('rg')) continue;
+      try {
+        const { stdout } = await execFileAsync(
+          execFileImpl,
+          esPath,
+          ['-path', trimmedRoot, '-n', String(limit), '--', trimmedQuery],
+          { windowsHide: true, timeout, maxBuffer }
+        );
+        const paths = stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .slice(0, limit);
+        return { ok: true, engine: 'es', paths };
+      } catch {
+        // Everything IPC service may be stopped or unavailable; fall through to rg.exe.
+      }
+      continue;
+    }
+
+    if (engine === 'rg') {
+      const rgPath = tools.rg;
+      if (!rgPath) continue;
+      const safeGlob = escapeRgGlobLiteral(trimmedQuery);
+      const rgArgs = [
+        '--files',
+        '--color',
+        'never',
+        '--no-messages',
+        ...(includeHidden ? ['--hidden'] : []),
+        '--iglob',
+        `*${safeGlob}*`,
+      ];
+      try {
+        const { stdout } = await execFileAsync(execFileImpl, rgPath, rgArgs, {
+          cwd: trimmedRoot,
+          windowsHide: true,
+          timeout,
+          maxBuffer,
+        });
+        const paths = stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .slice(0, limit)
+          .map((line) => (path.isAbsolute(line) ? line : path.resolve(trimmedRoot, line)));
+        return { ok: true, engine: 'rg', paths };
+      } catch (err) {
+        // ripgrep exits with code 1 when zero files match and stderr is empty.
+        const stderrText = typeof err?.stderr === 'string' ? err.stderr.trim() : '';
+        if (err?.code === 1 && !stderrText) {
+          return { ok: true, engine: 'rg', paths: [] };
+        }
+      }
+    }
+  }
+
+  return { ok: false, engine: null, paths: [] };
 }
 
 function spawnDetachedExe(exePath, args, spawnImpl = spawn) {

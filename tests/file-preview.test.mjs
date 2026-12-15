@@ -1197,3 +1197,264 @@ test('readQuickLookPreview supports tail mode (UTF-8 newline alignment + UTF-16L
   const combined = forcedPage1.preview.text + forcedPage2.preview.text + (forcedPage3?.preview?.text || '');
   assert.ok(combined.includes('HEAD') && combined.includes('TAIL'));
 });
+
+test('readQuickLookPreview directory computes Top-8 direct children sorted by size with bounded subtree budget', async (t) => {
+  const tmpDir = useTempDir(t, 'win-explorer-dir-space-');
+  // Create 10 direct entries (8 files + 2 subdirs) so Top-8 truncation and sorting are exercised.
+  for (let i = 1; i <= 8; i += 1) {
+    fs.writeFileSync(path.join(tmpDir, `file-${i}.bin`), Buffer.alloc(i * 100, 0x41));
+  }
+  const tieA = path.join(tmpDir, 'tie-a.txt');
+  const tieB = path.join(tmpDir, 'tie-b.txt');
+  fs.writeFileSync(tieA, Buffer.alloc(500, 0x42));
+  fs.writeFileSync(tieB, Buffer.alloc(500, 0x43));
+
+  const bigSub = path.join(tmpDir, 'big-sub');
+  const nested = path.join(bigSub, 'l2');
+  fs.mkdirSync(nested, { recursive: true });
+  fs.writeFileSync(path.join(bigSub, 'a.dat'), Buffer.alloc(1200, 0x44));
+  fs.writeFileSync(path.join(nested, 'b.dat'), Buffer.alloc(900, 0x45));
+
+  const deepSub = path.join(tmpDir, 'deep-sub');
+  const d4 = path.join(deepSub, 'd2', 'd3', 'd4');
+  fs.mkdirSync(d4, { recursive: true });
+  fs.writeFileSync(path.join(deepSub, 'top.dat'), Buffer.alloc(1500, 0x46));
+  fs.writeFileSync(path.join(d4, 'too-deep.dat'), Buffer.alloc(5000, 0x47));
+
+  const res = await readQuickLookPreview(tmpDir, { dirSizeMaxDepth: 2 });
+  assert.equal(res.ok, true);
+  assert.equal(res.preview.kind, 'directory');
+  assert.equal(res.preview.childCount, 12);
+  assert.equal(res.preview.dirCount, 2);
+  assert.equal(res.preview.fileCount, 10);
+  assert.equal(res.preview.topChildren.length, 8);
+
+  // big-sub (2100 B, depth <= 2, not partial) must rank #1; deep-sub (1500 B, hit maxDepth=2) must rank #2 with partial=true.
+  assert.equal(res.preview.topChildren[0].name, 'big-sub');
+  assert.equal(res.preview.topChildren[0].isDirectory, true);
+  assert.equal(res.preview.topChildren[0].size, 2100);
+  assert.equal(res.preview.topChildren[0].partial, false);
+  assert.equal(res.preview.topChildren[0].ext, '');
+
+  assert.equal(res.preview.topChildren[1].name, 'deep-sub');
+  assert.equal(res.preview.topChildren[1].isDirectory, true);
+  assert.equal(res.preview.topChildren[1].size, 1500);
+  assert.equal(res.preview.topChildren[1].partial, true);
+
+  // Regular files sorted descending by size; equal-size tie broken by name.
+  assert.equal(res.preview.topChildren[2].name, 'file-8.bin');
+  assert.equal(res.preview.topChildren[2].size, 800);
+  assert.equal(res.preview.topChildren[2].ext, '.bin');
+  assert.equal(res.preview.topChildren[2].partial, false);
+  const sizes = res.preview.topChildren.map((c) => c.size);
+  for (let i = 1; i < sizes.length; i += 1) {
+    assert.ok(sizes[i - 1] >= sizes[i], 'topChildren must be sorted descending by size');
+  }
+
+  // Entry-count cap marks subdir as partial=true.
+  const cappedRes = await readQuickLookPreview(tmpDir, { dirSizeMaxEntries: 1 });
+  const cappedBig = cappedRes.preview.topChildren.find((c) => c.name === 'big-sub');
+  assert.ok(cappedBig);
+  assert.equal(cappedBig.partial, true);
+});
+
+test('readQuickLookPreview resolves .lnk shortcuts to kind:shortcut and falls back to binary on error', async (t) => {
+  const tmpDir = useTempDir(t, 'win-explorer-lnk-');
+  const lnkFile = path.join(tmpDir, 'app.lnk');
+  const realFile = path.join(tmpDir, 'target.txt');
+  const realDir = path.join(tmpDir, 'target-dir');
+  fs.writeFileSync(lnkFile, Buffer.from([0x4c, 0x00, 0x00, 0x00, 0x01, 0x14, 0x02, 0x00]));
+  fs.writeFileSync(realFile, 'hello target', 'utf8');
+  fs.mkdirSync(realDir);
+
+  // 1) Existing file target.
+  const fileShell = {
+    resolveLnkTarget: async (p) => {
+      assert.equal(p.toLowerCase(), lnkFile.toLowerCase());
+      return {
+        targetPath: realFile,
+        arguments: '--verbose',
+        workingDirectory: tmpDir,
+        description: 'Demo shortcut',
+      };
+    },
+  };
+  const fileRes = await readQuickLookPreview(lnkFile, { shell: fileShell });
+  assert.equal(fileRes.ok, true);
+  assert.equal(fileRes.preview.kind, 'shortcut');
+  assert.equal(fileRes.preview.ext, '.lnk');
+  assert.equal(fileRes.preview.name, 'app.lnk');
+  assert.equal(fileRes.preview.meta.name, 'app.lnk');
+  assert.equal(fileRes.preview.targetPath, realFile);
+  assert.equal(fileRes.preview.targetExists, true);
+  assert.equal(fileRes.preview.targetIsDirectory, false);
+  assert.equal(fileRes.preview.arguments, '--verbose');
+  assert.equal(fileRes.preview.workingDirectory, tmpDir);
+  assert.equal(fileRes.preview.description, 'Demo shortcut');
+
+  // 2) Existing directory target.
+  const dirRes = await readQuickLookPreview(lnkFile, {
+    shell: { resolveLnkTarget: async () => ({ targetPath: realDir }) },
+  });
+  assert.equal(dirRes.ok, true);
+  assert.equal(dirRes.preview.kind, 'shortcut');
+  assert.equal(dirRes.preview.targetExists, true);
+  assert.equal(dirRes.preview.targetIsDirectory, true);
+
+  // 3) Missing target reports targetExists: false.
+  const missingRes = await readQuickLookPreview(lnkFile, {
+    shell: { resolveLnkTarget: async () => ({ targetPath: path.join(tmpDir, 'gone.exe') }) },
+  });
+  assert.equal(missingRes.ok, true);
+  assert.equal(missingRes.preview.kind, 'shortcut');
+  assert.equal(missingRes.preview.targetExists, false);
+  assert.equal(missingRes.preview.targetIsDirectory, false);
+
+  // 4) Throwing resolveLnkTarget or absent helper falls back cleanly to binary preview.
+  const throwRes = await readQuickLookPreview(lnkFile, {
+    shell: { resolveLnkTarget: async () => { throw new Error('COM failure'); } },
+  });
+  assert.equal(throwRes.ok, true);
+  assert.equal(throwRes.preview.kind, 'binary');
+
+  const noShellRes = await readQuickLookPreview(lnkFile);
+  assert.equal(noShellRes.ok, true);
+  assert.equal(noShellRes.preview.kind, 'binary');
+});
+
+test('readQuickLookPreview attaches structuredFormat hints (.csv/.tsv/.json/.jsonl/.svg) and bounded svgDataUrl', async (t) => {
+  const tmpDir = useTempDir(t, 'win-explorer-structured-');
+  const fixtures = [
+    ['data.csv', 'name,score\nalice,95\n', 'csv'],
+    ['data.tsv', 'name\tscore\nbob\t88\n', 'tsv'],
+    ['config.json', '{"ok":true,"n":1}\n', 'json'],
+    ['events.jsonl', '{"id":1}\n{"id":2}\n', 'jsonl'],
+    ['stream.ndjson', '{"id":3}\n', 'jsonl'],
+  ];
+  for (const [name, content, expectedFmt] of fixtures) {
+    const filePath = path.join(tmpDir, name);
+    fs.writeFileSync(filePath, content, 'utf8');
+    const res = await readQuickLookPreview(filePath);
+    assert.equal(res.ok, true);
+    assert.equal(res.preview.kind, 'text');
+    assert.equal(res.preview.structuredFormat, expectedFmt);
+    assert.equal(res.preview.svgDataUrl, undefined);
+  }
+
+  const plainTxt = path.join(tmpDir, 'notes.txt');
+  fs.writeFileSync(plainTxt, 'plain text', 'utf8');
+  const plainRes = await readQuickLookPreview(plainTxt);
+  assert.equal(plainRes.preview.structuredFormat, undefined);
+
+  // Small SVG returns kind:'text', structuredFormat:'svg', and full svgDataUrl.
+  const smallSvg = path.join(tmpDir, 'icon.svg');
+  const svgBody = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>';
+  fs.writeFileSync(smallSvg, svgBody, 'utf8');
+  const smallSvgRes = await readQuickLookPreview(smallSvg);
+  assert.equal(smallSvgRes.ok, true);
+  assert.equal(smallSvgRes.preview.kind, 'text');
+  assert.equal(smallSvgRes.preview.structuredFormat, 'svg');
+  assert.equal(smallSvgRes.preview.text, svgBody);
+  assert.equal(
+    smallSvgRes.preview.svgDataUrl,
+    `data:image/svg+xml;base64,${Buffer.from(svgBody, 'utf8').toString('base64')}`
+  );
+
+  // Medium SVG (> 128 KiB text slice, <= 512 KiB render cap) still reads bounded full SVG for svgDataUrl.
+  const midSvg = path.join(tmpDir, 'diagram.svg');
+  const midSvgBody = `<svg xmlns="http://www.w3.org/2000/svg"><!-- ${'x'.repeat(160 * 1024)} --></svg>`;
+  fs.writeFileSync(midSvg, midSvgBody, 'utf8');
+  const midSvgRes = await readQuickLookPreview(midSvg);
+  assert.equal(midSvgRes.ok, true);
+  assert.equal(midSvgRes.preview.kind, 'text');
+  assert.equal(midSvgRes.preview.structuredFormat, 'svg');
+  assert.equal(midSvgRes.preview.truncated, true);
+  assert.equal(
+    midSvgRes.preview.svgDataUrl,
+    `data:image/svg+xml;base64,${Buffer.from(midSvgBody, 'utf8').toString('base64')}`
+  );
+
+  // Oversized SVG (> 512 KiB) omits svgDataUrl while keeping source preview.
+  const hugeSvg = path.join(tmpDir, 'huge.svg');
+  fs.writeFileSync(hugeSvg, `<svg>${'y'.repeat(520 * 1024)}</svg>`, 'utf8');
+  const hugeSvgRes = await readQuickLookPreview(hugeSvg);
+  assert.equal(hugeSvgRes.ok, true);
+  assert.equal(hugeSvgRes.preview.kind, 'text');
+  assert.equal(hugeSvgRes.preview.structuredFormat, 'svg');
+  assert.equal(hugeSvgRes.preview.svgDataUrl, undefined);
+
+  // Cloud placeholder SVG is blocked before reading content.
+  const cloudSvgRes = await readQuickLookPreview(smallSvg, {
+    shell: { isCloudPlaceholder: async () => true },
+  });
+  assert.equal(cloudSvgRes.ok, true);
+  assert.equal(cloudSvgRes.preview.kind, 'binary');
+  assert.match(cloudSvgRes.preview.reason, /OneDrive.*占位/);
+});
+
+test('readImagePreviewDataUrl supports IShellItemImageFactory shell thumbs for .pdf/.mp4 with cloud & remote guards', async (t) => {
+  const tmpDir = useTempDir(t, 'win-explorer-shell-thumb-');
+  const pdfFile = path.join(tmpDir, 'manual.pdf');
+  const mp4File = path.join(tmpDir, 'clip.mp4');
+  fs.writeFileSync(pdfFile, '%PDF-1.4\n%%EOF\n', 'utf8');
+  fs.writeFileSync(mp4File, Buffer.alloc(128, 0x00));
+
+  const thumbCalls = [];
+  const mockShell = {
+    isCloudPlaceholder: async () => false,
+    makeShellThumb: async (p, opts) => {
+      thumbCalls.push([p, opts]);
+      return { dataUrl: 'data:image/png;base64,iVBORw0KGgo=', width: 200, height: 256 };
+    },
+  };
+
+  // 1) Local .pdf invokes shell.makeShellThumb with maxEdge and returns thumbSource:'shell'.
+  const pdfRes = await readImagePreviewDataUrl(pdfFile, { maxDim: 256, shell: mockShell });
+  assert.equal(pdfRes.ok, true);
+  assert.equal(pdfRes.dataUrl, 'data:image/png;base64,iVBORw0KGgo=');
+  assert.equal(pdfRes.width, 200);
+  assert.equal(pdfRes.height, 256);
+  assert.equal(pdfRes.ext, '.pdf');
+  assert.equal(pdfRes.mimeType, 'image/png');
+  assert.equal(pdfRes.thumbSource, 'shell');
+  assert.equal(typeof pdfRes.mtimeMs, 'number');
+  assert.equal(thumbCalls.length, 1);
+  assert.deepEqual(thumbCalls[0][1], { maxEdge: 256 });
+
+  // 2) Local .mp4 also uses shell thumbnail.
+  const mp4Res = await readImagePreviewDataUrl(mp4File, { maxDim: 160, shell: mockShell });
+  assert.equal(mp4Res.ok, true);
+  assert.equal(mp4Res.ext, '.mp4');
+  assert.equal(mp4Res.thumbSource, 'shell');
+
+  // 3) OneDrive cloud placeholder blocks makeShellThumb completely.
+  let cloudThumbCalls = 0;
+  const cloudRes = await readImagePreviewDataUrl(pdfFile, {
+    maxDim: 256,
+    shell: {
+      isCloudPlaceholder: async () => true,
+      makeShellThumb: async () => {
+        cloudThumbCalls += 1;
+        return { dataUrl: 'data:image/png;base64,AAAA', width: 64, height: 64 };
+      },
+    },
+  });
+  assert.equal(cloudRes.ok, false);
+  assert.match(cloudRes.error, /OneDrive.*占位/);
+  assert.equal(cloudThumbCalls, 0);
+
+  // 4) Remote path blocks makeShellThumb completely.
+  const callsBeforeRemote = thumbCalls.length;
+  const remoteRes = await readImagePreviewDataUrl(pdfFile, {
+    maxDim: 256,
+    isRemote: true,
+    shell: mockShell,
+  });
+  assert.equal(remoteRes.ok, false);
+  assert.match(remoteRes.error, /网络路径/);
+  assert.equal(thumbCalls.length, callsBeforeRemote);
+
+  // 5) Without shell.makeShellThumb, .pdf returns unsupported format error cleanly.
+  const noHelperRes = await readImagePreviewDataUrl(pdfFile, { maxDim: 256, shell: {} });
+  assert.equal(noHelperRes.ok, false);
+});

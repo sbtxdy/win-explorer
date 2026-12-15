@@ -938,11 +938,15 @@ function renderQuickLookText(
   if (
     !forcePlain &&
     !isTailMode &&
-    requestedEncoding === 'auto' &&
-    isMarkdownQuickLookItem(item)
+    requestedEncoding === 'auto'
   ) {
-    renderMarkdownQuickLook(container, preview, item, seq, sessionSeq);
-    return;
+    if (isMarkdownQuickLookItem(item)) {
+      renderMarkdownQuickLook(container, preview, item, seq, sessionSeq);
+      return;
+    }
+    if (typeof renderStructuredQuickLook === 'function' && renderStructuredQuickLook(container, preview, item, seq, sessionSeq)) {
+      return;
+    }
   }
   let rawText = typeof preview.text === 'string' ? preview.text : '';
   const pre = document.createElement('pre');
@@ -1373,20 +1377,274 @@ function renderQuickLookText(
   container.appendChild(pre);
 }
 
+function renderQuickLookShortcut(container, preview) {
+  const card = document.createElement('div');
+  card.className = 'ql-shortcut-card ql-content-enter';
+
+  const head = document.createElement('div');
+  head.className = 'ql-shortcut-head';
+  const ico = document.createElement('span');
+  ico.className = 'ui-icon ql-shortcut-ico';
+  ico.dataset.icon = 'link';
+  ico.setAttribute('aria-hidden', 'true');
+  const title = document.createElement('span');
+  title.className = 'ql-shortcut-name';
+  title.textContent = preview.name || preview.meta?.name || 'Windows 快捷方式';
+  head.appendChild(ico);
+  head.appendChild(title);
+
+  const badge = document.createElement('span');
+  const targetExists = preview.targetExists !== false && Boolean(preview.targetPath);
+  badge.className = `ql-shortcut-badge ${targetExists ? 'is-ok' : 'is-missing'}`;
+  badge.textContent = !preview.targetPath
+    ? '无目标'
+    : preview.targetExists === false
+      ? '目标不存在'
+      : preview.targetIsDirectory
+        ? '目录存在'
+        : '目标存在';
+  head.appendChild(badge);
+  card.appendChild(head);
+
+  const dl = document.createElement('dl');
+  dl.className = 'ql-shortcut-kv';
+  const rows = [
+    ['目标路径', preview.targetPath || '（未解析到目标路径）', true],
+    ['工作目录', preview.workingDirectory || '', true],
+    ['启动参数', preview.arguments || '', true],
+    ['备注', preview.description || '', false],
+  ];
+  for (const [label, val, mono] of rows) {
+    if (!val && label !== '目标路径') continue;
+    const dt = document.createElement('dt');
+    dt.textContent = label;
+    const dd = document.createElement('dd');
+    if (mono) dd.className = 'is-mono';
+    dd.textContent = val;
+    dl.appendChild(dt);
+    dl.appendChild(dd);
+  }
+  card.appendChild(dl);
+
+  const actRow = document.createElement('div');
+  actRow.className = 'ql-shortcut-actions';
+
+  const gotoBtn = document.createElement('button');
+  gotoBtn.type = 'button';
+  gotoBtn.className = 'pill-btn primary ql-shortcut-goto';
+  gotoBtn.dataset.iconStart = 'locate';
+  gotoBtn.textContent = '跳转至目标';
+  gotoBtn.disabled = !preview.targetPath || preview.targetExists === false;
+  gotoBtn.addEventListener('click', () => {
+    if (!preview.targetPath) return;
+    if (el.quickLookDialog && el.quickLookDialog.open) {
+      closeModalDialog(el.quickLookDialog);
+    }
+    if (preview.targetIsDirectory) {
+      loadDirectory(preview.targetPath, { recordHistory: true });
+    } else {
+      const parentDir = getParentDirPath(preview.targetPath);
+      if (parentDir) {
+        loadDirectory(parentDir, { highlightPath: preview.targetPath, recordHistory: true });
+      } else {
+        loadDirectory(preview.targetPath, { recordHistory: true });
+      }
+    }
+  });
+  actRow.appendChild(gotoBtn);
+
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'pill-btn ql-shortcut-copy';
+  copyBtn.dataset.iconStart = 'copy';
+  copyBtn.textContent = '复制目标路径';
+  copyBtn.disabled = !preview.targetPath;
+  copyBtn.addEventListener('click', async () => {
+    if (!preview.targetPath) return;
+    const ok = await actions.copyText(preview.targetPath, '已复制快捷方式目标路径');
+    if (ok) flashButtonCopied(copyBtn);
+  });
+  actRow.appendChild(copyBtn);
+
+  card.appendChild(actRow);
+  container.appendChild(card);
+}
+
+function renderDirectoryTopChildren(container, preview) {
+  const topChildren = Array.isArray(preview.topChildren) ? preview.topChildren.slice(0, 8) : [];
+  if (topChildren.length === 0) return;
+
+  const section = document.createElement('section');
+  section.className = 'ql-dir-top';
+  section.setAttribute('aria-label', '一级子项体积 Top-8');
+
+  const head = document.createElement('div');
+  head.className = 'ql-dir-top-head';
+  head.textContent = '一级子项体积 Top-8';
+  section.appendChild(head);
+
+  const list = document.createElement('div');
+  list.className = 'ql-dir-top-list';
+  const maxSize = Math.max(1, ...topChildren.map((c) => Number(c?.size) || 0));
+
+  for (const child of topChildren) {
+    if (!child || !child.name) continue;
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'ql-dir-top-row';
+    row.title = child.path || child.name;
+
+    const topLine = document.createElement('span');
+    topLine.className = 'ql-dir-top-main';
+
+    const ico = document.createElement('span');
+    ico.className = 'ui-icon ql-dir-top-ico';
+    ico.dataset.icon = getIconName(child);
+    ico.setAttribute('aria-hidden', 'true');
+
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'ql-dir-top-name';
+    nameSpan.textContent = child.name;
+
+    const sizeSpan = document.createElement('span');
+    sizeSpan.className = 'ql-dir-top-size';
+    sizeSpan.textContent = `${formatSize(child.size)}${child.partial ? '+' : ''}`;
+
+    topLine.appendChild(ico);
+    topLine.appendChild(nameSpan);
+    topLine.appendChild(sizeSpan);
+    row.appendChild(topLine);
+
+    const track = document.createElement('span');
+    track.className = 'ql-dir-top-bar-track';
+    track.setAttribute('aria-hidden', 'true');
+    const fill = document.createElement('span');
+    fill.className = 'ql-dir-top-bar-fill';
+    const pct = Math.max(2, Math.min(100, Math.round(((Number(child.size) || 0) / maxSize) * 100)));
+    fill.style.width = `${pct}%`;
+    track.appendChild(fill);
+    row.appendChild(track);
+
+    row.addEventListener('click', () => {
+      if (!child.path) return;
+      if (el.quickLookDialog && el.quickLookDialog.open) {
+        closeModalDialog(el.quickLookDialog);
+      }
+      if (child.isDirectory) {
+        loadDirectory(child.path, { recordHistory: true });
+      } else {
+        const parentDir = getParentDirPath(child.path) || preview.meta?.path || state.currentPath;
+        if (parentDir && samePath(parentDir, state.currentPath)) {
+          selectItemByPath(child.path, true);
+        } else if (parentDir) {
+          loadDirectory(parentDir, { highlightPath: child.path, recordHistory: true });
+        }
+      }
+    });
+
+    list.appendChild(row);
+  }
+
+  section.appendChild(list);
+  container.appendChild(section);
+}
+
+function renderQuickLookOcrPanel(ocrData) {
+  if (!el.qlBody) return;
+  const existing = el.qlBody.querySelector('.ql-ocr-panel');
+  if (existing && typeof existing.remove === 'function') existing.remove();
+
+  const panel = document.createElement('section');
+  panel.className = 'ql-ocr-panel';
+  panel.setAttribute('aria-label', 'OCR 识别结果');
+
+  const head = document.createElement('div');
+  head.className = 'ql-ocr-head';
+
+  const title = document.createElement('span');
+  title.className = 'ql-ocr-title';
+  title.textContent = 'OCR 识别文字';
+  head.appendChild(title);
+
+  const metaParts = [];
+  if (ocrData?.language) metaParts.push(ocrData.language);
+  if (typeof ocrData?.lineCount === 'number') metaParts.push(`${ocrData.lineCount} 行`);
+  if (metaParts.length > 0) {
+    const badge = document.createElement('span');
+    badge.className = 'ql-ocr-meta';
+    badge.textContent = metaParts.join(' · ');
+    head.appendChild(badge);
+  }
+
+  const headActions = document.createElement('div');
+  headActions.className = 'ql-ocr-actions';
+
+  const text = typeof ocrData?.text === 'string' ? ocrData.text : '';
+  if (text.trim()) {
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'mini-btn ql-ocr-copy';
+    copyBtn.dataset.iconStart = 'copy';
+    copyBtn.textContent = '复制文字';
+    copyBtn.addEventListener('click', async () => {
+      const ok = await actions.copyText(text, '已复制 OCR 识别文字');
+      if (ok) flashButtonCopied(copyBtn);
+    });
+    headActions.appendChild(copyBtn);
+  }
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'icon-btn ui-icon ql-ocr-close';
+  closeBtn.dataset.icon = 'close';
+  closeBtn.title = '关闭 OCR 结果面板';
+  closeBtn.setAttribute('aria-label', '关闭 OCR 结果面板');
+  closeBtn.addEventListener('click', () => {
+    if (typeof panel.remove === 'function') panel.remove();
+  });
+  headActions.appendChild(closeBtn);
+  head.appendChild(headActions);
+  panel.appendChild(head);
+
+  if (text.trim()) {
+    const pre = document.createElement('pre');
+    pre.className = 'ql-ocr-text';
+    pre.textContent = text;
+    panel.appendChild(pre);
+  } else {
+    const empty = document.createElement('div');
+    empty.className = 'ql-ocr-empty';
+    empty.textContent = '未在图片中识别到文字';
+    panel.appendChild(empty);
+  }
+
+  el.qlBody.appendChild(panel);
+  if (typeof panel.scrollIntoView === 'function') {
+    panel.scrollIntoView({ block: 'nearest' });
+  }
+}
+
 function renderQuickLookBody(preview, item, seq, sessionSeq = seq, { requestedEncoding = 'auto' } = {}) {
-  const meta = preview.meta || {};
+  const meta = preview.meta || preview || {};
   setQuickLookHeader(
     meta.name || meta.path || '快速预览',
-    preview.kind === 'directory' ? '文件夹' : (meta.ext || '文件')
+    preview.kind === 'directory'
+      ? '文件夹'
+      : preview.kind === 'shortcut'
+        ? '快捷方式'
+        : (meta.ext || '文件')
   );
   if (el.quickLookDialog) {
     el.quickLookDialog.classList.toggle('is-compact', preview.kind !== 'image' && preview.kind !== 'text');
   }
+  const showImgActions = preview.kind === 'image' && item && !item.isBrokenLink && item.exists !== false;
   if (el.btnQlCopyImage) {
-    el.btnQlCopyImage.style.display =
-      preview.kind === 'image' && item && !item.isBrokenLink && item.exists !== false
-        ? 'inline-flex'
-        : 'none';
+    el.btnQlCopyImage.style.display = showImgActions ? 'inline-flex' : 'none';
+  }
+  if (el.btnQlOcr) {
+    el.btnQlOcr.style.display = showImgActions ? 'inline-flex' : 'none';
+    el.btnQlOcr.disabled = false;
+    el.btnQlOcr.textContent = '识别文字';
   }
 
   el.qlBody.replaceChildren();
@@ -1402,6 +1660,8 @@ function renderQuickLookBody(preview, item, seq, sessionSeq = seq, { requestedEn
     mountedImg = mounted.img;
   } else if (preview.kind === 'text') {
     renderQuickLookText(el.qlBody, preview, item, seq, { sessionSeq, requestedEncoding });
+  } else if (preview.kind === 'shortcut') {
+    renderQuickLookShortcut(el.qlBody, preview);
   } else {
     const info = document.createElement('div');
     info.className = 'ql-placeholder ql-content-enter';
@@ -1410,6 +1670,9 @@ function renderQuickLookBody(preview, item, seq, sessionSeq = seq, { requestedEn
       ? `文件夹${typeof preview.childCount === 'number' ? ` · 包含 ${preview.childCount} 个直接子项` : ''}`
       : (preview.reason || '此类型文件暂不支持内置预览，可使用系统默认程序打开');
     info.appendChild(msgEl);
+    if (preview.kind === 'directory' && Array.isArray(preview.topChildren) && preview.topChildren.length > 0) {
+      renderDirectoryTopChildren(info, preview);
+    }
     if (preview.kind === 'binary' && preview.canForceEncoding && item && item.path) {
       const decodeBar = document.createElement('div');
       decodeBar.className = 'ql-binary-decode';
@@ -1684,9 +1947,18 @@ function renderList() {
   if (isDirMode) {
     const recPrefix = state.lastSearchRecursive ? '含子目录 · ' : '';
     const timeoutSuffix = state.lastSearchTimedOut ? '（已达 2s 上限）' : '';
-    el.countText.textContent = hasMoreDirectoryEntries()
+    const countLabel = hasMoreDirectoryEntries()
       ? `${recPrefix}显示前 ${items.length} / ${state.totalCount} 项${timeoutSuffix}`
       : `${recPrefix}${items.length} 项${timeoutSuffix}`;
+    if (state.lastSearchEngine === 'es' || state.lastSearchEngine === 'rg') {
+      const badge = document.createElement('span');
+      badge.className = 'search-engine-badge';
+      badge.textContent = state.lastSearchEngine === 'es' ? 'Everything' : 'Ripgrep';
+      badge.title = state.lastSearchEngine === 'es' ? '使用 Everything 极速索引搜索' : '使用 Ripgrep 极速扫描搜索';
+      el.countText.replaceChildren(badge, document.createTextNode(countLabel));
+    } else {
+      el.countText.textContent = countLabel;
+    }
   } else {
     const totalAll = state.artifacts.length;
     el.countText.textContent =

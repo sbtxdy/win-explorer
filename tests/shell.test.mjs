@@ -8,17 +8,24 @@ import { PLUGIN_ROOT } from '../server/paths.mjs';
 import {
   WinShellWorker,
   appendFriendlyWin32Hint,
+  captureScreenClip,
   collectFallbackDriveLetters,
   copyFilesToSystemClipboard,
   copyImageToSystemClipboard,
   copyTextToSystemClipboard,
+  detectFastSearchTools,
   disposeActivePickers,
   encodeAsciiJsonLine,
+  findLockingProcesses,
+  formatLockingProcessesHint,
   getCachedWindowsDrives,
+  getClipboardHistory,
   getWindowsDrivesFast,
   isCloudPlaceholder,
   listDirectoryFast,
   makeImageThumb,
+  makeShellThumb,
+  ocrImageFile,
   openFolderInSystemExplorer,
   openTerminalInDir,
   openWithDefaultApp,
@@ -26,10 +33,14 @@ import {
   probeDriveAsync,
   readFilesFromSystemClipboard,
   resetDriveCache,
+  resetFastSearchToolsCache,
+  resolveLnkTarget,
   revealInSystemExplorer,
+  runFastFileSearch,
   winShell,
   winThumbWorker,
 } from '../server/shell.mjs';
+import { makeTempDir } from './helpers/fixtures.mjs';
 
 function encodeMsg(obj) {
   return `${encodeAsciiJsonLine(obj)}\n`;
@@ -1189,4 +1200,274 @@ test('Batch 4B: encodeAsciiJsonLine, MTA winThumbWorker routing for makeImageThu
   assert.equal(shellSrc.includes('assertWindows'), false, 'redundant assertWindows() must be removed from server/shell.mjs');
   assert.equal(shellSrc.includes('IS_WIN'), false, 'unused IS_WIN must be removed from server/shell.mjs');
   assert.equal(gitSrc.includes('IS_WIN'), false, 'redundant IS_WIN must be removed from server/git.mjs');
+});
+
+test('Batch 4C: formatLockingProcessesHint, findLockingProcesses, resolveLnkTarget, makeShellThumb, ocrImageFile & getClipboardHistory', async (t) => {
+  if (process.platform !== 'win32') return t.skip('Windows shell actions');
+
+  // 1) formatLockingProcessesHint formatting and dedup
+  assert.equal(formatLockingProcessesHint([]), '');
+  assert.equal(formatLockingProcessesHint(null), '');
+  assert.equal(
+    formatLockingProcessesHint([
+      { pid: 1234, name: 'notepad.exe' },
+      { pid: 5678, name: 'code.exe' },
+      { pid: 1234, name: 'notepad.exe' },
+    ]),
+    '占用进程：notepad.exe (PID 1234)、code.exe (PID 5678)'
+  );
+
+  // 2) findLockingProcesses normalizes, dedups, and degrades to [] on error or empty input
+  const staSent = [];
+  t.mock.method(winShell, 'send', async (action, payload, timeoutMs) => {
+    staSent.push([action, payload, timeoutMs]);
+    if (action === 'find_locking_processes') {
+      return {
+        ok: true,
+        processes: [
+          { pid: 1234, name: 'notepad.exe', appType: 'main_window' },
+          { pid: 1234, name: 'notepad.exe', appType: 'main_window' },
+          { pid: 0, name: 'invalid' },
+        ],
+      };
+    }
+    if (action === 'resolve_lnk') {
+      return {
+        ok: true,
+        targetPath: 'C:\\Windows\\notepad.exe',
+        arguments: 'demo.txt',
+        workingDirectory: 'C:\\Work',
+        description: 'Editor',
+        iconLocation: 'C:\\Windows\\notepad.exe,0',
+      };
+    }
+    if (action === 'make_shell_thumb') {
+      return { ok: true, dataUrl: 'data:image/png;base64,AAAA', width: 128, height: 96 };
+    }
+    if (action === 'get_clipboard_history') {
+      return {
+        ok: true,
+        enabled: true,
+        items: [{ id: 'h1', timestampMs: 1700000000000, kind: 'text', preview: 'hello' }],
+        materialized: { id: 'h1', kind: 'text', text: 'hello' },
+      };
+    }
+    return { ok: true };
+  });
+
+  const mtaSent = [];
+  t.mock.method(winThumbWorker, 'send', async (action, payload, timeoutMs) => {
+    mtaSent.push([action, payload, timeoutMs]);
+    if (action === 'ocr_image') {
+      return { ok: true, text: 'line1\nline2', language: 'en-US', lineCount: 2 };
+    }
+    return { ok: true };
+  });
+
+  assert.deepEqual(await findLockingProcesses([]), []);
+  assert.equal(staSent.length, 0);
+
+  const procs = await findLockingProcesses(['C:\\locked.txt'], { timeoutMs: 1500 });
+  assert.deepEqual(procs, [{ pid: 1234, name: 'notepad.exe', appType: 'main_window' }]);
+
+  const lnk = await resolveLnkTarget('C:\\demo.lnk', { timeoutMs: 2500 });
+  assert.deepEqual(lnk, {
+    targetPath: 'C:\\Windows\\notepad.exe',
+    arguments: 'demo.txt',
+    workingDirectory: 'C:\\Work',
+    description: 'Editor',
+    iconLocation: 'C:\\Windows\\notepad.exe,0',
+  });
+  await assert.rejects(() => resolveLnkTarget('  '), /缺少快捷方式路径/);
+
+  const shThumb = await makeShellThumb('C:\\video.mp4', { maxEdge: 192, timeoutMs: 3500 });
+  assert.deepEqual(shThumb, { dataUrl: 'data:image/png;base64,AAAA', width: 128, height: 96 });
+  await assert.rejects(() => makeShellThumb(''), /缺少文件路径/);
+
+  const ocr = await ocrImageFile('C:\\shot.png', { timeoutMs: 9000 });
+  assert.deepEqual(ocr, { text: 'line1\nline2', language: 'en-US', lineCount: 2 });
+  await assert.rejects(() => ocrImageFile(''), /缺少图片文件路径/);
+
+  const hist = await getClipboardHistory({ limit: 8, saveDir: 'C:\\tmp', materializeId: 'h1', timeoutMs: 3200 });
+  assert.deepEqual(hist, {
+    enabled: true,
+    items: [{ id: 'h1', timestampMs: 1700000000000, kind: 'text', preview: 'hello' }],
+    materialized: { id: 'h1', kind: 'text', text: 'hello' },
+  });
+
+  assert.deepEqual(staSent, [
+    ['find_locking_processes', { paths: ['C:\\locked.txt'] }, 1500],
+    ['resolve_lnk', { path: 'C:\\demo.lnk' }, 2500],
+    ['make_shell_thumb', { path: 'C:\\video.mp4', maxEdge: 192 }, 3500],
+    ['get_clipboard_history', { limit: 8, saveDir: 'C:\\tmp', materializeId: 'h1' }, 3200],
+  ]);
+  assert.deepEqual(mtaSent, [['ocr_image', { path: 'C:\\shot.png' }, 9000]]);
+
+  // Error path for findLockingProcesses must degrade cleanly to []
+  t.mock.method(winShell, 'send', async () => {
+    throw new Error('helper crashed');
+  });
+  assert.deepEqual(await findLockingProcesses(['C:\\locked.txt']), []);
+});
+
+test('Batch 4C: captureScreenClip polls clipboard sequence number, handles cancellation and timeout', async (t) => {
+  if (process.platform !== 'win32') return t.skip('Windows shell actions');
+
+  // 1) Happy path: seq changes on 2nd poll -> reads image with timestamp naming
+  let seqReads = 0;
+  const actions = [];
+  t.mock.method(winShell, 'send', async (action, payload) => {
+    actions.push([action, payload]);
+    if (action === 'get_clipboard_seq') {
+      seqReads += 1;
+      return { ok: true, seq: seqReads >= 3 ? 42 : 41 };
+    }
+    if (action === 'launch_uri') {
+      return { ok: true, uri: payload.uri };
+    }
+    if (action === 'get_clipboard_files') {
+      return {
+        ok: true,
+        kind: 'image',
+        paths: ['C:\\snips\\pasted-20261215-160000.png'],
+        text: '',
+        truncated: false,
+      };
+    }
+    return { ok: true };
+  });
+
+  const captured = await captureScreenClip('C:\\snips', { timeoutMs: 2000, pollMs: 15 });
+  assert.equal(captured.ok, true);
+  assert.equal(captured.kind, 'image');
+  assert.equal(captured.path, 'C:\\snips\\pasted-20261215-160000.png');
+  assert.deepEqual(actions[0], ['get_clipboard_seq', {}]);
+  assert.deepEqual(actions[1], ['launch_uri', { uri: 'ms-screenclip:' }]);
+  assert.deepEqual(actions[actions.length - 1], [
+    'get_clipboard_files',
+    { imageDir: 'C:\\snips', imageNameStyle: 'timestamp' },
+  ]);
+
+  // 2) Timeout when clipboard sequence never changes
+  t.mock.method(winShell, 'send', async (action) => {
+    if (action === 'get_clipboard_seq') return { ok: true, seq: 100 };
+    return { ok: true };
+  });
+  const timedOut = await captureScreenClip('C:\\snips', { timeoutMs: 60, pollMs: 15 });
+  assert.deepEqual(timedOut, { ok: false, cancelled: true });
+
+  // 3) AbortSignal cancels mid-poll cleanly
+  const ac = new AbortController();
+  setTimeout(() => ac.abort(), 25);
+  const aborted = await captureScreenClip('C:\\snips', { timeoutMs: 5000, pollMs: 200, signal: ac.signal });
+  assert.deepEqual(aborted, { ok: false, cancelled: true });
+
+  // 4) Non-image clipboard change resolves cancelled
+  let seq2 = 0;
+  t.mock.method(winShell, 'send', async (action) => {
+    if (action === 'get_clipboard_seq') {
+      seq2 += 1;
+      return { ok: true, seq: seq2 >= 2 ? 201 : 200 };
+    }
+    if (action === 'get_clipboard_files') {
+      return { ok: true, kind: 'text', paths: [], text: 'copied text', truncated: false };
+    }
+    return { ok: true };
+  });
+  const nonImg = await captureScreenClip('C:\\snips', { timeoutMs: 1000, pollMs: 15 });
+  assert.deepEqual(nonImg, { ok: false, cancelled: true });
+});
+
+test('Batch 4C: detectFastSearchTools and runFastFileSearch (es->rg fallback, glob escaping, and real rg.exe)', async () => {
+  resetFastSearchToolsCache();
+  const detected = detectFastSearchTools({ forceRefresh: true });
+  assert.equal(detected.es === null || typeof detected.es === 'string', true);
+  assert.equal(detected.rg === null || typeof detected.rg === 'string', true);
+
+  const tmpDir = fs.realpathSync.native(makeTempDir('win-explorer-fast-search-'));
+  try {
+    fs.mkdirSync(path.join(tmpDir, 'nested'), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'nested', 'alpha [1].txt'), 'ok', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'beta.md'), 'ok', 'utf8');
+
+    // Empty query or missing dir returns ok: false
+    assert.deepEqual(await runFastFileSearch(tmpDir, '   '), { ok: false, engine: null, paths: [] });
+    assert.deepEqual(await runFastFileSearch(path.join(tmpDir, 'missing'), 'alpha'), {
+      ok: false,
+      engine: null,
+      paths: [],
+    });
+
+    // Mocked es.exe success
+    const execCalls = [];
+    const mockEsOk = (exe, args, opts, cb) => {
+      execCalls.push({ exe, args, opts });
+      cb(null, `${path.join(tmpDir, 'beta.md')}\r\n`, '');
+    };
+    const esHit = await runFastFileSearch(tmpDir, 'beta', {
+      detected: { es: 'C:\\Tools\\es.exe', rg: 'C:\\Tools\\rg.exe' },
+      maxMatches: 50,
+      execFileImpl: mockEsOk,
+    });
+    assert.deepEqual(esHit, {
+      ok: true,
+      engine: 'es',
+      paths: [path.join(tmpDir, 'beta.md')],
+    });
+    assert.deepEqual(execCalls[0].args, ['-path', tmpDir, '-n', '50', '--', 'beta']);
+
+    // Mocked es.exe IPC failure -> automatic fallback to rg.exe with glob metachar escaping
+    const fallbackCalls = [];
+    const mockEsFailRgOk = (exe, args, opts, cb) => {
+      fallbackCalls.push({ exe, args, opts });
+      if (exe.endsWith('es.exe')) {
+        const err = new Error('Everything IPC window not found');
+        err.code = 8;
+        cb(err, '', '');
+        return;
+      }
+      cb(null, 'nested\\alpha [1].txt\n', '');
+    };
+    const rgFallback = await runFastFileSearch(tmpDir, 'alpha [1]', {
+      includeHidden: true,
+      detected: { es: 'C:\\Tools\\es.exe', rg: 'C:\\Tools\\rg.exe' },
+      execFileImpl: mockEsFailRgOk,
+    });
+    assert.equal(rgFallback.ok, true);
+    assert.equal(rgFallback.engine, 'rg');
+    assert.deepEqual(rgFallback.paths, [path.join(tmpDir, 'nested', 'alpha [1].txt')]);
+    assert.equal(fallbackCalls.length, 2);
+    assert.ok(fallbackCalls[1].args.includes('--hidden'));
+    assert.ok(fallbackCalls[1].args.includes('*alpha [[]1[]]*'));
+
+    // Mocked rg.exe zero matches (exit code 1 with empty stderr) returns ok: true, paths: []
+    const mockRgZero = (_exe, _args, _opts, cb) => {
+      const err = new Error('exit 1');
+      err.code = 1;
+      cb(err, '', '');
+    };
+    const rgEmpty = await runFastFileSearch(tmpDir, 'nothing', {
+      tool: 'rg',
+      detected: { es: null, rg: 'C:\\Tools\\rg.exe' },
+      execFileImpl: mockRgZero,
+    });
+    assert.deepEqual(rgEmpty, { ok: true, engine: 'rg', paths: [] });
+
+    // Real rg.exe smoke test when installed on the host
+    if (detected.rg) {
+      const realRg = await runFastFileSearch(tmpDir, 'alpha [1]', {
+        tool: 'rg',
+        detected,
+      });
+      assert.equal(realRg.ok, true);
+      assert.equal(realRg.engine, 'rg');
+      assert.deepEqual(
+        realRg.paths.map((p) => p.toLowerCase()),
+        [path.join(tmpDir, 'nested', 'alpha [1].txt').toLowerCase()]
+      );
+    }
+  } finally {
+    resetFastSearchToolsCache();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

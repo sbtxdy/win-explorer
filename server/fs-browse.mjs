@@ -649,6 +649,7 @@ export async function readDirectoryEntries(dirPath, options = {}) {
     symlinkTimeoutMs = SYMLINK_TARGET_TIMEOUT_MS,
     bypassRemoteCache = false,
     listDirectoryFast = null,
+    runFastFileSearch = null,
   } = options;
 
   const safeOffset = Number.isFinite(Number(offset)) ? Math.max(0, Math.trunc(Number(offset))) : 0;
@@ -709,23 +710,91 @@ export async function readDirectoryEntries(dirPath, options = {}) {
   let hasMore = false;
   let truncated = false;
   let searchTimedOut = false;
+  let searchEngine = null;
 
   if (useRecursive) {
-    const scanned = await collectRecursiveMatches(resolvedDir, {
-      showHidden,
-      normalizedQuery,
-      maxDepth: Math.max(1, Math.min(8, Number.isInteger(maxDepth) ? maxDepth : 4)),
-      timeBudgetMs,
-      maxMatches: Math.min(10000, Math.max((safeOffset + safeLimit) * 2, 1600)),
-      ioTimeoutMs,
-      isSlowRemote,
-      bypassRemoteCache,
-    });
-    searchTimedOut = scanned.timedOut;
-    const readMeta = createMetaReader();
-    entries = await mapWithConcurrency(scanned.matches, metaConcurrency, async ({ dirent, fullPath, relativePath }) =>
-      buildDirEntry(dirent.name, fullPath, await readMeta(fullPath, dirent), relativePath)
-    );
+    const canUseFastSearch =
+      !isSlowRemote &&
+      ioTimeoutMs === 0 &&
+      !isRemoteOrNetworkPath(resolvedDir, knownDrives) &&
+      typeof runFastFileSearch === 'function';
+    let fastSearchEntries = null;
+    if (canUseFastSearch) {
+      try {
+        const fastTimeoutMs = Math.max(
+          200,
+          Math.min(10000, Number.isFinite(Number(timeBudgetMs)) ? Number(timeBudgetMs) : 2000)
+        );
+        const fastRes = await runFastFileSearch(resolvedDir, query.trim(), {
+          includeHidden: showHidden,
+          maxMatches: 800,
+          timeoutMs: fastTimeoutMs,
+        });
+        if (fastRes && fastRes.ok && Array.isArray(fastRes.paths)) {
+          searchEngine = typeof fastRes.engine === 'string' && fastRes.engine ? fastRes.engine : 'fast';
+          searchTimedOut = Boolean(fastRes.timedOut || fastRes.truncated);
+          const seenKeys = new Set();
+          const candidates = [];
+          for (const rawMatch of fastRes.paths) {
+            if (typeof rawMatch !== 'string' || !rawMatch.trim()) continue;
+            const fullPath = normalizePathValue(
+              path.isAbsolute(rawMatch) ? rawMatch : path.join(resolvedDir, rawMatch)
+            );
+            if (!fullPath || samePath(fullPath, resolvedDir)) continue;
+            const key = pathKey(fullPath);
+            if (!key || seenKeys.has(key)) continue;
+            const rel = path.relative(resolvedDir, fullPath);
+            if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+            if (!showHidden) {
+              const segments = rel.split(/[\\/]+/).filter(Boolean);
+              const hasHiddenSegment = segments.some((seg, idx) => {
+                const parentForSeg = idx === 0
+                  ? resolvedDir
+                  : path.join(resolvedDir, ...segments.slice(0, idx));
+                return isHiddenName(seg, parentForSeg);
+              });
+              if (hasHiddenSegment) continue;
+            }
+            seenKeys.add(key);
+            candidates.push({ fullPath, name: path.basename(fullPath), relativePath: rel });
+          }
+          const stated = await mapWithConcurrency(candidates, 32, async ({ fullPath, name, relativePath }) => {
+            const probe = await probeEntryMetadata(fullPath, null, {
+              symlinkTimeoutMs,
+              ioTimeoutMs: symlinkTimeoutMs,
+              isRemote: false,
+            });
+            if (!probe.metadata.exists) return null;
+            return buildDirEntry(name, fullPath, probe.metadata, relativePath);
+          });
+          fastSearchEntries = stated.filter(Boolean);
+        }
+      } catch {
+        fastSearchEntries = null;
+        searchEngine = null;
+        searchTimedOut = false;
+      }
+    }
+
+    if (fastSearchEntries !== null) {
+      entries = fastSearchEntries;
+    } else {
+      const scanned = await collectRecursiveMatches(resolvedDir, {
+        showHidden,
+        normalizedQuery,
+        maxDepth: Math.max(1, Math.min(8, Number.isInteger(maxDepth) ? maxDepth : 4)),
+        timeBudgetMs,
+        maxMatches: Math.min(10000, Math.max((safeOffset + safeLimit) * 2, 1600)),
+        ioTimeoutMs,
+        isSlowRemote,
+        bypassRemoteCache,
+      });
+      searchTimedOut = scanned.timedOut;
+      const readMeta = createMetaReader();
+      entries = await mapWithConcurrency(scanned.matches, metaConcurrency, async ({ dirent, fullPath, relativePath }) =>
+        buildDirEntry(dirent.name, fullPath, await readMeta(fullPath, dirent), relativePath)
+      );
+    }
   } else {
     let fastEntries = null;
     if (!isSlowRemote && ioTimeoutMs === 0 && typeof listDirectoryFast === 'function') {
@@ -844,7 +913,7 @@ export async function readDirectoryEntries(dirPath, options = {}) {
     limit: safeLimit,
     hasMore,
     truncated,
-    ...(useRecursive ? { recursive: true, searchTimedOut } : {}),
+    ...(useRecursive ? { recursive: true, searchTimedOut, ...(searchEngine ? { searchEngine } : {}) } : {}),
   };
 }
 
@@ -854,6 +923,7 @@ export function createBrowserService({
   getCachedDrives = null,
   symlinkTimeoutMs = SYMLINK_TARGET_TIMEOUT_MS,
   listDirectoryFast = null,
+  runFastFileSearch = null,
 }) {
   let cachedRoots = null;
   let cachedRootsAt = 0;
@@ -1039,6 +1109,7 @@ export function createBrowserService({
         {
           symlinkTimeoutMs,
           ...(typeof listDirectoryFast === 'function' ? { listDirectoryFast } : {}),
+          ...(typeof runFastFileSearch === 'function' ? { runFastFileSearch } : {}),
           ...options,
         },
         drives
@@ -1053,6 +1124,7 @@ export function createBrowserService({
     readDirectoryEntries(dirPath, options = {}) {
       return readDirectoryEntries(dirPath, {
         ...(typeof listDirectoryFast === 'function' ? { listDirectoryFast } : {}),
+        ...(typeof runFastFileSearch === 'function' ? { runFastFileSearch } : {}),
         ...options,
         knownDrives: Array.isArray(options.knownDrives) ? options.knownDrives : readKnownDrives(),
       });

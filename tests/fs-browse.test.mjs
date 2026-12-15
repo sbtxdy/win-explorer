@@ -1791,3 +1791,118 @@ test('Batch 4B: readDirectoryEntries uses listDirectoryFast with zero lstat call
   });
   assert.equal(fastCalls.length, callsBeforeSkip, 'remote and recursive listings must skip listDirectoryFast');
 });
+
+test('readDirectoryEntries integrates runFastFileSearch (es/rg) with pagination, hidden filtering, and BFS fallback', async (t) => {
+  const dir = useTempDir(t, 'win-explorer-fast-search-');
+  const subA = path.join(dir, 'alpha');
+  const subB = path.join(dir, 'beta');
+  const hiddenDir = path.join(dir, '.secret');
+  fs.mkdirSync(subA);
+  fs.mkdirSync(subB);
+  fs.mkdirSync(hiddenDir);
+
+  const f1 = path.join(subA, 'match-01.txt');
+  const f2 = path.join(subA, 'match-02.txt');
+  const f3 = path.join(subB, 'match-03.txt');
+  const fHidden = path.join(hiddenDir, 'match-hidden.txt');
+  const fMissing = path.join(subB, 'match-deleted.txt');
+  fs.writeFileSync(f1, '1', 'utf8');
+  fs.writeFileSync(f2, '12', 'utf8');
+  fs.writeFileSync(f3, '123', 'utf8');
+  fs.writeFileSync(fHidden, 'secret', 'utf8');
+
+  const searchCalls = [];
+  const fakeRgSearch = async (targetDir, q, opts) => {
+    searchCalls.push([targetDir, q, opts]);
+    return {
+      ok: true,
+      engine: 'rg',
+      paths: [f3, f1, f2, fHidden, fMissing],
+    };
+  };
+
+  // 1) Local recursive search uses runFastFileSearch, filters hidden + missing, sorts & paginates, reports searchEngine.
+  const page1 = await readDirectoryEntries(dir, {
+    query: 'match',
+    recursive: true,
+    showHidden: false,
+    sortBy: 'name',
+    sortDir: 'asc',
+    offset: 0,
+    limit: 2,
+    runFastFileSearch: fakeRgSearch,
+  });
+  assert.equal(searchCalls.length, 1);
+  assert.equal(samePath(searchCalls[0][0], dir), true);
+  assert.equal(searchCalls[0][1], 'match');
+  assert.deepEqual(searchCalls[0][2], { includeHidden: false, maxMatches: 800, timeoutMs: 2000 });
+  assert.equal(page1.recursive, true);
+  assert.equal(page1.searchEngine, 'rg');
+  assert.equal(page1.totalCount, 3);
+  assert.equal(page1.hasMore, true);
+  assert.deepEqual(page1.entries.map((e) => e.name), ['match-01.txt', 'match-02.txt']);
+
+  const page2 = await readDirectoryEntries(dir, {
+    query: 'match',
+    recursive: true,
+    showHidden: true,
+    sortBy: 'size',
+    sortDir: 'desc',
+    offset: 0,
+    limit: 2,
+    runFastFileSearch: async () => ({
+      ok: true,
+      engine: 'es',
+      paths: [f1, f2, f3, fHidden],
+    }),
+  });
+  assert.equal(page2.searchEngine, 'es');
+  assert.equal(page2.totalCount, 4);
+  assert.equal(page2.hasMore, true);
+  assert.deepEqual(page2.entries.map((e) => e.name), ['match-hidden.txt', 'match-03.txt']);
+
+  // 2) createBrowserService forwards runFastFileSearch cleanly.
+  const stateStore = createStateStore(path.join(dir, 'state.json'));
+  const browserService = createBrowserService({
+    stateStore,
+    getDrives: async () => [{ letter: path.parse(dir).root[0], path: path.parse(dir).root, driveType: 'fixed' }],
+    getCachedDrives: () => [{ letter: path.parse(dir).root[0], path: path.parse(dir).root, driveType: 'fixed' }],
+    runFastFileSearch: fakeRgSearch,
+  });
+  const svcRes = await browserService.readDirectoryEntries(dir, { query: 'match', recursive: true });
+  assert.equal(svcRes.searchEngine, 'rg');
+  assert.equal(svcRes.totalCount, 3);
+
+  // 3) Graceful fallback to BFS when runFastFileSearch returns ok:false or throws.
+  const failRes = await readDirectoryEntries(dir, {
+    query: 'match',
+    recursive: true,
+    runFastFileSearch: async () => ({ ok: false, error: 'es unavailable' }),
+  });
+  assert.equal(failRes.searchEngine, undefined);
+  assert.equal(failRes.totalCount, 3);
+
+  const throwRes = await readDirectoryEntries(dir, {
+    query: 'match',
+    recursive: true,
+    runFastFileSearch: async () => {
+      throw new Error('spawn ENOENT');
+    },
+  });
+  assert.equal(throwRes.searchEngine, undefined);
+  assert.equal(throwRes.totalCount, 3);
+
+  // 4) Remote paths bypass runFastFileSearch and fall back to BFS.
+  const callsBeforeRemote = searchCalls.length;
+  const rootLetter = path.parse(dir).root[0].toUpperCase();
+  const remoteDrives = [{ letter: rootLetter, path: `${rootLetter}:\\`, driveType: 'network' }];
+  const remoteRes = await readDirectoryEntries(dir, {
+    query: 'match',
+    recursive: true,
+    knownDrives: remoteDrives,
+    runFastFileSearch: fakeRgSearch,
+  });
+  assert.equal(searchCalls.length, callsBeforeRemote, 'remote directories must skip runFastFileSearch');
+  assert.equal(remoteRes.searchEngine, undefined);
+  assert.equal(remoteRes.totalCount, 3);
+});

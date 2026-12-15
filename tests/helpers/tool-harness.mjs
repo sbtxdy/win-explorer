@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createBrowserService } from '../../server/fs-browse.mjs';
 import { createQuestionStore } from '../../server/questions.mjs';
 import { createResourceLinkStore } from '../../server/resource-links.mjs';
+import { formatLockingProcessesHint } from '../../server/shell.mjs';
 import { createStateStore } from '../../server/state.mjs';
 import { createToolHandler } from '../../server/tools/index.mjs';
 import { ONE_PX_PNG } from './fixtures.mjs';
@@ -14,7 +15,10 @@ export const SAMPLE_DRIVES = [
 ];
 
 
-export function createToolHarness(tmpDir, { drives, listDirectoryFast = null } = {}) {
+export function createToolHarness(
+  tmpDir,
+  { drives, listDirectoryFast = null, runFastFileSearch = null, shellOverrides = null } = {}
+) {
   const stateStore = createStateStore(path.join(tmpDir, 'state.json'));
   const questionStore = createQuestionStore(path.join(tmpDir, 'question-answers.json'));
   const pastedImagesDir = path.join(tmpDir, 'pasted-images');
@@ -35,6 +39,7 @@ export function createToolHarness(tmpDir, { drives, listDirectoryFast = null } =
       return browserDrives;
     },
     ...(typeof listDirectoryFast === 'function' ? { listDirectoryFast } : {}),
+    ...(typeof runFastFileSearch === 'function' ? { runFastFileSearch } : {}),
   });
 
   const shell = {
@@ -76,7 +81,37 @@ export function createToolHarness(tmpDir, { drives, listDirectoryFast = null } =
       calls.push(['make_image_thumb', p, opts]);
       return { dataUrl: `data:image/png;base64,${ONE_PX_PNG.toString('base64')}`, width: 1, height: 1, origWidth: 1, origHeight: 1 };
     },
+    makeShellThumb: async (p, opts) => {
+      calls.push(['make_shell_thumb', p, opts]);
+      return { dataUrl: `data:image/png;base64,${ONE_PX_PNG.toString('base64')}`, width: 1, height: 1 };
+    },
     isCloudPlaceholder: async () => false,
+    findLockingProcesses: async (paths, opts) => {
+      calls.push(['find_locking_processes', paths, opts]);
+      return [];
+    },
+    formatLockingProcessesHint,
+    resolveLnkTarget: async (p, opts) => {
+      calls.push(['resolve_lnk', p, opts]);
+      return { targetPath: '', arguments: '', workingDirectory: '', description: '', iconLocation: '' };
+    },
+    ocrImageFile: async (p, opts) => {
+      calls.push(['ocr_image', p, opts]);
+      return { text: '', language: 'en-US', lineCount: 0 };
+    },
+    captureScreenClip: async (dir, opts) => {
+      calls.push(['capture_screen_clip', dir, opts]);
+      return { ok: false, cancelled: true };
+    },
+    getClipboardHistory: async (opts) => {
+      calls.push(['get_clipboard_history', opts]);
+      return { enabled: true, items: [], materialized: null };
+    },
+    detectFastSearchTools: () => ({ es: null, rg: null }),
+    runFastFileSearch: async (rootDir, query, opts) => {
+      calls.push(['run_fast_file_search', rootDir, query, opts]);
+      return { ok: false, engine: null, paths: [] };
+    },
     moveToRecycleBin: async (paths) => {
       calls.push(['move_to_recycle_bin', paths]);
       for (const p of paths) fs.rmSync(p, { recursive: true, force: true });
@@ -118,6 +153,7 @@ export function createToolHarness(tmpDir, { drives, listDirectoryFast = null } =
       return drivesMock;
     },
     getCachedDrives: () => cachedDrivesMock,
+    ...(shellOverrides && typeof shellOverrides === 'object' ? shellOverrides : {}),
   };
 
   const resourceLinkStore = createResourceLinkStore();

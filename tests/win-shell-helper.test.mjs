@@ -107,6 +107,12 @@ test('win-shell-helper.ps1 is strictly pure ASCII for Windows PowerShell 5.1 loc
   assert.equal(ps1.includes('ILFindLastID') && ps1.includes('RevealItems'), true, 'reveal must support multi-file SHOpenFolderAndSelectItems via ILFindLastID');
   assert.equal(ps1.includes('Copy-ImageFileToClipboard') && ps1.includes("if ($action -eq 'copy_image')"), true, 'must expose copy_image action');
   assert.equal(ps1.includes("'pasted-'"), true, 'Save-ClipboardPngBytes must support pasted-YYYYMMDD-HHMMSS.png naming');
+  assert.equal(ps1.includes('RmStartSession') && ps1.includes('RmGetList') && ps1.includes('RmEndSession'), true, 'must bind rstrtmgr.dll Restart Manager APIs');
+  assert.equal(ps1.includes('IShellItemImageFactory') && ps1.includes('MakeShellThumbnailPng'), true, 'must bind IShellItemImageFactory for system thumbnails');
+  assert.equal(ps1.includes('GetClipboardSequenceNumber') && ps1.includes('ms-screenclip:'), true, 'must expose clipboard sequence number and ms-screenclip: launcher');
+  assert.equal(ps1.includes('Windows.Media.Ocr.OcrEngine'), true, 'must support Windows.Media.Ocr offline OCR');
+  assert.equal(ps1.includes('Windows.ApplicationModel.DataTransfer.Clipboard'), true, 'must support WinRT clipboard history');
+  assert.equal(ps1.includes('WScript.Shell') && ps1.includes("if ($action -eq 'resolve_lnk')"), true, 'must support .lnk shortcut resolution');
 });
 
 test('RecycleOnlyProgressSink aborts permanent deletion in live Win32 IFileOperation without deleting target file', { skip: SKIP_PS_SPAWN }, () => {
@@ -153,7 +159,7 @@ public static class PermanentDeleteProbe {
     }
 }
 '@`,
-      'Add-Type -TypeDefinition $code -Language CSharp',
+      'Add-Type -TypeDefinition $code -Language CSharp -ReferencedAssemblies System.Drawing',
       '$unitSink = New-Object RecycleOnlyProgressSink',
       '$hrAllowed = $unitSink.PreDeleteItem([RecycleOnlyProgressSink]::TSF_DELETE_RECYCLE_IF_POSSIBLE, [IntPtr]::Zero)',
       '$blockedBefore = $unitSink.PermanentDeleteBlocked',
@@ -919,7 +925,7 @@ test('WinExplorerNative covers OneDrive placeholder bitmask, FileShare.Delete, T
       "$ErrorActionPreference = 'Stop'",
       '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
       `$code = @'\n${codeMatch[1]}\n'@`,
-      'Add-Type -TypeDefinition $code -Language CSharp',
+      'Add-Type -TypeDefinition $code -Language CSharp -ReferencedAssemblies System.Drawing',
       hashFnMatch[0],
       saveFnMatch[0],
       '$errModeOk = [WinExplorerNative]::SuppressCriticalErrorDialogs()',
@@ -1845,6 +1851,184 @@ test('Batch 4B: single-line ASCII JSON protocol, FindFirstFileExW list_dir_fast,
     assert.equal(pingAfterIdle.mode, 'thumb');
   } finally {
     await disposeWorkerAndWaitExit(thumbWorker);
+    for (let i = 0; i < 15; i += 1) {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 80));
+      }
+    }
+  }
+});
+
+test('Batch 4C: Restart Manager find_locking_processes, resolve_lnk, make_shell_thumb, ocr_image, clipboard seq/history & launch_uri guards', { skip: SKIP_PS_SPAWN }, async () => {
+  checkPowerShellHelper({ parseAst: true });
+  const tmpDir = fs.realpathSync.native(makeTempDir('win-explorer-batch4c-'));
+  const cacheDir = path.join(tmpDir, 'cache');
+  const staWorker = new WinShellWorker({ cacheDir });
+  const mtaWorker = new WinShellWorker({
+    apartment: 'MTA',
+    extraArgs: ['-ThumbWorker'],
+    idleTimeoutMs: 15000,
+    cacheDir,
+  });
+  let lockedFd = null;
+  try {
+    // 1) Restart Manager: lock a temp file from current Node process and verify BOTH STA and MTA workers report process.pid.
+    const lockedFile = path.join(tmpDir, 'rm-locked.txt');
+    fs.writeFileSync(lockedFile, 'held-by-node', 'utf8');
+    lockedFd = fs.openSync(lockedFile, 'r+');
+
+    const staLockRes = await staWorker.send('find_locking_processes', { paths: [lockedFile] }, 10000);
+    assert.equal(staLockRes.ok, true);
+    assert.ok(Array.isArray(staLockRes.processes));
+    const staSelf = staLockRes.processes.find((p) => p.pid === process.pid);
+    assert.ok(staSelf, `expected STA find_locking_processes to include current PID ${process.pid}, got ${JSON.stringify(staLockRes.processes)}`);
+    assert.match(staSelf.name, /node/i);
+
+    const mtaLockRes = await mtaWorker.send('find_locking_processes', { paths: [lockedFile] }, 10000);
+    assert.equal(mtaLockRes.ok, true);
+    const mtaSelf = mtaLockRes.processes.find((p) => p.pid === process.pid);
+    assert.ok(mtaSelf, `expected MTA -ThumbWorker find_locking_processes to include current PID ${process.pid}`);
+
+    fs.closeSync(lockedFd);
+    lockedFd = null;
+    const unlockedRes = await staWorker.send('find_locking_processes', { paths: [lockedFile] }, 10000);
+    assert.equal(unlockedRes.ok, true);
+    assert.equal(unlockedRes.processes.some((p) => p.pid === process.pid), false);
+
+    // 2) .lnk shortcut creation + resolve_lnk roundtrip and guards.
+    const lnkTarget = path.join(tmpDir, 'target-doc.txt');
+    fs.writeFileSync(lnkTarget, 'shortcut target', 'utf8');
+    const lnkPath = path.join(tmpDir, 'sample-link.lnk');
+    const mkLnk = spawnSync(
+      'powershell.exe',
+      [
+        '-NoLogo',
+        '-NoProfile',
+        '-NonInteractive',
+        '-STA',
+        '-Command',
+        '$w = New-Object -ComObject WScript.Shell; $s = $w.CreateShortcut($env:LNK_PATH); $s.TargetPath = $env:LNK_TARGET; $s.Arguments = "--flag value"; $s.WorkingDirectory = $env:LNK_WD; $s.Description = "Batch4C Link"; $s.Save(); [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($s); [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($w)',
+      ],
+      {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 15000,
+        env: { ...process.env, LNK_PATH: lnkPath, LNK_TARGET: lnkTarget, LNK_WD: tmpDir },
+      }
+    );
+    assert.equal(mkLnk.status, 0, mkLnk.stderr || mkLnk.stdout);
+
+    const lnkRes = await staWorker.send('resolve_lnk', { path: lnkPath }, 10000);
+    assert.equal(lnkRes.ok, true);
+    assert.equal(lnkRes.targetPath.toLowerCase(), lnkTarget.toLowerCase());
+    assert.equal(lnkRes.arguments, '--flag value');
+    assert.equal(lnkRes.workingDirectory.toLowerCase(), tmpDir.toLowerCase());
+    assert.equal(lnkRes.description, 'Batch4C Link');
+
+    await assert.rejects(() => staWorker.send('resolve_lnk', { path: lnkTarget }, 5000), /Not a \.lnk shortcut/);
+    await assert.rejects(
+      () => staWorker.send('resolve_lnk', { path: path.join(tmpDir, 'missing.lnk') }, 5000),
+      /Shortcut file does not exist/
+    );
+
+    // 3) IShellItemImageFactory make_shell_thumb: PNG succeeds, unknown extension rejects with NO_SHELL_THUMB.
+    const thumbPng = path.join(tmpDir, 'shell-thumb-sample.png');
+    const mkPng = spawnSync(
+      'powershell.exe',
+      [
+        '-NoLogo',
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        'Add-Type -AssemblyName System.Drawing; $bmp = New-Object System.Drawing.Bitmap(120, 80); try { $g = [System.Drawing.Graphics]::FromImage($bmp); try { $g.Clear([System.Drawing.Color]::White); $brush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::Black); try { $font = New-Object System.Drawing.Font("Arial", 20, [System.Drawing.FontStyle]::Bold); try { $g.DrawString("HELLO 4C", $font, $brush, 5, 22) } finally { $font.Dispose() } } finally { $brush.Dispose() } } finally { $g.Dispose() }; $bmp.Save($env:OUT_PNG, [System.Drawing.Imaging.ImageFormat]::Png) } finally { $bmp.Dispose() }',
+      ],
+      { encoding: 'utf8', windowsHide: true, timeout: 15000, env: { ...process.env, OUT_PNG: thumbPng } }
+    );
+    assert.equal(mkPng.status, 0, mkPng.stderr || mkPng.stdout);
+
+    const shellThumb = await staWorker.send('make_shell_thumb', { path: thumbPng, maxEdge: 96 }, 10000);
+    assert.equal(shellThumb.ok, true);
+    assert.equal(shellThumb.dataUrl.startsWith('data:image/png;base64,'), true);
+    assert.ok(shellThumb.width > 0 && shellThumb.width <= 96);
+    assert.ok(shellThumb.height > 0 && shellThumb.height <= 96);
+
+    const noThumbFile = path.join(tmpDir, 'opaque.winexplorer_no_thumb_xyz');
+    fs.writeFileSync(noThumbFile, 'raw bytes', 'utf8');
+    await assert.rejects(
+      () => staWorker.send('make_shell_thumb', { path: noThumbFile, maxEdge: 96 }, 10000),
+      /NO_SHELL_THUMB/
+    );
+    await assert.rejects(
+      () => staWorker.send('make_shell_thumb', { path: path.join(tmpDir, 'missing-thumb.png'), maxEdge: 96 }, 5000),
+      /Path does not exist/
+    );
+    const ps1Src = fs.readFileSync(path.join(PLUGIN_ROOT, 'server', 'win-shell-helper.ps1'), 'utf8');
+    const thumbMethodStart = ps1Src.indexOf('public static ShellThumbResult MakeShellThumbnailPng(string path, int maxEdge, bool allowIconFallback)');
+    const cloudGuardIdx = ps1Src.indexOf('if (IsCloudPlaceholder(shellPath))', thumbMethodStart);
+    const createItemIdx = ps1Src.indexOf('SHCreateItemImageFactoryFromParsingName(', thumbMethodStart);
+    assert.ok(
+      thumbMethodStart > 0 && cloudGuardIdx > thumbMethodStart && createItemIdx > cloudGuardIdx,
+      'MakeShellThumbnailPng must check IsCloudPlaceholder before invoking SHCreateItemImageFactoryFromParsingName'
+    );
+
+    // 4) Windows.Media.Ocr ocr_image (via MTA -ThumbWorker): recognizes text or reports OCR_UNAVAILABLE cleanly.
+    const ocrPng = path.join(tmpDir, 'ocr-sample.png');
+    const mkOcrPng = spawnSync(
+      'powershell.exe',
+      [
+        '-NoLogo',
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        'Add-Type -AssemblyName System.Drawing; $bmp = New-Object System.Drawing.Bitmap(360, 120); try { $g = [System.Drawing.Graphics]::FromImage($bmp); try { $g.Clear([System.Drawing.Color]::White); $brush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::Black); try { $font = New-Object System.Drawing.Font("Arial", 36, [System.Drawing.FontStyle]::Bold); try { $g.DrawString("HELLO 2026", $font, $brush, 16, 30) } finally { $font.Dispose() } } finally { $brush.Dispose() } } finally { $g.Dispose() }; $bmp.Save($env:OUT_PNG, [System.Drawing.Imaging.ImageFormat]::Png) } finally { $bmp.Dispose() }',
+      ],
+      { encoding: 'utf8', windowsHide: true, timeout: 15000, env: { ...process.env, OUT_PNG: ocrPng } }
+    );
+    assert.equal(mkOcrPng.status, 0, mkOcrPng.stderr || mkOcrPng.stdout);
+
+    try {
+      const ocrRes = await mtaWorker.send('ocr_image', { path: ocrPng }, 15000);
+      assert.equal(ocrRes.ok, true);
+      assert.equal(typeof ocrRes.text, 'string');
+      assert.equal(typeof ocrRes.language, 'string');
+      assert.equal(Number.isInteger(ocrRes.lineCount), true);
+      assert.match(ocrRes.text, /HELLO|2026/i);
+    } catch (err) {
+      assert.match(err.message, /OCR_UNAVAILABLE:/);
+    }
+    await assert.rejects(
+      () => mtaWorker.send('ocr_image', { path: path.join(tmpDir, 'missing.png') }, 5000),
+      /Image file does not exist/
+    );
+
+    // 5) get_clipboard_seq, launch_uri strict ms-screenclip: guard, and get_clipboard_history graceful response.
+    const seqRes = await staWorker.send('get_clipboard_seq', {}, 5000);
+    assert.equal(seqRes.ok, true);
+    assert.equal(Number.isInteger(seqRes.seq), true);
+
+    await assert.rejects(
+      () => staWorker.send('launch_uri', { uri: 'https://example.com' }, 5000),
+      /Unsupported URI scheme/
+    );
+    await assert.rejects(
+      () => staWorker.send('launch_uri', { uri: 'ms-screenclip:\ncalc' }, 5000),
+      /Unsupported URI scheme/
+    );
+
+    const histRes = await staWorker.send('get_clipboard_history', { limit: 5 }, 5000);
+    assert.equal(histRes.ok, true);
+    assert.equal(typeof histRes.enabled, 'boolean');
+    assert.ok(Array.isArray(histRes.items));
+    assert.ok(histRes.items.length <= 5);
+  } finally {
+    if (lockedFd !== null) {
+      try { fs.closeSync(lockedFd); } catch {}
+    }
+    await disposeWorkerAndWaitExit(staWorker);
+    await disposeWorkerAndWaitExit(mtaWorker);
     for (let i = 0; i < 15; i += 1) {
       try {
         fs.rmSync(tmpDir, { recursive: true, force: true });

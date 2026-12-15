@@ -1,3 +1,324 @@
+let clipHistReqSeq = 0;
+let lightboxOcrReqSeq = 0;
+let lightboxOcrInFlight = false;
+
+function formatClipHistoryRelativeTime(timestampMs) {
+  const ts = Number(timestampMs);
+  if (!Number.isFinite(ts) || ts <= 0) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return '刚刚';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} 分钟前`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${diffHour} 小时前`;
+  const diffDay = Math.floor(diffHour / 24);
+  return `${diffDay} 天前`;
+}
+
+function normalizeCapturedImageItems(sc) {
+  const rawList = Array.isArray(sc?.items) && sc.items.length > 0 ? sc.items : [];
+  const items = [];
+  for (const raw of rawList) {
+    if (!raw || typeof raw.path !== 'string' || !raw.path) continue;
+    const baseName = raw.name || raw.path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'screenshot.png';
+    const dotIdx = baseName.lastIndexOf('.');
+    const ext = raw.ext || (dotIdx > 0 ? baseName.slice(dotIdx).toLowerCase() : '.png');
+    items.push({
+      ...raw,
+      name: baseName,
+      path: raw.path,
+      isImage: raw.isImage !== false,
+      exists: raw.exists !== false,
+      isDirectory: Boolean(raw.isDirectory),
+      ext,
+    });
+  }
+  if (items.length === 0 && typeof sc?.path === 'string' && sc.path) {
+    const baseName = sc.name || sc.path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'screenshot.png';
+    const dotIdx = baseName.lastIndexOf('.');
+    const ext = sc.ext || (dotIdx > 0 ? baseName.slice(dotIdx).toLowerCase() : '.png');
+    items.push({
+      name: baseName,
+      path: sc.path,
+      isImage: true,
+      exists: true,
+      isDirectory: false,
+      ext,
+      ...(sc.thumbDataUrl ? { thumbDataUrl: sc.thumbDataUrl } : {}),
+    });
+  }
+  return items;
+}
+
+async function captureScreenSnipForTarget({ questionId = null } = {}) {
+  if (state.submission || state.submitting || state.pasting || state.picking || !state.card) return;
+  const targetGuard = createAttachTargetGuard(questionId);
+  const focusSnapshot = captureQuestionFocus();
+
+  state.pasting = true;
+  syncSubmitDisabled();
+  showStatus('正在调用 Windows 截图工具，请框选区域…', false, { persist: true });
+  let statusHandled = false;
+  try {
+    const res = await rpc.callServerTool('capture_screen_clip', {}, { timeoutMs: 120000 });
+    const sc = (res && res.structuredContent) || {};
+    if (!targetGuard.isActive()) {
+      if (!state.disposed && !state.submission && sc.ok && !sc.cancelled) {
+        showStatus('原输入目标已切换，未附加截图', true);
+        statusHandled = true;
+      }
+      return;
+    }
+    if (sc.cancelled) {
+      showStatus('已取消截图', false);
+      statusHandled = true;
+      return;
+    }
+    if (sc.ok === false) {
+      showStatus(sc.reason || '框选截图失败', true);
+      statusHandled = true;
+      return;
+    }
+    const items = normalizeCapturedImageItems(sc);
+    if (items.length > 0) {
+      applyAttachedItems(items, { questionId, sourceKind: 'image' });
+      statusHandled = true;
+    } else {
+      showStatus('未获取到截图内容', true);
+      statusHandled = true;
+    }
+  } catch (err) {
+    if (!state.disposed) {
+      showStatus(`框选截图失败：${err.message}`, true);
+      statusHandled = true;
+    }
+  } finally {
+    state.pasting = false;
+    syncSubmitDisabled();
+    if (targetGuard.canRestoreFocus()) {
+      restoreQuestionFocus(focusSnapshot);
+    }
+    if (!statusHandled && !state.disposed && typeof showStatus.clear === 'function') {
+      showStatus.clear();
+    }
+  }
+}
+
+function closeClipboardHistoryPanel(box) {
+  if (!box) return;
+  const panel = box.querySelector('.q-cliphist-panel');
+  if (panel && typeof panel.remove === 'function') panel.remove();
+  const btn = box.querySelector('.q-cliphist-btn');
+  if (btn) {
+    btn.setAttribute('aria-expanded', 'false');
+    btn.classList.remove('active');
+  }
+}
+
+function closeAllClipboardHistoryPanels(exceptBox = null) {
+  if (!elQuestions) return;
+  for (const panel of elQuestions.querySelectorAll('.q-cliphist-panel')) {
+    const ownerBox = panel.parentElement;
+    if (exceptBox && ownerBox === exceptBox) continue;
+    closeClipboardHistoryPanel(ownerBox);
+  }
+}
+
+async function materializeClipboardHistoryItem({ item, questionId, textareaEl, box }) {
+  if (!item || !item.id) return;
+  if (state.submission || state.submitting || state.pasting || state.picking || !state.card) return;
+  const targetGuard = createAttachTargetGuard(questionId);
+  const focusSnapshot = captureQuestionFocus();
+
+  state.pasting = true;
+  syncSubmitDisabled();
+  try {
+    const res = await rpc.callServerTool('get_clipboard_history', { materializeId: item.id });
+    if (!targetGuard.isActive()) return;
+    const sc = (res && res.structuredContent) || {};
+    const mat = sc.materialized;
+
+    const isImgEntry =
+      item.kind === 'image' ||
+      mat?.kind === 'image' ||
+      (mat && typeof mat === 'object' && (typeof mat.path === 'string' || Array.isArray(mat.items)));
+
+    if (isImgEntry) {
+      const items = normalizeCapturedImageItems(mat && typeof mat === 'object' ? mat : sc);
+      if (items.length > 0) {
+        closeClipboardHistoryPanel(box);
+        applyAttachedItems(items, { questionId, sourceKind: 'image' });
+      } else {
+        showStatus('未能导出该剪贴板历史图片', true);
+      }
+      return;
+    }
+
+    const textVal =
+      typeof mat === 'string'
+        ? mat
+        : typeof mat?.text === 'string'
+          ? mat.text
+          : typeof item.preview === 'string'
+            ? item.preview
+            : '';
+    const liveTa =
+      (questionId && findQuestionBlock(questionId)?.querySelector('.q-textarea')) ||
+      (textareaEl && textareaEl.isConnected !== false ? textareaEl : null);
+    if (liveTa && textVal) {
+      insertTextAtCursor(liveTa, textVal);
+      syncTextareaDraftValue(questionId, liveTa.value);
+      closeClipboardHistoryPanel(box);
+      focusIfAvailable(liveTa);
+      showStatus('已插入剪贴板历史文本');
+      reportSize();
+    } else {
+      showStatus('该剪贴板记录不包含可插入的文本', true);
+    }
+  } catch (err) {
+    if (!state.disposed) {
+      showStatus(`读取剪贴板历史项失败：${err.message}`, true);
+    }
+  } finally {
+    state.pasting = false;
+    syncSubmitDisabled();
+    if (targetGuard.canRestoreFocus() && isFocusLost()) {
+      restoreQuestionFocus(focusSnapshot);
+    }
+  }
+}
+
+async function toggleClipboardHistoryPanel({ box, btn, questionId, textareaEl }) {
+  if (!box || !btn) return;
+  if (box.querySelector('.q-cliphist-panel')) {
+    clipHistReqSeq += 1;
+    closeClipboardHistoryPanel(box);
+    reportSize();
+    return;
+  }
+  if (state.submission || state.submitting || state.pasting || state.picking || !state.card) return;
+  closeAllClipboardHistoryPanels(box);
+
+  const panel = document.createElement('div');
+  panel.className = 'q-cliphist-panel';
+  panel.setAttribute('role', 'region');
+  panel.setAttribute('aria-label', '剪贴板历史');
+
+  const head = document.createElement('div');
+  head.className = 'q-cliphist-head';
+  const title = document.createElement('span');
+  title.className = 'q-cliphist-title';
+  title.textContent = '最近剪贴板历史';
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'mini-btn ui-icon q-cliphist-close';
+  closeBtn.dataset.icon = 'close';
+  closeBtn.title = '关闭剪贴板历史';
+  closeBtn.setAttribute('aria-label', '关闭剪贴板历史');
+  closeBtn.addEventListener('click', () => {
+    clipHistReqSeq += 1;
+    closeClipboardHistoryPanel(box);
+    focusIfAvailable(btn);
+    reportSize();
+  });
+  head.appendChild(title);
+  head.appendChild(closeBtn);
+  panel.appendChild(head);
+
+  const body = document.createElement('div');
+  body.className = 'q-cliphist-body';
+  const loading = document.createElement('div');
+  loading.className = 'q-cliphist-empty';
+  loading.textContent = '正在读取 Windows 剪贴板历史…';
+  body.appendChild(loading);
+  panel.appendChild(body);
+
+  box.appendChild(panel);
+  btn.setAttribute('aria-expanded', 'true');
+  btn.classList.add('active');
+  reportSize();
+
+  const reqSeq = ++clipHistReqSeq;
+  try {
+    const res = await rpc.callServerTool('get_clipboard_history', { limit: 10 });
+    if (state.disposed || reqSeq !== clipHistReqSeq || panel.isConnected === false || state.submission) return;
+    const sc = (res && res.structuredContent) || {};
+    if (sc.enabled === false) {
+      const hint = document.createElement('div');
+      hint.className = 'q-cliphist-empty';
+      hint.textContent = 'Windows 剪贴板历史未开启（可在系统设置中开启）';
+      body.replaceChildren(hint);
+      reportSize();
+      return;
+    }
+    const items = Array.isArray(sc.items) ? sc.items : [];
+    if (items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'q-cliphist-empty';
+      empty.textContent = '暂无最近剪贴板记录';
+      body.replaceChildren(empty);
+      reportSize();
+      return;
+    }
+    const list = document.createElement('div');
+    list.className = 'q-cliphist-list';
+    for (const item of items) {
+      if (!item || !item.id) continue;
+      const rowBtn = document.createElement('button');
+      rowBtn.type = 'button';
+      rowBtn.className = 'q-cliphist-item';
+      rowBtn.dataset.clipId = String(item.id);
+      rowBtn.dataset.clipKind = item.kind === 'image' ? 'image' : 'text';
+
+      if (item.kind === 'image') {
+        const badge = document.createElement('span');
+        badge.className = 'q-cliphist-badge is-image';
+        badge.textContent = '[图片]';
+        rowBtn.appendChild(badge);
+      }
+
+      const previewSpan = document.createElement('span');
+      previewSpan.className = 'q-cliphist-preview';
+      previewSpan.textContent = item.preview || (item.kind === 'image' ? '剪贴板图片' : '（空文本）');
+      rowBtn.appendChild(previewSpan);
+
+      const relTime = formatClipHistoryRelativeTime(item.timestampMs);
+      if (relTime) {
+        const timeSpan = document.createElement('span');
+        timeSpan.className = 'q-cliphist-time';
+        timeSpan.textContent = relTime;
+        rowBtn.appendChild(timeSpan);
+      }
+
+      rowBtn.addEventListener('click', () => {
+        materializeClipboardHistoryItem({ item, questionId, textareaEl, box });
+      });
+      list.appendChild(rowBtn);
+    }
+    body.replaceChildren(list);
+    reportSize();
+  } catch (err) {
+    if (state.disposed || reqSeq !== clipHistReqSeq || panel.isConnected === false) return;
+    const errEl = document.createElement('div');
+    errEl.className = 'q-cliphist-empty is-error';
+    errEl.textContent = `读取剪贴板历史失败：${err.message}`;
+    body.replaceChildren(errEl);
+    reportSize();
+  }
+}
+
+function resetLightboxOcrUi() {
+  lightboxOcrReqSeq += 1;
+  lightboxOcrInFlight = false;
+  clearQuestionLightboxOcrPanel();
+  const ocrBtn = ensureQuestionLightboxOcrBtn();
+  if (ocrBtn) {
+    ocrBtn.disabled = false;
+    ocrBtn.textContent = '识别文字';
+  }
+  syncQuestionLightboxOcrBtn();
+}
+
 function buildAnswerContextLabel(cardTitle) {
   const title = typeof cardTitle === 'string' ? cardTitle.trim() : '';
   const raw = title ? `回答：${title}` : '提问卡片回答';
@@ -672,15 +993,23 @@ if (elBtnResetRecommended) {
 }
 
 if (elBtnLightboxPrev) {
-  elBtnLightboxPrev.addEventListener('click', () => stepLightboxImage(-1));
+  elBtnLightboxPrev.addEventListener('click', () => {
+    resetLightboxOcrUi();
+    stepLightboxImage(-1);
+  });
 }
 if (elBtnLightboxNext) {
-  elBtnLightboxNext.addEventListener('click', () => stepLightboxImage(1));
+  elBtnLightboxNext.addEventListener('click', () => {
+    resetLightboxOcrUi();
+    stepLightboxImage(1);
+  });
 }
 if (elBtnLightboxCompare) {
   elBtnLightboxCompare.addEventListener('click', () => {
+    resetLightboxOcrUi();
     toggleLightboxCompare();
     syncQuestionLightboxCopyImageBtn();
+    syncQuestionLightboxOcrBtn();
   });
 }
 elBtnLightboxClose.addEventListener('click', () => closeModalDialog(elLightbox));
@@ -696,6 +1025,46 @@ elBtnLightboxOpen.addEventListener('click', () => {
   if (state.lightboxItem) actions.openDefault(state.lightboxItem.path);
 });
 const lightboxCopyImgBtn = ensureQuestionLightboxCopyImageBtn();
+const lightboxOcrBtn = ensureQuestionLightboxOcrBtn();
+if (lightboxOcrBtn) {
+  lightboxOcrBtn.addEventListener('click', async () => {
+    const currentItem = state.lightboxItem;
+    if (!currentItem || !currentItem.path || lightboxOcrInFlight) return;
+    const reqSeq = ++lightboxOcrReqSeq;
+    lightboxOcrInFlight = true;
+    lightboxOcrBtn.disabled = true;
+    lightboxOcrBtn.textContent = '识别中…';
+    try {
+      const res = await rpc.callServerTool('ocr_image', { path: currentItem.path });
+      if (state.disposed || reqSeq !== lightboxOcrReqSeq || !elLightbox.open || state.lightboxItem !== currentItem) {
+        return;
+      }
+      const sc = (res && res.structuredContent) || {};
+      const text = typeof sc.text === 'string' ? sc.text : '';
+      if (text.trim()) {
+        showQuestionLightboxOcrPanel(sc);
+        const copied = await actions.copyText(text, '已识别并复制图片文字');
+        if (copied && !lightboxOcrBtn.classList.contains('is-copied')) {
+          flashButtonCopied(lightboxOcrBtn);
+        }
+      } else {
+        clearQuestionLightboxOcrPanel();
+        showLightboxStatus('未在图片中识别到文字');
+      }
+    } catch (err) {
+      if (state.disposed || reqSeq !== lightboxOcrReqSeq || !elLightbox.open || state.lightboxItem !== currentItem) {
+        return;
+      }
+      showLightboxStatus(`文字识别失败：${err?.message || '未知错误'}`, true);
+    } finally {
+      if (reqSeq === lightboxOcrReqSeq) {
+        lightboxOcrInFlight = false;
+        lightboxOcrBtn.disabled = false;
+        lightboxOcrBtn.textContent = '识别文字';
+      }
+    }
+  });
+}
 if (lightboxCopyImgBtn) {
   lightboxCopyImgBtn.addEventListener('click', async () => {
     const currentItem = state.lightboxItem;
@@ -723,6 +1092,7 @@ elLightbox.addEventListener('keydown', (e) => {
     if (tag !== 'INPUT' && tag !== 'TEXTAREA' && state.lightboxImages.length >= 2) {
       e.preventDefault();
       e.stopPropagation();
+      resetLightboxOcrUi();
       stepLightboxImage(e.key === 'ArrowLeft' ? -1 : 1);
       return;
     }
@@ -746,6 +1116,7 @@ elLightbox.addEventListener('keydown', (e) => {
 });
 elLightbox.addEventListener('close', () => {
   resetLightboxStateOnClose();
+  resetLightboxOcrUi();
   syncQuestionLightboxCopyImageBtn();
   clearLightboxStatus();
   const seq = ++lightboxCloseSeq;

@@ -360,7 +360,87 @@ export async function handleUpdateBrowserPrefs(args, { stateStore, shell, browse
   };
 }
 
-async function writeNewEntryWithTimeout({ checkPath, ioPath, ioTimeoutMs, write, timeoutText, existsText, failPrefix }) {
+const LOCK_ERROR_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
+const LOCK_ERROR_TEXT_RE = /\b(?:EBUSY|EPERM|EACCES|SHARING_VIOLATION|0x80070020)\b|used by another process|being used by another process|正由另一进程使用|被占用|无法访问.*另一进程/i;
+
+function isFileLockError(errOrMessage) {
+  if (!errOrMessage) return false;
+  if (typeof errOrMessage === 'object' && typeof errOrMessage.code === 'string') {
+    if (LOCK_ERROR_CODES.has(errOrMessage.code.toUpperCase())) return true;
+  }
+  const msg = typeof errOrMessage === 'string'
+    ? errOrMessage
+    : (errOrMessage?.message || String(errOrMessage));
+  return LOCK_ERROR_TEXT_RE.test(msg);
+}
+
+function normalizeLockingProcesses(raw) {
+  const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.processes) ? raw.processes : []);
+  const out = [];
+  const seen = new Set();
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const pid = Number.isFinite(Number(item.pid)) ? Math.trunc(Number(item.pid)) : null;
+    const name = String(item.name || item.appName || item.processName || '').trim();
+    if (!name && pid === null) continue;
+    const key = `${pid ?? ''}:${name.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      ...(pid !== null ? { pid } : {}),
+      name: name || `PID ${pid}`,
+      ...(typeof item.appName === 'string' && item.appName.trim() ? { appName: item.appName.trim() } : {}),
+      ...(typeof item.type === 'string' && item.type.trim() ? { type: item.type.trim() } : {}),
+    });
+  }
+  return out;
+}
+
+function formatLockingHint(processes) {
+  if (!Array.isArray(processes) || processes.length === 0) return '';
+  const parts = processes.slice(0, 8).map((p) => {
+    const label = p.name || p.appName || '未知进程';
+    return p.pid !== undefined && p.pid !== null ? `${label} (PID ${p.pid})` : label;
+  });
+  const suffix = processes.length > 8 ? ` 等 ${processes.length} 个进程` : '';
+  return `占用进程：${parts.join('、')}${suffix}`;
+}
+
+export async function attachLockingProcessHint(err, paths, shell) {
+  const baseMessage = typeof err === 'string'
+    ? err
+    : (err instanceof Error ? err.message : String(err || ''));
+  const targetPaths = (Array.isArray(paths) ? paths : [paths])
+    .filter((p) => typeof p === 'string' && p.trim());
+  if (!isFileLockError(err) || targetPaths.length === 0 || typeof shell?.findLockingProcesses !== 'function') {
+    return { message: baseMessage, hint: '', lockingProcesses: [] };
+  }
+  try {
+    const raw = await shell.findLockingProcesses(targetPaths, { timeoutMs: 1500 });
+    const lockingProcesses = normalizeLockingProcesses(raw);
+    if (lockingProcesses.length === 0) {
+      return { message: baseMessage, hint: '', lockingProcesses: [] };
+    }
+    const hint = formatLockingHint(lockingProcesses);
+    const message = baseMessage ? `${baseMessage}（${hint}）` : hint;
+    return { message, hint, lockingProcesses };
+  } catch {
+    return { message: baseMessage, hint: '', lockingProcesses: [] };
+  }
+}
+
+function lockErrorResult(text, lockingProcesses = []) {
+  if (Array.isArray(lockingProcesses) && lockingProcesses.length > 0) {
+    return {
+      isError: true,
+      content: [{ type: 'text', text }],
+      structuredContent: { ok: false, lockingProcesses },
+    };
+  }
+  return errorResult(text);
+}
+
+async function writeNewEntryWithTimeout({ checkPath, ioPath, ioTimeoutMs, write, timeoutText, existsText, failPrefix, onError = null }) {
   try {
     if (checkPath) {
       const existsRes = await runRemoteIo(checkPath, ioTimeoutMs, () =>
@@ -372,6 +452,9 @@ async function writeNewEntryWithTimeout({ checkPath, ioPath, ioTimeoutMs, write,
     const res = await runRemoteIo(ioPath, ioTimeoutMs, write);
     if (res === TIMEOUT_SENTINEL) return errorResult(timeoutText);
   } catch (err) {
+    if (typeof onError === 'function') {
+      return await onError(err);
+    }
     return errorResult(`${failPrefix}：${formatFsError(err)}`);
   }
   return null;
@@ -530,10 +613,23 @@ async function handlePasteEntriesInner(args, { shell, remoteTimeoutMs = REMOTE_A
   );
   if (!check.ok) return check.error;
 
-  const meta = await shell.transferFiles(check.paths, destDir, {
-    mode,
-    renameOnCollision: args.renameOnCollision !== false,
-  });
+  let meta;
+  try {
+    meta = await shell.transferFiles(check.paths, destDir, {
+      mode,
+      renameOnCollision: args.renameOnCollision !== false,
+    });
+  } catch (err) {
+    const verb = mode === 'move' ? '移动' : '复制';
+    const rawMsg = err instanceof Error ? err.message : String(err || '未知错误');
+    const baseMsg = rawMsg.includes(verb) ? rawMsg : `${verb}失败：${rawMsg}`;
+    const lockCandidates = args.renameOnCollision === false
+      ? [...check.paths, ...check.paths.map((p) => normalizePathValue(path.join(destDir, path.basename(p))))]
+      : check.paths;
+    const lockInfo = await attachLockingProcessHint(err, lockCandidates, shell);
+    const finalMsg = lockInfo.hint ? `${baseMsg}（${lockInfo.hint}）` : baseMsg;
+    return lockErrorResult(finalMsg, lockInfo.lockingProcesses);
+  }
 
   if (mode === 'move' && fromClipboard && typeof shell.copyTextToSystemClipboard === 'function') {
     try {
@@ -747,6 +843,12 @@ async function handleRenameEntry(args, { shell, remoteTimeoutMs = REMOTE_ACTION_
     timeoutText: `重命名超时（网络路径暂不可达）：${nameCheck.name}`,
     existsText: `目标名称已存在：${nameCheck.name}`,
     failPrefix: '重命名失败',
+    onError: async (err) => {
+      const baseMsg = `重命名失败：${formatFsError(err)}`;
+      const lockInfo = await attachLockingProcessHint(err, [check.targetPath], shell);
+      const finalMsg = lockInfo.hint ? `${baseMsg}（${lockInfo.hint}）` : baseMsg;
+      return lockErrorResult(finalMsg, lockInfo.lockingProcesses);
+    },
   });
   if (writeError) return writeError;
   return {
@@ -820,17 +922,104 @@ async function handleTrashEntries(args, { shell }) {
   if (!shell || typeof shell.moveToRecycleBin !== 'function') {
     return errorResult('当前环境不支持安全移入回收站');
   }
-  const meta = await shell.moveToRecycleBin(check.paths);
-  const count = meta.count || 0;
-  const skipped = check.skipped + (meta.skipped || 0);
-  const msg = count > 1
+  let meta;
+  try {
+    meta = await shell.moveToRecycleBin(check.paths);
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : String(err || '未知错误');
+    const baseMsg = rawMsg.includes('移入回收站') ? rawMsg : `移入回收站失败：${rawMsg}`;
+    const lockInfo = await attachLockingProcessHint(err, check.paths, shell);
+    const finalMsg = lockInfo.hint ? `${baseMsg}（${lockInfo.hint}）` : baseMsg;
+    return lockErrorResult(finalMsg, lockInfo.lockingProcesses);
+  }
+  const failedItems = Array.isArray(meta?.failed) ? meta.failed : [];
+  const failedPaths = failedItems
+    .map((it) => (typeof it === 'string' ? it : it?.path))
+    .filter((p) => typeof p === 'string' && p.trim());
+  const failedErrText = failedItems
+    .map((it) => (typeof it === 'string' ? '' : (it?.error || it?.message || '')))
+    .filter(Boolean)
+    .join('; ') || (typeof meta?.error === 'string' ? meta.error : '');
+  let lockingProcesses = [];
+  let lockHint = '';
+  if ((failedItems.length > 0 || meta?.error) && isFileLockError(failedErrText)) {
+    const lockInfo = await attachLockingProcessHint(
+      failedErrText,
+      failedPaths.length > 0 ? failedPaths : check.paths,
+      shell
+    );
+    lockingProcesses = lockInfo.lockingProcesses;
+    lockHint = lockInfo.hint;
+  }
+  const count = meta?.count || 0;
+  if (count === 0 && (failedItems.length > 0 || meta?.error)) {
+    const baseMsg = failedErrText ? `移入回收站失败：${failedErrText}` : '移入回收站失败';
+    const finalMsg = lockHint ? `${baseMsg}（${lockHint}）` : baseMsg;
+    return lockErrorResult(finalMsg, lockingProcesses);
+  }
+  const skipped = check.skipped + (meta?.skipped || 0);
+  const baseMsg = count > 1
     ? `已将 ${count} 项移入回收站`
     : count === 1
-      ? `已移入回收站：${path.basename(meta.paths[0] || check.paths[0])}`
+      ? `已移入回收站：${path.basename(meta.paths?.[0] || check.paths[0])}`
       : '没有项目被移入回收站';
+  const details = [];
+  if (skipped) details.push(`跳过 ${skipped} 个失效路径`);
+  if (failedItems.length > 0) details.push(`${failedItems.length} 项失败`);
+  if (lockHint) details.push(lockHint);
   return {
-    content: [{ type: 'text', text: skipped ? `${msg}（跳过 ${skipped} 个失效路径）` : msg }],
-    structuredContent: { ok: true, ...meta, skipped },
+    content: [{ type: 'text', text: details.length > 0 ? `${baseMsg}（${details.join('，')}）` : baseMsg }],
+    structuredContent: {
+      ok: true,
+      ...meta,
+      skipped,
+      ...(lockingProcesses.length > 0 ? { lockingProcesses } : {}),
+    },
+  };
+}
+
+async function handleOcrImage(args, { shell }) {
+  const check = await requireExistingFile(args.path, {
+    shell,
+    notFoundPrefix: '图片文件不存在',
+  });
+  if (!check.ok) return check.error;
+  if (!shell || typeof shell.ocrImageFile !== 'function') {
+    return errorResult('当前环境不支持 Windows OCR 文字识别');
+  }
+  const isRemote = isRemoteOrNetworkPath(check.targetPath, check.knownDrives);
+  if (!isRemote && typeof shell.isCloudPlaceholder === 'function') {
+    try {
+      if (await shell.isCloudPlaceholder(check.targetPath)) {
+        return errorResult('该文件为 OneDrive 仅联机占位文件，未下载到本地，请先在资源管理器中下载后再识别');
+      }
+    } catch {
+      // Fail-open when placeholder check fails.
+    }
+  }
+  let res;
+  try {
+    res = await shell.ocrImageFile(check.targetPath);
+  } catch (err) {
+    return errorResult(err instanceof Error ? err.message : String(err || '图片 OCR 识别失败'));
+  }
+  if (!res || res.ok === false) {
+    return errorResult(res?.error || '图片 OCR 识别失败');
+  }
+  const text = typeof res.text === 'string' ? res.text : '';
+  const language = typeof res.language === 'string' ? res.language : '';
+  const lineCount = Number.isInteger(res.lineCount)
+    ? res.lineCount
+    : (text ? text.split(/\r?\n/).filter(Boolean).length : 0);
+  return {
+    content: [{ type: 'text', text: text ? `已识别图片文字（${lineCount} 行）` : '未在图片中识别到文字' }],
+    structuredContent: {
+      ok: true,
+      path: check.targetPath,
+      text,
+      language,
+      lineCount,
+    },
   };
 }
 
@@ -847,8 +1036,9 @@ async function handlePreviewFileContent(args, { shell }) {
     encoding: args.encoding,
   });
   if (!res.ok) return errorResult(res.error);
+  const previewName = res.preview?.meta?.name || res.preview?.name || check.meta?.name || '';
   return {
-    content: [{ type: 'text', text: `已读取文件预览：${res.preview.meta.name}` }],
+    content: [{ type: 'text', text: `已读取文件预览：${previewName}` }],
     structuredContent: { ok: true, preview: res.preview },
   };
 }
@@ -1364,5 +1554,21 @@ export const BROWSER_TOOLS = [
       _meta: { ui: { visibility: ['app'] } },
     },
     handler: handleCreateContextResourceLinks,
+  },
+  {
+    schema: {
+      name: 'ocr_image',
+      title: '图片 OCR 文字识别',
+      description: '调用 Windows 原生 WinRT OCR 引擎识别本地图片中的文字内容。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+        },
+        required: ['path'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleOcrImage,
   },
 ];

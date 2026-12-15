@@ -1303,3 +1303,197 @@ test('question reference image lightbox exposes 复制图片 calling copy_image_
   assert.equal(el('img-lightbox').open, false);
   assert.equal(copyImgBtn.title, '复制图片像素到剪贴板');
 });
+
+test('Batch 4C question card: 框选截图 (capture_screen_clip), 剪贴板历史 (get_clipboard_history), and lightbox OCR (ocr_image)', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  answerInitialize(env, { message: {}, updateModelContext: {} });
+  await flush();
+
+  const el = (id) => env.elements.get(id);
+  const refImg = {
+    name: 'error-screen.png',
+    path: 'D:\\imgs\\error-screen.png',
+    exists: true,
+    size: 2048,
+    ext: '.png',
+    thumbDataUrl: 'data:image/png;base64,AA==',
+  };
+
+  emitToolResult(env, {
+    card: {
+      cardId: 'qcard_batch4c_01',
+      title: '截图、剪贴板历史与 OCR 测试',
+      files: [refImg],
+      questions: [{ id: 'q1', prompt: '补充信息', type: 'text' }],
+    },
+    submission: null,
+  });
+  const initReq = env.posted.findLast((m) => m.params?.name === 'get_question_state');
+  if (initReq) {
+    reply(env, initReq.id, { structuredContent: { submission: null } });
+    await flush();
+  }
+
+  const qBody = el('q-body');
+  const statusBar = el('status-bar');
+  const ta = qBody.querySelector('.q-textarea');
+  const snipBtn = qBody.querySelector('.q-snip-btn');
+  const clipHistBtn = qBody.querySelector('.q-cliphist-btn');
+  assert.ok(snipBtn && clipHistBtn, 'question toolbar must expose 框选截图 and 剪贴板历史 buttons');
+  assert.equal(snipBtn.textContent, '框选截图');
+  assert.equal(clipHistBtn.textContent, '剪贴板历史');
+
+  // 1) 框选截图 attaches returned image item and respects busy lock.
+  snipBtn.click();
+  assert.equal(snipBtn.disabled, true, 'busy lock disables toolbar buttons during screen snip');
+  const snipReq1 = env.posted.findLast((m) => m.params?.name === 'capture_screen_clip');
+  assert.ok(snipReq1);
+  assert.deepEqual({ ...snipReq1.params.arguments }, {});
+
+  reply(env, snipReq1.id, {
+    structuredContent: {
+      ok: true,
+      kind: 'image',
+      path: 'C:\\temp\\snip-01.png',
+      paths: ['C:\\temp\\snip-01.png'],
+      items: [
+        {
+          path: 'C:\\temp\\snip-01.png',
+          name: 'snip-01.png',
+          isImage: true,
+          thumbDataUrl: 'data:image/png;base64,SNIP01==',
+        },
+      ],
+    },
+  });
+  await flush();
+  assert.equal(snipBtn.disabled, false);
+  const q1ChipsAfterSnip = el('q-questions').querySelectorAll('.file-chip');
+  assert.equal(q1ChipsAfterSnip.length, 1);
+  assert.ok(q1ChipsAfterSnip[0].textContent.includes('snip-01.png'));
+
+  // 1b) Cancelled screen snip shows non-error subtle notice.
+  snipBtn.click();
+  const snipReq2 = env.posted.findLast((m) => m.params?.name === 'capture_screen_clip');
+  assert.ok(snipReq2 && snipReq2.id !== snipReq1.id);
+  reply(env, snipReq2.id, { structuredContent: { ok: false, cancelled: true } });
+  await flush();
+  assert.equal(statusBar.textContent, '已取消截图');
+  assert.equal(statusBar.classList.contains('error'), false);
+
+  // 2) 剪贴板历史 with enabled: false shows system-setting hint.
+  clipHistBtn.click();
+  const histReq1 = env.posted.findLast((m) => m.params?.name === 'get_clipboard_history');
+  assert.equal(histReq1?.params?.arguments?.limit, 10);
+  reply(env, histReq1.id, { structuredContent: { ok: true, enabled: false, items: [], materialized: null } });
+  await flush();
+  assert.match(qBody.querySelector('.q-cliphist-panel')?.textContent || '', /Windows 剪贴板历史未开启/);
+
+  // Close and reopen 剪贴板历史 with enabled: true (text + image items).
+  clipHistBtn.click();
+  assert.equal(qBody.querySelector('.q-cliphist-panel'), null);
+
+  clipHistBtn.click();
+  const histReq2 = env.posted.findLast((m) => m.params?.name === 'get_clipboard_history');
+  const now = Date.now();
+  reply(env, histReq2.id, {
+    structuredContent: {
+      ok: true,
+      enabled: true,
+      items: [
+        { id: 'clip-txt-1', timestampMs: now - 30000, kind: 'text', preview: 'Error: ECONNREFUSED' },
+        { id: 'clip-img-2', timestampMs: now - 180000, kind: 'image', preview: '截图 800×600' },
+      ],
+      materialized: null,
+    },
+  });
+  await flush();
+
+  const histItems = qBody.querySelectorAll('.q-cliphist-item');
+  assert.equal(histItems.length, 2);
+  assert.ok(histItems[0].textContent.includes('Error: ECONNREFUSED'));
+  assert.ok(histItems[1].textContent.includes('[图片]'));
+
+  // Clicking text item materializes and inserts into textarea.
+  histItems[0].click();
+  const matTxtReq = env.posted.findLast((m) => m.params?.name === 'get_clipboard_history');
+  assert.equal(matTxtReq?.params?.arguments?.materializeId, 'clip-txt-1');
+  reply(env, matTxtReq.id, {
+    structuredContent: {
+      ok: true,
+      enabled: true,
+      items: [],
+      materialized: { kind: 'text', text: 'Error: ECONNREFUSED 127.0.0.1:8080' },
+    },
+  });
+  await flush();
+  assert.equal(ta.value, 'Error: ECONNREFUSED 127.0.0.1:8080');
+  assert.equal(qBody.querySelector('.q-cliphist-panel'), null);
+
+  // Reopen and click image item to materialize and attach PNG.
+  clipHistBtn.click();
+  const histReq3 = env.posted.findLast((m) => m.params?.name === 'get_clipboard_history');
+  reply(env, histReq3.id, {
+    structuredContent: {
+      ok: true,
+      enabled: true,
+      items: [{ id: 'clip-img-2', timestampMs: now - 180000, kind: 'image', preview: '截图 800×600' }],
+      materialized: null,
+    },
+  });
+  await flush();
+  qBody.querySelector('.q-cliphist-item').click();
+  const matImgReq = env.posted.findLast((m) => m.params?.name === 'get_clipboard_history');
+  assert.equal(matImgReq?.params?.arguments?.materializeId, 'clip-img-2');
+  reply(env, matImgReq.id, {
+    structuredContent: {
+      ok: true,
+      enabled: true,
+      items: [],
+      materialized: {
+        kind: 'image',
+        path: 'C:\\temp\\clip-hist-2.png',
+        name: 'clip-hist-2.png',
+        isImage: true,
+        thumbDataUrl: 'data:image/png;base64,HIST02==',
+      },
+    },
+  });
+  await flush();
+  const q1ChipsAfterHist = el('q-questions').querySelectorAll('.file-chip');
+  assert.equal(q1ChipsAfterHist.length, 2);
+  assert.ok(q1ChipsAfterHist[1].textContent.includes('clip-hist-2.png'));
+
+  // 3) Reference image lightbox 识别文字 calls ocr_image, renders OCR panel, and copies text.
+  el('ref-files-list').querySelector('.file-chip-thumb-btn').click();
+  assert.equal(el('img-lightbox').open, true);
+  const ocrBtn = el('img-lightbox').querySelector('.img-lightbox-ocr-btn');
+  assert.ok(ocrBtn, 'question lightbox must expose 识别文字 button');
+  assert.equal(ocrBtn.textContent, '识别文字');
+
+  ocrBtn.click();
+  const ocrReq = env.posted.findLast((m) => m.params?.name === 'ocr_image');
+  assert.equal(ocrReq?.params?.arguments?.path, refImg.path);
+  reply(env, ocrReq.id, {
+    structuredContent: {
+      ok: true,
+      path: refImg.path,
+      text: 'NullReferenceException at line 42',
+      language: 'en-US',
+      lineCount: 1,
+    },
+  });
+  await flush();
+
+  const lbOcrPanel = el('img-lightbox').querySelector('.img-lightbox-ocr-panel');
+  assert.ok(lbOcrPanel, 'lightbox OCR must display recognized text panel');
+  assert.equal(lbOcrPanel.querySelector('.img-lightbox-ocr-text')?.textContent, 'NullReferenceException at line 42');
+  const copyOcrReq = env.posted.findLast((m) => m.params?.name === 'copy_text_to_clipboard');
+  assert.equal(copyOcrReq?.params?.arguments?.text, 'NullReferenceException at line 42');
+  reply(env, copyOcrReq.id, { structuredContent: { ok: true } });
+  await flush();
+
+  el('btn-lightbox-close').click();
+  assert.equal(el('img-lightbox').open, false);
+  assert.equal(el('img-lightbox').querySelector('.img-lightbox-ocr-panel'), null);
+});

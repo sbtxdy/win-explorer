@@ -11,6 +11,7 @@ import { PLUGIN_ROOT, resetRemoteProbeState, samePath } from '../server/paths.mj
 import {
   PASTED_IMAGE_RECENT_GRACE_MS,
   clearSessionPastedImages,
+  getSessionPastedImages,
   inspectPastedImagesCache,
   normalizeDraftInput,
   validateAndNormalizeAnswers,
@@ -69,6 +70,7 @@ const TOOL_PATH_POLICY = {
   submit_question_answer: { pathMode: 'literal-only', remoteMode: 'direct' },
   save_question_draft: { pathMode: 'literal-only', remoteMode: 'direct' },
   get_image_preview: { pathMode: 'literal-only', remoteMode: 'direct' },
+  ocr_image: { pathMode: 'literal-only', remoteMode: 'direct' },
 
   // Indirect path sources (OS clipboard or OpenFileDialog rather than explicit path args)
   read_clipboard_files: { pathMode: 'indirect-mixed', remoteMode: 'indirect' },
@@ -79,6 +81,8 @@ const TOOL_PATH_POLICY = {
   consume_browser_target: { pathMode: 'no-path', remoteMode: 'none' },
   manage_pasted_cache: { pathMode: 'no-path', remoteMode: 'none' },
   copy_text_to_clipboard: { pathMode: 'no-path', remoteMode: 'none' },
+  capture_screen_clip: { pathMode: 'no-path', remoteMode: 'none' },
+  get_clipboard_history: { pathMode: 'no-path', remoteMode: 'none' },
 };
 
 const PATH_LIKE_PROP_NAMES = new Set([
@@ -1053,6 +1057,13 @@ test('CF_HDROP clipboard files and all TOOLS path-probing tools stay async and b
     {
       tool: 'copy_image_to_clipboard',
       run: () => h.handle('copy_image_to_clipboard', { path: 'Z:\\offline\\shot.png' }),
+      check: (res) => {
+        assert.equal(res.isError, true);
+      },
+    },
+    {
+      tool: 'ocr_image',
+      run: () => h.handle('ocr_image', { path: 'Z:\\offline\\shot.png' }),
       check: (res) => {
         assert.equal(res.isError, true);
       },
@@ -2079,6 +2090,7 @@ test('all TOOLS enforce their classified literalOnly vs suffix-stripping path co
     ['show_properties', (s) => ({ path: `${siblingFile}${s}` })],
     ['open_in_editor', (s) => ({ path: `${siblingFile}${s}` })],
     ['compare_files', (s) => ({ leftPath: `${siblingFile}${s}`, rightPath: siblingFile })],
+    ['ocr_image', (s) => ({ path: `${siblingPng}${s}` })],
   ];
 
   let prevDeliveryId = null;
@@ -3035,4 +3047,207 @@ test('Batch 3 UX tail tools: multi-path reveal_in_explorer, copy_image_to_clipbo
     page3.structuredContent.listing.entries.map((e) => e.name),
     ['entry-12.txt', 'entry-13.txt', 'entry-14.txt']
   );
+});
+
+test('Batch 4C: ocr_image, capture_screen_clip, get_clipboard_history, and lock-file culprit diagnostics', async (t) => {
+  const tmpDir = useTempDir(t, 'win-explorer-batch4c-');
+  clearSessionPastedImages();
+  t.after(() => clearSessionPastedImages());
+
+  const h = createToolHarness(tmpDir, { drives: SAMPLE_DRIVES });
+
+  // 0) Visibility invariant: model-visible remains 4 and all 3 new tools are app-only.
+  const modelVisibleTools = TOOLS.filter((tool) => {
+    const vis = tool._meta?.ui?.visibility;
+    return vis === undefined || vis.includes('model');
+  });
+  assert.equal(modelVisibleTools.length, 4);
+  for (const name of ['ocr_image', 'capture_screen_clip', 'get_clipboard_history']) {
+    const schema = TOOLS.find((tool) => tool.name === name);
+    assert.ok(schema, `${name} must be registered in TOOLS`);
+    assert.deepEqual(schema._meta?.ui?.visibility, ['app']);
+  }
+
+  // 1) ocr_image
+  const imgFile = path.join(tmpDir, 'receipt.png');
+  fs.writeFileSync(imgFile, ONE_PX_PNG);
+
+  h.shell.ocrImageFile = undefined;
+  const ocrUnavailable = await h.handle('ocr_image', { path: imgFile });
+  assert.equal(ocrUnavailable.isError, true);
+  assert.match(ocrUnavailable.content[0].text, /不支持.*OCR/);
+
+  const ocrCalls = [];
+  h.shell.ocrImageFile = async (p) => {
+    ocrCalls.push(p);
+    return { ok: true, text: '第一行\n第二行', language: 'zh-Hans-CN', lineCount: 2 };
+  };
+  const ocrRes = await h.handle('ocr_image', { path: imgFile });
+  assert.equal(ocrRes.isError, undefined);
+  assert.equal(ocrRes.structuredContent.ok, true);
+  assert.equal(ocrRes.structuredContent.path.toLowerCase(), imgFile.toLowerCase());
+  assert.equal(ocrRes.structuredContent.text, '第一行\n第二行');
+  assert.equal(ocrRes.structuredContent.language, 'zh-Hans-CN');
+  assert.equal(ocrRes.structuredContent.lineCount, 2);
+  assert.equal(ocrCalls.length, 1);
+
+  const ocrDirErr = await h.handle('ocr_image', { path: tmpDir });
+  assert.equal(ocrDirErr.isError, true);
+
+  // 2) capture_screen_clip (success tracks sessionPastedImages + thumb; cancel returns non-isError cancelled:true)
+  const clipPng = path.join(h.pastedImagesDir, 'clip-20261215.png');
+  fs.writeFileSync(clipPng, ONE_PX_PNG);
+  const clipArgsSeen = [];
+  h.shell.captureScreenClip = async (saveDir, opts) => {
+    clipArgsSeen.push([saveDir, opts]);
+    return { ok: true, path: clipPng, width: 1, height: 1 };
+  };
+  const capRes = await h.handle('capture_screen_clip', { timeoutMs: 12000 });
+  assert.equal(capRes.isError, undefined);
+  assert.equal(capRes.structuredContent.ok, true);
+  assert.equal(capRes.structuredContent.kind, 'image');
+  assert.equal(capRes.structuredContent.path.toLowerCase(), clipPng.toLowerCase());
+  assert.equal(capRes.structuredContent.paths.length, 1);
+  assert.equal(capRes.structuredContent.items.length, 1);
+  assert.ok(capRes.structuredContent.items[0].thumbDataUrl.startsWith('data:image/png;base64,'));
+  assert.ok(
+    getSessionPastedImages().some((p) => samePath(p, clipPng)),
+    'capture_screen_clip must track captured image in sessionPastedImages'
+  );
+  assert.equal(clipArgsSeen[0][0].toLowerCase(), h.pastedImagesDir.toLowerCase());
+  assert.equal(clipArgsSeen[0][1].timeoutMs, 12000);
+
+  h.shell.captureScreenClip = async () => ({ ok: false, cancelled: true });
+  const capCancel = await h.handle('capture_screen_clip', {});
+  assert.equal(capCancel.isError, undefined);
+  assert.equal(capCancel.structuredContent.ok, false);
+  assert.equal(capCancel.structuredContent.cancelled, true);
+  assert.match(capCancel.content[0].text, /已取消或超时未捕获截图/);
+
+  // 3) get_clipboard_history (list + materializeId tracks sessionPastedImages & attaches thumbDataUrl)
+  const histPng = path.join(h.pastedImagesDir, 'hist-img.png');
+  fs.writeFileSync(histPng, ONE_PX_PNG);
+  const histCalls = [];
+  h.shell.getClipboardHistory = async (opts) => {
+    histCalls.push(opts);
+    if (opts.materializeId === 'img-1') {
+      return {
+        ok: true,
+        enabled: true,
+        items: [],
+        materialized: { id: 'img-1', kind: 'image', path: histPng },
+      };
+    }
+    return {
+      ok: true,
+      enabled: true,
+      items: [
+        { id: 'txt-1', kind: 'text', preview: 'hello world' },
+        { id: 'img-1', kind: 'image', preview: 'PNG 1x1' },
+      ],
+      materialized: null,
+    };
+  };
+
+  const histList = await h.handle('get_clipboard_history', { limit: 99 });
+  assert.equal(histList.isError, undefined);
+  assert.equal(histList.structuredContent.ok, true);
+  assert.equal(histList.structuredContent.enabled, true);
+  assert.equal(histList.structuredContent.items.length, 2);
+  assert.equal(histList.structuredContent.materialized, null);
+  assert.equal(histCalls[0].limit, 25, 'limit must be clamped to max 25');
+
+  const histMat = await h.handle('get_clipboard_history', { materializeId: 'img-1' });
+  assert.equal(histMat.isError, undefined);
+  assert.equal(histMat.structuredContent.ok, true);
+  assert.equal(histMat.structuredContent.materialized.kind, 'image');
+  assert.equal(histMat.structuredContent.materialized.path.toLowerCase(), histPng.toLowerCase());
+  assert.ok(histMat.structuredContent.materialized.thumbDataUrl.startsWith('data:image/png;base64,'));
+  assert.ok(
+    getSessionPastedImages().some((p) => samePath(p, histPng)),
+    'get_clipboard_history materializeId image must track path in sessionPastedImages'
+  );
+
+  // 4) Lock-file rstrtmgr.dll culprit enrichment on rename_entry, trash_entries, and paste_entries
+  const lockedFile = path.join(tmpDir, 'locked.docx');
+  const destDir = path.join(tmpDir, 'dest');
+  fs.writeFileSync(lockedFile, 'locked content', 'utf8');
+  fs.mkdirSync(destDir);
+
+  const lockProbes = [];
+  h.shell.findLockingProcesses = async (paths, opts) => {
+    lockProbes.push([paths, opts]);
+    return [
+      { pid: 4321, name: 'WINWORD.EXE', appName: 'Microsoft Word' },
+      { pid: 8765, name: 'Code.exe' },
+    ];
+  };
+
+  // 4a) rename_entry EBUSY
+  const origRename = fs.promises.rename;
+  const renameMock = t.mock.method(fs.promises, 'rename', async (src, dst) => {
+    if (samePath(String(src), lockedFile)) {
+      throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    }
+    return origRename.call(fs.promises, src, dst);
+  });
+  const rnLocked = await h.handle('rename_entry', { path: lockedFile, newName: 'renamed.docx' });
+  renameMock.mock.restore();
+  assert.equal(rnLocked.isError, true);
+  assert.match(rnLocked.content[0].text, /占用进程：WINWORD\.EXE \(PID 4321\)、Code\.exe \(PID 8765\)/);
+  assert.equal(rnLocked.structuredContent.lockingProcesses.length, 2);
+  assert.equal(rnLocked.structuredContent.lockingProcesses[0].pid, 4321);
+
+  // 4b) trash_entries throwing SHARING_VIOLATION + returning failed lock items
+  const origTrash = h.shell.moveToRecycleBin;
+  h.shell.moveToRecycleBin = async () => {
+    throw new Error('SHARING_VIOLATION (0x80070020): file is being used by another process');
+  };
+  const trashThrow = await h.handle('trash_entries', { paths: [lockedFile] });
+  assert.equal(trashThrow.isError, true);
+  assert.match(trashThrow.content[0].text, /占用进程：WINWORD\.EXE \(PID 4321\)/);
+  assert.equal(trashThrow.structuredContent.lockingProcesses.length, 2);
+
+  h.shell.moveToRecycleBin = async () => ({
+    engine: 'mock_recycle',
+    count: 0,
+    paths: [],
+    skipped: 0,
+    failed: [{ path: lockedFile, error: '文件正由另一进程使用 (0x80070020)' }],
+  });
+  const trashFailed = await h.handle('trash_entries', { paths: [lockedFile] });
+  h.shell.moveToRecycleBin = origTrash;
+  assert.equal(trashFailed.isError, true);
+  assert.match(trashFailed.content[0].text, /占用进程：WINWORD\.EXE \(PID 4321\)/);
+  assert.equal(trashFailed.structuredContent.lockingProcesses.length, 2);
+
+  // 4c) paste_entries move/copy lock error
+  const origTransfer = h.shell.transferFiles;
+  h.shell.transferFiles = async () => {
+    throw new Error('目标文件被占用，无法移动');
+  };
+  const pasteLocked = await h.handle('paste_entries', { destDir, paths: [lockedFile], mode: 'move' });
+  assert.equal(pasteLocked.isError, true);
+  assert.match(pasteLocked.content[0].text, /占用进程：WINWORD\.EXE \(PID 4321\)/);
+  assert.equal(pasteLocked.structuredContent.lockingProcesses.length, 2);
+
+  // 4d) Diagnostic failure never crashes the error path; non-lock error skips findLockingProcesses.
+  const probesBeforeNonLock = lockProbes.length;
+  h.shell.transferFiles = async () => {
+    throw new Error('磁盘空间不足');
+  };
+  const nonLockRes = await h.handle('paste_entries', { destDir, paths: [lockedFile], mode: 'copy' });
+  assert.equal(nonLockRes.isError, true);
+  assert.equal(lockProbes.length, probesBeforeNonLock, 'non-lock error must not call findLockingProcesses');
+
+  h.shell.findLockingProcesses = async () => {
+    throw new Error('rstrtmgr timeout');
+  };
+  h.shell.transferFiles = async () => {
+    throw new Error('EBUSY: locked');
+  };
+  const diagCrashRes = await h.handle('paste_entries', { destDir, paths: [lockedFile], mode: 'move' });
+  h.shell.transferFiles = origTransfer;
+  assert.equal(diagCrashRes.isError, true);
+  assert.match(diagCrashRes.content[0].text, /EBUSY/);
 });

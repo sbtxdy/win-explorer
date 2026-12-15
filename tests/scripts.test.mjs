@@ -12,7 +12,7 @@ import {
   validateUiSourceCoverage,
   watchUi,
 } from '../scripts/build-ui.mjs';
-import { diffRuntimeSync } from '../scripts/check-sync.mjs';
+import { RUNTIME_ENTRIES, diffRuntimeSync } from '../scripts/check-sync.mjs';
 import { activateStage, deployPlugin, smokeTestStagedServer } from '../scripts/deploy.mjs';
 import {
   checkConfigAndRulesConsistency,
@@ -683,4 +683,80 @@ test('parseTestArgs parses --fast, --skip-build, --grep, --timeout, and position
   assert.throws(() => parseTestArgs(['--timeout=-5']), /positive integer/);
   assert.throws(() => parseTestArgs(['--timeout=abc']), /positive integer/);
   assert.throws(() => parseTestArgs(['--unknown-flag']), /Unknown option/);
+});
+
+test('plugin skills are included in RUNTIME_ENTRIES, have valid frontmatter/encoding, and are tracked by diffRuntimeSync', (t) => {
+  assert.ok(RUNTIME_ENTRIES.includes('skills'), 'RUNTIME_ENTRIES must include skills');
+
+  const expectedSkills = [
+    { name: 'changes', relPath: 'skills/changes/SKILL.md' },
+    { name: 'explore', relPath: 'skills/explore/SKILL.md' },
+  ];
+
+  const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+  for (const { name, relPath } of expectedSkills) {
+    const absPath = path.join(PLUGIN_ROOT, ...relPath.split('/'));
+    assert.equal(fs.existsSync(absPath), true, `${relPath} must exist`);
+
+    const rawBytes = fs.readFileSync(absPath);
+    assert.equal(
+      rawBytes.length >= 3 && rawBytes[0] === 0xef && rawBytes[1] === 0xbb && rawBytes[2] === 0xbf,
+      false,
+      `${relPath} must not have a UTF-8 BOM`
+    );
+    assert.equal(rawBytes.includes(0x0d), false, `${relPath} must use LF line endings`);
+
+    const text = utf8Decoder.decode(rawBytes);
+    const fmMatch = text.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
+    assert.ok(fmMatch, `${relPath} must start with valid YAML frontmatter`);
+
+    const frontmatter = {};
+    for (const line of fmMatch[1].split('\n')) {
+      if (!line.trim()) continue;
+      const kv = line.match(/^([A-Za-z0-9_-]+):\s*(.+)$/);
+      assert.ok(kv, `${relPath} frontmatter line must be key: value (got: ${line})`);
+      frontmatter[kv[1]] = kv[2].trim();
+    }
+    assert.equal(frontmatter.name, name, `${relPath} frontmatter name must match directory name`);
+    assert.ok(
+      typeof frontmatter.description === 'string' && frontmatter.description.length >= 20,
+      `${relPath} must provide a non-empty description`
+    );
+    assert.ok(fmMatch[2].trim().length > 0, `${relPath} must include non-empty markdown instructions`);
+  }
+
+  // Verify diffRuntimeSync tracks missing, modified, and extra files inside skills/.
+  const root = useTempDir(t, 'win-explorer-skills-sync-');
+  const srcRoot = path.join(root, 'src');
+  const dstRoot = path.join(root, 'dst');
+  fs.mkdirSync(path.join(srcRoot, 'skills', 'changes'), { recursive: true });
+  fs.mkdirSync(path.join(srcRoot, 'skills', 'explore'), { recursive: true });
+  fs.mkdirSync(dstRoot, { recursive: true });
+  fs.writeFileSync(path.join(srcRoot, 'plugin.json'), '{"name":"win-explorer"}\n', 'utf8');
+  fs.writeFileSync(path.join(dstRoot, 'plugin.json'), '{"name":"win-explorer"}\n', 'utf8');
+  for (const { relPath } of expectedSkills) {
+    fs.copyFileSync(path.join(PLUGIN_ROOT, ...relPath.split('/')), path.join(srcRoot, ...relPath.split('/')));
+  }
+
+  const missingReport = diffRuntimeSync(srcRoot, dstRoot);
+  assert.equal(missingReport.inSync, false);
+  assert.deepEqual(
+    missingReport.missing.sort(),
+    ['skills/changes/SKILL.md', 'skills/explore/SKILL.md']
+  );
+
+  fs.cpSync(path.join(srcRoot, 'skills'), path.join(dstRoot, 'skills'), { recursive: true });
+  const syncedReport = diffRuntimeSync(srcRoot, dstRoot);
+  assert.equal(syncedReport.inSync, true);
+
+  fs.appendFileSync(path.join(dstRoot, 'skills', 'changes', 'SKILL.md'), '\ndrift\n', 'utf8');
+  const modifiedReport = diffRuntimeSync(srcRoot, dstRoot);
+  assert.equal(modifiedReport.inSync, false);
+  assert.deepEqual(modifiedReport.modified, ['skills/changes/SKILL.md']);
+
+  fs.mkdirSync(path.join(dstRoot, 'skills', 'stale'), { recursive: true });
+  fs.writeFileSync(path.join(dstRoot, 'skills', 'stale', 'SKILL.md'), '---\nname: stale\ndescription: extra\n---\n', 'utf8');
+  const extraReport = diffRuntimeSync(srcRoot, dstRoot);
+  assert.equal(extraReport.inSync, false);
+  assert.ok(extraReport.extra.includes('skills/stale/SKILL.md'));
 });
