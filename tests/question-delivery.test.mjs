@@ -71,9 +71,13 @@ test('question UI retries a rejected send and can save its acknowledgement witho
 
   env.elements.get('btn-submit').click();
   await processAnswerCall();
-  respond(lastHost('ui/message'), { isError: true });
+  const firstMsg = lastHost('ui/message');
+  assert.equal(firstMsg.params.content[0]._meta, undefined);
+  respond(firstMsg, { isError: true });
   await flush();
-  respond(lastHost('ui/update-model-context'), {});
+  const ctxReq = lastHost('ui/update-model-context');
+  assert.equal(ctxReq.params.content[0]._meta['com.google.antigravity/ui'].label, '回答：交付');
+  respond(ctxReq, {});
   await flush();
   await processAnswerCall();
   const retry = env.elements.get('btn-retry-delivery');

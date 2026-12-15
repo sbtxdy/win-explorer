@@ -116,13 +116,16 @@ test('shared UI utilities, stateless context attach, and item-ui menu guards wor
   const p1 = actions.attachToContext(itemA, null, '文件卡片');
   const req1 = env.posted.find((m) => m.method === 'ui/update-model-context');
   assert.ok(req1.params.content[0].text.includes('D:\\repo\\a.mjs'));
+  assert.equal(req1.params.content[0]._meta['com.google.antigravity/ui'].label, 'a.mjs');
   reply(env, req1.id, {});
   await p1;
 
-  const p2 = actions.attachToContext(itemB, null, '文件卡片');
+  const itemBWithLoc = { ...itemB, location: 'L10-L20' };
+  const p2 = actions.attachToContext(itemBWithLoc, null, '文件卡片');
   const req2 = env.posted.filter((m) => m.method === 'ui/update-model-context')[1];
   assert.equal(req2.params.content[0].text.includes('D:\\repo\\a.mjs'), false);
-  assert.ok(req2.params.content[0].text.includes('D:\\repo\\b.mjs'));
+  assert.ok(req2.params.content[0].text.includes('D:\\repo\\b.mjs#L10-L20'));
+  assert.equal(req2.params.content[0]._meta['com.google.antigravity/ui'].label, 'b.mjs#L10-L20');
   reply(env, req2.id, {});
   await p2;
 
@@ -137,8 +140,17 @@ test('shared UI utilities, stateless context attach, and item-ui menu guards wor
   assert.ok(req3.params.content[0].text.includes('2 个路径'));
   assert.ok(req3.params.content[0].text.includes('D:\\repo\\a.mjs'));
   assert.ok(req3.params.content[0].text.includes('D:\\repo\\b.mjs'));
+  assert.equal(req3.params.content[0]._meta['com.google.antigravity/ui'].label, 'a.mjs 等 2 项');
   reply(env, req3.id, {});
   await p3;
+
+  const longName = `${'x'.repeat(50)}.ts`;
+  const p4 = actions.attachToContext({ name: longName, path: `D:\\repo\\${longName}`, exists: true, isDirectory: false }, null, '文件卡片');
+  const req4 = env.posted.filter((m) => m.method === 'ui/update-model-context')[3];
+  const clippedLabel = req4.params.content[0]._meta['com.google.antigravity/ui'].label;
+  assert.ok(clippedLabel.length <= 44 && clippedLabel.endsWith('…'));
+  reply(env, req4.id, {});
+  await p4;
 });
 
 test('rpc bridge verifies event.source, tracks hostContext maxHeight, and accurately computes canPreview', async () => {
@@ -174,6 +186,29 @@ test('rpc bridge verifies event.source, tracks hostContext maxHeight, and accura
   assert.equal(bridge.hasConversationSurface(), false);
   assert.equal(bridge.canPreview(), false);
   assert.equal(bridge.getMaxInlineHeight(800), 540);
+
+  // Hosts lifting the 800px inline clamp (Antigravity v2.41+) should be honored up to a safe ceiling,
+  // while invalid/too-small host values fall back to the default.
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/host-context-changed',
+    params: { containerDimensions: { maxHeight: 1280.9 } },
+  });
+  assert.equal(bridge.getMaxInlineHeight(800), 1280);
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/host-context-changed',
+    params: { containerDimensions: { maxHeight: 999999 } },
+  });
+  assert.equal(bridge.getMaxInlineHeight(800), 4096);
+
+  env.emitWindowMessage({
+    jsonrpc: '2.0',
+    method: 'ui/notifications/host-context-changed',
+    params: { containerDimensions: { maxHeight: 80 } },
+  });
+  assert.equal(bridge.getMaxInlineHeight(800), 800);
 
   emitToolResult(env, { items: [] });
   assert.deepEqual(JSON.parse(JSON.stringify(receivedResult)), { structuredContent: { items: [] } });

@@ -325,7 +325,7 @@ function createBridge(options = {}) {
   function getMaxInlineHeight(fallback = 800) {
     const raw = hostContext && hostContext.containerDimensions && hostContext.containerDimensions.maxHeight;
     if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 150) {
-      return Math.min(fallback, Math.floor(raw));
+      return Math.min(Math.max(fallback, 4096), Math.floor(raw));
     }
     return fallback;
   }

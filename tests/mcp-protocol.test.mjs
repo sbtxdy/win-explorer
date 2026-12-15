@@ -75,7 +75,12 @@ test('MCP stdio server handles handshake, tools, resources, validation, and drai
       properties: { path: { type: 'string' }, note: { type: 'string' } },
       required: ['path'],
     });
-    assert.ok(toolNames.includes('open_explorer_browser'));
+    const openBrowser = toolsRes.result.tools.find((tool) => tool.name === 'open_explorer_browser');
+    assert.ok(openBrowser);
+    assert.deepEqual(openBrowser._meta['com.google.antigravity/ui'].entrypoints, [
+      { type: 'aux_pane', title: '文件浏览器', hideFloatingComposer: true },
+      { type: 'global', title: '文件浏览器' },
+    ]);
     assert.ok(toolNames.includes('open_terminal'));
 
     const resList = await srv.request('resources/list');

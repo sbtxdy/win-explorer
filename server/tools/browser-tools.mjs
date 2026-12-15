@@ -766,7 +766,7 @@ export const BROWSER_TOOLS = [
         ui: { resourceUri: APP_URI },
         'com.google.antigravity/ui': {
           entrypoints: [
-            { type: 'aux_pane', title: '文件浏览器' },
+            { type: 'aux_pane', title: '文件浏览器', hideFloatingComposer: true },
             { type: 'global', title: '文件浏览器' },
           ],
         },

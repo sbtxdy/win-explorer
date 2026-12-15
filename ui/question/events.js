@@ -1,3 +1,9 @@
+function buildAnswerContextLabel(cardTitle) {
+  const title = typeof cardTitle === 'string' ? cardTitle.trim() : '';
+  const raw = title ? `回答：${title}` : '提问卡片回答';
+  return raw.length > 48 ? `${raw.slice(0, 45)}…` : raw;
+}
+
 async function deliverAnswer(mode, formattedText) {
   const caps = rpc.getHostCapabilities();
   const content = [{ type: 'text', text: formattedText }];
@@ -15,7 +21,11 @@ async function deliverAnswer(mode, formattedText) {
   if (state.disposed) throw new Error('界面资源已卸载');
   if (caps.updateModelContext) {
     try {
-      const response = await rpc.sendRequest('ui/update-model-context', { content });
+      const label = buildAnswerContextLabel(state.card?.title);
+      const contextContent = [
+        { type: 'text', text: formattedText, _meta: { 'com.google.antigravity/ui': { label } } },
+      ];
+      const response = await rpc.sendRequest('ui/update-model-context', { content: contextContent });
       if (!response?.isError) {
         return { deliveredVia: 'context', messageUnconfirmed };
       }

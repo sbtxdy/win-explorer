@@ -722,12 +722,21 @@ function createActions({ rpc, notify }) {
     }
   }
 
+  function buildContextPillLabel(items) {
+    const first = items[0];
+    const base = (first && (first.name || getBaseName(first.path) || first.path)) || '文件';
+    const head = first && first.location ? `${base}#${first.location}` : base;
+    const clipped = head.length > 44 ? `${head.slice(0, 41)}…` : head;
+    return items.length === 1 ? clipped : `${clipped} 等 ${items.length} 项`;
+  }
+
   async function pushModelContext(items, sourceLabel) {
     const text = items.length === 1
       ? `用户从${sourceLabel}引用了${items[0].isDirectory ? '目录' : '文件'}：${formatItemRef(items[0])}`
       : `用户从${sourceLabel}引用了 ${items.length} 个路径：\n${items.map((it) => `- ${formatItemRef(it)}`).join('\n')}`;
+    const label = buildContextPillLabel(items);
     const result = await rpc.sendRequest('ui/update-model-context', {
-      content: [{ type: 'text', text }],
+      content: [{ type: 'text', text, _meta: { 'com.google.antigravity/ui': { label } } }],
     });
     if (result?.isError) throw new Error('当前对话暂不支持引用文件，请稍后重试');
   }
