@@ -34,7 +34,7 @@ async function handleShowFilesInline(args, { stateStore, shell }) {
   const missingItems = inlineData.items.filter(
     (it) => !it.exists && (!it.status || it.status.key !== 'deleted')
   );
-  const limitCap = inlineData.sourceMode === 'directory' ? 80 : 200;
+  const limitCap = 200;
   const truncatedNotice = inlineData.omittedCount > 0
     ? inlineData.sourceMode === 'directory' && Number.isInteger(inlineData.totalCount)
       ? `（目录共 ${inlineData.totalCount} 项，已达 ${limitCap} 项上限，另省略 ${inlineData.omittedCount} 项）`
@@ -119,7 +119,11 @@ async function refreshInlineFiles({ paths, directory, mode, git, gitBase }, { sh
     const timeoutMs = getRemoteProbeTimeoutMs(p, knownDrives, REMOTE_ACTION_TIMEOUT_MS);
     return inspectFilePathAsync(p, { timeoutMs });
   });
-  await annotateItemsWithGit(items, { base: typeof gitBase === 'string' ? gitBase.trim() : '', knownDrives });
+  await annotateItemsWithGit(items, {
+    base: typeof gitBase === 'string' ? gitBase.trim() : '',
+    knownDrives,
+    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+  });
   return {
     content: [{ type: 'text', text: `已刷新 ${items.length} 项文件信息` }],
     structuredContent: { items },

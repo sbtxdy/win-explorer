@@ -79,8 +79,8 @@ export function validateWindowsEntryName(rawName) {
   if (name === '.' || name === '..') {
     return { ok: false, error: '名称不能为 . 或 ..' };
   }
-  if (name.length > 200) {
-    return { ok: false, error: '名称过长（最多 200 个字符）' };
+  if (name.length > 255) {
+    return { ok: false, error: '名称过长（最多 255 个字符）' };
   }
   if (WIN_ILLEGAL_CHARS.test(name)) {
     return { ok: false, error: '名称不能包含 < > : " / \\ | ? * 或控制字符' };

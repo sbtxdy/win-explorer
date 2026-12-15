@@ -7,6 +7,24 @@ import { IS_WIN, SERVER_DIR, isDirectoryPathAsync } from './paths.mjs';
 
 const WIN_HELPER_SCRIPT = path.join(SERVER_DIR, 'win-shell-helper.ps1');
 
+const FRIENDLY_WIN32_HINTS = [
+  { pattern: /(?:0x80070020|\bcode\s+32)\b/i, hint: '（文件正被其他程序占用）' },
+  { pattern: /(?:0x80070005|\bcode\s+5)\b/i, hint: '（权限不足或拒绝访问）' },
+  { pattern: /(?:0x80070002|0x80070003|\bcode\s+[23])\b/i, hint: '（文件或路径不存在）' },
+  { pattern: /(?:0x800704c7|\bcode\s+1223)\b/i, hint: '（操作已由用户取消）' },
+  { pattern: /(?:\bcode\s+(?:1155|31)|0x80070483)\b/i, hint: '（未找到关联的默认打开程序）' },
+];
+
+export function appendFriendlyWin32Hint(message) {
+  if (typeof message !== 'string' || !message) return message;
+  for (const { pattern, hint } of FRIENDLY_WIN32_HINTS) {
+    if (pattern.test(message)) {
+      return message.includes(hint) ? message : `${message}${hint}`;
+    }
+  }
+  return message;
+}
+
 function logShellWarn(msg) {
   process.stderr.write(`[win-explorer:shell] ${msg}\n`);
 }
@@ -152,7 +170,7 @@ export class WinShellWorker {
             clearTimeout(entry.timer);
             if (msg.ok) entry.resolve(msg);
             else {
-              const helperErr = new Error(msg.error || 'Win32 Shell helper error');
+              const helperErr = new Error(appendFriendlyWin32Hint(msg.error || 'Win32 Shell helper error'));
               helperErr.fromHelper = true;
               entry.reject(helperErr);
             }
@@ -419,7 +437,15 @@ async function probeWindowsDrives() {
     try {
       const res = await winShell.send('get_drives', {}, 3000);
       if (Array.isArray(res.drives)) {
-        cachedDrives = res.drives;
+        const drives = res.drives;
+        if (res.knownFolders && typeof res.knownFolders === 'object' && !Array.isArray(res.knownFolders)) {
+          Object.defineProperty(drives, 'knownFolders', {
+            value: res.knownFolders,
+            enumerable: false,
+            configurable: true,
+          });
+        }
+        cachedDrives = drives;
         cachedDrivesAt = Date.now();
         cachedDrivesSource = 'win_shell';
         return cachedDrives;
@@ -579,6 +605,60 @@ export async function moveToRecycleBin(paths) {
 }
 
 const activePickerProcesses = new Set();
+let activePickerSession = null;
+
+function attachPickerSubscriber(session, signal) {
+  const token = Symbol('picker-subscriber');
+  session.subscribers.add(token);
+
+  if (!signal || typeof signal.addEventListener !== 'function') {
+    const cleanup = () => {
+      session.subscribers.delete(token);
+    };
+    session.promise.then(cleanup, cleanup);
+    return session.promise;
+  }
+
+  return new Promise((resolve, reject) => {
+    let done = false;
+    const onAbort = () => {
+      if (done) return;
+      done = true;
+      if (typeof signal.removeEventListener === 'function') {
+        signal.removeEventListener('abort', onAbort);
+      }
+      session.subscribers.delete(token);
+      if (session.subscribers.size === 0) {
+        session.abortIfEmpty();
+      }
+      resolve({ cancelled: true, paths: [] });
+    };
+
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) {
+      signal.removeEventListener('abort', onAbort);
+      onAbort();
+      return;
+    }
+
+    session.promise.then(
+      (value) => {
+        if (done) return;
+        done = true;
+        signal.removeEventListener('abort', onAbort);
+        session.subscribers.delete(token);
+        resolve(value);
+      },
+      (err) => {
+        if (done) return;
+        done = true;
+        signal.removeEventListener('abort', onAbort);
+        session.subscribers.delete(token);
+        reject(err);
+      }
+    );
+  });
+}
 
 export function disposeActivePickers() {
   for (const child of activePickerProcesses) {
@@ -589,11 +669,13 @@ export function disposeActivePickers() {
     }
   }
   activePickerProcesses.clear();
+  activePickerSession = null;
 }
 
 export function pickLocalFiles({
   multiple = true,
   title = '选择本地文件',
+  initialDir = '',
   timeoutMs = 175000,
   spawnImpl = spawn,
   signal = null,
@@ -602,11 +684,13 @@ export function pickLocalFiles({
   if (signal?.aborted) {
     return Promise.resolve({ cancelled: true, paths: [] });
   }
+  if (activePickerSession) {
+    return attachPickerSubscriber(activePickerSession, signal);
+  }
+  const normalizedInitialDir = typeof initialDir === 'string' ? initialDir.trim() : '';
   const script = [
     "$ErrorActionPreference = 'Stop'",
-    '$parentWatchPid = 0',
-    'if ($env:WIN_EXPLORER_PARENT_PID -and [int]::TryParse($env:WIN_EXPLORER_PARENT_PID, [ref]$parentWatchPid) -and $parentWatchPid -gt 0 -and $parentWatchPid -ne $PID) {',
-    "  Add-Type -Language CSharp -TypeDefinition @'",
+    "Add-Type -Language CSharp -TypeDefinition @'",
     'using System;',
     'using System.Diagnostics;',
     'using System.Runtime.InteropServices;',
@@ -618,6 +702,18 @@ export function pickLocalFiles({
     '  private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);',
     '  [DllImport("kernel32.dll", SetLastError = true)]',
     '  private static extern bool CloseHandle(IntPtr hObject);',
+    '  [DllImport("user32.dll")]',
+    '  private static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);',
+    '  [DllImport("user32.dll")]',
+    '  private static extern bool SetProcessDPIAware();',
+    '  public static void EnableDpiAwareness() {',
+    '    try {',
+    '      if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return;',
+    '    } catch {}',
+    '    try {',
+    '      SetProcessDPIAware();',
+    '    } catch {}',
+    '  }',
     '  public static void Start(int parentPid) {',
     '    if (parentPid <= 0 || parentPid == Process.GetCurrentProcess().Id) return;',
     '    Thread t = new Thread(() => {',
@@ -642,22 +738,31 @@ export function pickLocalFiles({
     '  }',
     '}',
     "'@",
+    '[WinExplorerPickerWatchdog]::EnableDpiAwareness()',
+    '$parentWatchPid = 0',
+    'if ($env:WIN_EXPLORER_PARENT_PID -and [int]::TryParse($env:WIN_EXPLORER_PARENT_PID, [ref]$parentWatchPid) -and $parentWatchPid -gt 0 -and $parentWatchPid -ne $PID) {',
     '  [WinExplorerPickerWatchdog]::Start($parentWatchPid)',
     '}',
     'Add-Type -AssemblyName System.Windows.Forms',
+    'Add-Type -AssemblyName System.Drawing',
     '[System.Windows.Forms.Application]::EnableVisualStyles()',
     '$dlg = New-Object System.Windows.Forms.OpenFileDialog',
     `$dlg.Multiselect = $${multiple ? 'true' : 'false'}`,
     '$dlg.CheckFileExists = $true',
     '$dlg.DereferenceLinks = $true',
     'if ($env:WIN_EXPLORER_PICKER_TITLE) { $dlg.Title = $env:WIN_EXPLORER_PICKER_TITLE }',
+    'if ($env:WIN_EXPLORER_PICKER_INITIAL_DIR -and (Test-Path -LiteralPath $env:WIN_EXPLORER_PICKER_INITIAL_DIR -PathType Container)) { $dlg.InitialDirectory = $env:WIN_EXPLORER_PICKER_INITIAL_DIR }',
     '$owner = New-Object System.Windows.Forms.Form',
     '$owner.TopMost = $true',
-    '$owner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen',
+    '$owner.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual',
     '$owner.ShowInTaskbar = $false',
     '$owner.Opacity = 0',
     '$owner.Width = 1',
     '$owner.Height = 1',
+    '$wa = [System.Windows.Forms.Screen]::FromPoint([System.Windows.Forms.Cursor]::Position).WorkingArea',
+    '$cx = $wa.Left + [int]($wa.Width / 2)',
+    '$cy = $wa.Top + [int]($wa.Height / 2)',
+    '$owner.Location = New-Object System.Drawing.Point($cx, $cy)',
     'try {',
     '  $owner.Show()',
     '  $owner.Activate()',
@@ -676,56 +781,76 @@ export function pickLocalFiles({
     '}',
   ].join('\n');
   const encodedCommand = Buffer.from(script, 'utf16le').toString('base64');
+  const env = {
+    ...process.env,
+    WIN_EXPLORER_PICKER_TITLE: title || '选择本地文件',
+    WIN_EXPLORER_PARENT_PID: String(process.pid),
+  };
+  if (normalizedInitialDir) {
+    env.WIN_EXPLORER_PICKER_INITIAL_DIR = normalizedInitialDir;
+  } else {
+    delete env.WIN_EXPLORER_PICKER_INITIAL_DIR;
+  }
 
-  return new Promise((resolve, reject) => {
-    const child = spawnImpl(
-      'powershell.exe',
-      [
-        '-NoLogo',
-        '-NoProfile',
-        '-NonInteractive',
-        '-STA',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-EncodedCommand',
-        encodedCommand,
-      ],
-      {
-        stdio: ['ignore', 'pipe', 'pipe'],
-        windowsHide: true,
-        env: {
-          ...process.env,
-          WIN_EXPLORER_PICKER_TITLE: title || '选择本地文件',
-          WIN_EXPLORER_PARENT_PID: String(process.pid),
-        },
-      }
-    );
-    activePickerProcesses.add(child);
+  let settled = false;
+  let session = null;
+  let cancelChild = () => {};
+  const clearActivePicker = () => {
+    if (activePickerSession === session) {
+      activePickerSession = null;
+    }
+  };
+
+  const pickerPromise = new Promise((resolve, reject) => {
+    let child = null;
     let stdout = '';
     let stderr = '';
-    let settled = false;
     let timer = null;
 
     const finish = (err, value) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (signal && typeof signal.removeEventListener === 'function') {
-        signal.removeEventListener('abort', onAbort);
-      }
-      activePickerProcesses.delete(child);
+      if (child) activePickerProcesses.delete(child);
+      clearActivePicker();
       if (err) reject(err);
       else resolve(value);
     };
 
-    const onAbort = () => {
+    cancelChild = () => {
       try {
-        if (!child.killed) child.kill();
+        if (child && !child.killed) child.kill();
       } catch {
         // Ignore kill error.
       }
       finish(null, { cancelled: true, paths: [] });
     };
+
+    try {
+      child = spawnImpl(
+        'powershell.exe',
+        [
+          '-NoLogo',
+          '-NoProfile',
+          '-NonInteractive',
+          '-STA',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-EncodedCommand',
+          encodedCommand,
+        ],
+        {
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+          env,
+        }
+      );
+    } catch (err) {
+      finish(err);
+      return;
+    }
+
+    activePickerProcesses.add(child);
 
     timer = setTimeout(() => {
       try {
@@ -735,14 +860,6 @@ export function pickLocalFiles({
       }
       finish(new Error('文件选择弹窗已超时'));
     }, timeoutMs);
-
-    if (signal && typeof signal.addEventListener === 'function') {
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-    if (signal?.aborted) {
-      onAbort();
-      return;
-    }
 
     child.stdout.on('data', (chunk) => {
       stdout += chunk.toString('utf8');
@@ -769,4 +886,15 @@ export function pickLocalFiles({
       finish(new Error(stderr.trim() || `文件选择进程异常退出 (${code})`));
     });
   });
+
+  session = {
+    promise: pickerPromise,
+    subscribers: new Set(),
+    abortIfEmpty: () => cancelChild(),
+  };
+
+  if (!settled) {
+    activePickerSession = session;
+  }
+  return attachPickerSubscriber(session, signal);
 }

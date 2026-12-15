@@ -168,14 +168,47 @@ public static class WinExplorerNative {
     );
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-    public static extern IntPtr ShellExecuteW(
-        IntPtr hwnd,
-        string lpOperation,
-        string lpFile,
-        string lpParameters,
-        string lpDirectory,
-        int nShowCmd
+    public static extern int SHGetKnownFolderPath(
+        [In] ref Guid rfid,
+        uint dwFlags,
+        IntPtr hToken,
+        out IntPtr ppszPath
     );
+
+    [DllImport("ole32.dll")]
+    public static extern void CoTaskMemFree(IntPtr pv);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct SHELLEXECUTEINFOW {
+        public int cbSize;
+        public uint fMask;
+        public IntPtr hwnd;
+        [MarshalAs(UnmanagedType.LPWStr)] public string lpVerb;
+        [MarshalAs(UnmanagedType.LPWStr)] public string lpFile;
+        [MarshalAs(UnmanagedType.LPWStr)] public string lpParameters;
+        [MarshalAs(UnmanagedType.LPWStr)] public string lpDirectory;
+        public int nShow;
+        public IntPtr hInstApp;
+        public IntPtr lpIDList;
+        [MarshalAs(UnmanagedType.LPWStr)] public string lpClass;
+        public IntPtr hkeyClass;
+        public uint dwHotKey;
+        public IntPtr hIconOrMonitor;
+        public IntPtr hProcess;
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool ShellExecuteExW(ref SHELLEXECUTEINFOW lpExecInfo);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct OPENASINFO {
+        [MarshalAs(UnmanagedType.LPWStr)] public string pcszFile;
+        [MarshalAs(UnmanagedType.LPWStr)] public string pcszClass;
+        public uint oaifInFlags;
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    public static extern int SHOpenWithDialog(IntPtr hwndParent, ref OPENASINFO oai);
 
     [DllImport("kernel32.dll")]
     public static extern uint GetLogicalDrives();
@@ -255,6 +288,25 @@ public static class WinExplorerNative {
         IntPtr hTemplateFile
     );
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr CreateWindowExW(
+        uint dwExStyle,
+        string lpClassName,
+        string lpWindowName,
+        uint dwStyle,
+        int x,
+        int y,
+        int nWidth,
+        int nHeight,
+        IntPtr hWndParent,
+        IntPtr hMenu,
+        IntPtr hInstance,
+        IntPtr lpParam
+    );
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern uint RegisterClipboardFormatW(string lpszFormat);
+
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool OpenClipboard(IntPtr hWnd);
 
@@ -288,13 +340,29 @@ public static class WinExplorerNative {
     public const int ASFW_ANY = -1;
     public const int SW_SHOWNORMAL = 1;
     public const int SW_RESTORE = 9;
+    public const uint SEE_MASK_NOASYNC = 0x00000100;
+    public const uint SEE_MASK_FLAG_NO_UI = 0x00000400;
+    public const uint OAIF_ALLOW_REGISTRATION = 0x00000001;
+    public const uint OAIF_EXEC = 0x00000004;
     private const uint CF_HDROP = 15;
     private const uint GMEM_MOVEABLE = 0x0002;
     private const uint GMEM_ZEROINIT = 0x0040;
+    private const uint DROPEFFECT_COPY = 1;
+    private const uint KF_FLAG_DEFAULT = 0;
+
+    private static readonly IntPtr HWND_MESSAGE = new IntPtr(-3);
+    private static IntPtr _clipboardHwnd = IntPtr.Zero;
+    private static bool _clipboardHwndInitialized = false;
+    private static uint _cfPreferredDropEffect = 0;
+
+    private static readonly Guid FOLDERID_Desktop = new Guid("B4BFCC3A-DB2C-424C-B029-7FE99A87C641");
+    private static readonly Guid FOLDERID_Downloads = new Guid("374DE290-123F-4565-9164-39C4925E467B");
+    private static readonly Guid FOLDERID_Documents = new Guid("FDD39AD0-238F-46AF-ADB4-6C85480369C7");
 
     public const uint DRIVE_REMOVABLE = 2;
     public const uint DRIVE_FIXED = 3;
     public const uint DRIVE_REMOTE = 4;
+    public const uint DRIVE_CDROM = 5;
     public const uint DRIVE_RAMDISK = 6;
 
     public const uint INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF;
@@ -581,10 +649,36 @@ public static class WinExplorerNative {
         return new FileStream(handle, FileAccess.Read);
     }
 
+    public static IntPtr GetClipboardOwnerHwnd() {
+        if (!_clipboardHwndInitialized) {
+            _clipboardHwndInitialized = true;
+            try {
+                IntPtr hwnd = CreateWindowExW(
+                    0,
+                    "STATIC",
+                    "WinExplorerClipboardOwner",
+                    0,
+                    0, 0, 0, 0,
+                    HWND_MESSAGE,
+                    IntPtr.Zero,
+                    IntPtr.Zero,
+                    IntPtr.Zero
+                );
+                if (hwnd != IntPtr.Zero) {
+                    _clipboardHwnd = hwnd;
+                }
+            } catch {
+                _clipboardHwnd = IntPtr.Zero;
+            }
+        }
+        return _clipboardHwnd;
+    }
+
     private static void OpenClipboardWithRetry(int maxAttempts, int delayMs) {
+        IntPtr owner = GetClipboardOwnerHwnd();
         int lastErr = 0;
         for (int i = 0; i < maxAttempts; i++) {
-            if (OpenClipboard(IntPtr.Zero)) return;
+            if (OpenClipboard(owner)) return;
             lastErr = Marshal.GetLastWin32Error();
             if (i + 1 < maxAttempts) {
                 System.Threading.Thread.Sleep(delayMs);
@@ -637,20 +731,44 @@ public static class WinExplorerNative {
             offset += 2;
         }
 
-        IntPtr hGlobal = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, (UIntPtr)totalBytes);
-        if (hGlobal == IntPtr.Zero) {
+        IntPtr hDrop = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, (UIntPtr)totalBytes);
+        if (hDrop == IntPtr.Zero) {
             throw new Win32Exception(Marshal.GetLastWin32Error());
         }
-        bool ownsHGlobal = true;
+        IntPtr hEffect = IntPtr.Zero;
+        bool ownsDropHGlobal = true;
+        bool ownsEffectHGlobal = false;
         try {
-            IntPtr ptr = GlobalLock(hGlobal);
+            IntPtr ptr = GlobalLock(hDrop);
             if (ptr == IntPtr.Zero) {
                 throw new Win32Exception(Marshal.GetLastWin32Error());
             }
             try {
                 Marshal.Copy(payload, 0, ptr, totalBytes);
             } finally {
-                GlobalUnlock(hGlobal);
+                GlobalUnlock(hDrop);
+            }
+
+            if (_cfPreferredDropEffect == 0) {
+                _cfPreferredDropEffect = RegisterClipboardFormatW("Preferred DropEffect");
+            }
+            if (_cfPreferredDropEffect != 0) {
+                hEffect = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, (UIntPtr)4);
+                if (hEffect != IntPtr.Zero) {
+                    ownsEffectHGlobal = true;
+                    IntPtr effectPtr = GlobalLock(hEffect);
+                    if (effectPtr != IntPtr.Zero) {
+                        try {
+                            Marshal.WriteInt32(effectPtr, (int)DROPEFFECT_COPY);
+                        } finally {
+                            GlobalUnlock(hEffect);
+                        }
+                    } else {
+                        GlobalFree(hEffect);
+                        hEffect = IntPtr.Zero;
+                        ownsEffectHGlobal = false;
+                    }
+                }
             }
 
             OpenClipboardWithRetry(8, 80);
@@ -658,16 +776,24 @@ public static class WinExplorerNative {
                 if (!EmptyClipboard()) {
                     throw new Win32Exception(Marshal.GetLastWin32Error());
                 }
-                if (SetClipboardData(CF_HDROP, hGlobal) == IntPtr.Zero) {
+                if (SetClipboardData(CF_HDROP, hDrop) == IntPtr.Zero) {
                     throw new Win32Exception(Marshal.GetLastWin32Error());
                 }
-                ownsHGlobal = false;
+                ownsDropHGlobal = false;
+                if (_cfPreferredDropEffect != 0 && hEffect != IntPtr.Zero) {
+                    if (SetClipboardData(_cfPreferredDropEffect, hEffect) != IntPtr.Zero) {
+                        ownsEffectHGlobal = false;
+                    }
+                }
             } finally {
                 CloseClipboard();
             }
         } finally {
-            if (ownsHGlobal) {
-                GlobalFree(hGlobal);
+            if (ownsDropHGlobal && hDrop != IntPtr.Zero) {
+                GlobalFree(hDrop);
+            }
+            if (ownsEffectHGlobal && hEffect != IntPtr.Zero) {
+                GlobalFree(hEffect);
             }
         }
     }
@@ -712,11 +838,39 @@ public static class WinExplorerNative {
         return "";
     }
 
+    public static string GetKnownFolderPath(string kind) {
+        if (string.IsNullOrWhiteSpace(kind)) return "";
+        Guid rfid;
+        string k = kind.Trim().ToLowerInvariant();
+        if (k == "desktop") {
+            rfid = FOLDERID_Desktop;
+        } else if (k == "downloads") {
+            rfid = FOLDERID_Downloads;
+        } else if (k == "documents") {
+            rfid = FOLDERID_Documents;
+        } else {
+            return "";
+        }
+        IntPtr ptr = IntPtr.Zero;
+        try {
+            int hr = SHGetKnownFolderPath(ref rfid, KF_FLAG_DEFAULT, IntPtr.Zero, out ptr);
+            if (hr < 0 || ptr == IntPtr.Zero) return "";
+            string resolved = Marshal.PtrToStringUni(ptr);
+            return string.IsNullOrWhiteSpace(resolved) ? "" : resolved;
+        } catch {
+            return "";
+        } finally {
+            if (ptr != IntPtr.Zero) {
+                CoTaskMemFree(ptr);
+            }
+        }
+    }
+
     public static string[] ListDrivesCompact() {
         uint mask = GetLogicalDrives();
         List<string> list = new List<string>();
-        // C: (2) through Z: (25)
-        for (int i = 2; i < 26; i++) {
+        // A: (0) through Z: (25)
+        for (int i = 0; i < 26; i++) {
             if ((mask & (1u << i)) == 0) continue;
             char letter = (char)('A' + i);
             string root = letter + ":\\";
@@ -726,9 +880,14 @@ public static class WinExplorerNative {
             } else if (dt == DRIVE_RAMDISK) {
                 list.Add(letter + "|ramdisk|" + GetVolumeLabelSafe(root));
             } else if (dt == DRIVE_REMOVABLE) {
-                // Local removable check avoids empty card reader slots
+                // Local removable check avoids empty floppy or card reader slots
                 if (Directory.Exists(root)) {
                     list.Add(letter + "|removable|" + GetVolumeLabelSafe(root));
+                }
+            } else if (dt == DRIVE_CDROM) {
+                // Only expose optical drives with mounted media
+                if (Directory.Exists(root)) {
+                    list.Add(letter + "|cdrom|" + GetVolumeLabelSafe(root));
                 }
             } else if (dt == DRIVE_REMOTE) {
                 // Avoid blocking I/O on offline mapped network drives
@@ -738,33 +897,85 @@ public static class WinExplorerNative {
         return list.ToArray();
     }
 
+    public static int HResultFromWin32(int err) {
+        if (err <= 0) return err;
+        return unchecked((int)(0x80070000u | ((uint)err & 0xFFFFu)));
+    }
+
+    public static long ShellExecuteNoUi(string verb, string file, string parameters, string workDir, int nShow, out int win32Error) {
+        win32Error = 0;
+        SHELLEXECUTEINFOW sei = new SHELLEXECUTEINFOW();
+        sei.cbSize = Marshal.SizeOf(typeof(SHELLEXECUTEINFOW));
+        sei.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
+        sei.hwnd = IntPtr.Zero;
+        sei.lpVerb = verb;
+        sei.lpFile = file;
+        sei.lpParameters = parameters;
+        sei.lpDirectory = workDir;
+        sei.nShow = nShow;
+        bool ok = ShellExecuteExW(ref sei);
+        int err = ok ? 0 : Marshal.GetLastWin32Error();
+        if (sei.hProcess != IntPtr.Zero) {
+            CloseHandle(sei.hProcess);
+        }
+        long hInst = sei.hInstApp.ToInt64();
+        if (ok) {
+            return hInst > 32 ? hInst : 33;
+        }
+        win32Error = err;
+        if (hInst > 0 && hInst <= 32) {
+            return hInst;
+        }
+        if (err > 0) {
+            return err <= 32 ? err : HResultFromWin32(err);
+        }
+        return 0;
+    }
+
     public static long OpenItem(string path, string workDir, out string mode) {
         string shellPath = ToShellPath(path);
         string shellWorkDir = string.IsNullOrWhiteSpace(workDir) ? null : ToShellPath(workDir);
         AllowSetForegroundWindow(ASFW_ANY);
-        long rc = ShellExecuteW(IntPtr.Zero, null, shellPath, null, shellWorkDir, SW_SHOWNORMAL).ToInt64();
+        int win32Error;
+        long rc = ShellExecuteNoUi(null, shellPath, null, shellWorkDir, SW_SHOWNORMAL, out win32Error);
         if (rc > 32) {
             mode = "shell_open";
             return rc;
         }
-        // SE_ERR_NOASSOC (31) or SE_ERR_ASSOCINCOMPLETE (27): open Windows "Open With" dialog.
-        if (rc == 31 || rc == 27) {
+        // ERROR_NO_ASSOCIATION (1155), SE_ERR_NOASSOC (31), or SE_ERR_ASSOCINCOMPLETE (27):
+        // launch Windows "Open With" dialog on a dedicated background STA thread so the
+        // persistent STA worker never blocks or hits the 10s helper timeout while the dialog is open.
+        if (win32Error == 1155 || rc == 31 || rc == 27) {
             AllowSetForegroundWindow(ASFW_ANY);
-            long rcAs = ShellExecuteW(IntPtr.Zero, "openas", shellPath, null, shellWorkDir, SW_SHOWNORMAL).ToInt64();
-            if (rcAs > 32) {
-                mode = "openas";
-                return rcAs;
-            }
-            AllowSetForegroundWindow(ASFW_ANY);
-            long rcDll = ShellExecuteW(IntPtr.Zero, "open", "rundll32.exe", "shell32.dll,OpenAs_RunDLL " + shellPath, shellWorkDir, SW_SHOWNORMAL).ToInt64();
-            if (rcDll > 32) {
-                mode = "openas";
-                return rcDll;
-            }
-            mode = "error";
-            return rcDll;
+            string openAsTarget = shellPath;
+            Thread openWithThread = new Thread(() => {
+                try {
+                    AllowSetForegroundWindow(ASFW_ANY);
+                    OPENASINFO oai = new OPENASINFO();
+                    oai.pcszFile = openAsTarget;
+                    oai.pcszClass = null;
+                    oai.oaifInFlags = OAIF_ALLOW_REGISTRATION | OAIF_EXEC;
+                    SHOpenWithDialog(IntPtr.Zero, ref oai);
+                } catch {
+                    // Non-fatal: dialog cancelled or failed on background STA thread.
+                }
+            });
+            openWithThread.SetApartmentState(ApartmentState.STA);
+            openWithThread.IsBackground = true;
+            openWithThread.Start();
+            mode = "openas";
+            return 33;
         }
         mode = "error";
+        if (win32Error == 1223) {
+            return HResultFromWin32(win32Error);
+        }
+        if (win32Error > 32) {
+            return HResultFromWin32(win32Error);
+        }
+        if (win32Error > 0) {
+            return win32Error;
+        }
         return rc;
     }
 
@@ -1143,7 +1354,7 @@ function Focus-ExplorerFolder([string]$folderPath) {
     return $found
 }
 
-function Focus-ExplorerFolderWithRetry([string]$folderPath, [int]$maxRetries = 3, [int]$delayMs = 80) {
+function Focus-ExplorerFolderWithRetry([string]$folderPath, [int]$maxRetries = 2, [int]$delayMs = 40) {
     if (Focus-ExplorerFolder $folderPath) { return $true }
     for ($i = 0; $i -lt $maxRetries; $i++) {
         [System.Threading.Thread]::Sleep($delayMs)
@@ -1153,14 +1364,24 @@ function Focus-ExplorerFolderWithRetry([string]$folderPath, [int]$maxRetries = 3
 }
 
 function Invoke-ShellOpen([string]$filePath, $arguments, [string]$workDir) {
-    return [WinExplorerNative]::ShellExecuteW([IntPtr]::Zero, 'open', $filePath, $arguments, $workDir, [WinExplorerNative]::SW_SHOWNORMAL).ToInt64()
+    $win32Err = 0
+    $rc = [WinExplorerNative]::ShellExecuteNoUi('open', $filePath, $arguments, $workDir, [WinExplorerNative]::SW_SHOWNORMAL, [ref]$win32Err)
+    if ($rc -le 32 -and $win32Err -gt 32) {
+        return [long][WinExplorerNative]::HResultFromWin32($win32Err)
+    }
+    return $rc
 }
 
 function Open-ExplorerFolder([string]$folderPath) {
     # Give Explorer the target explicitly; multiple tabs may share the same HWND.
     [WinExplorerNative]::AllowSetForegroundWindow([WinExplorerNative]::ASFW_ANY) | Out-Null
     $rc = Invoke-ShellOpen $folderPath $null $folderPath
-    if ($rc -le 32) { throw ("ShellExecuteW failed with code {0}" -f $rc) }
+    if ($rc -le 32) {
+        if ($rc -lt 0) {
+            throw ("ShellExecuteExW failed with HRESULT 0x{0:X8}" -f ($rc -band 0xFFFFFFFF))
+        }
+        throw ("ShellExecuteExW failed with code {0}" -f $rc)
+    }
     Focus-ExplorerFolderWithRetry $folderPath | Out-Null
 }
 
@@ -1356,11 +1577,44 @@ function Format-WtArgs([string]$dirPath, [string]$wtMode) {
     return '-d "' + $wtDirEscaped + '"'
 }
 
+function Find-WtExe {
+    $cmd = Get-Command 'wt.exe' -CommandType Application -ErrorAction SilentlyContinue
+    if ($null -ne $cmd -and $cmd.Source -and [WinExplorerNative]::FileExists($cmd.Source)) {
+        return $cmd.Source
+    }
+    if ($env:LOCALAPPDATA) {
+        $candidate = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\wt.exe'
+        if ([WinExplorerNative]::FileExists($candidate)) {
+            return $candidate
+        }
+    }
+    return $null
+}
+
+function Find-PwshExe {
+    $cmd = Get-Command 'pwsh.exe' -CommandType Application -ErrorAction SilentlyContinue
+    if ($null -ne $cmd -and $cmd.Source -and [WinExplorerNative]::FileExists($cmd.Source)) {
+        return $cmd.Source
+    }
+    $candidates = @()
+    if ($env:ProgramFiles) {
+        $candidates += (Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe')
+        $candidates += (Join-Path $env:ProgramFiles 'PowerShell\7-preview\pwsh.exe')
+    }
+    if ($env:LOCALAPPDATA) {
+        $candidates += (Join-Path $env:LOCALAPPDATA 'Microsoft\PowerShell\7\pwsh.exe')
+    }
+    foreach ($p in $candidates) {
+        if ($p -and [WinExplorerNative]::FileExists($p)) { return $p }
+    }
+    return $null
+}
+
 function Start-WtInDir([string]$dirPath, [string]$wtMode) {
-    $wt = Get-Command 'wt.exe' -CommandType Application -ErrorAction SilentlyContinue
-    if ($null -eq $wt) { return $false }
+    $wt = Find-WtExe
+    if (-not $wt) { return $false }
     $argStr = Format-WtArgs $dirPath $wtMode
-    $rc = Invoke-ShellOpen $wt.Source $argStr $dirPath
+    $rc = Invoke-ShellOpen $wt $argStr $dirPath
     return ($rc -gt 32)
 }
 
@@ -1370,9 +1624,9 @@ function Start-LiteralProcess([string]$filePath, [string]$workDir) {
 }
 
 function Start-PwshInDir([string]$dirPath) {
-    $pwsh = Get-Command 'pwsh.exe' -CommandType Application -ErrorAction SilentlyContinue
-    if ($null -eq $pwsh) { return $false }
-    return (Start-LiteralProcess $pwsh.Source $dirPath)
+    $pwsh = Find-PwshExe
+    if (-not $pwsh) { return $false }
+    return (Start-LiteralProcess $pwsh $dirPath)
 }
 
 function Format-GitBashCdArg([string]$dirPath) {
@@ -1408,6 +1662,33 @@ function Save-JpegBytes([System.Drawing.Image]$image, [int64]$quality = 85) {
     }
 }
 
+function Invoke-ApplyExifOrientation([System.Drawing.Image]$img) {
+    if ($null -eq $img) { return }
+    try {
+        $propIds = $img.PropertyIdList
+        if ($null -eq $propIds -or -not ($propIds -contains 0x0112)) { return }
+        $prop = $img.GetPropertyItem(0x0112)
+        if ($null -eq $prop -or $null -eq $prop.Value -or $prop.Value.Length -lt 2) { return }
+        $orientation = [System.BitConverter]::ToUInt16($prop.Value, 0)
+        $flipType = [System.Drawing.RotateFlipType]::RotateNoneFlipNone
+        switch ($orientation) {
+            2 { $flipType = [System.Drawing.RotateFlipType]::RotateNoneFlipX }
+            3 { $flipType = [System.Drawing.RotateFlipType]::Rotate180FlipNone }
+            4 { $flipType = [System.Drawing.RotateFlipType]::RotateNoneFlipY }
+            5 { $flipType = [System.Drawing.RotateFlipType]::Rotate90FlipX }
+            6 { $flipType = [System.Drawing.RotateFlipType]::Rotate90FlipNone }
+            7 { $flipType = [System.Drawing.RotateFlipType]::Rotate270FlipX }
+            8 { $flipType = [System.Drawing.RotateFlipType]::Rotate270FlipNone }
+        }
+        if ($flipType -ne [System.Drawing.RotateFlipType]::RotateNoneFlipNone) {
+            $img.RotateFlip($flipType)
+            try { $img.RemovePropertyItem(0x0112) } catch {}
+        }
+    } catch {
+        # Ignore malformed EXIF metadata so valid image pixels still render.
+    }
+}
+
 function New-ImageThumbnailDataUrl([string]$filePath, [int]$maxDim) {
     if ($maxDim -lt 48) { $maxDim = 48 }
     if ($maxDim -gt 1920) { $maxDim = 1920 }
@@ -1418,12 +1699,15 @@ function New-ImageThumbnailDataUrl([string]$filePath, [int]$maxDim) {
     $ms = $null
     try {
         $src = [System.Drawing.Image]::FromStream($fs, $false, $false)
+        $rawW = [int]$src.Width
+        $rawH = [int]$src.Height
+        if ($rawW -le 0 -or $rawH -le 0) { throw 'Invalid image dimensions' }
+        if (([int64]$rawW * [int64]$rawH) -gt $MaxClipboardImagePixels) {
+            throw ('Image dimensions exceed safety limit: ' + $rawW + 'x' + $rawH)
+        }
+        Invoke-ApplyExifOrientation $src
         $origW = [int]$src.Width
         $origH = [int]$src.Height
-        if ($origW -le 0 -or $origH -le 0) { throw 'Invalid image dimensions' }
-        if (([int64]$origW * [int64]$origH) -gt $MaxClipboardImagePixels) {
-            throw ('Image dimensions exceed safety limit: ' + $origW + 'x' + $origH)
-        }
         $scale = 1.0
         $longest = [Math]::Max($origW, $origH)
         if ($longest -gt $maxDim) {
@@ -1588,7 +1872,12 @@ while ($true) {
                     }
                 }
             }
-            Write-B64Response @{ id = $reqId; ok = $true; action = 'get_drives'; drives = $drives }
+            $knownFolders = @{
+                desktop = [WinExplorerNative]::GetKnownFolderPath('desktop')
+                downloads = [WinExplorerNative]::GetKnownFolderPath('downloads')
+                documents = [WinExplorerNative]::GetKnownFolderPath('documents')
+            }
+            Write-B64Response @{ id = $reqId; ok = $true; action = 'get_drives'; drives = $drives; knownFolders = $knownFolders }
             continue
         }
 
@@ -1631,7 +1920,10 @@ while ($true) {
             $openMode = ''
             $rc = [WinExplorerNative]::OpenItem($full, $workDir, [ref]$openMode)
             if ($rc -le 32) {
-                throw ("ShellExecuteW failed with code {0}" -f $rc)
+                if ($rc -lt 0) {
+                    throw ("ShellExecuteExW failed with HRESULT 0x{0:X8}" -f ($rc -band 0xFFFFFFFF))
+                }
+                throw ("ShellExecuteExW failed with code {0}" -f $rc)
             }
             Write-B64Response @{ id = $reqId; ok = $true; action = 'open'; mode = $openMode }
             continue

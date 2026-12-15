@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
@@ -9,6 +10,7 @@ import {
   GitError,
   annotateItemsWithGit,
   assertGitRef,
+  collectWorkingChanges,
   listGitChanges,
   parseNumstat,
   parsePorcelainV2,
@@ -66,8 +68,34 @@ test('git parsers handle porcelain v2, -z numstat renames and unified diffs', ()
   assert.equal(parseUnifiedDiff(diffText, { maxLines: 2 }).truncated, true);
   assert.equal(parseUnifiedDiff('Binary files a/x and b/x differ\n').binary, true);
 
-  for (const ok of ['HEAD~3', 'main...HEAD', 'origin/main', 'v1.0^']) assertGitRef(ok);
-  for (const bad of ['--output=x', 'a b', '-p']) assert.throws(() => assertGitRef(bad), /比较基准格式无效/);
+  for (const ok of ['HEAD~3', 'main...HEAD', 'origin/main', 'v1.0^', '功能/中文分支', 'release/v4.0', 'my.lockfile', 'a'.repeat(200)]) {
+    assertGitRef(ok);
+  }
+  for (const bad of [
+    '--output=x',
+    'a b',
+    '-p',
+    '',
+    'a\tb',
+    'a\nb',
+    'a\x00b',
+    'a\x1fb',
+    'a\x7fb',
+    'a?b',
+    'a*b',
+    'a[b',
+    'a\\b',
+    'a//b',
+    '//main',
+    '.lock',
+    'foo.lock',
+    'a/.lock/b',
+    'a/branch.lock/sub',
+    'refs/heads/main.lock',
+    'a'.repeat(201),
+  ]) {
+    assert.throws(() => assertGitRef(bad), /比较基准格式无效/);
+  }
 });
 
 test('git list mode, auto annotation, diffs and range compare on a real repo', { skip: !hasGit && 'git not installed' }, async () => {
@@ -447,11 +475,11 @@ test('git handles real merge conflicts (@@@ combined diff), Chinese/bracket file
   assert.ok(specialDiff.sections[0].hunks[0].lines.some((l) => l.t === '-' && l.s === '旧内容'));
   assert.ok(specialDiff.sections[0].hunks[0].lines.some((l) => l.t === '+' && l.s === '新中文内容'));
 
-  // 3. Dual staged + unstaged large diffs: stage === 'partial' and shared 2000-line budget allocation.
+  // 3. Dual staged + unstaged large diffs: stage === 'partial' and guaranteed 1000-line floor per section.
   const budgetDir = useTempDir(t, 'win-explorer-git-budget-');
   const gitB = createTestRepo(budgetDir);
 
-  // 3a. Staged uses ~1200 lines (< 2000), unstaged adds another ~1200 lines -> unstaged gets remaining budget & truncated: true.
+  // 3a. Staged has 1200 lines alongside unstaged changes -> staged is capped at 1000 lines and unstaged is guaranteed to display.
   const splitFile = path.join(budgetDir, 'split.txt');
   fs.writeFileSync(splitFile, 'seed\n', 'utf8');
   gitB('add', 'split.txt');
@@ -460,8 +488,7 @@ test('git handles real merge conflicts (@@@ combined diff), Chinese/bracket file
   const stagedLines = ['seed', ...Array.from({ length: 1200 }, (_, i) => `staged-${i}`)];
   fs.writeFileSync(splitFile, `${stagedLines.join('\n')}\n`, 'utf8');
   gitB('add', 'split.txt');
-  const bothLines = [...stagedLines, ...Array.from({ length: 1200 }, (_, i) => `unstaged-${i}`)];
-  fs.writeFileSync(splitFile, `${bothLines.join('\n')}\n`, 'utf8');
+  fs.writeFileSync(splitFile, `${[...stagedLines, 'extra-unstaged-1', 'extra-unstaged-2'].join('\n')}\n`, 'utf8');
 
   const partialList = await listGitChanges(splitFile);
   assert.equal(partialList.items.length, 1);
@@ -472,14 +499,16 @@ test('git handles real merge conflicts (@@@ combined diff), Chinese/bracket file
   assert.equal(splitDiff.clean, false);
   assert.equal(splitDiff.sections.length, 2);
   assert.equal(splitDiff.sections[0].label, '已暂存');
-  assert.equal(splitDiff.sections[0].truncated, false);
-  assert.equal(splitDiff.sections[0].added, 1200);
+  assert.equal(splitDiff.sections[0].truncated, true);
+  assert.ok(splitDiff.sections[0].added > 0 && splitDiff.sections[0].added <= 1000);
   assert.equal(splitDiff.sections[1].label, '未暂存');
-  assert.equal(splitDiff.sections[1].truncated, true);
-  assert.ok(splitDiff.sections[1].hunks.length >= 1, 'unstaged section should receive remaining line budget');
-  assert.ok(splitDiff.sections[1].added > 0 && splitDiff.sections[1].added < 1200);
+  assert.equal(splitDiff.sections[1].truncated, false);
+  assert.equal(splitDiff.sections[1].added, 2);
+  const unstagedTexts = splitDiff.sections[1].hunks[0].lines.map((l) => l.s);
+  assert.ok(unstagedTexts.includes('extra-unstaged-1'));
+  assert.ok(unstagedTexts.includes('extra-unstaged-2'));
 
-  // 3b. Staged alone exceeds 2000 lines -> staged truncated: true and unstaged truncated: true with empty hunks.
+  // 3b. Both staged (>2000) and unstaged (>1000) overflow -> staged capped at 1000 and unstaged gets >=1000 then truncates.
   const overflowFile = path.join(budgetDir, 'overflow.txt');
   fs.writeFileSync(overflowFile, 'seed\n', 'utf8');
   gitB('add', 'overflow.txt');
@@ -488,16 +517,36 @@ test('git handles real merge conflicts (@@@ combined diff), Chinese/bracket file
   const hugeStaged = ['seed', ...Array.from({ length: 2200 }, (_, i) => `big-staged-${i}`)];
   fs.writeFileSync(overflowFile, `${hugeStaged.join('\n')}\n`, 'utf8');
   gitB('add', 'overflow.txt');
-  fs.writeFileSync(overflowFile, `${[...hugeStaged, 'extra-unstaged-1', 'extra-unstaged-2'].join('\n')}\n`, 'utf8');
+  const hugeBoth = [...hugeStaged, ...Array.from({ length: 1200 }, (_, i) => `big-unstaged-${i}`)];
+  fs.writeFileSync(overflowFile, `${hugeBoth.join('\n')}\n`, 'utf8');
 
   const overflowDiff = await readGitDiff({ path: overflowFile });
   assert.equal(overflowDiff.clean, false);
   assert.equal(overflowDiff.sections.length, 2);
   assert.equal(overflowDiff.sections[0].label, '已暂存');
   assert.equal(overflowDiff.sections[0].truncated, true);
+  assert.ok(overflowDiff.sections[0].added > 0 && overflowDiff.sections[0].added <= 1000);
   assert.equal(overflowDiff.sections[1].label, '未暂存');
   assert.equal(overflowDiff.sections[1].truncated, true);
-  assert.deepEqual(overflowDiff.sections[1].hunks, []);
+  assert.ok(overflowDiff.sections[1].hunks.length >= 1, 'unstaged section must receive guaranteed 1000-line floor');
+  assert.ok(overflowDiff.sections[1].added > 0 && overflowDiff.sections[1].added <= 1000);
+
+  // 3c. Single staged-only section still receives the full 2000-line budget.
+  const stagedOnlyFile = path.join(budgetDir, 'staged-only.txt');
+  fs.writeFileSync(stagedOnlyFile, 'seed\n', 'utf8');
+  gitB('add', 'staged-only.txt');
+  gitB('commit', '-qm', 'seed staged-only');
+  fs.writeFileSync(
+    stagedOnlyFile,
+    `${['seed', ...Array.from({ length: 1500 }, (_, i) => `only-staged-${i}`)].join('\n')}\n`,
+    'utf8'
+  );
+  gitB('add', 'staged-only.txt');
+  const singleDiff = await readGitDiff({ path: stagedOnlyFile });
+  assert.equal(singleDiff.sections.length, 1);
+  assert.equal(singleDiff.sections[0].label, '已暂存');
+  assert.equal(singleDiff.sections[0].truncated, false);
+  assert.equal(singleDiff.sections[0].added, 1500);
 });
 
 test('parseUnifiedDiff preserves combined diff prefixes/oldNo and empty context lines, and parsePorcelainV2 drops truncated tails', () => {
@@ -944,4 +993,217 @@ test('listGitChanges range compare returns stats/rename/binary and concurrent an
   ]);
   assert.equal(listFirst.branch, expectedBranch);
   assert.equal(annSecond[0].git?.badge.key, 'modified');
+});
+
+test('parsePorcelainV2 parses oid/ahead/behind and detached HEAD, and parseUnifiedDiff applies 2000-char line cap', () => {
+  const withUpstream = parsePorcelainV2([
+    '# branch.oid 0123456789abcdef0123456789abcdef01234567',
+    '# branch.head 功能/中文分支',
+    '# branch.upstream origin/功能/中文分支',
+    '# branch.ab +4 -2',
+    '',
+  ].join('\0'));
+  assert.equal(withUpstream.branch, '功能/中文分支');
+  assert.equal(withUpstream.oid, '0123456');
+  assert.equal(withUpstream.ahead, 4);
+  assert.equal(withUpstream.behind, 2);
+
+  const syncedZero = parsePorcelainV2([
+    '# branch.oid abcdef1234567890abcdef1234567890abcdef12',
+    '# branch.head main',
+    '# branch.ab +0 -0',
+    '',
+  ].join('\0'));
+  assert.equal(syncedZero.oid, 'abcdef1');
+  assert.equal(syncedZero.ahead, 0);
+  assert.equal(syncedZero.behind, 0);
+
+  const detached = parsePorcelainV2([
+    '# branch.oid fedcba9876543210fedcba9876543210fedcba98',
+    '# branch.head (detached)',
+    '',
+  ].join('\0'));
+  assert.equal(detached.branch, '(detached)');
+  assert.equal(detached.oid, 'fedcba9');
+  assert.equal(detached.ahead, null);
+  assert.equal(detached.behind, null);
+
+  const unborn = parsePorcelainV2([
+    '# branch.oid (initial)',
+    '# branch.head main',
+    '',
+  ].join('\0'));
+  assert.equal(unborn.branch, 'main');
+  assert.equal(unborn.oid, null);
+  assert.equal(unborn.ahead, null);
+  assert.equal(unborn.behind, null);
+
+  const line1500 = 'a'.repeat(1500);
+  const line2100 = 'b'.repeat(2100);
+  const diff = parseUnifiedDiff([
+    'diff --git a/long.txt b/long.txt',
+    '--- a/long.txt',
+    '+++ b/long.txt',
+    '@@ -0,0 +1,2 @@',
+    `+${line1500}`,
+    `+${line2100}`,
+    '',
+  ].join('\n'));
+  assert.equal(diff.hunks[0].lines[0].s, line1500);
+  assert.equal(diff.hunks[0].lines[0].s.length, 1500);
+  assert.equal(diff.hunks[0].lines[1].s, `${'b'.repeat(2000)}…`);
+  assert.equal(diff.hunks[0].lines[1].s.length, 2001);
+});
+
+test('git supports Chinese branches, oid/ahead/behind propagation, 2000-char untracked lines, ETIMEDOUT fallback, and concurrent untracked shallow-copy isolation', {
+  skip: !hasGit && 'git not installed',
+}, async (t) => {
+  const remoteDir = useTempDir(t, 'win-explorer-git-remote-');
+  const dir = useTempDir(t, 'win-explorer-git-wp2a3-');
+  execFileSync('git', ['init', '--bare', '-q'], { cwd: remoteDir, stdio: 'pipe', windowsHide: true });
+  const git = createTestRepo(dir);
+
+  fs.writeFileSync(path.join(dir, 'tracked.txt'), 'init\n', 'utf8');
+  git('add', '.');
+  git('commit', '-qm', 'init');
+  git('checkout', '-qb', '功能/中文分支');
+  git('remote', 'add', 'origin', remoteDir);
+  git('push', '-qu', 'origin', '功能/中文分支');
+
+  // 1 commit ahead of upstream.
+  fs.writeFileSync(path.join(dir, 'tracked.txt'), 'ahead-1\n', 'utf8');
+  git('commit', '-aqm', 'ahead commit');
+  const shortOid = git('rev-parse', '--short=7', 'HEAD').toString('utf8').trim();
+
+  // Working change + untracked file with 1500-char & 2100-char lines.
+  fs.writeFileSync(path.join(dir, 'tracked.txt'), 'ahead-1\nworking-edit\n', 'utf8');
+  const longUntracked = path.join(dir, 'long-lines.txt');
+  fs.writeFileSync(longUntracked, `${'x'.repeat(1500)}\n${'y'.repeat(2100)}\nthird\n`, 'utf8');
+
+  const listed = await listGitChanges(dir);
+  assert.equal(listed.branch, '功能/中文分支');
+  assert.equal(listed.oid, shortOid);
+  assert.equal(listed.ahead, 1);
+  assert.equal(listed.behind, 0);
+  const trackedItem = listed.items.find((it) => it.git.rel === 'tracked.txt');
+  assert.equal(trackedItem.git.oid, shortOid);
+  assert.equal(trackedItem.git.ahead, 1);
+  assert.equal(trackedItem.git.behind, 0);
+
+  const inlineCard = await buildInlineItems({ git: dir });
+  assert.equal(inlineCard.git.branch, '功能/中文分支');
+  assert.equal(inlineCard.git.oid, shortOid);
+  assert.equal(inlineCard.git.ahead, 1);
+  assert.equal(inlineCard.git.behind, 0);
+
+  // Chinese branch name works as gitBase too.
+  const rangeSameBranch = await buildInlineItems({ git: dir, gitBase: '功能/中文分支' });
+  assert.equal(rangeSameBranch.sourceMode, 'git');
+  assert.equal(rangeSameBranch.git.base, '功能/中文分支');
+
+  // Untracked diff respects 2000-char line cap (1500 intact, 2100 clipped to 2000 + '…').
+  const untrackedDiff = await readGitDiff({ path: longUntracked });
+  assert.equal(untrackedDiff.sections[0].hunks[0].lines[0].s, 'x'.repeat(1500));
+  assert.equal(untrackedDiff.sections[0].hunks[0].lines[1].s, `${'y'.repeat(2000)}…`);
+
+  // Concurrent working-tree queries with untracked files must return isolated shallow copies of change objects.
+  const [resA, resB] = await Promise.all([
+    collectWorkingChanges(dir, { countUntracked: true }).then((res) => {
+      const target = res.changes.find((c) => c.rel === 'long-lines.txt');
+      assert.ok(target);
+      assert.equal(target.added, 3);
+      target.added = 99999;
+      target.note = 'mutated-by-first';
+      target.rel = 'polluted.txt';
+      return res;
+    }),
+    collectWorkingChanges(dir, { countUntracked: true }),
+  ]);
+  const bTarget = resB.changes.find((c) => c.rel === 'long-lines.txt');
+  assert.ok(bTarget, 'second concurrent caller must not see mutated rel');
+  assert.equal(bTarget.added, 3, 'second concurrent caller must not see mutated added count');
+  assert.equal(bTarget.note, null, 'second concurrent caller must not see mutated note');
+  assert.notStrictEqual(resA.changes[0], resB.changes[0]);
+
+  // collectWorkingChanges degrades from --untracked-files=all to --untracked-files=normal on ETIMEDOUT.
+  const realNormalStatus = git('status', '--porcelain=v2', '-z', '--untracked-files=normal', '--branch');
+  const origSpawn = childProcess.spawn;
+  const statusModes = [];
+  const spawnMock = t.mock.method(childProcess, 'spawn', (cmd, args, opts) => {
+    if (cmd === 'git' && Array.isArray(args)) {
+      if (args.includes('status')) {
+        const modeArg = args.find((a) => a.startsWith('--untracked-files='));
+        if (modeArg) statusModes.push(modeArg);
+        const fakeChild = new EventEmitter();
+        fakeChild.stdout = new EventEmitter();
+        fakeChild.stderr = new EventEmitter();
+        if (modeArg === '--untracked-files=all') {
+          fakeChild.kill = () => {
+            queueMicrotask(() => fakeChild.emit('close', null));
+          };
+          return fakeChild;
+        }
+        if (modeArg === '--untracked-files=normal') {
+          fakeChild.kill = () => {};
+          queueMicrotask(() => {
+            fakeChild.stdout.emit('data', realNormalStatus);
+            fakeChild.emit('close', 0);
+          });
+          return fakeChild;
+        }
+      }
+      if (args.includes('diff')) {
+        const fakeDiff = new EventEmitter();
+        fakeDiff.stdout = new EventEmitter();
+        fakeDiff.stderr = new EventEmitter();
+        fakeDiff.kill = () => {};
+        queueMicrotask(() => fakeDiff.emit('close', 0));
+        return fakeDiff;
+      }
+    }
+    return origSpawn.call(childProcess, cmd, args, opts);
+  });
+
+  const degraded = await collectWorkingChanges(dir, { branch: true, timeoutMs: 40 });
+  spawnMock.mock.restore();
+  assert.deepEqual(statusModes, ['--untracked-files=all', '--untracked-files=normal']);
+  assert.equal(degraded.branch, '功能/中文分支');
+  assert.equal(degraded.oid, shortOid);
+  assert.ok(degraded.changes.some((c) => c.rel === 'tracked.txt'));
+
+  // Non-ETIMEDOUT failure on first status must rethrow directly without retrying --untracked-files=normal.
+  const errorModes = [];
+  const errSpawnMock = t.mock.method(childProcess, 'spawn', (cmd, args, opts) => {
+    if (cmd === 'git' && Array.isArray(args)) {
+      if (args.includes('status')) {
+        const modeArg = args.find((a) => a.startsWith('--untracked-files='));
+        if (modeArg) errorModes.push(modeArg);
+        const fakeChild = new EventEmitter();
+        fakeChild.stdout = new EventEmitter();
+        fakeChild.stderr = new EventEmitter();
+        fakeChild.kill = () => {};
+        queueMicrotask(() => {
+          fakeChild.stderr.emit('data', Buffer.from('fatal: not a git repository\n'));
+          fakeChild.emit('close', 128);
+        });
+        return fakeChild;
+      }
+      if (args.includes('diff')) {
+        const fakeDiff = new EventEmitter();
+        fakeDiff.stdout = new EventEmitter();
+        fakeDiff.stderr = new EventEmitter();
+        fakeDiff.kill = () => {};
+        queueMicrotask(() => fakeDiff.emit('close', 0));
+        return fakeDiff;
+      }
+    }
+    return origSpawn.call(childProcess, cmd, args, opts);
+  });
+
+  await assert.rejects(
+    () => collectWorkingChanges(dir, { branch: true, timeoutMs: 200 }),
+    (err) => err instanceof GitError && err.code === 'EGIT'
+  );
+  errSpawnMock.mock.restore();
+  assert.deepEqual(errorModes, ['--untracked-files=all']);
 });

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { readImagePreviewDataUrl, readQuickLookPreview, validateWindowsEntryName } from '../server/file-preview.mjs';
 import { readDirectoryEntries } from '../server/fs-browse.mjs';
 import { buildInlineItems } from '../server/inline-card.mjs';
-import { PLUGIN_ROOT, resetRemoteProbeState } from '../server/paths.mjs';
+import { PLUGIN_ROOT, resetRemoteProbeState, samePath } from '../server/paths.mjs';
 import {
   PASTED_IMAGE_RECENT_GRACE_MS,
   inspectPastedImagesCache,
@@ -256,26 +256,26 @@ test('show_files_inline surfaces truncation and omittedCount when exceeding 200 
   assert.equal(dedupRes.content[0].text.includes('省略'), false);
   assert.equal(dedupRes.content[0].text.includes('截断'), false);
 
-  // Directory mode exceeding 80 entries must report totalCount, 80 cap, and omittedCount in model text & structuredContent.
+  // Directory mode exceeding 200 entries must report totalCount, 200 cap, and omittedCount in model text & structuredContent.
   const bigDir = path.join(tmpDir, 'many-files');
   fs.mkdirSync(bigDir);
-  for (let i = 0; i < 85; i += 1) {
+  for (let i = 0; i < 205; i += 1) {
     fs.writeFileSync(path.join(bigDir, `item-${String(i).padStart(3, '0')}.txt`), 'x', 'utf8');
   }
   const dirTruncRes = await handle('show_files_inline', { directory: bigDir });
   assert.equal(dirTruncRes.isError, undefined);
-  assert.equal(dirTruncRes.structuredContent.items.length, 80);
+  assert.equal(dirTruncRes.structuredContent.items.length, 200);
   assert.equal(dirTruncRes.structuredContent.truncated, true);
-  assert.equal(dirTruncRes.structuredContent.totalCount, 85);
+  assert.equal(dirTruncRes.structuredContent.totalCount, 205);
   assert.equal(dirTruncRes.structuredContent.omittedCount, 5);
-  assert.match(dirTruncRes.content[0].text, /目录共 85 项，已达 80 项上限，另省略 5 项/);
+  assert.match(dirTruncRes.content[0].text, /目录共 205 项，已达 200 项上限，另省略 5 项/);
 
   const refreshDirRes = await handle('refresh_inline_files', { directory: bigDir });
-  assert.equal(refreshDirRes.structuredContent.items.length, 80);
+  assert.equal(refreshDirRes.structuredContent.items.length, 200);
   assert.equal(refreshDirRes.structuredContent.truncated, true);
-  assert.equal(refreshDirRes.structuredContent.totalCount, 85);
+  assert.equal(refreshDirRes.structuredContent.totalCount, 205);
   assert.equal(refreshDirRes.structuredContent.omittedCount, 5);
-  assert.match(refreshDirRes.content[0].text, /共 85 项，已截断省略 5 项/);
+  assert.match(refreshDirRes.content[0].text, /共 205 项，已截断省略 5 项/);
 });
 
 test('open_explorer_browser skips directory scan in artifacts mode and falls back on unreadable default dir', async (t) => {
@@ -583,6 +583,10 @@ test('all MCP tool schemas pass recursive Gemini-compatible JSON Schema validati
   assert.equal(optsDesc.includes('{ label'), false);
   assert.equal(filesDesc.includes('{ path'), false);
   assert.match(askCard.description, /禁止空正文提前调用/);
+  assert.match(askCard.description, /1-8 题/);
+  assert.match(askCard.inputSchema.properties.questions.description, /1-8 个问题/);
+  assert.match(askCard.inputSchema.properties.questions.items.properties.id.description, /q1\.\.q8/);
+  assert.match(optsDesc, /2-12 个选项/);
   assert.deepEqual(askCard.annotations, {
     readOnlyHint: true,
     destructiveHint: false,
@@ -1160,6 +1164,11 @@ test('MRU persistence failures degrade gracefully for show_files_inline, open_ex
   h.stateStore.setLastPath = () => {
     throw new Error('lock timed out');
   };
+  if (typeof h.stateStore.setLastPathAsync === 'function') {
+    h.stateStore.setLastPathAsync = async () => {
+      throw new Error('lock timed out');
+    };
+  }
 
   const inlineList = await h.handle('show_files_inline', { paths: [sample] });
   assert.equal(inlineList.isError, undefined);
@@ -1764,11 +1773,25 @@ test('list_directory saveSort merges state lock and degrades gracefully alongsid
     mutateCalls += 1;
     return origMutate(fn);
   };
+  if (typeof h.stateStore.mutateAsync === 'function') {
+    const origMutateAsync = h.stateStore.mutateAsync;
+    h.stateStore.mutateAsync = (fn) => {
+      mutateCalls += 1;
+      return origMutateAsync(fn);
+    };
+  }
   const origSetLastPath = h.stateStore.setLastPath;
   h.stateStore.setLastPath = (p) => {
     setLastPathCalls += 1;
     return origSetLastPath(p);
   };
+  if (typeof h.stateStore.setLastPathAsync === 'function') {
+    const origSetLastPathAsync = h.stateStore.setLastPathAsync;
+    h.stateStore.setLastPathAsync = (p) => {
+      setLastPathCalls += 1;
+      return origSetLastPathAsync(p);
+    };
+  }
 
   const okList = await h.handle('list_directory', {
     path: docsDir,
@@ -1785,6 +1808,11 @@ test('list_directory saveSort merges state lock and degrades gracefully alongsid
   h.stateStore.mutate = () => {
     throw new Error('state lock timed out');
   };
+  if (typeof h.stateStore.mutateAsync === 'function') {
+    h.stateStore.mutateAsync = async () => {
+      throw new Error('state lock timed out');
+    };
+  }
   const degradedList = await h.handle('list_directory', {
     path: docsDir,
     sortBy: 'mtime',
@@ -2408,6 +2436,15 @@ test('show_files_inline normalizes mixed paths/items objects and rejects non-emp
   assert.equal(invalidMixedRes.isError, true);
   assert.equal(invalidMixedRes.structuredContent, undefined);
 
+  // Blank-only paths alongside a valid directory must fall back to directory mode instead of erroring.
+  const blankPathsWithDirRes = await h.handle('show_files_inline', {
+    paths: ['  '],
+    directory: srcDir,
+  });
+  assert.equal(blankPathsWithDirRes.isError, undefined);
+  assert.equal(blankPathsWithDirRes.structuredContent.sourceMode, 'directory');
+  assert.equal(blankPathsWithDirRes.structuredContent.items.length, 5);
+
   // Explicit empty arrays preserve 0-item non-error contract.
   const emptyPathsRes = await h.handle('show_files_inline', { paths: [] });
   assert.equal(emptyPathsRes.isError, undefined);
@@ -2524,4 +2561,100 @@ test('update_browser_prefs and list_directory omit redundant roots, and save_que
   assert.equal(slimRes.structuredContent.saved, true);
   const stateAfterSlim = await h.handle('get_question_state', { cardId });
   assert.equal(stateAfterSlim.structuredContent.draft.answers.q1.text, '后续瘦身草稿');
+});
+
+test('show_files_inline directory mode and refresh_inline_files auto-annotate Git status in a real repo', {
+  skip: !HAS_GIT && 'git not installed',
+}, async (t) => {
+  const repoDir = useTempDir(t);
+  const runGitSync = (...args) => execFileSync('git', [
+    '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'core.autocrlf=false', '-c', 'commit.gpgsign=false', ...args,
+  ], { cwd: repoDir, stdio: 'pipe', windowsHide: true });
+
+  runGitSync('init', '-q');
+  fs.writeFileSync(path.join(repoDir, 'clean.txt'), 'same\n', 'utf8');
+  fs.writeFileSync(path.join(repoDir, 'mod.txt'), 'old\n', 'utf8');
+  runGitSync('add', '.');
+  runGitSync('commit', '-qm', 'init');
+
+  fs.writeFileSync(path.join(repoDir, 'mod.txt'), 'old\nnew-line\n', 'utf8');
+  fs.writeFileSync(path.join(repoDir, 'fresh.txt'), 'hello\nworld\n', 'utf8');
+
+  const h = createToolHarness(repoDir, { drives: SAMPLE_DRIVES });
+  const dirRes = await h.handle('show_files_inline', { directory: repoDir });
+  assert.equal(dirRes.isError, undefined);
+  assert.equal(dirRes.structuredContent.sourceMode, 'directory');
+  const byName = new Map(dirRes.structuredContent.items.map((it) => [it.name, it]));
+  assert.equal(byName.get('mod.txt')?.status?.key, 'modified');
+  assert.equal(byName.get('mod.txt')?.statusFromGit, true);
+  assert.equal(byName.get('mod.txt')?.note, '未暂存');
+  assert.equal(byName.get('mod.txt')?.git?.added, 1);
+  assert.equal(byName.get('fresh.txt')?.status?.key, 'untracked');
+  assert.equal(byName.get('fresh.txt')?.statusFromGit, true);
+  assert.equal(byName.get('fresh.txt')?.git?.added, 2);
+  assert.equal(byName.get('clean.txt')?.status, null);
+  assert.equal(byName.get('clean.txt')?.git, null);
+
+  const refreshRes = await h.handle('refresh_inline_files', { directory: repoDir });
+  assert.equal(refreshRes.isError, undefined);
+  const refreshedMod = refreshRes.structuredContent.items.find((it) => it.name === 'mod.txt');
+  assert.equal(refreshedMod?.status?.key, 'modified');
+  assert.equal(refreshedMod?.git?.added, 1);
+});
+
+test('read_clipboard_files parseTextPaths allows /mnt/<drive> and WSL2 UNC lexical paths while rejecting non-WSL UNC', async (t) => {
+  const tmpDir = useTempDir(t);
+  const sampleFile = path.join(tmpDir, 'wsl-clip.md');
+  fs.writeFileSync(sampleFile, '# wsl clip\n', 'utf8');
+  const driveLetter = sampleFile[0].toLowerCase();
+  const mntPath = `/mnt/${driveLetter}${sampleFile.slice(2).replace(/\\/g, '/')}`;
+
+  const h = createToolHarness(tmpDir, { drives: SAMPLE_DRIVES });
+
+  // 1) /mnt/<drive>/... resolves to the real local file (with and without :line suffix).
+  h.setClipboardMock({ kind: 'text', paths: [], text: `${mntPath}:5`, truncated: false });
+  const mntClip = await h.handle('read_clipboard_files', { parseTextPaths: true });
+  assert.equal(mntClip.structuredContent.kind, 'text_paths');
+  assert.equal(mntClip.structuredContent.items.length, 1);
+  assert.equal(samePath(mntClip.structuredContent.items[0].path, sampleFile), true);
+
+  // 2) \\wsl.localhost\... and //wsl.localhost/... and \\wsl$\... pass lexical & remote checks when present.
+  const origLstat = fs.promises.lstat;
+  const fakeStat = {
+    isDirectory: () => false,
+    isSymbolicLink: () => false,
+    isFile: () => true,
+    size: 42,
+    mtimeMs: Date.now(),
+  };
+  const lstatMock = t.mock.method(fs.promises, 'lstat', async (target, ...rest) => {
+    const s = String(target).toLowerCase();
+    if (s === '\\\\wsl.localhost\\ubuntu\\home\\dev\\app.js' || s === '\\\\wsl$\\ubuntu\\home\\dev\\app.js') {
+      return fakeStat;
+    }
+    if (s.startsWith('\\\\wsl.localhost\\') || s.startsWith('\\\\wsl$\\')) {
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    }
+    return origLstat.call(fs.promises, target, ...rest);
+  });
+
+  for (const wslText of [
+    '\\\\wsl.localhost\\Ubuntu\\home\\dev\\app.js',
+    '//wsl.localhost/Ubuntu/home/dev/app.js:12',
+    '\\\\wsl$\\Ubuntu\\home\\dev\\app.js#L1-L4',
+  ]) {
+    h.setClipboardMock({ kind: 'text', paths: [], text: wslText, truncated: false });
+    const wslClip = await h.handle('read_clipboard_files', { parseTextPaths: true });
+    assert.equal(wslClip.structuredContent.kind, 'text_paths', `expected text_paths for ${wslText}`);
+    assert.equal(wslClip.structuredContent.items.length, 1);
+    assert.equal(wslClip.structuredContent.items[0].name, 'app.js');
+    assert.equal(wslClip.structuredContent.items[0].exists, true);
+  }
+
+  // Non-WSL UNC paths remain rejected.
+  h.setClipboardMock({ kind: 'text', paths: [], text: '\\\\offline-nas\\share\\doc.md', truncated: false });
+  const nonWslUnc = await h.handle('read_clipboard_files', { parseTextPaths: true });
+  assert.equal(nonWslUnc.structuredContent.kind, 'text');
+  assert.equal(nonWslUnc.structuredContent.items.length, 0);
+  lstatMock.mock.restore();
 });

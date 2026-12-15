@@ -440,11 +440,12 @@ test('getQuickRoots, readDefaultDirectory, and clearInvalidPins avoid fs.statSyn
     symlinkTimeoutMs: 40,
   });
 
+  const isStoreInternalPath = (s) => samePath(s, stateFile) || samePath(s, lockFile) || s.endsWith('.tmp');
   const syncStatHits = [];
   const origStatSync = fs.statSync;
   t.mock.method(fs, 'statSync', (target, ...rest) => {
     const s = String(target);
-    if (!samePath(s, stateFile) && !samePath(s, lockFile) && !s.endsWith('.tmp')) {
+    if (!isStoreInternalPath(s)) {
       syncStatHits.push(s);
     }
     return origStatSync(target, ...rest);
@@ -454,8 +455,9 @@ test('getQuickRoots, readDefaultDirectory, and clearInvalidPins avoid fs.statSyn
   const origLstat = fs.promises.lstat;
   const origStat = fs.promises.stat;
   t.mock.method(fs.promises, 'lstat', (target, ...rest) => {
-    if (fs.existsSync(lockFile)) probedWhileLocked = true;
-    if (samePath(String(target), hangingLink)) {
+    const s = String(target);
+    if (fs.existsSync(lockFile) && !isStoreInternalPath(s)) probedWhileLocked = true;
+    if (samePath(s, hangingLink)) {
       return Promise.resolve({
         isSymbolicLink: () => true,
         isDirectory: () => false,
@@ -466,8 +468,9 @@ test('getQuickRoots, readDefaultDirectory, and clearInvalidPins avoid fs.statSyn
     return origLstat(target, ...rest);
   });
   t.mock.method(fs.promises, 'stat', (target, ...rest) => {
-    if (fs.existsSync(lockFile)) probedWhileLocked = true;
-    if (samePath(String(target), hangingLink)) {
+    const s = String(target);
+    if (fs.existsSync(lockFile) && !isStoreInternalPath(s)) probedWhileLocked = true;
+    if (samePath(s, hangingLink)) {
       return new Promise(() => {});
     }
     return origStat(target, ...rest);
@@ -1266,4 +1269,176 @@ test('list_directory and update_browser_prefs skip redundant getQuickRoots when 
   const clearRes = await handleUpdateBrowserPrefs({ clearInvalidPins: true }, { stateStore, shell, browserService });
   assert.deepEqual(rootsCalls, [false, false, false]);
   assert.equal(Array.isArray(clearRes.structuredContent.roots), true);
+});
+
+test('WSL2 paths support allowWsl, local-level listing concurrency with cold-start timeout, and recentDirs', async (t) => {
+  t.after(() => resetRemoteProbeState());
+  resetRemoteProbeState();
+
+  const drives = [
+    { letter: 'C', path: 'C:\\', driveType: 'fixed' },
+    { letter: 'Z', path: 'Z:\\', driveType: 'network' },
+  ];
+
+  // 1) Default allowWsl=false treats WSL UNC as remote (recycle/cold-start guard); allowWsl=true allows WSL2 only.
+  for (const wslPath of [
+    '\\\\wsl.localhost\\Ubuntu\\home',
+    '\\\\wsl$\\Ubuntu\\x',
+    '\\\\?\\UNC\\wsl.localhost\\Ubuntu\\home',
+  ]) {
+    assert.equal(isRemoteOrNetworkPath(wslPath, drives), true);
+    assert.equal(isRemoteOrNetworkPath(wslPath, drives, { allowWsl: true }), false);
+  }
+  assert.equal(isRemoteOrNetworkPath('\\\\fileserver\\share\\docs', drives, { allowWsl: true }), true);
+  assert.equal(isRemoteOrNetworkPath('\\\\?\\UNC\\fileserver\\share\\docs', drives, { allowWsl: true }), true);
+  assert.equal(isRemoteOrNetworkPath('Z:\\team\\notes', drives, { allowWsl: true }), true);
+
+  // 2) WSL2 directory listing enjoys local-level metadata concurrency (> 1, <= 32) while preserving cold-start readdir timeout.
+  const wslProj = '\\\\wsl.localhost\\Ubuntu\\proj';
+  const wslStopped = '\\\\wsl.localhost\\Stopped\\proj';
+  const wslGone = '\\\\wsl.localhost\\Ubuntu\\gone';
+  const makeDirent = (name, isDir = false) => ({
+    name,
+    isDirectory: () => isDir,
+    isSymbolicLink: () => false,
+    isFile: () => !isDir,
+  });
+
+  const origReaddir = fs.promises.readdir;
+  const origLstat = fs.promises.lstat;
+  let activeWslLstats = 0;
+  let peakWslLstats = 0;
+  const offlineProbes = [];
+
+  t.mock.method(fs.promises, 'readdir', (target, opts) => {
+    const s = String(target);
+    if (samePath(s, wslProj)) {
+      return Promise.resolve(Array.from({ length: 40 }, (_, i) => makeDirent(`f-${String(i).padStart(2, '0')}.txt`)));
+    }
+    if (samePath(s, wslStopped)) {
+      return new Promise(() => {});
+    }
+    return origReaddir(target, opts);
+  });
+
+  t.mock.method(fs.promises, 'lstat', async (target, ...rest) => {
+    const s = String(target);
+    if (s.toLowerCase().startsWith('\\\\server\\offline')) {
+      offlineProbes.push(s);
+      throw Object.assign(new Error('offline'), { code: 'ENOENT' });
+    }
+    if (samePath(s, wslProj)) {
+      return { isDirectory: () => true, isSymbolicLink: () => false, size: 0, mtimeMs: 1_700_000_000_000 };
+    }
+    if (samePath(s, wslGone)) {
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    }
+    if (s.toLowerCase().startsWith(`${wslProj.toLowerCase()}\\`)) {
+      activeWslLstats += 1;
+      peakWslLstats = Math.max(peakWslLstats, activeWslLstats);
+      try {
+        await new Promise((resolve) => setImmediate(resolve));
+        return { isDirectory: () => false, isSymbolicLink: () => false, size: 64, mtimeMs: 1_700_000_000_123 };
+      } finally {
+        activeWslLstats -= 1;
+      }
+    }
+    return origLstat(target, ...rest);
+  });
+
+  const wslListing = await readDirectoryEntries(wslProj, { sortBy: 'mtime', remoteTimeoutMs: 500 });
+  assert.equal(wslListing.entries.length, 40);
+  assert.ok(peakWslLstats > 1 && peakWslLstats <= 32, `expected WSL2 listing concurrency in (1, 32], got ${peakWslLstats}`);
+  assert.ok(wslListing.entries.every((e) => e.mtimeMs > 0));
+
+  await assert.rejects(
+    () => readDirectoryEntries(wslStopped, { remoteTimeoutMs: 40 }),
+    /读取目录超时/
+  );
+
+  // 3) WSL2 recentDirs are admitted into default candidates and getQuickRoots while ordinary UNC remains skipped.
+  const candidates = await getDefaultPathCandidatesAsync(
+    { recentDirs: [wslProj, '\\\\server\\offline'] },
+    drives
+  );
+  assert.equal(candidates.some((p) => samePath(p, wslProj)), true);
+  assert.equal(candidates.some((p) => p.toLowerCase().startsWith('\\\\server\\offline')), false);
+  assert.deepEqual(offlineProbes, []);
+
+  const dir = useTempDir(t, 'win-explorer-wsl-roots-');
+  const stateStore = createStateStore(path.join(dir, 'state.json'));
+  stateStore.mutate((draft) => {
+    draft.recentDirs = [wslProj, wslGone];
+    return true;
+  });
+  const browserService = createBrowserService({ stateStore, getDrives: async () => drives });
+  const roots = await browserService.getQuickRoots(true);
+  assert.ok(roots.some((r) => samePath(r.path, wslProj) && r.category === 'recent-dir' && r.badge === '最近'));
+  assert.equal(roots.some((r) => samePath(r.path, wslGone)), false);
+});
+
+test('getQuickRoots consumes drives.knownFolders with fallback and assigns 光驱 badge to cdrom drives', async (t) => {
+  const dir = useTempDir(t, 'win-explorer-known-cdrom-');
+  const customDesktop = path.join(dir, 'CustomDesktop');
+  const customDownloads = path.join(dir, 'CustomDownloads');
+  const missingDocs = path.join(dir, 'MissingDocuments');
+  fs.mkdirSync(customDesktop);
+  fs.mkdirSync(customDownloads);
+
+  const home = os.homedir();
+  const homeDesktop = path.join(home, 'Desktop');
+  const homeDownloads = path.join(home, 'Downloads');
+  const homeDocuments = path.join(home, 'Documents');
+
+  const drives = [
+    { letter: 'C', path: 'C:\\', driveType: 'fixed' },
+    { letter: 'E', path: 'E:\\', driveType: 'cdrom', label: 'Win11_ISO' },
+  ];
+  drives.knownFolders = {
+    desktop: customDesktop,
+    downloads: customDownloads,
+    documents: missingDocs,
+  };
+
+  const origLstat = fs.promises.lstat;
+  const probedHomeFolders = [];
+  t.mock.method(fs.promises, 'lstat', (target, ...rest) => {
+    const s = String(target);
+    if (samePath(s, homeDesktop) || samePath(s, homeDownloads) || samePath(s, homeDocuments)) {
+      probedHomeFolders.push(s);
+    }
+    if (samePath(s, homeDocuments) || samePath(s, 'E:\\')) {
+      return Promise.resolve({
+        isDirectory: () => true,
+        isSymbolicLink: () => false,
+        size: 0,
+        mtimeMs: 1_700_000_000_000,
+      });
+    }
+    return origLstat(target, ...rest);
+  });
+
+  const stateStore = createStateStore(path.join(dir, 'state.json'));
+  const browserService = createBrowserService({ stateStore, getDrives: async () => drives });
+  const roots = await browserService.getQuickRoots(true);
+
+  const desktopRoot = roots.find((r) => r.label === '桌面');
+  const downloadsRoot = roots.find((r) => r.label === '下载');
+  const documentsRoot = roots.find((r) => r.label === '文档');
+  const cdromRoot = roots.find((r) => samePath(r.path, 'E:\\'));
+
+  assert.ok(desktopRoot && samePath(desktopRoot.path, customDesktop) && desktopRoot.category === 'system');
+  assert.ok(downloadsRoot && samePath(downloadsRoot.path, customDownloads) && downloadsRoot.category === 'system');
+  assert.ok(documentsRoot && samePath(documentsRoot.path, homeDocuments) && documentsRoot.category === 'system');
+  assert.equal(probedHomeFolders.some((p) => samePath(p, homeDesktop)), false, 'valid knownFolders.desktop must skip fallback probe');
+  assert.equal(probedHomeFolders.some((p) => samePath(p, homeDownloads)), false, 'valid knownFolders.downloads must skip fallback probe');
+  assert.equal(probedHomeFolders.some((p) => samePath(p, homeDocuments)), true, 'invalid knownFolders.documents must fall back to resolveUserFolderAsync');
+
+  assert.deepEqual(cdromRoot, {
+    label: 'E: Win11_ISO',
+    path: 'E:\\',
+    category: 'drive',
+    badge: '光驱',
+  });
+  assert.equal(isRemoteOrNetworkPath('E:\\setup.exe', drives), false);
 });

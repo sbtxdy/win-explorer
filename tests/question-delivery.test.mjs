@@ -29,7 +29,7 @@ test('question delivery reserves once, records the actual channel, and rejects s
   assert.equal((await call(draft)).structuredContent.submission.deliveredVia, 'message');
 });
 
-test('recovery reuses a unique stored question and avoids choosing between repeated prompts', async () => {
+test('recovery reuses a unique unanswered question and avoids choosing between repeated unanswered prompts', async () => {
   const questionStore = createQuestionStore();
   const { card } = await normalizeQuestionCardInput(cardInput);
   questionStore.saveCard(card);
@@ -38,8 +38,14 @@ test('recovery reuses a unique stored question and avoids choosing between repea
   const oldSub = await handleSubmitQuestionAnswer({ cardId: card.cardId, phase: 'prepare', answers: { q1: '旧回答' } }, { questionStore });
   await handleSubmitQuestionAnswer({ cardId: card.cardId, phase: 'commit', deliveryId: oldSub.structuredContent.submission.deliveryId, deliveredVia: 'message' }, { questionStore });
   assert.equal((await lookup()).isError, true, 'Input recovery must never load a previous conversation answer');
+  const { card: newCard } = await normalizeQuestionCardInput(cardInput);
+  questionStore.saveCard(newCard);
+  const recovered = await lookup();
+  assert.equal(recovered.isError, undefined, 'Historical answered card must not block recovering a unique new unanswered card');
+  assert.equal(recovered.structuredContent.card.cardId, newCard.cardId);
+  assert.equal(recovered.structuredContent.submission, null);
   questionStore.saveCard((await normalizeQuestionCardInput(cardInput)).card);
-  assert.equal((await lookup()).isError, true);
+  assert.equal((await lookup()).isError, true, 'Two unanswered cards with identical definition must remain ambiguous');
 });
 
 test('question UI retries a rejected send and can save its acknowledgement without resending', async () => {

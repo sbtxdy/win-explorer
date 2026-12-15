@@ -5,13 +5,14 @@ import { resolveEntryListWithMeta } from './fs-browse.mjs';
 import { createJsonStore } from './json-store.mjs';
 import { pathKey } from './paths.mjs';
 
-const MAX_QUESTIONS = 5;
-const MAX_OPTIONS = 8;
+const MAX_QUESTIONS = 8;
+const MAX_OPTIONS = 12;
 export const MAX_ANSWER_LEN = 12000;
 const MAX_ATTACHMENTS_PER_Q = 10;
 export const MAX_CARD_ATTACHMENTS = 15;
 const MAX_REF_FILES = 20;
-const MAX_STORED_CARDS = 200;
+const MAX_STORED_CARDS = 500;
+const ORPHAN_UNANSWERED_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_PASTED_IMAGES = 50;
 const MAX_PASTED_IMAGE_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 export const PASTED_IMAGE_RECENT_GRACE_MS = 10 * 60 * 1000;
@@ -42,9 +43,19 @@ function clipText(val, maxLen) {
   return val.trim().slice(0, maxLen);
 }
 
-function pickClipText(maxLen, ...vals) {
+function clipDisplayText(val, maxLen) {
+  let str;
+  if (typeof val === 'number' && Number.isFinite(val)) str = String(val);
+  else if (typeof val === 'string') str = val.trim();
+  else return '';
+  if (str.length <= maxLen) return str;
+  if (maxLen <= 1) return str.slice(0, Math.max(0, maxLen));
+  return `${str.slice(0, maxLen - 1)}…`;
+}
+
+function pickClipDisplayText(maxLen, ...vals) {
   for (const val of vals) {
-    const clipped = clipText(val, maxLen);
+    const clipped = clipDisplayText(val, maxLen);
     if (clipped) return clipped;
   }
   return '';
@@ -118,7 +129,7 @@ export async function resolveFileListWithMeta(
     mapItem: (meta, resolvedEntry) => ({
       ...meta,
       location: resolvedEntry.location || (resolvedEntry.entry.line ? `L${resolvedEntry.entry.line}` : null),
-      note: clipText(resolvedEntry.entry.note, 120) || null,
+      note: clipDisplayText(resolvedEntry.entry.note, 120) || null,
     }),
   });
   return { items, truncated, omittedCount };
@@ -145,7 +156,7 @@ function normalizeOptions(rawOptions, qPath, issues) {
   const optionRecommended = [];
   rawOptions.forEach((entry, idx) => {
     const isObj = entry && typeof entry === 'object' && !Array.isArray(entry);
-    const label = isObj ? pickClipText(100, entry.label, entry.text, entry.title, entry.name) : clipText(entry, 100);
+    const label = isObj ? pickClipDisplayText(100, entry.label, entry.text, entry.title, entry.name) : clipDisplayText(entry, 100);
     if (!label) {
       issues.push(`${qPath}.options[${idx}]: 缺少选项文本 label`);
       return;
@@ -156,7 +167,7 @@ function normalizeOptions(rawOptions, qPath, issues) {
       issues.push(`${qPath}.options[${idx}]: 选项值 "${val}" 重复`);
       return;
     }
-    const hint = isObj ? pickClipText(160, entry.hint, entry.description, entry.desc) : '';
+    const hint = isObj ? pickClipDisplayText(320, entry.hint, entry.description, entry.desc) : '';
     options.push(hint ? { value: val, label, hint } : { value: val, label });
     if (isObj && entry.recommended === true) {
       optionRecommended.push(val);
@@ -171,9 +182,10 @@ function matchRecommended(rawRec, options, type, optionRecommended = []) {
   if (rawRec !== undefined && rawRec !== null && rawRec !== '') {
     const list = Array.isArray(rawRec) ? rawRec : [rawRec];
     for (const item of list) {
-      const needle = clipText(item, 100);
-      if (!needle) continue;
-      const hit = options.find((opt) => opt.value === needle || opt.label === needle);
+      const rawNeedle = clipText(item, 100);
+      const displayNeedle = clipDisplayText(item, 100);
+      if (!rawNeedle) continue;
+      const hit = options.find((opt) => opt.value === rawNeedle || opt.label === rawNeedle || opt.label === displayNeedle);
       if (hit && !matched.includes(hit.value)) {
         matched.push(hit.value);
       }
@@ -194,8 +206,8 @@ export async function normalizeQuestionCardInput(args = {}, { knownDrives = [], 
   }
 
   const issues = [];
-  const title = clipText(args.title, 120) || '方案确认';
-  const subtitle = clipText(args.subtitle, 240) || null;
+  const title = clipDisplayText(args.title, 120) || '方案确认';
+  const subtitle = clipDisplayText(args.subtitle, 600) || null;
   const rawCardId = clipText(args.cardId, 64);
   const cardId =
     rawCardId && /^[A-Za-z0-9_-]{4,64}$/.test(rawCardId)
@@ -231,7 +243,7 @@ export async function normalizeQuestionCardInput(args = {}, { knownDrives = [], 
       return;
     }
 
-    const prompt = pickClipText(300, rawQ.prompt, rawQ.question, rawQ.title, rawQ.text);
+    const prompt = pickClipDisplayText(300, rawQ.prompt, rawQ.question, rawQ.title, rawQ.text);
     if (!prompt) {
       issues.push(`${qPath}.prompt: 缺少问题内容`);
       return;
@@ -253,7 +265,7 @@ export async function normalizeQuestionCardInput(args = {}, { knownDrives = [], 
       optional: Boolean(rawQ.optional),
     };
 
-    const placeholder = clipText(rawQ.placeholder, 100);
+    const placeholder = clipDisplayText(rawQ.placeholder, 100);
     if (placeholder) question.placeholder = placeholder;
 
     if (type === 'text') {
@@ -609,7 +621,26 @@ function sanitizeQuestionStore(parsed) {
     dedupedOrder.push(id);
   }
   dedupedOrder.reverse();
-  const trimmedOrder = dedupedOrder.slice(-MAX_STORED_CARDS);
+  let trimmedOrder = dedupedOrder;
+  if (dedupedOrder.length > MAX_STORED_CARDS) {
+    let toDrop = dedupedOrder.length - MAX_STORED_CARDS;
+    const now = Date.now();
+    const afterOrphanPrune = [];
+    for (const id of dedupedOrder) {
+      const rec = cards[id];
+      const isOldOrphan =
+        toDrop > 0 &&
+        !rec.submission &&
+        !rec.draft &&
+        now - Number(rec.updatedAt || 0) > ORPHAN_UNANSWERED_AGE_MS;
+      if (isOldOrphan) {
+        toDrop -= 1;
+        continue;
+      }
+      afterOrphanPrune.push(id);
+    }
+    trimmedOrder = afterOrphanPrune.slice(-MAX_STORED_CARDS);
+  }
   const kept = {};
   for (const id of trimmedOrder) {
     kept[id] = cards[id];
@@ -684,8 +715,9 @@ export function createQuestionStore(storeFile) {
     ]);
     const key = definition(card);
     const matches = Object.values(store.getData().cards).filter((r) => r?.card && definition(r.card) === key);
+    const unanswered = matches.filter((r) => !r.submission);
     // Input alone identifies a question definition, never someone else's completed answer.
-    return matches.length === 1 && !matches[0].submission ? matches[0] : null;
+    return unanswered.length === 1 ? unanswered[0] : null;
   }
 
   function saveSubmission(cardId, cardSnapshot, submission, accept = () => true) {

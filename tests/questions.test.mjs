@@ -784,3 +784,166 @@ test('normalizeQuestionCardInput normalizes omitted title, type/prompt/option al
   assert.equal(itemArray.ok, false);
   assert.match(itemArray.issues[0], /问题条目必须是对象/);
 });
+
+test('normalizeQuestionCardInput allows up to 8 questions and 12 options, rejects 9/13, and clips display text with ellipsis', async () => {
+  const makeOptions = (n) => Array.from({ length: n }, (_, i) => ({ value: `opt_${i + 1}`, label: `选项 ${i + 1}` }));
+  const makeQuestions = (n, optCount = 2) =>
+    Array.from({ length: n }, (_, i) => ({
+      prompt: `问题 ${i + 1}`,
+      type: i === 0 ? 'single' : 'text',
+      ...(i === 0 ? { options: makeOptions(optCount) } : {}),
+    }));
+
+  // 8 questions & 12 options pass.
+  const okMax = await normalizeQuestionCardInput({
+    title: '上限边界测试',
+    questions: makeQuestions(8, 12),
+  });
+  assert.equal(okMax.ok, true);
+  assert.equal(okMax.card.questions.length, 8);
+  assert.deepEqual(okMax.card.questions.map((q) => q.id), ['q1', 'q2', 'q3', 'q4', 'q5', 'q6', 'q7', 'q8']);
+  assert.equal(okMax.card.questions[0].options.length, 12);
+
+  // 9 questions rejected.
+  const tooManyQuestions = await normalizeQuestionCardInput({
+    questions: makeQuestions(9, 2),
+  });
+  assert.equal(tooManyQuestions.ok, false);
+  assert.match(tooManyQuestions.issues[0], /1-8/);
+
+  // 13 options rejected.
+  const tooManyOptions = await normalizeQuestionCardInput({
+    questions: makeQuestions(1, 13),
+  });
+  assert.equal(tooManyOptions.ok, false);
+  assert.match(tooManyOptions.issues[0], /2-12/);
+
+  // Exact boundary (subtitle 600, hint 320) stays intact without ellipsis.
+  const exactSub = 's'.repeat(600);
+  const exactHint = 'h'.repeat(320);
+  const exactRes = await normalizeQuestionCardInput({
+    subtitle: exactSub,
+    questions: [
+      {
+        prompt: '边界校验',
+        options: [
+          { value: 'a', label: 'A', hint: exactHint },
+          { value: 'b', label: 'B' },
+        ],
+      },
+    ],
+  });
+  assert.equal(exactRes.ok, true);
+  assert.equal(exactRes.card.subtitle, exactSub);
+  assert.equal(exactRes.card.subtitle.length, 600);
+  assert.equal(exactRes.card.questions[0].options[0].hint, exactHint);
+  assert.equal(exactRes.card.questions[0].options[0].hint.length, 320);
+
+  // Exceeding limits clips display text to maxLen - 1 + '…', while identifiers (value/cardId) never get '…'.
+  const longLabel = 'L'.repeat(110);
+  const clippedRes = await normalizeQuestionCardInput({
+    cardId: 'c'.repeat(70),
+    title: 'T'.repeat(130),
+    subtitle: 'S'.repeat(650),
+    questions: [
+      {
+        prompt: 'P'.repeat(310),
+        recommended: longLabel,
+        options: [
+          { value: 'v'.repeat(70), label: longLabel, hint: 'H'.repeat(350) },
+          { value: 'b', label: '备选' },
+        ],
+      },
+    ],
+  });
+  assert.equal(clippedRes.ok, true);
+  assert.equal(clippedRes.card.cardId, 'c'.repeat(64));
+  assert.equal(clippedRes.card.cardId.includes('…'), false);
+  assert.equal(clippedRes.card.title, `${'T'.repeat(119)}…`);
+  assert.equal(clippedRes.card.title.length, 120);
+  assert.equal(clippedRes.card.subtitle, `${'S'.repeat(599)}…`);
+  assert.equal(clippedRes.card.subtitle.length, 600);
+  assert.equal(clippedRes.card.questions[0].prompt, `${'P'.repeat(299)}…`);
+  assert.equal(clippedRes.card.questions[0].prompt.length, 300);
+  assert.equal(clippedRes.card.questions[0].options[0].value, 'v'.repeat(60));
+  assert.equal(clippedRes.card.questions[0].options[0].value.includes('…'), false);
+  assert.equal(clippedRes.card.questions[0].options[0].label, `${'L'.repeat(99)}…`);
+  assert.equal(clippedRes.card.questions[0].options[0].hint, `${'H'.repeat(319)}…`);
+  assert.equal(clippedRes.card.questions[0].options[0].hint.length, 320);
+  assert.equal(clippedRes.card.questions[0].recommended, 'v'.repeat(60));
+});
+
+test('createQuestionStore preserves <=500 old records and prioritizes evicting >7d unanswered orphans above 500', (t) => {
+  const dir = useTempDir(t);
+  const now = Date.now();
+  const tenDaysAgo = now - 10 * 24 * 60 * 60 * 1000;
+  const oneHourAgo = now - 60 * 60 * 1000;
+
+  // 1) <= 500 cards (including old unanswered orphans) must NEVER be evicted early.
+  const exactCapFile = path.join(dir, 'exact-500.json');
+  const exactOrder = [];
+  const exactCards = {};
+  for (let i = 0; i < 500; i += 1) {
+    const id = `c_${i}`;
+    exactOrder.push(id);
+    exactCards[id] = {
+      card: { cardId: id, title: `Card ${i}`, questions: [] },
+      submission: null,
+      updatedAt: i < 100 ? tenDaysAgo : oneHourAgo,
+    };
+  }
+  fs.writeFileSync(exactCapFile, JSON.stringify({ order: exactOrder, cards: exactCards }), 'utf8');
+  const exactStore = createQuestionStore(exactCapFile);
+  assert.ok(exactStore.getRecord('c_0'), 'old unanswered card must remain when total <= 500');
+  assert.ok(exactStore.getRecord('c_499'));
+
+  // 2) > 500 cards (503 total): prioritize evicting >7d unanswered orphans (without draft), keeping answered & drafted cards.
+  const overCapFile = path.join(dir, 'over-500.json');
+  const overOrder = [];
+  const overCards = {};
+  const addRec = (id, rec) => {
+    overOrder.push(id);
+    overCards[id] = { card: { cardId: id, title: id, questions: [] }, ...rec };
+  };
+  addRec('answered-old', { submission: { formattedText: 'ok', deliveredVia: 'message', submittedAt: tenDaysAgo }, updatedAt: tenDaysAgo });
+  addRec('draft-old', { submission: null, draft: { answers: {}, extraFiles: [], updatedAt: tenDaysAgo }, updatedAt: tenDaysAgo });
+  for (let i = 0; i < 4; i += 1) {
+    addRec(`orphan-old-${i}`, { submission: null, updatedAt: tenDaysAgo + i });
+  }
+  for (let i = 0; i < 497; i += 1) {
+    addRec(`recent-${i}`, { submission: null, updatedAt: oneHourAgo + i });
+  }
+  assert.equal(overOrder.length, 503);
+  fs.writeFileSync(overCapFile, JSON.stringify({ order: overOrder, cards: overCards }), 'utf8');
+  const overStore = createQuestionStore(overCapFile);
+
+  assert.ok(overStore.getRecord('answered-old'), 'old answered card must be preserved over >7d orphans');
+  assert.ok(overStore.getRecord('draft-old'), 'old drafted card must be preserved over >7d orphans');
+  assert.equal(overStore.getRecord('orphan-old-0'), null, 'oldest >7d orphan must be evicted first');
+  assert.equal(overStore.getRecord('orphan-old-1'), null, 'second oldest >7d orphan must be evicted');
+  assert.equal(overStore.getRecord('orphan-old-2'), null, 'third oldest >7d orphan must be evicted');
+  assert.ok(overStore.getRecord('orphan-old-3'), 'fourth orphan must stay once count drops back to 500');
+  assert.ok(overStore.getRecord('recent-0'));
+  assert.ok(overStore.getRecord('recent-496'));
+
+  // 3) > 500 cards with fewer orphans than overflow falls back to dropping oldest remaining records.
+  const fallbackFile = path.join(dir, 'fallback-500.json');
+  const fbOrder = [];
+  const fbCards = {};
+  for (let i = 0; i < 503; i += 1) {
+    const id = i === 5 ? 'only-orphan' : `kept-${i}`;
+    fbOrder.push(id);
+    fbCards[id] = {
+      card: { cardId: id, title: id, questions: [] },
+      submission: i === 5 ? null : { formattedText: 'ok', deliveredVia: 'message', submittedAt: oneHourAgo },
+      updatedAt: i === 5 ? tenDaysAgo : oneHourAgo + i,
+    };
+  }
+  fs.writeFileSync(fallbackFile, JSON.stringify({ order: fbOrder, cards: fbCards }), 'utf8');
+  const fbStore = createQuestionStore(fallbackFile);
+  assert.equal(fbStore.getRecord('only-orphan'), null, 'single >7d orphan is evicted first');
+  assert.equal(fbStore.getRecord('kept-0'), null, 'oldest remaining card trimmed when still > 500');
+  assert.equal(fbStore.getRecord('kept-1'), null, 'second oldest remaining card trimmed to reach 500');
+  assert.ok(fbStore.getRecord('kept-2'), '500th newest card remains');
+  assert.ok(fbStore.getRecord('kept-502'));
+});

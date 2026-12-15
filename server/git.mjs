@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import childProcess from 'node:child_process';
 import fs from 'node:fs/promises';
 import { win32 as path } from 'node:path';
 import { REMOTE_ACTION_TIMEOUT_MS, isRemoteOrNetworkPath } from './fs-browse.mjs';
@@ -21,17 +21,18 @@ import {
   trimIncompleteTrailingUtf8,
 } from './preview-common.mjs';
 
-const GIT_TIMEOUT_MS = 8000;
+const GIT_TIMEOUT_MS = 12000;
 const GIT_LIST_LIMIT = 200;
 const DIFF_MAX_BYTES = 2 * 1024 * 1024;
 const DIFF_MAX_LINES = 2000;
-const DIFF_MAX_LINE_CHARS = 500;
+const DIFF_MAX_LINE_CHARS = 2000;
 const UNTRACKED_COUNT_MAX_BYTES = 512 * 1024;
 const UNTRACKED_DIFF_MAX_BYTES = 1024 * 1024;
 const PATHSPEC_MAX_COUNT = 40;
 const PATHSPEC_MAX_CHARS = 6000;
 const REPO_CACHE_TTL_MS = 15000;
-const REF_PATTERN = /^(?!-)[A-Za-z0-9_./~^@{}:+-]{1,200}$/;
+const REF_PATTERN = /^(?!-)[^\s\x00-\x1f\x7f?*\[\\]{1,200}$/;
+const REF_FORBIDDEN_SEGMENT = /\/\/|\.lock(?:\/|$)/;
 
 export const STATUS_BADGES = {
   added: { key: 'added', label: '新增' },
@@ -68,7 +69,7 @@ function runGit(args, { cwd, timeoutMs = GIT_TIMEOUT_MS, maxBytes = 8 * 1024 * 1
     };
     let child;
     try {
-      child = spawn('git', ['-c', 'core.quotepath=false', '-c', 'color.ui=false', ...args], {
+      child = childProcess.spawn('git', ['-c', 'core.quotepath=false', '-c', 'color.ui=false', ...args], {
         cwd,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -183,7 +184,10 @@ function countTextLines(text) {
 
 const repoCache = new Map();
 
-async function findRepoRoot(startPath, { knownDrives = [], remoteTimeoutMs = 0 } = {}) {
+async function findRepoRoot(
+  startPath,
+  { knownDrives = [], remoteTimeoutMs = 0, negativeCache = null, startIsDir = false } = {}
+) {
   let dir = normalizePathValue(startPath);
   if (!dir) return null;
   const runBoundedFs = async (target, fn) => {
@@ -196,18 +200,24 @@ async function findRepoRoot(startPath, { knownDrives = [], remoteTimeoutMs = 0 }
     }
     return fn();
   };
-  try {
-    const st = await runBoundedFs(dir, () => fs.stat(dir));
-    if (!st.isDirectory()) dir = path.dirname(dir);
-  } catch (err) {
-    if (err instanceof GitError) throw err;
-    dir = path.dirname(dir);
+  if (!startIsDir) {
+    try {
+      const st = await runBoundedFs(dir, () => fs.stat(dir));
+      if (!st.isDirectory()) dir = path.dirname(dir);
+    } catch (err) {
+      if (err instanceof GitError) throw err;
+      dir = path.dirname(dir);
+    }
   }
   const now = Date.now();
   const visited = [];
   let root = null;
   for (let depth = 0; depth < 64; depth += 1) {
     const key = pathKey(dir);
+    if (negativeCache?.has(key)) {
+      root = null;
+      break;
+    }
     const cached = repoCache.get(key);
     if (cached && now - cached.at < REPO_CACHE_TTL_MS) {
       root = cached.root;
@@ -227,7 +237,11 @@ async function findRepoRoot(startPath, { knownDrives = [], remoteTimeoutMs = 0 }
     if (parent === dir) break;
     dir = parent;
   }
-  for (const key of visited) repoCache.set(key, { root, at: now });
+  if (root) {
+    for (const key of visited) repoCache.set(key, { root, at: now });
+  } else if (negativeCache) {
+    for (const key of visited) negativeCache.add(key);
+  }
   return root;
 }
 
@@ -242,7 +256,7 @@ function toRel(root, absPath) {
 }
 
 export function assertGitRef(base) {
-  if (typeof base !== 'string' || !REF_PATTERN.test(base)) {
+  if (typeof base !== 'string' || !REF_PATTERN.test(base) || REF_FORBIDDEN_SEGMENT.test(base)) {
     throw new GitError(`比较基准格式无效：${String(base).slice(0, 60)}`, 'EREF');
   }
 }
@@ -262,13 +276,29 @@ export function parsePorcelainV2(text, { truncated = false } = {}) {
   if (truncated && !raw.endsWith('\0')) records.pop();
   const entries = [];
   let branch = null;
+  let oid = null;
+  let ahead = null;
+  let behind = null;
   for (let i = 0; i < records.length; i += 1) {
     const record = records[i];
     if (!record) continue;
     const kind = record[0];
     if (kind === '#') {
-      const match = /^# branch\.head (.+)$/.exec(record);
-      if (match) branch = match[1];
+      const headMatch = /^# branch\.head (.+)$/.exec(record);
+      if (headMatch) {
+        branch = headMatch[1];
+        continue;
+      }
+      const oidMatch = /^# branch\.oid ([0-9a-f]{7,64})$/i.exec(record);
+      if (oidMatch) {
+        oid = oidMatch[1].slice(0, 7);
+        continue;
+      }
+      const abMatch = /^# branch\.ab \+(\d+) -(\d+)$/.exec(record);
+      if (abMatch) {
+        ahead = Number(abMatch[1]);
+        behind = Number(abMatch[2]);
+      }
     } else if (kind === '?') {
       const rel = record.slice(2);
       if (rel) entries.push({ type: 'untracked', xy: '??', rel });
@@ -294,7 +324,7 @@ export function parsePorcelainV2(text, { truncated = false } = {}) {
       if (rel) entries.push({ type: 'conflict', xy: record.slice(2, 4), rel });
     }
   }
-  return { branch, entries };
+  return { branch, oid, ahead, behind, entries };
 }
 
 export function parseNumstat(text, { truncated = false } = {}) {
@@ -522,7 +552,7 @@ function runInflightGitQuery(key, fn) {
   return promise.then(cloneGitQueryResult);
 }
 
-async function collectWorkingChanges(
+export async function collectWorkingChanges(
   root,
   { pathspecs = null, branch = false, countUntracked = true, timeoutMs = GIT_TIMEOUT_MS, ioTimeoutMs = 0 } = {}
 ) {
@@ -537,11 +567,19 @@ async function collectWorkingChanges(
   });
   return runInflightGitQuery(key, async () => {
     const spec = pathspecArgs(pathspecs);
+    const runStatus = (untrackedMode) =>
+      runGit(
+        ['status', '--porcelain=v2', '-z', `--untracked-files=${untrackedMode}`, ...(branch ? ['--branch'] : []), ...spec],
+        { cwd: root, timeoutMs }
+      );
+    const statusPromise = runStatus('all').catch((err) => {
+      if (err?.code === 'ETIMEDOUT') {
+        return runStatus('normal');
+      }
+      throw err;
+    });
     const [statusRes, unstagedRes, stagedRes] = await Promise.all([
-      runGit(['status', '--porcelain=v2', '-z', '--untracked-files=all', ...(branch ? ['--branch'] : []), ...spec], {
-        cwd: root,
-        timeoutMs,
-      }),
+      statusPromise,
       runGit(['diff', '--numstat', '-z', ...spec], { cwd: root, timeoutMs }).catch(() => null),
       runGit(['diff', '--cached', '--numstat', '-z', '-M', ...spec], { cwd: root, timeoutMs }).catch(() => null),
     ]);
@@ -584,7 +622,14 @@ async function collectWorkingChanges(
     if (countUntracked) {
       await populateUntrackedLineCounts(root, changes, ioTimeoutMs);
     }
-    return { branch: parsed.branch, changes, truncated: Boolean(statusRes.truncated) };
+    return {
+      branch: parsed.branch,
+      oid: parsed.oid,
+      ahead: parsed.ahead,
+      behind: parsed.behind,
+      changes,
+      truncated: Boolean(statusRes.truncated),
+    };
   });
 }
 
@@ -622,11 +667,11 @@ async function collectRangeChanges(root, base, { pathspecs = null, timeoutMs = G
         ...(stats.get(entry.rel.toLowerCase()) || {}),
       };
     });
-    return { branch: null, changes, truncated: Boolean(res.truncated) };
+    return { branch: null, oid: null, ahead: null, behind: null, changes, truncated: Boolean(res.truncated) };
   });
 }
 
-function toGitInfo(root, change, base) {
+function toGitInfo(root, change, base, repoMeta = null) {
   return {
     root,
     rel: change.rel,
@@ -639,6 +684,9 @@ function toGitInfo(root, change, base) {
     note: change.note,
     ...(Number.isFinite(change.added) ? { added: change.added, deleted: change.deleted } : {}),
     ...(change.binary ? { binary: true } : {}),
+    ...(repoMeta?.oid != null ? { oid: repoMeta.oid } : {}),
+    ...(repoMeta?.ahead != null ? { ahead: repoMeta.ahead } : {}),
+    ...(repoMeta?.behind != null ? { behind: repoMeta.behind } : {}),
   };
 }
 
@@ -647,7 +695,7 @@ export async function listGitChanges(
   { base = '', knownDrives = [], remoteTimeoutMs = 0, limit = GIT_LIST_LIMIT } = {}
 ) {
   const target = normalizePathValue(targetPath);
-  const isRemote = isRemoteOrNetworkPath(target, knownDrives);
+  const isRemote = isRemoteOrNetworkPath(target, knownDrives, { allowWsl: true });
   const effectiveRemoteTimeoutMs = isRemote
     ? (remoteTimeoutMs > 0 ? remoteTimeoutMs : REMOTE_ACTION_TIMEOUT_MS)
     : remoteTimeoutMs;
@@ -684,13 +732,16 @@ export async function listGitChanges(
       note: change.note,
       statusFromGit: true,
       noteFromGit: true,
-      git: toGitInfo(root, change, base),
+      git: toGitInfo(root, change, base, result),
     };
   });
   return {
     root,
     scope: scope ? target : root,
     branch: result.branch,
+    oid: result.oid ?? null,
+    ahead: result.ahead ?? null,
+    behind: result.behind ?? null,
     base: base || null,
     items,
     totalCount,
@@ -699,7 +750,7 @@ export async function listGitChanges(
   };
 }
 
-export async function annotateItemsWithGit(items, { base = '', knownDrives = [] } = {}) {
+export async function annotateItemsWithGit(items, { base = '', knownDrives = [], remoteTimeoutMs = 0 } = {}) {
   if (!Array.isArray(items) || items.length === 0) return items;
   if (base) {
     try {
@@ -709,9 +760,24 @@ export async function annotateItemsWithGit(items, { base = '', knownDrives = [] 
     }
   }
   const groups = new Map();
+  const negativeCache = new Set();
+  const dirRootPromises = new Map();
+  const findRootForItem = (item) => {
+    const norm = normalizePathValue(item.path);
+    if (!norm) return Promise.resolve(null);
+    const startIsDir = item.isDirectory === false;
+    const lookupPath = startIsDir ? path.dirname(norm) : norm;
+    const cacheKey = `${startIsDir ? 'd' : 'p'}:${pathKey(lookupPath)}`;
+    let promise = dirRootPromises.get(cacheKey);
+    if (!promise) {
+      promise = findRepoRoot(lookupPath, { knownDrives, remoteTimeoutMs, negativeCache, startIsDir }).catch(() => null);
+      dirRootPromises.set(cacheKey, promise);
+    }
+    return promise;
+  };
   await mapWithConcurrency(items, 16, async (item) => {
-    if (!item?.path || item.isDirectory || isRemoteOrNetworkPath(item.path, knownDrives)) return;
-    const root = await findRepoRoot(item.path);
+    if (!item?.path || item.isDirectory || isRemoteOrNetworkPath(item.path, knownDrives, { allowWsl: true })) return;
+    const root = await findRootForItem(item);
     if (!root) return;
     const rel = toRel(root, item.path);
     if (!rel) return;
@@ -748,7 +814,7 @@ export async function annotateItemsWithGit(items, { base = '', knownDrives = [] 
       }
       for (const { item, rel } of members) {
         const change = byRel.get(rel.toLowerCase());
-        item.git = change ? toGitInfo(root, change, base) : null;
+        item.git = change ? toGitInfo(root, change, base, result) : null;
       }
     })
   );
@@ -920,7 +986,7 @@ export async function readGitDiff({
 } = {}) {
   const absPath = normalizePathValue(targetPath);
   if (!absPath) throw new GitError('路径不能为空', 'EARG');
-  const isRemote = isRemoteOrNetworkPath(absPath, knownDrives);
+  const isRemote = isRemoteOrNetworkPath(absPath, knownDrives, { allowWsl: true });
   const effectiveRemoteTimeoutMs = isRemote
     ? (remoteTimeoutMs > 0 ? remoteTimeoutMs : REMOTE_ACTION_TIMEOUT_MS)
     : remoteTimeoutMs;
@@ -937,15 +1003,16 @@ export async function readGitDiff({
   const diffArgs = ['diff', '--no-color', '--no-ext-diff', '-M', '-U3'];
   let remaining = DIFF_MAX_LINES;
   const sections = [];
-  const pushGitSection = async (label, args, { skipIfEmpty = false } = {}) => {
-    if (remaining <= 0) {
+  const pushGitSection = async (label, args, { skipIfEmpty = false, maxLines = remaining } = {}) => {
+    const budget = Math.min(remaining, maxLines);
+    if (budget <= 0) {
       sections.push(summarizeSection(label, { hunks: [], binary: false, truncated: true, lineCount: 0 }));
       return;
     }
     const res = await runGit(args, { cwd: root, timeoutMs: gitTimeoutMs, maxBytes: DIFF_MAX_BYTES });
     if (skipIfEmpty && res.stdout.length === 0) return;
     const decoded = decodeGitText(res.stdout, { truncated: res.truncated });
-    const section = summarizeSection(label, parseUnifiedDiff(decoded.text, { maxLines: remaining }), res.truncated);
+    const section = summarizeSection(label, parseUnifiedDiff(decoded.text, { maxLines: budget }), res.truncated);
     remaining -= section.lineCount;
     sections.push(section);
   };
@@ -981,8 +1048,15 @@ export async function readGitDiff({
     } else if (change?.stage === 'conflict') {
       await pushGitSection('冲突', [...diffArgs, '--', formattedRel]);
     } else if (change) {
-      if (change.index && change.index !== '.') await pushGitSection('已暂存', [...diffArgs, '--cached', '--', ...formattedSpecs]);
-      if (change.worktree && change.worktree !== '.') await pushGitSection('未暂存', [...diffArgs, '--', formattedRel]);
+      const hasStaged = Boolean(change.index && change.index !== '.');
+      const hasUnstaged = Boolean(change.worktree && change.worktree !== '.');
+      if (hasStaged) {
+        const stagedMaxLines = hasUnstaged ? Math.min(remaining, Math.floor(DIFF_MAX_LINES / 2)) : remaining;
+        await pushGitSection('已暂存', [...diffArgs, '--cached', '--', ...formattedSpecs], { maxLines: stagedMaxLines });
+      }
+      if (hasUnstaged) {
+        await pushGitSection('未暂存', [...diffArgs, '--', formattedRel]);
+      }
     }
   }
   return {

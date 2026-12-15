@@ -10,6 +10,7 @@ import {
 export const VALID_SORT_BY = new Set(['name', 'mtime', 'size', 'ext']);
 export const VALID_TERMINAL_APPS = new Set(['auto', 'wt', 'pwsh', 'gitbash', 'powershell']);
 export const MAX_PINNED_PATHS = 50;
+export const MAX_RECENT_DIRS = 12;
 
 const DEFAULT_STATE = Object.freeze({
   pinnedPaths: [],
@@ -34,7 +35,7 @@ function sanitizeState(parsed) {
   }
   return {
     pinnedPaths: dedupePaths(parsed.pinnedPaths, MAX_PINNED_PATHS),
-    recentDirs: dedupePaths(parsed.recentDirs, 5),
+    recentDirs: dedupePaths(parsed.recentDirs, MAX_RECENT_DIRS),
     lastPath:
       typeof parsed.lastPath === 'string' && parsed.lastPath.trim()
         ? normalizePathValue(parsed.lastPath)
@@ -66,6 +67,10 @@ export function createStateStore(stateFile) {
     return store.mutate(updater).data;
   }
 
+  async function mutateAsync(updater) {
+    return (await store.mutateAsync(updater)).data;
+  }
+
   function setLastPath(dirPath) {
     if (!dirPath) return false;
     const resolved = normalizePathValue(dirPath);
@@ -76,26 +81,38 @@ export function createStateStore(stateFile) {
     }).changed;
   }
 
+  async function setLastPathAsync(dirPath) {
+    if (!dirPath) return false;
+    const resolved = normalizePathValue(dirPath);
+    return (await store.mutateAsync((draft) => {
+      if (samePath(draft.lastPath, resolved)) return false;
+      draft.lastPath = resolved;
+      return true;
+    })).changed;
+  }
+
   async function recordRecentDir(dirPath, { verified = false } = {}) {
     if (!dirPath) return false;
     const resolved = normalizePathValue(dirPath);
     if (!verified && !(await isDirectoryPathAsync(resolved))) return false;
     if (samePath(resolved, normalizePathValue(getBrainDir()))) return false;
-    return store.mutate((draft) => {
+    return (await store.mutateAsync((draft) => {
       if (draft.recentDirs.length > 0 && samePath(draft.recentDirs[0], resolved)) {
         return false;
       }
       const filtered = draft.recentDirs.filter((d) => !samePath(d, resolved));
-      draft.recentDirs = [resolved, ...filtered].slice(0, 5);
+      draft.recentDirs = [resolved, ...filtered].slice(0, MAX_RECENT_DIRS);
       return true;
-    }).changed;
+    })).changed;
   }
 
   return {
     getState: store.getData,
     getVersion: store.getVersion,
     mutate,
+    mutateAsync,
     setLastPath,
+    setLastPathAsync,
     recordRecentDir,
   };
 }

@@ -1804,13 +1804,13 @@ test('question card patches DOM in-place preserving textarea identity, avoids as
   emitToolResult(env, { card, submission: null });
 
   // 1) P1-2: get_question_state must be dispatched BEFORE thumbnail get_image_preview calls,
-  // and low-priority thumbnails must cap in-flight slots (<4) so lightbox / interactive calls aren't head-of-line blocked.
+  // and low-priority thumbnails must cap in-flight slots (<8) so lightbox / interactive calls aren't head-of-line blocked.
   const toolCalls = env.posted.filter((m) => m.method === 'tools/call');
   assert.equal(toolCalls[0].params.name, 'get_question_state', 'get_question_state must dispatch before thumbnails');
   const initialThumbCalls = toolCalls.filter((m) => m.params.name === 'get_image_preview');
-  assert.equal(initialThumbCalls.length, 2, 'low-priority thumbnails must be capped to leave interactive slots free');
+  assert.equal(initialThumbCalls.length, 4, 'low-priority thumbnails must be capped to leave interactive slots free');
 
-  // Opening lightbox immediately dispatches high-res preview even while 2 thumbnails + get_question_state are in flight.
+  // Opening lightbox immediately dispatches high-res preview even while 4 thumbnails + get_question_state are in flight.
   const firstChipThumb = env.elements.get('ref-files-list').querySelector('.file-chip-thumb-btn');
   firstChipThumb.click();
   const hiResReq = env.posted.filter((m) => m.params?.name === 'get_image_preview' && m.params?.arguments?.maxDim === 1440);
@@ -3997,4 +3997,182 @@ test('question card slims draft payloads after server confirmation, retries once
     8,
     'persistent cardMissing must retry at most once and never enter an infinite retry loop'
   );
+});
+
+test('question card flushes dirty edit queued during cardMissing auto-retry without re-sending cardSnapshot', async () => {
+  const { env, timers } = createTimedPageSandbox('question');
+  answerInitialize(env, { message: {}, updateModelContext: {} });
+  await flush();
+
+  const card = {
+    cardId: 'qcard_retry_dirty_01',
+    title: '重试期间新编辑排队测试',
+    questions: [{ id: 'q1', prompt: '补充说明', type: 'text' }],
+  };
+  emitToolResult(env, { card, submission: null });
+  const initState = env.posted.findLast((m) => m.params?.name === 'get_question_state');
+  assert.ok(initState);
+  reply(env, initState.id, { structuredContent: { submission: null } });
+  await flush();
+
+  const draftReqs = () => env.posted.filter((m) => m.params?.name === 'save_question_draft');
+  const fireLatestDraftTimer = () => {
+    const t = timers.filter((item) => !item.cleared && item.ms === 500).at(-1);
+    assert.ok(t, 'expected a pending 500ms draft save timer');
+    t.cleared = true;
+    t.fn();
+  };
+
+  // 1) Establish confirmed snapshot state on the server.
+  const ta = env.elements.get('q-body').querySelector('.q-textarea');
+  ta.value = '初始已确认草稿';
+  ta.dispatch('input');
+  fireLatestDraftTimer();
+
+  assert.equal(draftReqs().length, 1);
+  assert.equal(draftReqs()[0].params.arguments.cardSnapshot?.cardId, card.cardId);
+  reply(env, draftReqs()[0].id, { structuredContent: { ok: true, saved: true } });
+  await flush();
+
+  // 2) Slim save hits cardMissing: true -> immediately triggers auto-retry with cardSnapshot while holding draftSaveInFlight.
+  ta.value = '触发服务端丢卡的草稿';
+  ta.dispatch('input');
+  fireLatestDraftTimer();
+
+  assert.equal(draftReqs().length, 2);
+  assert.equal(draftReqs()[1].params.arguments.cardSnapshot, undefined);
+  reply(env, draftReqs()[1].id, { structuredContent: { ok: false, saved: false, cardMissing: true } });
+  await flush();
+
+  assert.equal(draftReqs().length, 3, 'cardMissing must immediately dispatch auto-retry with cardSnapshot');
+  assert.equal(draftReqs()[2].params.arguments.answers.q1.text, '触发服务端丢卡的草稿');
+  assert.equal(draftReqs()[2].params.arguments.cardSnapshot?.cardId, card.cardId);
+
+  // 3) While auto-retry is still in-flight, user edits again and debounce expires -> marks draftSaveDirty without overlapping RPC.
+  ta.value = '重试锁期间新增的草稿内容';
+  ta.dispatch('input');
+  fireLatestDraftTimer();
+  assert.equal(draftReqs().length, 3, 'dirty edit during in-flight cardMissing retry must wait behind the retry lock');
+
+  // 4) Completing auto-retry immediately flushes the queued dirty edit with latest text and omits redundant cardSnapshot.
+  reply(env, draftReqs()[2].id, { structuredContent: { ok: true, saved: true } });
+  await flush();
+
+  assert.equal(draftReqs().length, 4, 'completing cardMissing retry must immediately flush queued dirty edit');
+  assert.equal(draftReqs()[3].params.arguments.cardId, card.cardId);
+  assert.equal(draftReqs()[3].params.arguments.answers.q1.text, '重试锁期间新增的草稿内容');
+  assert.equal(
+    draftReqs()[3].params.arguments.cardSnapshot,
+    undefined,
+    'follow-up flush after confirmed cardMissing retry must omit redundant cardSnapshot'
+  );
+
+  reply(env, draftReqs()[3].id, { structuredContent: { ok: true, saved: true } });
+  await flush();
+  assert.equal(draftReqs().length, 4);
+});
+
+test('question card ignores late saved response from previous card after switching cards so new card still sends cardSnapshot', async () => {
+  const { env, timers } = createTimedPageSandbox('question');
+  answerInitialize(env, { message: {}, updateModelContext: {} });
+  await flush();
+
+  const draftReqs = () => env.posted.filter((m) => m.params?.name === 'save_question_draft');
+  const fireLatestDraftTimer = () => {
+    const t = timers.filter((item) => !item.cleared && item.ms === 500).at(-1);
+    assert.ok(t, 'expected a pending 500ms draft save timer');
+    t.cleared = true;
+    t.fn();
+  };
+  const replyLatestState = async () => {
+    const req = env.posted.findLast((m) => m.params?.name === 'get_question_state');
+    assert.ok(req, 'expected get_question_state request');
+    reply(env, req.id, { structuredContent: { submission: null } });
+    await flush();
+  };
+
+  // 1) Start first draft save on cardA and leave it in-flight.
+  const cardA = {
+    cardId: 'qcard_late_ack_a',
+    title: '旧卡片 A',
+    questions: [{ id: 'q1', prompt: '旧卡说明', type: 'text' }],
+  };
+  emitToolResult(env, { card: cardA, submission: null });
+  await replyLatestState();
+
+  const taA = env.elements.get('q-body').querySelector('.q-textarea');
+  taA.value = '旧卡在途首版草稿';
+  taA.dispatch('input');
+  fireLatestDraftTimer();
+
+  assert.equal(draftReqs().length, 1);
+  assert.equal(draftReqs()[0].params.arguments.cardId, cardA.cardId);
+  assert.equal(draftReqs()[0].params.arguments.cardSnapshot?.cardId, cardA.cardId);
+
+  // 2) Switch to cardB via applyPayload while cardA's first save is still in-flight.
+  const cardB = {
+    cardId: 'qcard_late_ack_b',
+    title: '新卡片 B',
+    questions: [{ id: 'q1', prompt: '新卡说明', type: 'text' }],
+  };
+  emitToolResult(env, { card: cardB, submission: null });
+  await replyLatestState();
+
+  // 3) Late saved:true for cardA arrives after switching to cardB -> must not pollute cardB's snapshot ack state.
+  reply(env, draftReqs()[0].id, { structuredContent: { ok: true, saved: true } });
+  await flush();
+  assert.equal(draftReqs().length, 1, 'late response from cardA must not trigger an unrequested save on cardB');
+
+  // 4) First draft save on cardB must still carry cardB's own cardSnapshot.
+  const taB = env.elements.get('q-body').querySelector('.q-textarea');
+  taB.value = '新卡 B 首版草稿';
+  taB.dispatch('input');
+  fireLatestDraftTimer();
+
+  assert.equal(draftReqs().length, 2);
+  assert.equal(draftReqs()[1].params.arguments.cardId, cardB.cardId);
+  assert.equal(draftReqs()[1].params.arguments.answers.q1.text, '新卡 B 首版草稿');
+  assert.equal(
+    draftReqs()[1].params.arguments.cardSnapshot?.cardId,
+    cardB.cardId,
+    'new card first save must still include its own cardSnapshot after late old-card confirmation'
+  );
+
+  // 5) Even if switched away and back to a fresh card instance with the same cardId while an earlier save is still in-flight,
+  // the late saved:true for the stale card instance must not ack the newly applied card instance.
+  const cardC = {
+    cardId: 'qcard_late_ack_c',
+    title: '中转卡片 C',
+    questions: [{ id: 'q1', prompt: '中转说明', type: 'text' }],
+  };
+  const cardBReloaded = {
+    cardId: cardB.cardId,
+    title: '重载卡片 B',
+    questions: [{ id: 'q1', prompt: '新卡说明', type: 'text' }],
+  };
+  emitToolResult(env, { card: cardC, submission: null });
+  await replyLatestState();
+  emitToolResult(env, { card: cardBReloaded, submission: null });
+  await replyLatestState();
+
+  // Late response for original cardB arrives while state.card is now cardBReloaded.
+  reply(env, draftReqs()[1].id, { structuredContent: { ok: true, saved: true } });
+  await flush();
+
+  const taBReloaded = env.elements.get('q-body').querySelector('.q-textarea');
+  taBReloaded.value = '重载卡 B 首版草稿';
+  taBReloaded.dispatch('input');
+  fireLatestDraftTimer();
+
+  assert.equal(draftReqs().length, 3);
+  assert.equal(draftReqs()[2].params.arguments.cardId, cardBReloaded.cardId);
+  assert.equal(draftReqs()[2].params.arguments.answers.q1.text, '重载卡 B 首版草稿');
+  assert.equal(
+    draftReqs()[2].params.arguments.cardSnapshot?.title,
+    cardBReloaded.title,
+    'late saved:true for a stale card instance must not pollute draftSnapshotAckCardId for the newly applied card'
+  );
+
+  reply(env, draftReqs()[2].id, { structuredContent: { ok: true, saved: true } });
+  await flush();
 });

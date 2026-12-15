@@ -410,10 +410,12 @@ test('validateWindowsEntryName covers empty, illegal chars, control chars, dots,
     assert.equal(validateWindowsEntryName(allowed).ok, true, `must allow non-reserved lookalike: ${allowed}`);
   }
 
-  // 7. Length cap (> 200 rejected, including > 255).
+  // 7. Length cap (> 255 rejected, matching NTFS native limit).
   assert.equal(validateWindowsEntryName('a'.repeat(200)).ok, true);
-  assert.equal(validateWindowsEntryName('a'.repeat(201)).ok, false);
-  assert.equal(validateWindowsEntryName('a'.repeat(256)).ok, false);
+  assert.equal(validateWindowsEntryName('a'.repeat(255)).ok, true);
+  const tooLong = validateWindowsEntryName('a'.repeat(256));
+  assert.equal(tooLong.ok, false);
+  assert.match(tooLong.error, /255/);
 
   // 8. Valid Chinese, space, emoji, and bracket filenames.
   for (const good of ['测试报告.docx', 'my draft file.txt', '🚀 release notes.md', '[draft] 报告 (1).md']) {

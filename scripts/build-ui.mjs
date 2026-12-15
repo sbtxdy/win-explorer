@@ -248,6 +248,9 @@ function isCssIdentChar(ch) {
   return Boolean(ch) && /[A-Za-z0-9_-]/.test(ch);
 }
 
+const CSS_COMMENT_LEFT_RE = /[A-Za-z0-9_%)'"-]/;
+const CSS_COMMENT_RIGHT_RE = /[A-Za-z0-9_#"'-]/;
+
 export function minifyCss(css) {
   const src = String(css).replace(/\r\n/g, '\n');
   const len = src.length;
@@ -257,12 +260,19 @@ export function minifyCss(css) {
   while (i < len) {
     const ch = src[i];
 
-    // Block comments act as token-separating whitespace.
+    // Strip block comments, emitting a single separator space only when adjacent tokens would otherwise glue together.
     if (ch === '/' && src[i + 1] === '*') {
       const end = src.indexOf('*/', i + 2);
       i = end === -1 ? len : end + 2;
-      if (tokens.length === 0 || tokens[tokens.length - 1].type !== 'ws') {
-        tokens.push({ type: 'ws', value: ' ' });
+      const prevTok = tokens[tokens.length - 1];
+      if (prevTok && prevTok.type !== 'ws') {
+        const prevChar = prevTok.value[prevTok.value.length - 1];
+        let nextIdx = i;
+        while (nextIdx < len && /\s/.test(src[nextIdx])) nextIdx += 1;
+        const nextChar = nextIdx < len ? src[nextIdx] : '';
+        if (CSS_COMMENT_LEFT_RE.test(prevChar) && CSS_COMMENT_RIGHT_RE.test(nextChar)) {
+          tokens.push({ type: 'ws', value: ' ' });
+        }
       }
       continue;
     }
@@ -875,14 +885,10 @@ export function minifyJs(js) {
 
 export function minifyHtmlTemplate(html) {
   const src = String(html).replace(/\r\n/g, '\n');
-  const protectedRe = /<(style|script|pre|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
-
-  const stripNonBannerComments = (seg) =>
-    seg.replace(/<!--[\s\S]*?-->/g, (comment) => (comment === GENERATED_BANNER ? comment : ''));
+  const tokenRe = /<!--[\s\S]*?-->|<(style|script|pre|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
 
   const minifySegment = (seg, { preserveLeadingOnFirst = false, preserveTrailingOnLast = false } = {}) => {
-    const cleaned = stripNonBannerComments(seg);
-    const lines = cleaned.split('\n');
+    const lines = seg.split('\n');
     const kept = [];
     for (let idx = 0; idx < lines.length; idx += 1) {
       let line = lines[idx];
@@ -898,12 +904,25 @@ export function minifyHtmlTemplate(html) {
   };
 
   let out = '';
+  let plainBuf = '';
   let lastIdx = 0;
   let prevWasProtected = false;
   let match;
 
-  while ((match = protectedRe.exec(src))) {
-    const before = src.slice(lastIdx, match.index);
+  while ((match = tokenRe.exec(src))) {
+    plainBuf += src.slice(lastIdx, match.index);
+    lastIdx = match.index + match[0].length;
+
+    if (!match[1]) {
+      // HTML comment: keep exact GENERATED_BANNER verbatim, strip all other comments (including any fake tags inside).
+      if (match[0] === GENERATED_BANNER) {
+        plainBuf += match[0];
+      }
+      continue;
+    }
+
+    const before = plainBuf;
+    plainBuf = '';
     const beforeHasNewline = before.includes('\n');
     const inlineBefore = before.length > 0 && !/\n[ \t]*$/.test(before) && before.trim().length > 0;
     const inlineAfterPrev = prevWasProtected && before.length > 0 && !/^[ \t]*\n/.test(before);
@@ -920,11 +939,10 @@ export function minifyHtmlTemplate(html) {
       if (!out.endsWith('\n')) out += '\n';
     }
     out += match[0];
-    lastIdx = match.index + match[0].length;
     prevWasProtected = true;
   }
 
-  const tail = src.slice(lastIdx);
+  const tail = plainBuf + src.slice(lastIdx);
   const inlineAfterPrev = prevWasProtected && tail.length > 0 && !/^[ \t]*\n/.test(tail);
   const minTail = minifySegment(tail, {
     preserveLeadingOnFirst: inlineAfterPrev,

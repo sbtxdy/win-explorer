@@ -26,7 +26,7 @@ const STATUS_BADGE_MAP = {
 };
 
 async function recordInlineRecentDir(stateStore, dirPath, knownDrives) {
-  if (isRemoteOrNetworkPath(dirPath, knownDrives)) return;
+  if (isRemoteOrNetworkPath(dirPath, knownDrives, { allowWsl: true })) return;
   try {
     await stateStore?.recordRecentDir(dirPath, { verified: true });
   } catch (err) {
@@ -80,7 +80,15 @@ async function buildGitInlineItems(
     maxVisible,
     diffWrap,
     items: result.items,
-    git: { root: result.root, scope: result.scope, base: result.base, branch: result.branch },
+    git: {
+      root: result.root,
+      scope: result.scope,
+      base: result.base,
+      branch: result.branch,
+      ...(result.oid != null ? { oid: result.oid } : {}),
+      ...(result.ahead != null ? { ahead: result.ahead } : {}),
+      ...(result.behind != null ? { behind: result.behind } : {}),
+    },
     totalCount: result.totalCount,
     ...(result.truncated ? { truncated: true } : {}),
     ...(result.omittedCount > 0 ? { omittedCount: result.omittedCount } : {}),
@@ -101,7 +109,7 @@ export async function readInlineDirectory(dirPath, stateStore, { knownDrives, re
     showHidden: Boolean(stateStore?.getState?.().showHidden),
     sortBy: 'mtime',
     sortDir: 'desc',
-    limit: 80,
+    limit: 200,
     knownDrives,
     remoteTimeoutMs,
     bypassRemoteCache,
@@ -115,6 +123,14 @@ export async function readInlineDirectory(dirPath, stateStore, { knownDrives, re
     status: null,
     note: null,
   }));
+  if (items.some((item) => !item.isDirectory)) {
+    try {
+      await annotateItemsWithGit(items, { knownDrives, remoteTimeoutMs });
+      applyGitDefaults(items);
+    } catch {
+      // Non-git directory or git errors must not prevent listing directory contents.
+    }
+  }
   const omittedCount = listing.truncated ? Math.max(0, listing.totalCount - items.length) : 0;
   return { listing, items, omittedCount };
 }
@@ -196,6 +212,7 @@ export async function buildInlineItems(
     await annotateItemsWithGit(items, {
       base: gitBase,
       knownDrives,
+      remoteTimeoutMs,
     });
     applyGitDefaults(items);
 
@@ -233,6 +250,7 @@ export async function buildInlineItems(
       sourceMode: 'directory',
       sourceDirectory: listing.currentPath,
       maxVisible,
+      diffWrap,
       items,
       ...(listing.truncated ? { truncated: true, totalCount: listing.totalCount } : {}),
       ...(omittedCount > 0 ? { omittedCount } : {}),

@@ -176,7 +176,7 @@ function createBridge(options = {}) {
   const {
     appName = 'Win Explorer',
     appVersion = '__APP_VERSION__',
-    maxConcurrentToolCalls = 4,
+    maxConcurrentToolCalls = 8,
     onToolInput = null,
     onToolResult = null,
     onToolCancelled = null,
@@ -224,9 +224,9 @@ function createBridge(options = {}) {
   const pending = new Map();
   const maxInFlight = Math.max(
     1,
-    Number.isInteger(maxConcurrentToolCalls) ? maxConcurrentToolCalls : 4
+    Number.isInteger(maxConcurrentToolCalls) ? maxConcurrentToolCalls : 8
   );
-  const maxLowInFlight = maxInFlight > 1 ? Math.min(2, maxInFlight - 1) : 1;
+  const maxLowInFlight = maxInFlight > 1 ? Math.min(4, maxInFlight - 1) : 1;
   let inFlightToolCalls = 0;
   let inFlightLowCalls = 0;
   const highToolQueue = [];

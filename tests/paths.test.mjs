@@ -13,7 +13,9 @@ import {
   isFsRoot,
   isHiddenName,
   isInternalArtifactFile,
+  isWslPath,
   normalizePathValue,
+  parsePathReferenceLexical,
   pathExistsAsync,
   pathKey,
   probeEntryMetadata,
@@ -875,4 +877,104 @@ test('pathExistsAsync preserves false fallback by default and throws access erro
     () => pathExistsAsync('C:\\mock\\perm.txt', { throwOnAccessError: true }),
     { code: 'EPERM' }
   );
+});
+
+test('isWslPath, WSL /mnt/<drive> mapping, #L..C.. and compiler (line,col) anchors work accurately', async (t) => {
+  // 1) isWslPath distinguishes WSL UNC paths (including extended \\?\UNC\ and forward-slash forms) from ordinary UNC/local paths.
+  for (const wslSample of [
+    '\\\\wsl.localhost\\Ubuntu\\home',
+    '\\\\WSL.LOCALHOST\\Ubuntu-22.04\\proj',
+    '\\\\wsl.localhost',
+    '\\\\wsl$\\Ubuntu\\x',
+    '\\\\WSL$',
+    '\\\\?\\UNC\\wsl.localhost\\Ubuntu\\home',
+    '\\\\?\\unc\\wsl$\\Ubuntu\\x',
+    '//wsl.localhost/Ubuntu/home',
+    '//wsl$/Ubuntu/x',
+    '//?/UNC/wsl.localhost/Ubuntu/home',
+  ]) {
+    assert.equal(isWslPath(wslSample), true, `expected isWslPath true for ${wslSample}`);
+  }
+  for (const nonWslSample of [
+    '\\\\fileserver\\share\\docs',
+    '\\\\?\\UNC\\fileserver\\share\\docs',
+    '\\\\wsl.localhost.evil\\share',
+    '\\\\wsl$fake\\share',
+    '\\\\wsl\\Ubuntu',
+    'C:\\wsl.localhost\\home',
+    '',
+    null,
+  ]) {
+    assert.equal(isWslPath(nonWslSample), false, `expected isWslPath false for ${String(nonWslSample)}`);
+  }
+
+  // 2) WSL /mnt/<drive>/... paths map to Windows drive roots without misclassifying /mnt/wsl/...
+  assert.equal((await resolvePathAsync('/mnt/d/work/a.ts')).path, 'D:\\work\\a.ts');
+  assert.equal((await resolvePathAsync('/mnt/c')).path, 'C:\\');
+  assert.equal((await resolvePathAsync('/mnt/c/')).path, 'C:\\');
+  assert.equal((await resolvePathAsync('/MNT/e/Sub/File.txt')).path, 'E:\\Sub\\File.txt');
+  const mntWsl = parsePathReferenceLexical('/mnt/wsl/docker-desktop');
+  assert.equal(/^W:/i.test(mntWsl.literal), false, '/mnt/wsl/... must not be converted to W:\\');
+  assert.equal(mntWsl.literal.toLowerCase().endsWith('\\mnt\\wsl\\docker-desktop'), true);
+
+  // 3) #L10C5, #L10C5-L12C8, compiler-style file.ts(12,5) / file.ts(12), and false-positive guards.
+  const dir = useTempDir(t, 'win-explorer-loc-anchors-');
+  const appFile = path.join(dir, 'app.ts');
+  const reportFile = path.join(dir, 'report (1).pdf');
+  const literalParenFile = path.join(dir, 'literal.ts(12,5)');
+  fs.writeFileSync(appFile, 'export const x = 1;\n', 'utf8');
+  fs.writeFileSync(reportFile, '%PDF-1.4\n', 'utf8');
+  fs.writeFileSync(literalParenFile, 'literal file\n', 'utf8');
+
+  const lcSingle = await resolvePathAsync(`${appFile}#L10C5`);
+  assert.equal(samePath(lcSingle.path, appFile), true);
+  assert.equal(lcSingle.location, 'L10:5');
+  assert.equal(lcSingle.exists, true);
+
+  const lcRange = await resolvePathAsync(`${appFile}#L10C5-L12C8`);
+  assert.equal(samePath(lcRange.path, appFile), true);
+  assert.equal(lcRange.location, 'L10:5-L12:8');
+  assert.equal(lcRange.exists, true);
+
+  const lcUri = await resolvePathAsync('file:///D:/work/app.ts#L10C5-L12C8', null, { allowMissing: true });
+  assert.deepEqual({ path: lcUri.path, location: lcUri.location }, {
+    path: 'D:\\work\\app.ts',
+    location: 'L10:5-L12:8',
+  });
+
+  const parenLineCol = await resolvePathAsync(`${appFile}(12,5)`);
+  assert.equal(samePath(parenLineCol.path, appFile), true);
+  assert.equal(parenLineCol.location, 'L12:5');
+  assert.equal(parenLineCol.exists, true);
+
+  const parenLineOnly = await resolvePathAsync(`${appFile}(12)`);
+  assert.equal(samePath(parenLineOnly.path, appFile), true);
+  assert.equal(parenLineOnly.location, 'L12');
+  assert.equal(parenLineOnly.exists, true);
+
+  const parenRelative = await resolvePathAsync('app.ts(12,5)', dir);
+  assert.equal(samePath(parenRelative.path, appFile), true);
+  assert.equal(parenRelative.location, 'L12:5');
+  assert.equal(parenRelative.exists, true);
+
+  // Real literal filename matching compiler-style pattern still wins over stripped path.
+  const literalParenRes = await resolvePathAsync(literalParenFile);
+  assert.equal(samePath(literalParenRes.path, literalParenFile), true);
+  assert.equal(literalParenRes.location, null);
+  assert.equal(literalParenRes.exists, true);
+
+  // Filenames like "report (1).pdf", space before '(', or extensionless names must not be stripped.
+  const reportLex = parsePathReferenceLexical(reportFile);
+  assert.equal(reportLex.stripped, null);
+  assert.equal(reportLex.location, null);
+  const reportRes = await resolvePathAsync(reportFile);
+  assert.equal(samePath(reportRes.path, reportFile), true);
+  assert.equal(reportRes.location, null);
+  assert.equal(reportRes.exists, true);
+
+  for (const noStrip of ['report (1).pdf', 'report.pdf (1)', 'D:\\repo\\item(12)', 'D:\\repo\\.hidden(12)']) {
+    const lex = parsePathReferenceLexical(noStrip);
+    assert.equal(lex.stripped, null, `must not strip ${noStrip}`);
+    assert.equal(lex.location, null, `must not parse location from ${noStrip}`);
+  }
 });

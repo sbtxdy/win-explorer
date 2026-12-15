@@ -58,8 +58,29 @@ test('win-shell-helper.ps1 is strictly pure ASCII for Windows PowerShell 5.1 loc
   assert.equal(
     ps1.includes('Start-Process'),
     false,
-    'win-shell-helper.ps1 must use Win32 ShellExecuteW instead of PowerShell 5.1 Start-Process (which breaks [ ] wildcard paths)'
+    'win-shell-helper.ps1 must use Win32 ShellExecuteExW instead of PowerShell 5.1 Start-Process (which breaks [ ] wildcard paths)'
   );
+  assert.equal(
+    ps1.includes('ShellExecuteExW') && ps1.includes('SEE_MASK_FLAG_NO_UI'),
+    true,
+    'win-shell-helper.ps1 must invoke ShellExecuteExW with SEE_MASK_FLAG_NO_UI'
+  );
+  assert.equal(
+    ps1.includes('SHOpenWithDialog') && ps1.includes('ApartmentState.STA'),
+    true,
+    'win-shell-helper.ps1 must launch SHOpenWithDialog on a dedicated background STA thread'
+  );
+  assert.equal(
+    ps1.includes('rundll32.exe'),
+    false,
+    'win-shell-helper.ps1 must not invoke rundll32.exe'
+  );
+  assert.equal(ps1.includes('SHGetKnownFolderPath'), true, 'must resolve Windows known folders via SHGetKnownFolderPath');
+  assert.equal(ps1.includes('DRIVE_CDROM'), true, 'ListDrivesCompact must support DRIVE_CDROM');
+  assert.equal(ps1.includes('Preferred DropEffect'), true, 'WriteClipboardDropFiles must write Preferred DropEffect');
+  assert.equal(ps1.includes('HWND_MESSAGE'), true, 'clipboard operations must use a hidden HWND_MESSAGE owner window');
+  assert.equal(ps1.includes('Find-WtExe') && ps1.includes('Find-PwshExe'), true, 'must probe wt.exe and pwsh.exe install paths');
+  assert.equal(ps1.includes('Invoke-ApplyExifOrientation'), true, 'make_image_thumb must normalize EXIF orientation');
   assert.equal(
     ps1.includes('GetDriveTypeW(root) != DRIVE_FIXED'),
     true,
@@ -340,6 +361,23 @@ test('win-shell-helper.ps1 parses cleanly and responds to ping, get_drives, make
     const cDrive = drvRes.drives.find((d) => d.letter === 'C' && d.path === 'C:\\');
     assert.ok(cDrive);
     assert.equal(typeof cDrive.label, 'string');
+    assert.ok(drvRes.knownFolders && typeof drvRes.knownFolders === 'object', 'get_drives must include knownFolders');
+    assert.equal(typeof drvRes.knownFolders.desktop, 'string');
+    assert.equal(typeof drvRes.knownFolders.downloads, 'string');
+    assert.equal(typeof drvRes.knownFolders.documents, 'string');
+    for (const folderPath of [
+      drvRes.knownFolders.desktop,
+      drvRes.knownFolders.downloads,
+      drvRes.knownFolders.documents,
+    ]) {
+      if (folderPath) {
+        assert.equal(path.isAbsolute(folderPath), true, `knownFolder path must be absolute: ${folderPath}`);
+      }
+    }
+    assert.ok(
+      drvRes.knownFolders.desktop || drvRes.knownFolders.downloads || drvRes.knownFolders.documents,
+      'at least one Windows known folder should resolve to a non-empty path'
+    );
 
     const samplePng = path.join(tmpDir, 'sample.png');
     fs.writeFileSync(samplePng, ONE_PX_PNG);
@@ -1289,6 +1327,137 @@ test('recycle_items batches multiple files in a single IFileOperation with pre-v
       try { locker.kill(); } catch {}
     }
     await disposeWorkerAndWaitExit(worker);
+    for (let i = 0; i < 15; i += 1) {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 80));
+      }
+    }
+  }
+});
+
+function injectExifOrientation(jpegBuf, orientation) {
+  assert.ok(jpegBuf.length > 2 && jpegBuf[0] === 0xff && jpegBuf[1] === 0xd8, 'input must be a valid JPEG');
+  // Standard APP1 Exif segment with single little-endian IFD0 tag 0x0112 (Orientation, SHORT, count=1).
+  const app1 = Buffer.from([
+    0xff, 0xe1,
+    0x00, 0x22, // segment length = 34 bytes
+    0x45, 0x78, 0x69, 0x66, 0x00, 0x00, // "Exif\0\0"
+    0x49, 0x49, // "II" little-endian TIFF header
+    0x2a, 0x00, // TIFF magic 42
+    0x08, 0x00, 0x00, 0x00, // IFD0 offset = 8
+    0x01, 0x00, // 1 directory entry
+    0x12, 0x01, // Tag 0x0112 (Orientation)
+    0x03, 0x00, // Type 3 (SHORT)
+    0x01, 0x00, 0x00, 0x00, // Count = 1
+    orientation & 0xff, (orientation >> 8) & 0xff, 0x00, 0x00, // Orientation value
+    0x00, 0x00, 0x00, 0x00, // Next IFD offset = 0
+  ]);
+  return Buffer.concat([jpegBuf.subarray(0, 2), app1, jpegBuf.subarray(2)]);
+}
+
+test('make_image_thumb applies EXIF Orientation=6 (90 CW) before computing dimensions and scaling', { skip: SKIP_PS_SPAWN }, async () => {
+  const tmpDir = fs.realpathSync.native(makeTempDir('win-explorer-exif-'));
+  const plainJpg = path.join(tmpDir, 'plain-120x60.jpg');
+  const exifJpg = path.join(tmpDir, 'exif-orient6-120x60.jpg');
+  const worker = new WinShellWorker();
+
+  try {
+    const genRes = spawnSync(
+      'powershell.exe',
+      [
+        '-NoLogo',
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        'Add-Type -AssemblyName System.Drawing; $bmp = New-Object System.Drawing.Bitmap(120, 60); try { $g = [System.Drawing.Graphics]::FromImage($bmp); try { $g.Clear([System.Drawing.Color]::CornflowerBlue) } finally { $g.Dispose() }; $bmp.Save($env:OUT_JPG, [System.Drawing.Imaging.ImageFormat]::Jpeg) } finally { $bmp.Dispose() }',
+      ],
+      {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 15000,
+        env: { ...process.env, OUT_JPG: plainJpg },
+      }
+    );
+    assert.equal(genRes.status, 0, genRes.stderr || genRes.stdout);
+
+    const rawJpeg = fs.readFileSync(plainJpg);
+    fs.writeFileSync(exifJpg, injectExifOrientation(rawJpeg, 6));
+
+    const plainThumb = await worker.send('make_image_thumb', { path: plainJpg, maxDim: 200 });
+    assert.equal(plainThumb.ok, true);
+    assert.equal(plainThumb.origWidth, 120);
+    assert.equal(plainThumb.origHeight, 60);
+    assert.equal(plainThumb.width, 120);
+    assert.equal(plainThumb.height, 60);
+
+    const rotatedThumb = await worker.send('make_image_thumb', { path: exifJpg, maxDim: 200 });
+    assert.equal(rotatedThumb.ok, true);
+    assert.ok(rotatedThumb.dataUrl.startsWith('data:image/jpeg;base64,'));
+    assert.equal(rotatedThumb.origWidth, 60, 'EXIF Orientation=6 must rotate 120x60 into 60x120');
+    assert.equal(rotatedThumb.origHeight, 120, 'EXIF Orientation=6 must rotate 120x60 into 60x120');
+    assert.equal(rotatedThumb.width, 60);
+    assert.equal(rotatedThumb.height, 120);
+
+    const scaledRotated = await worker.send('make_image_thumb', { path: exifJpg, maxDim: 60 });
+    assert.equal(scaledRotated.ok, true);
+    assert.equal(scaledRotated.origWidth, 60);
+    assert.equal(scaledRotated.origHeight, 120);
+    assert.equal(scaledRotated.width, 30);
+    assert.equal(scaledRotated.height, 60);
+  } finally {
+    await disposeWorkerAndWaitExit(worker);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('win-shell-helper.ps1 handles concurrent cold DLL compilation race and falls back to in-memory Add-Type when cacheDir is unwritable', { skip: SKIP_PS_SPAWN }, async () => {
+  const tmpDir = fs.realpathSync.native(makeTempDir('win-explorer-dll-race-'));
+  const sharedCacheDir = path.join(tmpDir, 'shared-cache');
+  const fileBlockerPath = path.join(tmpDir, 'blocked-cache-file');
+  fs.writeFileSync(fileBlockerPath, 'not-a-directory', 'utf8');
+  const workers = [];
+
+  try {
+    // 1) Two independent workers race on the same empty cacheDir simultaneously.
+    const wA = new WinShellWorker(undefined, { cacheDir: sharedCacheDir });
+    const wB = new WinShellWorker(undefined, { cacheDir: sharedCacheDir });
+    workers.push(wA, wB);
+    const [pingA, pingB] = await Promise.all([
+      wA.send('ping', {}, 25000),
+      wB.send('ping', {}, 25000),
+    ]);
+    assert.equal(pingA.ok, true);
+    assert.equal(pingA.compiled, true);
+    assert.equal(pingB.ok, true);
+    assert.equal(pingB.compiled, true);
+
+    await Promise.all([disposeWorkerAndWaitExit(wA), disposeWorkerAndWaitExit(wB)]);
+
+    const entries = fs.readdirSync(sharedCacheDir);
+    const dllFiles = entries.filter((f) => /^WinExplorerNative-[0-9a-f]{16}\.dll$/.test(f));
+    assert.equal(dllFiles.length, 1, `concurrent cold compile must converge to 1 shared DLL, got: ${entries.join(', ')}`);
+    assert.equal(
+      entries.some((f) => f.endsWith('.tmp.dll')),
+      false,
+      `no leftover .tmp.dll should remain after concurrent cold compile, got: ${entries.join(', ')}`
+    );
+
+    // 2) cacheDir pointing to an existing regular file (uncreatable directory) falls back cleanly to in-memory Add-Type.
+    const wFallback = new WinShellWorker(undefined, { cacheDir: fileBlockerPath });
+    workers.push(wFallback);
+    const fallbackPing = await wFallback.send('ping', {}, 25000);
+    assert.equal(fallbackPing.ok, true);
+    assert.equal(fallbackPing.compiled, true);
+    await disposeWorkerAndWaitExit(wFallback);
+    assert.equal(fs.statSync(fileBlockerPath).isFile(), true);
+    assert.equal(fs.readFileSync(fileBlockerPath, 'utf8'), 'not-a-directory');
+  } finally {
+    for (const w of workers) {
+      await disposeWorkerAndWaitExit(w);
+    }
     for (let i = 0; i < 15; i += 1) {
       try {
         fs.rmSync(tmpDir, { recursive: true, force: true });

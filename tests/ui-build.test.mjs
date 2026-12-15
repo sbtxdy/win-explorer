@@ -778,3 +778,105 @@ test('zero-dep minifiers preserve CSS/JS/HTML semantics and assembleHtml support
     /extra\.css.*closing <\/style>/i
   );
 });
+
+test('minifyHtmlTemplate strips comments containing paired protected tags while preserving banner and real protected blocks', () => {
+  const banner = '<!-- GENERATED FILE: DO NOT EDIT. Edit ui/ and run "npm run build". -->';
+  const rawHtml = [
+    '<!DOCTYPE html>',
+    banner,
+    '<!-- example snippet: <pre>example</pre> and <script>x()</script> -->',
+    '<html>',
+    '  <head>',
+    '    <!-- multiline fake blocks:',
+    '      <style>.fake { color: red; }</style>',
+    '      <textarea>fake-area</textarea>',
+    '    -->',
+    '    <style>',
+    '      .real { color: red; }',
+    '    </style>',
+    '  </head>',
+    '  <body>',
+    '    <p>hello<!-- <pre>inline-fake</pre> --> world</p>',
+    '    <pre>  real',
+    '      indent  </pre>',
+    '    <textarea>  keep <!-- inside textarea -->  </textarea>',
+    '    <script>',
+    '      const ok = 1;',
+    '    </script>',
+    '  </body>',
+    '</html>',
+  ].join('\n');
+
+  const minHtml = minifyHtmlTemplate(rawHtml);
+  assert.ok(minHtml.includes(banner), 'GENERATED_BANNER must be preserved verbatim');
+  assert.equal(minHtml.includes('example snippet'), false);
+  assert.equal(minHtml.includes('<pre>example</pre>'), false);
+  assert.equal(minHtml.includes('<script>x()</script>'), false);
+  assert.equal(minHtml.includes('.fake'), false);
+  assert.equal(minHtml.includes('fake-area'), false);
+  assert.equal(minHtml.includes('inline-fake'), false);
+  assert.ok(minHtml.includes('<p>hello world</p>'), 'inline comment containing paired tag must strip cleanly without splitting line');
+  assert.ok(minHtml.includes('<style>\n      .real { color: red; }\n    </style>'), 'real <style> block must be preserved verbatim');
+  assert.ok(minHtml.includes('<pre>  real\n      indent  </pre>'), 'real <pre> block must be preserved verbatim');
+  assert.ok(minHtml.includes('<textarea>  keep <!-- inside textarea -->  </textarea>'), 'real <textarea> block must preserve inner comment');
+  assert.ok(minHtml.includes('<script>\n      const ok = 1;\n    </script>'), 'real <script> block must be preserved verbatim');
+
+  // Outside real <textarea> and GENERATED_BANNER, no stray comment delimiters should remain.
+  const withoutBannerAndTextarea = minHtml
+    .replace(banner, '')
+    .replace(/<textarea>[\s\S]*?<\/textarea>/g, '');
+  assert.equal(withoutBannerAndTextarea.includes('<!--'), false, 'no stray opening comment delimiter should remain');
+  assert.equal(withoutBannerAndTextarea.includes('-->'), false, 'no stray closing comment delimiter should remain');
+});
+
+test('minifyCss avoids synthetic descendant spaces across block comments while preserving required token separators', () => {
+  const rawCss = [
+    'div/*c*/.cls { color: red; }',
+    'div /*c*/ .desc { color: blue; }',
+    'div/*c*/:hover, div/*c*/[data-a], div/*c*/>span, div/*c*/+p, div/*c*/~em { display: block; }',
+    '.box {',
+    '  --flag: ;',
+    '  padding: 4px/*sep*/8px;',
+    '  padding-inline: 4px/*a*//*b*/8px;',
+    '  background-position: 10%/*c*/20%;',
+    '  margin: var(--a)/*c*/10px;',
+    '  margin-top: 4px/*c*/-8px;',
+    '  border: 1px/*c*/solid/*c*/#fff;',
+    '  content: "a"/*c*/"b";',
+    '  width: calc(100% - 8px);',
+    '  height: clamp(12px, 1rem + 2px, 18px);',
+    '  max-width: min(100%, max(200px, 50%));',
+    '  background-image: url("data:image/svg+xml,%3Csvg/%3E")/*c*/no-repeat;',
+    '}',
+    '@media screen and (min-width: 300px) {',
+    '  @container card (min-width: 200px) and (max-width: 500px) {',
+    '    .item/*c*/.active { opacity: 1; }',
+    '  }',
+    '}',
+  ].join('\n');
+
+  const minCss = minifyCss(rawCss);
+  assert.ok(minCss.includes('div.cls{color:red}'), 'div/*c*/.cls must not become descendant selector `div .cls`');
+  assert.equal(minCss.includes('div .cls'), false);
+  assert.ok(minCss.includes('div .desc{color:blue}'), 'explicit whitespace around comment must still keep descendant selector');
+  assert.ok(
+    minCss.includes('div:hover,div[data-a],div>span,div+p,div~em{display:block}'),
+    'non-gluing combinators and punctuation must not gain spaces after block comments'
+  );
+  assert.ok(minCss.includes('--flag: ;'), 'custom-property space toggle must be preserved');
+  assert.ok(minCss.includes('padding:4px 8px;'), '4px/*sep*/8px must keep single separating space');
+  assert.ok(minCss.includes('padding-inline:4px 8px;'), 'adjacent block comments between glued tokens must keep single separating space');
+  assert.ok(minCss.includes('background-position:10% 20%;'), '10%/*c*/20% must keep single separating space');
+  assert.ok(minCss.includes('margin:var(--a) 10px;'), 'var(--a)/*c*/10px must keep single separating space');
+  assert.ok(minCss.includes('margin-top:4px -8px;'), '4px/*c*/-8px must keep single separating space');
+  assert.ok(minCss.includes('border:1px solid #fff;'), 'identifier/color separated by comment must keep single space');
+  assert.ok(minCss.includes('content:"a" "b";'), 'adjacent quoted strings separated by comment must keep single space');
+  assert.ok(minCss.includes('width:calc(100% - 8px);'));
+  assert.ok(minCss.includes('height:clamp(12px,1rem + 2px,18px);'));
+  assert.ok(minCss.includes('max-width:min(100%,max(200px,50%));'));
+  assert.ok(minCss.includes('background-image:url("data:image/svg+xml,%3Csvg/%3E") no-repeat}'));
+  assert.ok(
+    minCss.includes('@media screen and (min-width:300px){@container card (min-width:200px) and (max-width:500px){.item.active{opacity:1}}}'),
+    '@media/@container `and (` spacing and non-descendant compound selector must both hold'
+  );
+});

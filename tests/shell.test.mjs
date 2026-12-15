@@ -7,6 +7,7 @@ import { PassThrough } from 'node:stream';
 import { PLUGIN_ROOT } from '../server/paths.mjs';
 import {
   WinShellWorker,
+  appendFriendlyWin32Hint,
   collectFallbackDriveLetters,
   copyFilesToSystemClipboard,
   copyTextToSystemClipboard,
@@ -776,5 +777,258 @@ test('WinShellWorker injects WIN_EXPLORER_CACHE_DIR when cacheDir is configured 
     nullWorker.dispose();
     if (prevCacheEnv === undefined) delete process.env.WIN_EXPLORER_CACHE_DIR;
     else process.env.WIN_EXPLORER_CACHE_DIR = prevCacheEnv;
+  }
+});
+
+test('appendFriendlyWin32Hint maps common Win32/HRESULT codes while preserving original error text', async () => {
+  assert.equal(
+    appendFriendlyWin32Hint('Failed to move to Recycle Bin (HRESULT 0x80070020, aborted=False): C:\\locked.txt'),
+    'Failed to move to Recycle Bin (HRESULT 0x80070020, aborted=False): C:\\locked.txt（文件正被其他程序占用）'
+  );
+  assert.equal(
+    appendFriendlyWin32Hint('ShellExecuteExW failed with code 32'),
+    'ShellExecuteExW failed with code 32（文件正被其他程序占用）'
+  );
+  assert.equal(
+    appendFriendlyWin32Hint('SHOpenFolderAndSelectItems failed with HRESULT 0x80070005'),
+    'SHOpenFolderAndSelectItems failed with HRESULT 0x80070005（权限不足或拒绝访问）'
+  );
+  assert.equal(
+    appendFriendlyWin32Hint('ShellExecuteExW failed with code 5'),
+    'ShellExecuteExW failed with code 5（权限不足或拒绝访问）'
+  );
+  assert.equal(
+    appendFriendlyWin32Hint('SHOpenFolderAndSelectItems failed with HRESULT 0x80070002'),
+    'SHOpenFolderAndSelectItems failed with HRESULT 0x80070002（文件或路径不存在）'
+  );
+  assert.equal(
+    appendFriendlyWin32Hint('ShellExecuteExW failed with code 2'),
+    'ShellExecuteExW failed with code 2（文件或路径不存在）'
+  );
+  assert.equal(
+    appendFriendlyWin32Hint('ShellExecuteExW failed with code 3'),
+    'ShellExecuteExW failed with code 3（文件或路径不存在）'
+  );
+  assert.equal(
+    appendFriendlyWin32Hint('ShellExecuteExW failed with HRESULT 0x800704C7'),
+    'ShellExecuteExW failed with HRESULT 0x800704C7（操作已由用户取消）'
+  );
+  assert.equal(
+    appendFriendlyWin32Hint('ShellExecuteExW failed with code 1223'),
+    'ShellExecuteExW failed with code 1223（操作已由用户取消）'
+  );
+  assert.equal(
+    appendFriendlyWin32Hint('ShellExecuteExW failed with code 1155'),
+    'ShellExecuteExW failed with code 1155（未找到关联的默认打开程序）'
+  );
+  assert.equal(
+    appendFriendlyWin32Hint('ShellExecuteExW failed with code 31'),
+    'ShellExecuteExW failed with code 31（未找到关联的默认打开程序）'
+  );
+
+  // Word boundaries prevent false positives on codes like 320, 50, or 27, and repeated calls stay idempotent.
+  assert.equal(appendFriendlyWin32Hint('ShellExecuteExW failed with code 320'), 'ShellExecuteExW failed with code 320');
+  assert.equal(appendFriendlyWin32Hint('ShellExecuteExW failed with code 50'), 'ShellExecuteExW failed with code 50');
+  assert.equal(appendFriendlyWin32Hint('ShellExecuteExW failed with code 27'), 'ShellExecuteExW failed with code 27');
+  const once = appendFriendlyWin32Hint('ShellExecuteExW failed with code 5');
+  assert.equal(appendFriendlyWin32Hint(once), once);
+  assert.equal(appendFriendlyWin32Hint(''), '');
+
+  // WinShellWorker attaches the friendly hint to helper errors while keeping fromHelper=true and original prefix.
+  const worker = new WinShellWorker('mock.ps1', {
+    spawnImpl: () => {
+      const child = createFakeChild({ autoRespond: false });
+      queueMicrotask(() => {
+        child.stdout.write(encodeMsg({ ready: true, pid: 7001 }));
+      });
+      let buf = '';
+      child.stdin.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        const lines = buf.split('\n');
+        buf = lines.pop() || '';
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const req = JSON.parse(Buffer.from(line.trim(), 'base64').toString('utf8'));
+          child.stdout.write(
+            encodeMsg({
+              id: req.id,
+              ok: false,
+              error: 'Failed to move to Recycle Bin (HRESULT 0x80070020, aborted=False): C:\\locked.txt',
+            })
+          );
+        }
+      });
+      return child;
+    },
+  });
+  try {
+    let caught = null;
+    try {
+      await worker.send('recycle_items', { paths: ['C:\\locked.txt'] });
+    } catch (err) {
+      caught = err;
+    }
+    assert.ok(caught instanceof Error);
+    assert.equal(caught.fromHelper, true);
+    assert.ok(caught.message.startsWith('Failed to move to Recycle Bin (HRESULT 0x80070020'));
+    assert.match(caught.message, /文件正被其他程序占用/);
+  } finally {
+    worker.dispose();
+  }
+});
+
+test('getWindowsDrivesFast attaches knownFolders as a non-enumerable property without altering array serialization', async (t) => {
+  if (process.platform !== 'win32') return t.skip('Windows drives');
+  resetDriveCache();
+  const prevReady = winShell.isReady;
+  const prevPromise = winShell.readyPromise;
+  winShell.isReady = true;
+  winShell.readyPromise = null;
+
+  const drives = [{ letter: 'C', path: 'C:\\', driveType: 'fixed', label: 'OS' }];
+  const knownFolders = {
+    desktop: 'D:\\Users\\demo\\Desktop',
+    downloads: 'D:\\Users\\demo\\Downloads',
+    documents: 'D:\\Users\\demo\\Documents',
+  };
+  t.mock.method(winShell, 'send', async (action) => {
+    assert.equal(action, 'get_drives');
+    return { drives, knownFolders };
+  });
+
+  try {
+    const result = await getWindowsDrivesFast(true);
+    assert.equal(Array.isArray(result), true);
+    assert.deepEqual(result.knownFolders, knownFolders);
+    assert.equal(Object.prototype.propertyIsEnumerable.call(result, 'knownFolders'), false);
+    assert.equal(Object.keys(result).includes('knownFolders'), false);
+    assert.equal(JSON.stringify(result), JSON.stringify(drives));
+    assert.deepEqual(getCachedWindowsDrives().knownFolders, knownFolders);
+  } finally {
+    resetDriveCache();
+    winShell.isReady = prevReady;
+    winShell.readyPromise = prevPromise;
+  }
+});
+
+test('pickLocalFiles passes initialDir, enables DPI awareness + cursor screen positioning, and deduplicates concurrent picker launches', async (t) => {
+  if (process.platform !== 'win32') return t.skip('Windows file picker');
+
+  // 1) initialDir env injection + script assertions (Test-Path Container, no Directory]::Exists, DPI, cursor screen).
+  const captured = [];
+  const makeDeferredChild = () => {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.killed = false;
+    child.kill = () => {
+      child.killed = true;
+    };
+    return child;
+  };
+
+  let spawnCount = 0;
+  let activeChild = null;
+  const deferredSpawn = (_cmd, args, opts) => {
+    spawnCount += 1;
+    captured.push({ args, env: opts.env });
+    activeChild = makeDeferredChild();
+    return activeChild;
+  };
+
+  try {
+    // Launch two concurrent calls -> single-flight must reuse exact same Promise and spawn only once.
+    const p1 = pickLocalFiles({
+      title: '选择附件',
+      initialDir: '  D:\\Projects\\Demo  ',
+      spawnImpl: deferredSpawn,
+    });
+    const p2 = pickLocalFiles({
+      title: '重复点击',
+      initialDir: 'C:\\Ignored',
+      spawnImpl: deferredSpawn,
+    });
+    assert.strictEqual(p1, p2, 'concurrent pickLocalFiles calls must share a single in-flight Promise');
+    assert.equal(spawnCount, 1, 'concurrent pickLocalFiles calls must spawn PowerShell only once');
+
+    // A pre-aborted concurrent caller returns cancelled immediately without disturbing the active picker.
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const abortedWhileActive = await pickLocalFiles({
+      signal: preAborted.signal,
+      spawnImpl: deferredSpawn,
+    });
+    assert.deepEqual(abortedWhileActive, { cancelled: true, paths: [] });
+    assert.equal(spawnCount, 1);
+
+    // Resolve the active picker and verify both callers receive the same selected paths.
+    const payload1 = Buffer.from(JSON.stringify({ cancelled: false, paths: ['D:\\Projects\\Demo\\a.txt'] }), 'utf8').toString('base64');
+    activeChild.stdout.end(`${payload1}\n`);
+    activeChild.emit('close', 0);
+
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.deepEqual(r1, { cancelled: false, paths: ['D:\\Projects\\Demo\\a.txt'] });
+    assert.deepEqual(r2, r1);
+
+    assert.equal(captured[0].env.WIN_EXPLORER_PICKER_TITLE, '选择附件');
+    assert.equal(captured[0].env.WIN_EXPLORER_PICKER_INITIAL_DIR, 'D:\\Projects\\Demo');
+    const encIdx = captured[0].args.indexOf('-EncodedCommand');
+    assert.ok(encIdx >= 0);
+    const decodedScript = Buffer.from(captured[0].args[encIdx + 1], 'base64').toString('utf16le');
+    assert.equal(decodedScript.includes('Directory]::Exists'), false);
+    assert.equal(
+      decodedScript.includes('Test-Path -LiteralPath $env:WIN_EXPLORER_PICKER_INITIAL_DIR -PathType Container'),
+      true
+    );
+    assert.equal(decodedScript.includes('$dlg.InitialDirectory = $env:WIN_EXPLORER_PICKER_INITIAL_DIR'), true);
+    assert.equal(decodedScript.includes('SetProcessDpiAwarenessContext'), true);
+    assert.equal(decodedScript.includes('SetProcessDPIAware'), true);
+    assert.equal(decodedScript.includes('[WinExplorerPickerWatchdog]::EnableDpiAwareness()'), true);
+    assert.equal(decodedScript.includes('[System.Windows.Forms.FormStartPosition]::Manual'), true);
+    assert.equal(decodedScript.includes('[System.Windows.Forms.Screen]::FromPoint([System.Windows.Forms.Cursor]::Position).WorkingArea'), true);
+
+    // 2) After settlement, subsequent call spawns fresh picker and omits WIN_EXPLORER_PICKER_INITIAL_DIR when blank.
+    const p3 = pickLocalFiles({ initialDir: '   ', spawnImpl: deferredSpawn });
+    assert.notStrictEqual(p3, p1);
+    assert.equal(spawnCount, 2);
+    assert.equal(Object.hasOwn(captured[1].env, 'WIN_EXPLORER_PICKER_INITIAL_DIR'), false);
+    const payload2 = Buffer.from(JSON.stringify({ cancelled: true, paths: [] }), 'utf8').toString('base64');
+    activeChild.stdout.end(`${payload2}\n`);
+    activeChild.emit('close', 0);
+    assert.deepEqual(await p3, { cancelled: true, paths: [] });
+
+    // 3) Concurrent callers with independent AbortSignals: aborting one unblocks only that caller
+    // without killing the shared dialog while another subscriber is active; killing occurs only when all abort.
+    const ctrlA = new AbortController();
+    const ctrlB = new AbortController();
+    const sA = pickLocalFiles({ signal: ctrlA.signal, spawnImpl: deferredSpawn });
+    const sB = pickLocalFiles({ signal: ctrlB.signal, spawnImpl: deferredSpawn });
+    assert.equal(spawnCount, 3);
+    const childShared = activeChild;
+
+    ctrlA.abort();
+    assert.deepEqual(await sA, { cancelled: true, paths: [] });
+    assert.equal(childShared.killed, false, 'aborting caller A must not kill shared dialog while caller B waits');
+
+    ctrlB.abort();
+    assert.deepEqual(await sB, { cancelled: true, paths: [] });
+    assert.equal(childShared.killed, true, 'aborting the last active subscriber must kill the shared picker process');
+
+    // 4) Aborting a signal-bearing caller while a non-signal caller waits leaves the dialog alive for the non-signal caller.
+    const ctrlC = new AbortController();
+    const sC = pickLocalFiles({ signal: ctrlC.signal, spawnImpl: deferredSpawn });
+    const sNoSig = pickLocalFiles({ spawnImpl: deferredSpawn });
+    assert.equal(spawnCount, 4);
+    const childKeep = activeChild;
+
+    ctrlC.abort();
+    assert.deepEqual(await sC, { cancelled: true, paths: [] });
+    assert.equal(childKeep.killed, false, 'non-signal subscriber must keep shared dialog alive');
+    const payload3 = Buffer.from(JSON.stringify({ cancelled: false, paths: ['D:\\keep.txt'] }), 'utf8').toString('base64');
+    childKeep.stdout.end(`${payload3}\n`);
+    childKeep.emit('close', 0);
+    assert.deepEqual(await sNoSig, { cancelled: false, paths: ['D:\\keep.txt'] });
+  } finally {
+    disposeActivePickers();
   }
 });

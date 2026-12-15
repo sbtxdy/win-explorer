@@ -69,6 +69,12 @@ const DRIVE_RELATIVE_RE = /^[a-zA-Z]:(?![\\/]|$)/;
 const EXTENDED_DRIVE_RELATIVE_RE = /^(?:\\\\|\/\/)\?[\\/][a-zA-Z]:(?![\\/]|$)/;
 const VOLUME_GUID_ROOT_RE = /^\\\\\?\\Volume\{[^\\/}]+\}$/i;
 const VOLUME_GUID_ROOT_WITH_SLASH_RE = /^\\\\\?\\Volume\{[^\\/}]+\}\\$/i;
+const WSL_UNC_RE = /^(?:(?:\\\\|\/\/)\?[\\/]UNC[\\/]|(?:\\\\|\/\/))(?:wsl\.localhost|wsl\$)(?:[\\/]|$)/i;
+
+export function isWslPath(targetPath) {
+  if (!targetPath || typeof targetPath !== 'string') return false;
+  return WSL_UNC_RE.test(targetPath.trim());
+}
 
 function isRejectedWindowsPath(input) {
   if (!input || typeof input !== 'string') return false;
@@ -276,8 +282,14 @@ function resolveLiteralPath(trimmed, baseDir) {
     }
   }
 
-  // Support Git Bash / MSYS style paths like /d/project on Windows.
-  if (/^\/[a-zA-Z](?:\/|$)/.test(trimmed)) {
+  // Support WSL /mnt/<drive>/... paths on Windows before the /d/... Git Bash rule.
+  const wslMntMatch = /^(?:\/mnt\/([a-zA-Z]))(?:\/(.*))?$/i.exec(trimmed);
+  if (wslMntMatch) {
+    const drive = wslMntMatch[1].toUpperCase();
+    const rest = wslMntMatch[2];
+    trimmed = `${drive}:${rest ? '\\' + rest.replace(/\//g, '\\') : '\\'}`;
+  } else if (/^\/[a-zA-Z](?:\/|$)/.test(trimmed)) {
+    // Support Git Bash / MSYS style paths like /d/project on Windows.
     const drive = trimmed[1].toUpperCase();
     const rest = trimmed.slice(2).replace(/\//g, '\\');
     trimmed = `${drive}:${rest || '\\'}`;
@@ -311,29 +323,64 @@ function resolveLiteralPath(trimmed, baseDir) {
   return resolved;
 }
 
+const HASH_LOC_RE = /^(.*?)(#L(\d+)(?:C(\d+))?(?:-L?(\d+)(?:C(\d+))?)?)$/i;
+const COLON_LOC_RE = /^(.*?)(:(\d+)(?::(\d+)|-(\d+))?)$/;
+const PAREN_LOC_RE = /^(.*[^\\/\s]\.[A-Za-z0-9_+-]+)\((\d+)(?:,(\d+))?\)$/;
+
 export function parsePathReferenceLexical(inputPath, baseDir = null) {
   const input = unquotePath(inputPath);
-  const match = /^(.*?)(#L\d+(?:-L?\d+)?|:\d+(?::\d+|-\d+)?)$/i.exec(input);
-  if (!match) {
+  let name = null;
+  let suffix = '';
+  let location = null;
+  let uriFragment = false;
+  let isColonSuffix = false;
+
+  const hashMatch = HASH_LOC_RE.exec(input);
+  if (hashMatch) {
+    const [, rawName, rawSuffix, startLine, startCol, endLine, endCol] = hashMatch;
+    if (rawName) {
+      name = rawName;
+      suffix = rawSuffix;
+      // A raw #fragment on a file URI is metadata. A literal '#' in a URI filename is %23.
+      uriFragment = /^file:\/\//i.test(input);
+      const start = startCol ? `L${startLine}:${startCol}` : `L${startLine}`;
+      location = endLine ? `${start}-L${endLine}${endCol ? `:${endCol}` : ''}` : start;
+    }
+  } else {
+    const colonMatch = COLON_LOC_RE.exec(input);
+    if (colonMatch) {
+      const [, rawName, rawSuffix, startLine, col, endLine] = colonMatch;
+      if (rawName && !/^[a-z]$/i.test(rawName)) {
+        name = rawName;
+        suffix = rawSuffix;
+        isColonSuffix = true;
+        if (col) location = `L${startLine}:${col}`;
+        else if (endLine) location = `L${startLine}-L${endLine}`;
+        else location = `L${startLine}`;
+      }
+    } else {
+      const parenMatch = PAREN_LOC_RE.exec(input);
+      if (parenMatch) {
+        const [, rawName, line, col] = parenMatch;
+        name = rawName;
+        location = col ? `L${line}:${col}` : `L${line}`;
+      }
+    }
+  }
+
+  if (!name) {
     return { literal: resolveLiteralPath(input, baseDir), stripped: null, location: null, uriFragment: false };
   }
-  const [, name, suffix] = match;
-  if (!name || (suffix.startsWith(':') && /^[a-z]$/i.test(name))) {
-    return { literal: resolveLiteralPath(input, baseDir), stripped: null, location: null, uriFragment: false };
-  }
-  // A raw #fragment on a file URI is metadata. A literal '#' in a URI filename is %23.
-  const uriFragment = /^file:\/\//i.test(input) && suffix.startsWith('#');
   const stripped = resolveLiteralPath(name, baseDir);
   if (!stripped) {
     return { literal: resolveLiteralPath(input, baseDir), stripped: null, location: null, uriFragment: false };
   }
   let literal = resolveLiteralPath(input, baseDir);
-  if (!literal && suffix.startsWith(':')) {
+  if (!literal && isColonSuffix) {
     // Keep non-ADS line-ref literal string for literalOnly display while probes reject non-drive colons.
     literal = `${stripped}${suffix}`;
   }
-  const digits = suffix.replace(/^(#L|:)/i, '').replace(/-L?/i, '-L');
-  return { literal, stripped, location: 'L' + digits, uriFragment };
+  return { literal, stripped, location, uriFragment };
 }
 
 export const TIMEOUT_SENTINEL = Symbol('timeout');

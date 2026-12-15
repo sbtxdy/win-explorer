@@ -37,6 +37,18 @@ import {
   serializePrefs,
 } from './common.mjs';
 
+function saveLastPath(stateStore, dirPath) {
+  return typeof stateStore.setLastPathAsync === 'function'
+    ? stateStore.setLastPathAsync(dirPath)
+    : Promise.resolve().then(() => stateStore.setLastPath(dirPath));
+}
+
+function mutateState(stateStore, updater) {
+  return typeof stateStore.mutateAsync === 'function'
+    ? stateStore.mutateAsync(updater)
+    : Promise.resolve().then(() => stateStore.mutate(updater));
+}
+
 async function handleOpenExplorerBrowser(args, { stateStore, shell, browserService }) {
   shell.warmUp();
   const appState = stateStore.getState();
@@ -86,7 +98,7 @@ async function handleOpenExplorerBrowser(args, { stateStore, shell, browserServi
 
   if (args.path && requestedExists && listing.currentPath) {
     try {
-      stateStore.setLastPath(listing.currentPath);
+      await saveLastPath(stateStore, listing.currentPath);
     } catch (err) {
       process.stderr.write(`[win-explorer:browser] Failed to persist lastPath: ${err.message}\n`);
     }
@@ -160,7 +172,7 @@ async function handleListDirectory(args, { stateStore, shell, browserService }) 
   try {
     if (args.saveSort) {
       const resolvedPath = listing.currentPath ? normalizePathValue(listing.currentPath) : null;
-      stateStore.mutate((draft) => {
+      await mutateState(stateStore, (draft) => {
         let changed = false;
         if (resolvedPath && !samePath(draft.lastPath, resolvedPath)) {
           draft.lastPath = resolvedPath;
@@ -174,7 +186,7 @@ async function handleListDirectory(args, { stateStore, shell, browserService }) 
         return changed;
       });
     } else {
-      stateStore.setLastPath(listing.currentPath);
+      await saveLastPath(stateStore, listing.currentPath);
     }
   } catch (err) {
     process.stderr.write(
@@ -239,7 +251,7 @@ export async function handleUpdateBrowserPrefs(args, { stateStore, shell, browse
   }
   const unpinTarget = args.unpinPath ? parsePathReferenceLexical(args.unpinPath).literal : '';
   let pinLimitExceeded = false;
-  stateStore.mutate((draft) => {
+  await mutateState(stateStore, (draft) => {
     let nextPinned = draft.pinnedPaths;
     if (unpinTarget) {
       const filtered = nextPinned.filter((p) => !samePath(p, unpinTarget));

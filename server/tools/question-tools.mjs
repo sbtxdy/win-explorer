@@ -21,12 +21,12 @@ import {
   resolveKnownDrives,
 } from './common.mjs';
 
-const EXPLICIT_LOCAL_PATH_RE = /^(?:["']?)(?:[a-zA-Z]:[\\/]|file:\/\/|\/[a-zA-Z](?:\/|$)|~[\\/])/i;
+const EXPLICIT_LOCAL_PATH_RE = /^(?:["']?)(?:[a-zA-Z]:[\\/]|file:\/\/|\/[a-zA-Z](?:\/|$)|\/mnt\/[a-zA-Z](?:\/|$)|~[\\/]|\\\\wsl(?:\.localhost|\$)[\\/]|\/\/wsl(?:\.localhost|\$)[\\/])/i;
 
 function isParsedPathRemote(parsed, knownDrives) {
   return (
-    isRemoteOrNetworkPath(parsed.literal, knownDrives) ||
-    Boolean(parsed.stripped && isRemoteOrNetworkPath(parsed.stripped, knownDrives))
+    isRemoteOrNetworkPath(parsed.literal, knownDrives, { allowWsl: true }) ||
+    Boolean(parsed.stripped && isRemoteOrNetworkPath(parsed.stripped, knownDrives, { allowWsl: true }))
   );
 }
 
@@ -410,7 +410,7 @@ async function handlePickLocalFiles(args, { shell, signal } = {}) {
   for (const item of items) {
     if (thumbCount >= 6) break;
     if (item.exists && !item.isDirectory && isImageExt(item.ext)) {
-      if (isRemoteOrNetworkPath(item.path, knownDrives)) continue;
+      if (isRemoteOrNetworkPath(item.path, knownDrives, { allowWsl: true })) continue;
       thumbCount += 1;
       await attachImageThumb(item, { shell, knownDrives, isRemote: false });
     }
@@ -431,7 +431,7 @@ export const QUESTION_TOOLS = [
     schema: {
       name: 'ask_card',
       title: '消息内嵌提问卡片',
-      description: '在当前调用位置渲染非阻塞交互提问卡片（1-5 题单/多选/文本、推荐项、参考文件预览、Ctrl+V 粘贴）。须在同一条回复先简述背景再调用，禁止空正文提前调用。',
+      description: '在当前调用位置渲染非阻塞交互提问卡片（1-8 题单/多选/文本、推荐项、参考文件预览、Ctrl+V 粘贴）。须在同一条回复先简述背景再调用，禁止空正文提前调用。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -439,16 +439,16 @@ export const QUESTION_TOOLS = [
           subtitle: { type: 'string', description: '可选背景说明' },
           questions: {
             type: 'array',
-            description: '1-5 个问题（single/multi/text）',
+            description: '1-8 个问题（single/multi/text）',
             items: {
               type: 'object',
               properties: {
-                id: { type: 'string', description: '可选题号 ID（默认 q1..q5）' },
+                id: { type: 'string', description: '可选题号 ID（默认 q1..q8）' },
                 prompt: { type: 'string', description: '问题内容' },
                 type: { type: 'string', enum: ['single', 'multi', 'text'], description: '默认：有 options 为 single，否则 text' },
                 options: {
                   type: 'array',
-                  description: '2-8 个选项',
+                  description: '2-12 个选项',
                   items: {
                     type: 'object',
                     properties: {

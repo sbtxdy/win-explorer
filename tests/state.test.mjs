@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createJsonStore } from '../server/json-store.mjs';
-import { createStateStore } from '../server/state.mjs';
+import { createStateStore, MAX_RECENT_DIRS } from '../server/state.mjs';
 import { useTempDir } from './helpers/fixtures.mjs';
 
 test('createStateStore persists atomically and skips redundant lastPath writes', (t) => {
@@ -20,11 +20,12 @@ test('createStateStore persists atomically and skips redundant lastPath writes',
   assert.equal(reloaded.getState().lastPath.toLowerCase(), dir.toLowerCase());
 });
 
-test('createStateStore caps recentDirs at 5 and syncs external file changes including same-ms size changes', async (t) => {
+test('createStateStore caps recentDirs at 12 and syncs external file changes including same-ms size changes', async (t) => {
+  assert.equal(MAX_RECENT_DIRS, 12);
   const dir = useTempDir(t);
   const stateFile = path.join(dir, 'state.json');
   const subdirs = [];
-  for (let i = 0; i < 7; i += 1) {
+  for (let i = 0; i < 14; i += 1) {
     const sub = path.join(dir, `d${i}`);
     fs.mkdirSync(sub);
     subdirs.push(sub);
@@ -34,8 +35,9 @@ test('createStateStore caps recentDirs at 5 and syncs external file changes incl
   for (const sub of subdirs) {
     await storeA.recordRecentDir(sub);
   }
-  assert.equal(storeA.getState().recentDirs.length, 5);
-  assert.equal(storeA.getState().recentDirs[0].toLowerCase(), subdirs[6].toLowerCase());
+  assert.equal(storeA.getState().recentDirs.length, 12);
+  assert.equal(storeA.getState().recentDirs[0].toLowerCase(), subdirs[13].toLowerCase());
+  assert.equal(storeA.getState().recentDirs[11].toLowerCase(), subdirs[2].toLowerCase());
 
   // Simulate external writer keeping the exact same mtime but changing content size.
   const prevStat = fs.statSync(stateFile);
@@ -55,8 +57,8 @@ test('createStateStore caps recentDirs at 5 and syncs external file changes incl
 
   assert.equal(storeA.setLastPath(subdirs[0]), true);
   assert.equal(storeA.getState().lastPath.toLowerCase(), subdirs[0].toLowerCase());
-  assert.equal(await storeA.recordRecentDir(subdirs[6]), true);
-  assert.equal(storeA.getState().recentDirs[0].toLowerCase(), subdirs[6].toLowerCase());
+  assert.equal(await storeA.recordRecentDir(subdirs[13]), true);
+  assert.equal(storeA.getState().recentDirs[0].toLowerCase(), subdirs[13].toLowerCase());
 });
 
 test('createStateStore recovers gracefully from corrupt JSON and strips unknown legacy keys', (t) => {
@@ -469,4 +471,175 @@ test('json-store backs up malformed/non-object JSON before overwrite, tolerates 
     retainedAfterAncient.some((f) => fs.readFileSync(path.join(capDir, f), 'utf8') === ancientPayload),
     'latest corrupt backup must survive pruning even when source file carried an older mtime'
   );
+});
+
+test('json-store mutateAsync serializes concurrent writes, syncs external edits, and reclaims dead-PID locks asynchronously', async (t) => {
+  const dir = useTempDir(t);
+  const filePath = path.join(dir, 'async-store.json');
+  const lockPath = `${filePath}.lock`;
+  const store = createJsonStore({
+    filePath,
+    logTag: 'async-test',
+    createDefault: () => ({ count: 0, order: [], external: '' }),
+    sanitize: (v) => ({
+      count: Number(v?.count) || 0,
+      order: Array.isArray(v?.order) ? v.order.map(String) : [],
+      external: typeof v?.external === 'string' ? v.external : '',
+    }),
+    lockTimeoutMs: 500,
+    staleLockMs: 5000,
+  });
+
+  // 1) Concurrent mutateAsync calls queue serially in FIFO order with no lost updates.
+  const results = await Promise.all(
+    Array.from({ length: 6 }, (_, i) =>
+      store.mutateAsync(async (draft) => {
+        await new Promise((r) => setTimeout(r, i % 2 === 0 ? 12 : 4));
+        draft.count += 1;
+        draft.order.push(`op-${i}`);
+        return true;
+      })
+    )
+  );
+  assert.equal(results.every((r) => r.changed === true), true);
+  assert.equal(store.getData().count, 6);
+  assert.deepEqual(store.getData().order, ['op-0', 'op-1', 'op-2', 'op-3', 'op-4', 'op-5']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(filePath, 'utf8')).order, ['op-0', 'op-1', 'op-2', 'op-3', 'op-4', 'op-5']);
+  assert.equal(fs.existsSync(lockPath), false);
+
+  // 2) External disk modification is synced before mutateAsync updater runs.
+  const externalPayload = { ...store.getData(), external: 'from-other-process' };
+  fs.writeFileSync(filePath, JSON.stringify(externalPayload, null, 2), 'utf8');
+  const future = new Date(Date.now() + 5000);
+  fs.utimesSync(filePath, future, future);
+
+  const syncedRes = await store.mutateAsync((draft) => {
+    draft.count += 10;
+    return true;
+  });
+  assert.equal(syncedRes.changed, true);
+  assert.equal(syncedRes.data.external, 'from-other-process');
+  assert.equal(syncedRes.data.count, 16);
+
+  // 3) Dead-PID lock is reclaimed asynchronously without waiting for staleLockMs.
+  const deadPid = [2147483000, 999999, 888888].find((pid) => {
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (err) {
+      return err?.code === 'ESRCH';
+    }
+  });
+  assert.ok(deadPid, 'expected an unused PID for async dead-lock test');
+  fs.writeFileSync(lockPath, `${deadPid}:${Date.now()}:abcdef123456`, 'utf8');
+  const started = Date.now();
+  const reclaimed = await store.mutateAsync((draft) => {
+    draft.count += 1;
+    return true;
+  });
+  assert.ok(Date.now() - started < 500, 'dead-PID lock must be reclaimed promptly in mutateAsync');
+  assert.equal(reclaimed.data.count, 17);
+  assert.equal(fs.existsSync(lockPath), false);
+
+  // 4) stateStore.mutateAsync and setLastPathAsync return expected data / changed values.
+  const stateFile = path.join(dir, 'state.json');
+  const stateStore = createStateStore(stateFile);
+  const updatedState = await stateStore.mutateAsync((draft) => {
+    draft.showHidden = true;
+    return true;
+  });
+  assert.equal(updatedState.showHidden, true);
+  assert.equal(await stateStore.setLastPathAsync(dir), true);
+  assert.equal(await stateStore.setLastPathAsync(dir), false);
+  assert.equal(stateStore.getState().lastPath.toLowerCase(), dir.toLowerCase());
+});
+
+test('json-store mutateAsync does not block the event loop while waiting on lock and fast-fails sync mutate while asyncLockHeld', async (t) => {
+  const dir = useTempDir(t);
+  const filePath = path.join(dir, 'nonblocking.json');
+  const lockPath = `${filePath}.lock`;
+  const store = createJsonStore({
+    filePath,
+    logTag: 'nonblock-test',
+    createDefault: () => ({ count: 0 }),
+    sanitize: (v) => ({ count: Number(v?.count) || 0 }),
+    lockTimeoutMs: 800,
+    staleLockMs: 5000,
+  });
+
+  // 1) While mutateAsync waits on a live external lock, timers keep firing (no Atomics.wait stall)
+  //    and releasing the lock from a timer lets mutateAsync complete cleanly.
+  fs.writeFileSync(lockPath, `${process.pid}:${Date.now()}:abcdef012345`, 'utf8');
+  let ticksDuringWait = 0;
+  const interval = setInterval(() => {
+    ticksDuringWait += 1;
+  }, 10);
+  const releaseTimer = setTimeout(() => {
+    try {
+      fs.unlinkSync(lockPath);
+    } catch {
+      // Already removed.
+    }
+  }, 55);
+  try {
+    const res = await store.mutateAsync((draft) => {
+      draft.count = 1;
+      return true;
+    });
+    assert.equal(res.changed, true);
+    assert.equal(res.data.count, 1);
+    assert.ok(ticksDuringWait >= 2, `expected event-loop timers to keep firing while waiting on lock, got ${ticksDuringWait}`);
+  } finally {
+    clearInterval(interval);
+    clearTimeout(releaseTimer);
+  }
+
+  // 2) Calling synchronous mutate() while mutateAsync() holds the lock must fast-fail immediately without deadlocking.
+  let notifyEntered;
+  let releaseUpdater;
+  const entered = new Promise((resolve) => { notifyEntered = resolve; });
+  const gate = new Promise((resolve) => { releaseUpdater = resolve; });
+
+  const asyncWrite = store.mutateAsync(async (draft) => {
+    notifyEntered();
+    await gate;
+    draft.count = 2;
+    return true;
+  });
+
+  await entered;
+  const startedFastFail = Date.now();
+  assert.throws(
+    () => store.mutate((draft) => { draft.count = 99; return true; }),
+    /mutateAsync/
+  );
+  assert.ok(Date.now() - startedFastFail < 150, 'sync mutate() must fast-fail instead of spinning to lockTimeoutMs');
+
+  // Another store instance targeting the same file in the same process also fast-fails instead of deadlocking.
+  const peerStore = createJsonStore({
+    filePath,
+    logTag: 'peer-test',
+    createDefault: () => ({ count: 0 }),
+    sanitize: (v) => ({ count: Number(v?.count) || 0 }),
+    lockTimeoutMs: 800,
+    staleLockMs: 5000,
+  });
+  const peerStarted = Date.now();
+  assert.throws(
+    () => peerStore.mutate((draft) => { draft.count = 88; return true; }),
+    /mutateAsync/
+  );
+  assert.ok(Date.now() - peerStarted < 150);
+
+  releaseUpdater();
+  const finished = await asyncWrite;
+  assert.equal(finished.data.count, 2);
+
+  // After mutateAsync releases the lock, synchronous mutate() works normally again.
+  const afterSync = store.mutate((draft) => {
+    draft.count = 3;
+    return true;
+  });
+  assert.equal(afterSync.data.count, 3);
+  assert.equal(fs.existsSync(lockPath), false);
 });

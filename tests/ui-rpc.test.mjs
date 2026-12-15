@@ -214,18 +214,19 @@ test('rpc bridge verifies event.source, tracks hostContext maxHeight, and accura
   assert.deepEqual(JSON.parse(JSON.stringify(receivedResult)), { structuredContent: { items: [] } });
 });
 
-test('rpc bridge queues tools/call at 4 in-flight without blocking host UI requests', async () => {
+test('rpc bridge defaults to 8 in-flight (4 low-priority) without blocking host UI requests and honors custom maxConcurrentToolCalls', async () => {
   const env = createBrowserSandbox();
   env.loadScript('ui/shared/rpc.js');
 
+  // 1) Default concurrency cap is 8 in-flight tool calls.
   const bridge = env.sandbox.window.WinExplorerRpc.createBridge();
-  const calls = Array.from({ length: 6 }, (_, i) => bridge.callServerTool(`tool_${i}`, { idx: i }));
+  const calls = Array.from({ length: 10 }, (_, i) => bridge.callServerTool(`tool_${i}`, { idx: i }));
 
   const toolPosts = () => env.posted.filter((m) => m.method === 'tools/call');
-  assert.equal(toolPosts().length, 4);
+  assert.equal(toolPosts().length, 8);
   assert.deepEqual(
     toolPosts().map((m) => m.params.name),
-    ['tool_0', 'tool_1', 'tool_2', 'tool_3']
+    ['tool_0', 'tool_1', 'tool_2', 'tool_3', 'tool_4', 'tool_5', 'tool_6', 'tool_7']
   );
 
   const msgPromise = bridge.sendRequest('ui/message', { role: 'user', content: [{ type: 'text', text: 'hi' }] });
@@ -236,23 +237,94 @@ test('rpc bridge queues tools/call at 4 in-flight without blocking host UI reque
 
   reply(env, toolPosts()[0].id, { structuredContent: { ok: 0 } });
   await flush();
-  assert.equal(toolPosts().length, 5);
-  assert.equal(toolPosts()[4].params.name, 'tool_4');
+  assert.equal(toolPosts().length, 9);
+  assert.equal(toolPosts()[8].params.name, 'tool_8');
 
   reply(env, toolPosts()[1].id, { isError: true, content: [{ type: 'text', text: 'boom' }] });
   await assert.rejects(calls[1], /boom/);
   await flush();
-  assert.equal(toolPosts().length, 6);
-  assert.equal(toolPosts()[5].params.name, 'tool_5');
+  assert.equal(toolPosts().length, 10);
+  assert.equal(toolPosts()[9].params.name, 'tool_9');
 
-  for (const idx of [2, 3, 4, 5]) {
+  for (const idx of [2, 3, 4, 5, 6, 7, 8, 9]) {
     reply(env, toolPosts()[idx].id, { structuredContent: { ok: idx } });
   }
-  const results = await Promise.all([calls[0], calls[2], calls[3], calls[4], calls[5]]);
+  const results = await Promise.all([
+    calls[0],
+    calls[2],
+    calls[3],
+    calls[4],
+    calls[5],
+    calls[6],
+    calls[7],
+    calls[8],
+    calls[9],
+  ]);
   assert.deepEqual(
     results.map((r) => r.structuredContent.ok),
-    [0, 2, 3, 4, 5]
+    [0, 2, 3, 4, 5, 6, 7, 8, 9]
   );
+
+  // 2) Default low-priority concurrency cap is 4, reserving 4 slots for normal/high calls.
+  const lowEnv = createBrowserSandbox();
+  lowEnv.loadScript('ui/shared/rpc.js');
+  const lowBridge = lowEnv.sandbox.window.WinExplorerRpc.createBridge();
+  const lowPosts = () => lowEnv.posted.filter((m) => m.method === 'tools/call');
+  const lowCalls = Array.from({ length: 6 }, (_, i) =>
+    lowBridge.callServerTool(`low_${i}`, { idx: i }, { priority: 'low' })
+  );
+  assert.equal(lowPosts().length, 4);
+  assert.deepEqual(
+    lowPosts().map((m) => m.params.name),
+    ['low_0', 'low_1', 'low_2', 'low_3']
+  );
+
+  const normalCall = lowBridge.callServerTool('normal_0', {});
+  const highCall = lowBridge.callServerTool('high_0', {}, { priority: 'high' });
+  assert.equal(lowPosts().length, 6);
+  assert.deepEqual(
+    lowPosts().slice(4).map((m) => m.params.name),
+    ['normal_0', 'high_0']
+  );
+
+  reply(lowEnv, lowPosts()[0].id, { structuredContent: { ok: 'low_0' } });
+  await flush();
+  assert.equal(lowPosts().length, 7);
+  assert.equal(lowPosts()[6].params.name, 'low_4');
+
+  reply(lowEnv, lowPosts()[1].id, { structuredContent: { ok: 'low_1' } });
+  await flush();
+  assert.equal(lowPosts().length, 8);
+  assert.equal(lowPosts()[7].params.name, 'low_5');
+
+  for (const post of lowPosts().slice(2)) {
+    reply(lowEnv, post.id, { structuredContent: { ok: post.params.name } });
+  }
+  await Promise.all([...lowCalls, normalCall, highCall]);
+
+  // 3) Explicit { maxConcurrentToolCalls: 4 } still enforces the custom cap.
+  const customEnv = createBrowserSandbox();
+  customEnv.loadScript('ui/shared/rpc.js');
+  const customBridge = customEnv.sandbox.window.WinExplorerRpc.createBridge({ maxConcurrentToolCalls: 4 });
+  const customPosts = () => customEnv.posted.filter((m) => m.method === 'tools/call');
+  const customCalls = Array.from({ length: 6 }, (_, i) => customBridge.callServerTool(`c_${i}`, { idx: i }));
+  assert.equal(customPosts().length, 4);
+  assert.deepEqual(
+    customPosts().map((m) => m.params.name),
+    ['c_0', 'c_1', 'c_2', 'c_3']
+  );
+  reply(customEnv, customPosts()[0].id, { structuredContent: { ok: 0 } });
+  await flush();
+  assert.equal(customPosts().length, 5);
+  assert.equal(customPosts()[4].params.name, 'c_4');
+  reply(customEnv, customPosts()[1].id, { structuredContent: { ok: 1 } });
+  await flush();
+  assert.equal(customPosts().length, 6);
+  assert.equal(customPosts()[5].params.name, 'c_5');
+  for (const post of customPosts().slice(2)) {
+    reply(customEnv, post.id, { structuredContent: { ok: post.params.name } });
+  }
+  await Promise.all(customCalls);
 });
 
 test('startNewConversation uses Antigravity target=new meta and context menu gates on message capability', async () => {
