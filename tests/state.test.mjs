@@ -3,7 +3,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createJsonStore } from '../server/json-store.mjs';
-import { createStateStore, MAX_RECENT_DIRS } from '../server/state.mjs';
+import {
+  DEFAULT_PREVIEW_PANE_WIDTH,
+  MAX_PREVIEW_PANE_WIDTH,
+  MAX_RECENT_DIRS,
+  MIN_PREVIEW_PANE_WIDTH,
+  VALID_BROWSER_VIEW_MODES,
+  clampPreviewPaneWidth,
+  createStateStore,
+} from '../server/state.mjs';
 import { useTempDir } from './helpers/fixtures.mjs';
 
 test('createStateStore persists atomically and skips redundant lastPath writes', (t) => {
@@ -642,4 +650,80 @@ test('json-store mutateAsync does not block the event loop while waiting on lock
   });
   assert.equal(afterSync.data.count, 3);
   assert.equal(fs.existsSync(lockPath), false);
+});
+
+test('state store defaults, clamps, persists, and backward-compatibly migrates v4 view/preview prefs', (t) => {
+  assert.deepEqual([...VALID_BROWSER_VIEW_MODES].sort(), ['grid', 'list']);
+  assert.equal(MIN_PREVIEW_PANE_WIDTH, 260);
+  assert.equal(MAX_PREVIEW_PANE_WIDTH, 720);
+  assert.equal(DEFAULT_PREVIEW_PANE_WIDTH, 380);
+
+  // clampPreviewPaneWidth bounds finite numbers and falls back to 380 for non-finite/non-number inputs.
+  assert.equal(clampPreviewPaneWidth(100), 260);
+  assert.equal(clampPreviewPaneWidth(260), 260);
+  assert.equal(clampPreviewPaneWidth(412.6), 413);
+  assert.equal(clampPreviewPaneWidth(720), 720);
+  assert.equal(clampPreviewPaneWidth(999), 720);
+  for (const invalid of [NaN, Infinity, -Infinity, '400', null, undefined, {}, true]) {
+    assert.equal(clampPreviewPaneWidth(invalid), 380);
+  }
+
+  const dir = useTempDir(t);
+  const stateFile = path.join(dir, 'state.json');
+
+  // Fresh store exposes all 4 new default preferences.
+  const fresh = createStateStore(stateFile);
+  assert.equal(fresh.getState().groupByDir, false);
+  assert.equal(fresh.getState().browserViewMode, 'list');
+  assert.equal(fresh.getState().previewPaneOpen, true);
+  assert.equal(fresh.getState().previewPaneWidth, 380);
+
+  // Legacy state.json without the 4 new keys loads backward-compatibly with safe defaults.
+  fs.writeFileSync(
+    stateFile,
+    JSON.stringify({ showHidden: true, sortBy: 'mtime', diffWrap: false }),
+    'utf8'
+  );
+  const migrated = createStateStore(stateFile);
+  assert.equal(migrated.getState().showHidden, true);
+  assert.equal(migrated.getState().sortBy, 'mtime');
+  assert.equal(migrated.getState().diffWrap, false);
+  assert.equal(migrated.getState().groupByDir, false);
+  assert.equal(migrated.getState().browserViewMode, 'list');
+  assert.equal(migrated.getState().previewPaneOpen, true);
+  assert.equal(migrated.getState().previewPaneWidth, 380);
+
+  // Persist valid updates and reload from disk.
+  migrated.mutate((draft) => {
+    draft.groupByDir = true;
+    draft.browserViewMode = 'grid';
+    draft.previewPaneOpen = false;
+    draft.previewPaneWidth = 512;
+    return true;
+  });
+  const reloaded = createStateStore(stateFile);
+  assert.equal(reloaded.getState().groupByDir, true);
+  assert.equal(reloaded.getState().browserViewMode, 'grid');
+  assert.equal(reloaded.getState().previewPaneOpen, false);
+  assert.equal(reloaded.getState().previewPaneWidth, 512);
+
+  // Out-of-range or invalid on-disk values are sanitized cleanly on load.
+  fs.writeFileSync(
+    stateFile,
+    JSON.stringify({
+      groupByDir: 1,
+      browserViewMode: 'columns',
+      previewPaneOpen: 'yes',
+      previewPaneWidth: 9999,
+    }),
+    'utf8'
+  );
+  const sanitized = createStateStore(stateFile);
+  assert.equal(sanitized.getState().groupByDir, true);
+  assert.equal(sanitized.getState().browserViewMode, 'list');
+  assert.equal(sanitized.getState().previewPaneOpen, true);
+  assert.equal(sanitized.getState().previewPaneWidth, 720);
+
+  fs.writeFileSync(stateFile, JSON.stringify({ previewPaneWidth: 'not-a-number' }), 'utf8');
+  assert.equal(createStateStore(stateFile).getState().previewPaneWidth, 380);
 });

@@ -22,6 +22,7 @@
       <div class="header-actions">
         <button class="pill-btn" id="btn-new-folder" type="button" data-icon-start="plus" title="在当前目录新建文件夹">新建文件夹</button>
         <button class="pill-btn primary" id="btn-open-current" type="button" data-icon-start="folder" title="在资源管理器中打开当前目录">打开当前目录</button>
+        <button class="icon-btn ui-icon" id="btn-toggle-preview-pane" type="button" data-icon="pane" aria-pressed="true" title="切换右侧实时预览窗格" aria-label="切换右侧实时预览窗格" style="display:none;"></button>
         <button class="icon-btn ui-icon" id="btn-refresh" type="button" data-icon="refresh" title="刷新列表 (F5)" aria-label="刷新列表"></button>
         <button class="icon-btn ui-icon" id="btn-prefs" type="button" data-icon="settings" title="偏好设置" aria-label="偏好设置" aria-expanded="false" aria-controls="prefs-bar"></button>
       </div>
@@ -90,6 +91,7 @@
           <button class="search-field-clear ui-icon" id="btn-clear-search" type="button" style="display:none;" data-icon="close" aria-label="清除筛选"></button>
         </div>
         <button class="pill-btn toggle-btn" id="btn-recursive" type="button" aria-pressed="false" title="搜索时向下递归扫描最多 4 层子目录（2 秒超时保护）">含子目录</button>
+        <button class="icon-btn ui-icon" id="btn-view-mode" type="button" data-icon="grid" aria-pressed="false" title="切换到缩略图网格视图" aria-label="切换到缩略图网格视图"></button>
         <span class="select-wrap">
           <select class="select-sort" id="sel-sort" title="排序方式" aria-label="排序方式">
             <option value="name:asc">名称 ↑</option>
@@ -111,14 +113,21 @@
       <span id="count-text">0 项</span>
     </div>
 
-    <main class="list-container" id="list-container" role="tabpanel" aria-labelledby="tab-dir" tabindex="0">
-      <div class="empty-state">正在连接文件浏览器服务…</div>
-    </main>
+    <div class="browser-workspace" id="browser-workspace">
+      <main class="list-container" id="list-container" role="tabpanel" aria-labelledby="tab-dir" tabindex="0">
+        <div class="empty-state">正在连接文件浏览器服务…</div>
+      </main>
+      <div class="preview-splitter" id="preview-splitter" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整预览窗格宽度" style="display:none;"></div>
+      <aside class="preview-pane" id="preview-pane" tabindex="-1" aria-label="实时预览窗格" style="display:none;">
+        <div class="preview-pane-empty" id="preview-pane-empty">选择文件以实时预览</div>
+      </aside>
+    </div>
 
     <div class="batch-bar" id="batch-bar" data-liquid-glass="1" role="toolbar" focusgroup="toolbar wrap" aria-label="批量文件操作" aria-controls="list-container" style="display:none;">
       <span class="batch-count" id="batch-count">已选 0 项</span>
       <div class="batch-actions batch-main-group" role="group" aria-label="已选操作">
         <button class="pill-btn primary" id="btn-batch-attach" type="button" data-icon-start="quote">引用到对话</button>
+        <button class="pill-btn" id="btn-batch-chat" type="button" data-icon-start="chat" style="display:none;">新开对话</button>
         <button class="pill-btn" id="btn-batch-copy-files" type="button" data-icon-start="copy">复制文件</button>
         <button class="pill-btn" id="btn-batch-copy-paths" type="button" data-icon-start="link">复制路径</button>
       </div>
@@ -135,28 +144,30 @@
   </div>
 
   <dialog class="win-modal quick-look-dialog" id="quick-look-dialog" tabindex="-1" closedby="any" aria-labelledby="ql-title">
-    <div class="ql-head win-modal-head">
-      <div class="ql-head-main win-modal-head-main">
-        <h1 class="ql-title win-modal-title" id="ql-title">快速预览</h1>
-        <span class="tag-pill" id="ql-badge" style="display:none;"></span>
-      </div>
-      <div class="ql-head-actions">
-        <div class="ql-nav-group" id="ql-nav-group" style="display:none;">
-          <button class="icon-btn ui-icon" id="btn-ql-prev" type="button" data-icon="arrow-l" title="预览上一项 (Alt+↑)" aria-label="预览上一项"></button>
-          <span class="ql-nav-pos" id="ql-nav-pos"></span>
-          <button class="icon-btn ui-icon" id="btn-ql-next" type="button" data-icon="arrow-r" title="预览下一项 (Alt+↓)" aria-label="预览下一项"></button>
+    <div class="ql-surface" id="ql-surface">
+      <div class="ql-head win-modal-head">
+        <div class="ql-head-main win-modal-head-main">
+          <h1 class="ql-title win-modal-title" id="ql-title">快速预览</h1>
+          <span class="tag-pill" id="ql-badge" style="display:none;"></span>
         </div>
-        <button class="pill-btn" id="btn-ql-close" type="button" aria-label="关闭快速预览">关闭</button>
+        <div class="ql-head-actions">
+          <div class="ql-nav-group" id="ql-nav-group" style="display:none;">
+            <button class="icon-btn ui-icon" id="btn-ql-prev" type="button" data-icon="arrow-l" title="预览上一项 (Alt+↑)" aria-label="预览上一项"></button>
+            <span class="ql-nav-pos" id="ql-nav-pos"></span>
+            <button class="icon-btn ui-icon" id="btn-ql-next" type="button" data-icon="arrow-r" title="预览下一项 (Alt+↓)" aria-label="预览下一项"></button>
+          </div>
+          <button class="pill-btn" id="btn-ql-close" type="button" aria-label="关闭快速预览">关闭</button>
+        </div>
       </div>
-    </div>
-    <div class="ql-body win-modal-body" id="ql-body"></div>
-    <div class="ql-meta" id="ql-meta"></div>
-    <div class="ql-foot win-modal-foot">
-      <div class="ql-foot-actions">
-        <button class="pill-btn" id="btn-ql-aux" type="button" data-icon-start="eye" style="display:none;">侧栏预览</button>
-        <button class="pill-btn primary" id="btn-ql-reveal" type="button" data-icon-start="locate">定位</button>
-        <button class="pill-btn" id="btn-ql-open" type="button" data-icon-start="external">默认程序打开</button>
-        <button class="pill-btn" id="btn-ql-copy" type="button" data-icon-start="copy">复制路径</button>
+      <div class="ql-body win-modal-body" id="ql-body"></div>
+      <div class="ql-meta" id="ql-meta"></div>
+      <div class="ql-foot win-modal-foot">
+        <div class="ql-foot-actions">
+          <button class="pill-btn" id="btn-ql-aux" type="button" data-icon-start="eye" style="display:none;">侧栏预览</button>
+          <button class="pill-btn primary" id="btn-ql-reveal" type="button" data-icon-start="locate">定位</button>
+          <button class="pill-btn" id="btn-ql-open" type="button" data-icon-start="external">默认程序打开</button>
+          <button class="pill-btn" id="btn-ql-copy" type="button" data-icon-start="copy">复制路径</button>
+        </div>
       </div>
     </div>
   </dialog>

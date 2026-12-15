@@ -127,13 +127,21 @@ function findQuestionPrimaryControl(block, question) {
   );
 }
 
+function focusQuestionPrimaryControl(questionId) {
+  if (!questionId || !state.card) return false;
+  const block = findQuestionBlock(questionId);
+  const question = (state.card.questions || []).find((q) => q.id === questionId) || null;
+  const target = findQuestionPrimaryControl(block, question);
+  return focusIfAvailable(target);
+}
+
 function focusFirstQuestionControl() {
   const firstQuestion = (state.card && state.card.questions && state.card.questions[0]) || null;
-  const firstBlock = elBody.querySelector('.q-item');
+  const firstBlock = elQuestions.querySelector('.q-item');
   const target =
     findQuestionPrimaryControl(firstBlock, firstQuestion) ||
-    elBody.querySelector('.q-opt') ||
-    elBody.querySelector('.q-textarea') ||
+    elQuestions.querySelector('.q-opt') ||
+    elQuestions.querySelector('.q-textarea') ||
     elBtnSubmit;
   focusIfAvailable(target);
 }
@@ -246,6 +254,7 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
     const res = await rpc.callServerTool('submit_question_answer', {
       phase: 'prepare', cardId: card.cardId, answers, extraFiles,
       allowOverwrite: retry || state.isEditingResubmit,
+      isResubmit: Boolean(state.isEditingResubmit),
       previousDeliveryId: previous?.deliveryId,
       cardSnapshot: card,
     });
@@ -391,7 +400,43 @@ elBtnSubmit.addEventListener('click', () => handleSubmit('send', false, { routeI
 elBtnAttach.addEventListener('click', () => handleSubmit('attach', false, { routeInvalidFocus: true }));
 elBtnPasteGlobal.addEventListener('click', () => pasteClipboardFiles({ questionId: null, parseTextPaths: true }));
 elBtnPickGlobal.addEventListener('click', () => pickLocalFilesForTarget({ questionId: null }));
+if (elBtnResetRecommended) {
+  elBtnResetRecommended.addEventListener('click', () => {
+    if (!state.card || state.submission || state.submitting || state.pasting || state.picking) return;
+    if (!cardHasRecommended(state.card) || isDraftEqualToDefaultRecommended(state.card)) return;
+    const targetCard = state.card;
+    const wasFocused = document.activeElement === elBtnResetRecommended;
+    const prevSnapshot = cloneEditableDraftState();
+    initDraftsForCard(targetCard, { useRecommended: true });
+    scheduleDraftSave();
+    render();
+    showStatus('已恢复推荐选项', false, {
+      actionLabel: '撤销',
+      onAction: () => {
+        if (state.disposed || state.submitting || state.submission || state.card !== targetCard) return;
+        state.drafts = prevSnapshot.drafts;
+        state.extraFiles = prevSnapshot.extraFiles;
+        state.invalidQuestionIds.clear();
+        scheduleDraftSave();
+        render();
+      },
+    });
+    if (wasFocused && (isFocusLost() || elBtnResetRecommended.style.display === 'none')) {
+      const undoBtn = elStatus?.querySelector?.('.status-action');
+      if (!focusIfAvailable(undoBtn)) focusIfAvailable(elBtnSubmit);
+    }
+  });
+}
 
+if (elBtnLightboxPrev) {
+  elBtnLightboxPrev.addEventListener('click', () => stepLightboxImage(-1));
+}
+if (elBtnLightboxNext) {
+  elBtnLightboxNext.addEventListener('click', () => stepLightboxImage(1));
+}
+if (elBtnLightboxCompare) {
+  elBtnLightboxCompare.addEventListener('click', () => toggleLightboxCompare());
+}
 elBtnLightboxClose.addEventListener('click', () => closeModalDialog(elLightbox));
 if (elBtnLightboxPreview) {
   elBtnLightboxPreview.addEventListener('click', () => {
@@ -412,6 +457,15 @@ if (elBtnLightboxCopy) {
   });
 }
 elLightbox.addEventListener('keydown', (e) => {
+  if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    const tag = ((e.target && e.target.tagName) || '').toUpperCase();
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA' && state.lightboxImages.length >= 2) {
+      e.preventDefault();
+      e.stopPropagation();
+      stepLightboxImage(e.key === 'ArrowLeft' ? -1 : 1);
+      return;
+    }
+  }
   if (e.key === '0' && !e.ctrlKey && !e.metaKey && !e.altKey) {
     const tag = ((e.target && e.target.tagName) || '').toUpperCase();
     if (tag !== 'INPUT' && tag !== 'TEXTAREA' && lightboxZoomPan?.getState?.()?.zoomed) {
@@ -430,8 +484,7 @@ elLightbox.addEventListener('keydown', (e) => {
   }
 });
 elLightbox.addEventListener('close', () => {
-  state.lightboxItem = null;
-  if (lightboxZoomPan) lightboxZoomPan.reset(true);
+  resetLightboxStateOnClose();
   clearLightboxStatus();
   const seq = ++lightboxCloseSeq;
   if (!sizeReporter) return;
@@ -573,6 +626,17 @@ function handleDocumentPaste(e) {
   pasteClipboardFiles({ questionId: resolveGlobalPasteQuestionId(), parseTextPaths: true });
 }
 
+function isEditableInputElement(el) {
+  if (!el) return false;
+  const tag = (el.tagName || '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (el.isContentEditable) return true;
+  if (typeof el.closest === 'function' && el.closest('[contenteditable="true"], [contenteditable=""]')) {
+    return true;
+  }
+  return false;
+}
+
 function handleWindowKeydown(e) {
   if (ctxMenu.handleKeydown(e)) return;
   if (isLightboxOpen()) return;
@@ -603,6 +667,49 @@ function handleWindowKeydown(e) {
     e.preventDefault();
     handleSubmit('send');
     return;
+  }
+  if (
+    !ctxMenu.isOpen() &&
+    !isLightboxOpen() &&
+    !state.submission &&
+    !state.submitting &&
+    state.card &&
+    !e.repeat &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    !e.metaKey &&
+    !isImeComposing(e) &&
+    typeof e.key === 'string' &&
+    /^[1-9]$/.test(e.key) &&
+    !isEditableInputElement(document.activeElement) &&
+    !isEditableInputElement(e.target)
+  ) {
+    const questions = state.card.questions || [];
+    const focusedQid = document.activeElement?.closest?.('.q-item')?.dataset?.qid || null;
+    let targetQ = focusedQid ? questions.find((q) => q.id === focusedQid) || null : null;
+    if (!targetQ) {
+      if (questions.length === 1) {
+        targetQ = questions[0];
+      } else {
+        targetQ =
+          questions.find((q) => (q.type === 'single' || q.type === 'multi') && !isQuestionAnswered(q)) ||
+          questions.find((q) => q.type === 'single' || q.type === 'multi') ||
+          null;
+      }
+    }
+    if (targetQ && (targetQ.type === 'single' || targetQ.type === 'multi')) {
+      const digit = Number(e.key);
+      const block = findQuestionBlock(targetQ.id);
+      const presetBtns = block
+        ? Array.from(block.querySelectorAll('.q-opt')).filter((b) => b.dataset?.optKind === 'preset')
+        : [];
+      const optBtn = presetBtns[digit - 1];
+      if (optBtn && !optBtn.disabled) {
+        e.preventDefault();
+        optBtn.click();
+        return;
+      }
+    }
   }
   if (!state.submission && !state.submitting && state.card && !e.repeat && !isImeComposing(e)) {
     const targetTag = ((e.target && e.target.tagName) || '').toUpperCase();
@@ -673,8 +780,7 @@ async function init() {
   } catch (err) {
     if (state.disposed || seq !== questionConnectSeq || state.card || state.receivedInitial) return;
     showQuestionErrorState(`连接失败：${err.message}`, () => {
-      setEmptyMessage(elBody, '正在重新连接…', 'q-empty');
-      reportSize();
+      setQuestionEmptyState('正在重新连接…');
       init();
     });
   }

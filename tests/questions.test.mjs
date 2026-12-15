@@ -13,7 +13,7 @@ import {
   resolveFileListWithMeta,
   validateAndNormalizeAnswers,
 } from '../server/questions.mjs';
-import { QUESTION_TOOLS } from '../server/tools/question-tools.mjs';
+import { QUESTION_TOOLS, handleSubmitQuestionAnswer } from '../server/tools/question-tools.mjs';
 import { resetRemoteProbeState, samePath } from '../server/paths.mjs';
 import { useTempDir } from './helpers/fixtures.mjs';
 
@@ -946,4 +946,256 @@ test('createQuestionStore preserves <=500 old records and prioritizes evicting >
   assert.equal(fbStore.getRecord('kept-1'), null, 'second oldest remaining card trimmed to reach 500');
   assert.ok(fbStore.getRecord('kept-2'), '500th newest card remains');
   assert.ok(fbStore.getRecord('kept-502'));
+});
+
+test('formatAnswerMessage handles isResubmit header, changedIds tags, and fenced code blocks without breaking plain multiline indent', async () => {
+  const { card } = await normalizeQuestionCardInput({
+    title: '架构评审',
+    questions: [
+      {
+        id: 'q1',
+        prompt: '采用哪种存储？',
+        type: 'single',
+        options: [
+          { value: 'a', label: 'SQLite' },
+          { value: 'b', label: 'JSON' },
+        ],
+      },
+      {
+        id: 'q2',
+        prompt: '贴出示例配置',
+        type: 'text',
+      },
+      {
+        id: 'q3',
+        prompt: '补充说明',
+        type: 'text',
+        optional: true,
+      },
+    ],
+  });
+
+  // 1) Fenced code blocks (``` and ~~~) emit `   →\n` followed verbatim without 5-space leading indent.
+  const fencedText = '请参考这段代码：\r\n```js\r\nconst x = 1;\r\nconsole.log(x);\r\n```';
+  const tildeCustom = '示例：\n~~~\nkey: val\n~~~';
+  const fencedMsg = formatAnswerMessage(card, {
+    q1: { selected: [], custom: tildeCustom, files: [] },
+    q2: { text: fencedText, files: [] },
+    q3: { text: '普通第一行\r\n2. 普通第二行', files: [] },
+  });
+  assert.ok(fencedMsg.startsWith('【回答 · 架构评审】\n'));
+  assert.ok(fencedMsg.includes('1. 采用哪种存储？\n   →\n其他：示例：\n~~~\nkey: val\n~~~'));
+  assert.ok(fencedMsg.includes('2. 贴出示例配置\n   →\n请参考这段代码：\n```js\nconst x = 1;\nconsole.log(x);\n```'));
+  assert.equal(fencedMsg.includes('     ```js'), false, 'fenced code block must NOT receive 5-space CommonMark indent');
+  assert.match(fencedMsg, /3\. 补充说明\n   → 普通第一行\n     2\. 普通第二行/, 'plain multiline text must preserve 5-space indent');
+
+  // 2) isResubmit header & selective (已修改) markers.
+  const resubmitMsg = formatAnswerMessage(
+    card,
+    {
+      q1: { selected: ['a'], custom: '', files: [] },
+      q2: { text: '已更新配置', files: [] },
+    },
+    [],
+    { isResubmit: true, changedIds: new Set(['q2']) }
+  );
+  assert.ok(resubmitMsg.startsWith('【修改回答 · 架构评审】（请以本次更新为准）\n'));
+  assert.ok(resubmitMsg.includes('1. 采用哪种存储？\n'), 'unchanged question must NOT have (已修改)');
+  assert.equal(resubmitMsg.includes('1. 采用哪种存储？ (已修改)'), false);
+  assert.ok(resubmitMsg.includes('2. 贴出示例配置 (已修改)\n'), 'changed question must include (已修改)');
+  assert.ok(resubmitMsg.includes('3. 补充说明\n   → （跳过）'));
+});
+
+test('handleSubmitQuestionAnswer distinguishes failed-send retry from explicit isResubmit and diffs changed questions accurately', async (t) => {
+  const dir = useTempDir(t);
+  const fileA = path.join(dir, 'a.png');
+  const fileB = path.join(dir, 'b.png');
+  fs.writeFileSync(fileA, 'png-a', 'utf8');
+  fs.writeFileSync(fileB, 'png-b', 'utf8');
+
+  const submitTool = QUESTION_TOOLS.find((tool) => tool.schema.name === 'submit_question_answer');
+  assert.ok(submitTool);
+  assert.equal(submitTool.schema.inputSchema.properties.isResubmit?.type, 'boolean');
+
+  const questionStore = createQuestionStore();
+  const { card } = await normalizeQuestionCardInput({
+    title: '重填判定测试',
+    questions: [
+      {
+        id: 'q1',
+        prompt: '第一题',
+        type: 'single',
+        options: [
+          { value: 'a', label: '方案 A' },
+          { value: 'b', label: '方案 B' },
+        ],
+      },
+      {
+        id: 'q2',
+        prompt: '第二题',
+        type: 'text',
+      },
+      {
+        id: 'q3',
+        prompt: '第三题',
+        type: 'text',
+        optional: true,
+      },
+    ],
+  });
+  questionStore.saveCard(card);
+
+  // Even if caller passes isResubmit: true with no previous submission, treat as initial submit.
+  const firstPrep = await handleSubmitQuestionAnswer(
+    {
+      cardId: card.cardId,
+      phase: 'prepare',
+      isResubmit: true,
+      answers: {
+        q1: { selected: ['a'], custom: '', files: [] },
+        q2: { text: '初版文本', files: [fileA] },
+      },
+    },
+    { questionStore }
+  );
+  assert.equal(firstPrep.isError, undefined);
+  assert.ok(firstPrep.structuredContent.formattedText.startsWith('【回答 · 重填判定测试】\n'));
+  assert.equal(firstPrep.structuredContent.formattedText.includes('(已修改)'), false);
+
+  const firstId = firstPrep.structuredContent.submission.deliveryId;
+  await handleSubmitQuestionAnswer(
+    { cardId: card.cardId, phase: 'commit', deliveryId: firstId, deliveredVia: 'failed' },
+    { questionStore }
+  );
+
+  // Failed-send retry: allowOverwrite: true, isResubmit: false -> MUST NOT produce resubmit header!
+  const retryPrep = await handleSubmitQuestionAnswer(
+    {
+      cardId: card.cardId,
+      phase: 'prepare',
+      allowOverwrite: true,
+      isResubmit: false,
+      previousDeliveryId: firstId,
+      answers: {
+        q1: { selected: ['a'], custom: '', files: [] },
+        q2: { text: '初版文本', files: [fileA] },
+      },
+    },
+    { questionStore }
+  );
+  assert.equal(retryPrep.isError, undefined);
+  assert.ok(retryPrep.structuredContent.formattedText.startsWith('【回答 · 重填判定测试】\n'));
+  assert.equal(retryPrep.structuredContent.formattedText.includes('【修改回答'), false);
+  assert.equal(retryPrep.structuredContent.formattedText.includes('(已修改)'), false);
+
+  const retryId = retryPrep.structuredContent.submission.deliveryId;
+  await handleSubmitQuestionAnswer(
+    { cardId: card.cardId, phase: 'commit', deliveryId: retryId, deliveredVia: 'message' },
+    { questionStore }
+  );
+
+  // True edit-resubmit: change q1 option and q2 attachment list; keep q3 skipped.
+  const editPrep = await handleSubmitQuestionAnswer(
+    {
+      cardId: card.cardId,
+      phase: 'prepare',
+      allowOverwrite: true,
+      isResubmit: true,
+      previousDeliveryId: retryId,
+      answers: {
+        q1: { selected: ['b'], custom: '', files: [] },
+        q2: { text: '初版文本', files: [fileA, fileB] },
+      },
+    },
+    { questionStore }
+  );
+  assert.equal(editPrep.isError, undefined);
+  const editText = editPrep.structuredContent.formattedText;
+  assert.ok(editText.startsWith('【修改回答 · 重填判定测试】（请以本次更新为准）\n'));
+  assert.ok(editText.includes('1. 第一题 (已修改)\n'));
+  assert.ok(editText.includes('2. 第二题 (已修改)\n'));
+  assert.ok(editText.includes('3. 第三题\n   → （跳过）'));
+  assert.equal(editText.includes('3. 第三题 (已修改)'), false);
+
+  const editId = editPrep.structuredContent.submission.deliveryId;
+  await handleSubmitQuestionAnswer(
+    { cardId: card.cardId, phase: 'commit', deliveryId: editId, deliveredVia: 'message' },
+    { questionStore }
+  );
+
+  // Second edit-resubmit: only fill q3, leave q1 & q2 (same files with different casing) unchanged.
+  const editPrep2 = await handleSubmitQuestionAnswer(
+    {
+      cardId: card.cardId,
+      phase: 'prepare',
+      allowOverwrite: true,
+      isResubmit: true,
+      previousDeliveryId: editId,
+      answers: {
+        q1: { selected: ['b'], custom: '', files: [] },
+        q2: { text: '初版文本', files: [fileA.toUpperCase(), fileB] },
+        q3: { text: '新增补充', files: [] },
+      },
+    },
+    { questionStore }
+  );
+  const editText2 = editPrep2.structuredContent.formattedText;
+  assert.ok(editText2.startsWith('【修改回答 · 重填判定测试】（请以本次更新为准）\n'));
+  assert.equal(editText2.includes('1. 第一题 (已修改)'), false);
+  assert.equal(editText2.includes('2. 第二题 (已修改)'), false);
+  assert.ok(editText2.includes('3. 第三题 (已修改)\n'));
+
+  // 3) Reordering files [fileB, fileA] or multi-select options must NOT falsely flag (已修改).
+  const edit2Id = editPrep2.structuredContent.submission.deliveryId;
+  await handleSubmitQuestionAnswer(
+    { cardId: card.cardId, phase: 'commit', deliveryId: edit2Id, deliveredVia: 'failed' },
+    { questionStore }
+  );
+
+  // 4) Retrying a FAILED resubmit (isResubmit: false) MUST preserve 【修改回答】 & (已修改) on q3.
+  const retryFailedResubmit = await handleSubmitQuestionAnswer(
+    {
+      cardId: card.cardId,
+      phase: 'prepare',
+      allowOverwrite: true,
+      isResubmit: false,
+      previousDeliveryId: edit2Id,
+      answers: {
+        q1: { selected: ['b'], custom: '', files: [] },
+        q2: { text: '初版文本', files: [fileB, fileA] },
+        q3: { text: '新增补充', files: [] },
+      },
+    },
+    { questionStore }
+  );
+  assert.equal(retryFailedResubmit.isError, undefined);
+  const retryResubmitText = retryFailedResubmit.structuredContent.formattedText;
+  assert.ok(retryResubmitText.startsWith('【修改回答 · 重填判定测试】（请以本次更新为准）\n'));
+  assert.equal(retryResubmitText.includes('1. 第一题 (已修改)'), false);
+  assert.equal(retryResubmitText.includes('2. 第二题 (已修改)'), false);
+  assert.ok(retryResubmitText.includes('3. 第三题 (已修改)\n'));
+
+  const retryResubmitId = retryFailedResubmit.structuredContent.submission.deliveryId;
+  await handleSubmitQuestionAnswer(
+    { cardId: card.cardId, phase: 'commit', deliveryId: retryResubmitId, deliveredVia: 'message' },
+    { questionStore }
+  );
+
+  // 5) Reordering attachments alone on a fresh edit-resubmit must NOT flag q2 as modified.
+  const reorderEdit = await handleSubmitQuestionAnswer(
+    {
+      cardId: card.cardId,
+      phase: 'prepare',
+      allowOverwrite: true,
+      isResubmit: true,
+      previousDeliveryId: retryResubmitId,
+      answers: {
+        q1: { selected: ['b'], custom: '', files: [] },
+        q2: { text: '初版文本', files: [fileA, fileB] },
+        q3: { text: '新增补充', files: [] },
+      },
+    },
+    { questionStore }
+  );
+  assert.equal(reorderEdit.structuredContent.formattedText.includes('(已修改)'), false);
 });

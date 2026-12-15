@@ -147,6 +147,17 @@ export async function resolveBaseDirAsync(baseDir, { knownDrives = [], remoteTim
   return resolvePathWithRemoteTimeout(baseDir, { knownDrives, remoteTimeoutMs });
 }
 
+export function normalizeEntryLocation(loc) {
+  if (typeof loc !== 'string') return '';
+  return loc.trim().replace(/^#/, '').toUpperCase();
+}
+
+function makeDedupeKey(resolvedPath, loc = '') {
+  const base = pathKey(resolvedPath);
+  if (!base) return '';
+  return loc ? `${base}\0${loc}` : base;
+}
+
 export async function resolveUniquePathEntries(
   entries,
   {
@@ -158,12 +169,19 @@ export async function resolveUniquePathEntries(
     remoteTimeoutMs = 0,
     includeMeta = false,
     literalOnly = false,
+    dedupeWithLocation = false,
+    getLocation = null,
     getRawPath = (entry) => (typeof entry === 'string' ? entry : entry?.path || ''),
   } = {}
 ) {
   if (!Array.isArray(entries) || entries.length === 0 || maxLen <= 0) {
     return { entries: [], truncated: false, omittedCount: 0 };
   }
+
+  const readEntryLoc = (entry) =>
+    dedupeWithLocation && typeof getLocation === 'function'
+      ? normalizeEntryLocation(getLocation(entry))
+      : '';
 
   const resolvedEntries = [];
   const seen = new Set();
@@ -182,7 +200,10 @@ export async function resolveUniquePathEntries(
       if (!lexical.literal) continue;
       const needsProbe = !literalOnly && Boolean(lexical.stripped);
       if (!needsProbe) {
-        const key = pathKey(lexical.literal);
+        const entryLoc = readEntryLoc(entry);
+        const key = dedupeWithLocation
+          ? makeDedupeKey(lexical.literal, entryLoc)
+          : pathKey(lexical.literal);
         if (seen.has(key) || batchLexicalKeys.has(key)) continue;
         batchLexicalKeys.add(key);
         batch.push({ entry, rawPath, literal: lexical.literal, needsProbe: false });
@@ -210,7 +231,9 @@ export async function resolveUniquePathEntries(
     for (let i = 0; i < batch.length && resolvedEntries.length < maxLen; i += 1) {
       const info = probed[i];
       if (!info?.path) continue;
-      const key = pathKey(info.path);
+      const key = dedupeWithLocation
+        ? makeDedupeKey(info.path, normalizeEntryLocation(info.location || readEntryLoc(batch[i].entry)))
+        : pathKey(info.path);
       if (seen.has(key)) continue;
       seen.add(key);
       resolvedEntries.push({
@@ -232,7 +255,12 @@ export async function resolveUniquePathEntries(
       const lexical = parsePathReferenceLexical(getRawPath(entry), baseDir);
       if (!lexical.literal) continue;
       const candidatePath = !literalOnly && lexical.stripped ? lexical.stripped : lexical.literal;
-      const key = pathKey(candidatePath);
+      const key = dedupeWithLocation
+        ? makeDedupeKey(
+            candidatePath,
+            normalizeEntryLocation((!literalOnly && lexical.stripped ? lexical.location : '') || readEntryLoc(entry))
+          )
+        : pathKey(candidatePath);
       if (overflowSeen.has(key)) continue;
       overflowSeen.add(key);
       omittedCount += 1;
@@ -259,6 +287,8 @@ export async function resolveEntryListWithMeta(
     knownDrives = [],
     remoteTimeoutMs = 0,
     literalOnly = false,
+    dedupeWithLocation = false,
+    getLocation = null,
     getRawPath = (entry) => (typeof entry === 'string' ? entry : entry?.path || ''),
     mapItem = (meta) => meta,
     fallbackToParentDir = false,
@@ -283,6 +313,8 @@ export async function resolveEntryListWithMeta(
     remoteTimeoutMs,
     includeMeta: true,
     literalOnly,
+    dedupeWithLocation,
+    getLocation,
     getRawPath,
   });
 

@@ -6,6 +6,7 @@ import {
 } from '../fs-browse.mjs';
 import { extractDriveLetter, mapWithConcurrency, pathKey } from '../paths.mjs';
 import { getCachedWindowsDrives } from '../shell.mjs';
+import { VALID_BROWSER_VIEW_MODES, clampPreviewPaneWidth } from '../state.mjs';
 
 export { REMOTE_ACTION_TIMEOUT_MS, REMOTE_FALLBACK_TIMEOUT_MS, REMOTE_PROBE_TIMEOUT_MS };
 
@@ -58,6 +59,10 @@ export function serializePrefs(appState) {
     terminalApp: appState.terminalApp || 'auto',
     wtMode: appState.wtMode || 'new_tab',
     diffWrap: appState.diffWrap !== false,
+    groupByDir: Boolean(appState.groupByDir),
+    browserViewMode: VALID_BROWSER_VIEW_MODES.has(appState.browserViewMode) ? appState.browserViewMode : 'list',
+    previewPaneOpen: appState.previewPaneOpen !== false,
+    previewPaneWidth: clampPreviewPaneWidth(appState.previewPaneWidth),
   };
 }
 

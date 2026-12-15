@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import { createStateStore } from '../server/state.mjs';
+import { handleUpdateBrowserPrefs } from '../server/tools/browser-tools.mjs';
 import { createBrowserSandbox, createPageSandbox, validateToolCallAgainstSchema } from './helpers/dom-sandbox.mjs';
+import { useTempDir } from './helpers/fixtures.mjs';
 import {
   answerInitialize,
   emitHostContext,
@@ -1872,4 +1876,296 @@ test('createSizeReporter.expandForMenu overwrites menuMinHeight so switching fro
 
   assert.equal(reporter.expandForMenu(-20), 0);
   assert.deepEqual(heights(), [140, 460, 221, 600, 140]);
+});
+
+test('rpc bridge exposes cloned getHostContext(), passes it to onHostContext, and supports functional maxScrollHeight in both reporter branches', async () => {
+  const env = createBrowserSandbox();
+  env.loadScript('ui/shared/rpc.js');
+
+  const hostContexts = [];
+  const rpc = env.sandbox.window.WinExplorerRpc.createBridge({
+    onHostContext: (ctx) => {
+      hostContexts.push(ctx);
+    },
+  });
+
+  const conn = rpc.connect();
+  reply(env, env.posted[0].id, {
+    hostContext: { theme: 'dark', containerDimensions: { maxHeight: 500 } },
+  });
+  await conn;
+
+  assert.equal(hostContexts.length, 1);
+  assert.equal(hostContexts[0].theme, 'dark');
+  assert.equal(hostContexts[0].containerDimensions.maxHeight, 500);
+
+  // getHostContext() returns a shallow copy so top-level mutation does not pollute bridge state.
+  const snap = rpc.getHostContext();
+  assert.equal(snap.theme, 'dark');
+  snap.theme = 'light';
+  assert.equal(rpc.getHostContext().theme, 'dark');
+
+  // host-context-changed invokes onHostContext with merged context.
+  emitHostContext(env, { containerDimensions: { maxHeight: 700 } });
+  assert.equal(hostContexts.length, 2);
+  assert.equal(hostContexts[1].theme, 'dark');
+  assert.equal(hostContexts[1].containerDimensions.maxHeight, 700);
+  assert.equal(rpc.getHostContext().containerDimensions.maxHeight, 700);
+
+  // Functional maxScrollHeight(maxH) works in both default branch and custom measureHeight branch.
+  const cardEl = env.sandbox.document.createElement('div');
+  const scrollEl = env.sandbox.document.createElement('div');
+  cardEl.scrollHeight = 200;
+  cardEl.clientHeight = 200;
+  cardEl.offsetHeight = 200;
+  scrollEl.clientHeight = 100;
+  scrollEl.scrollHeight = 900;
+
+  const seenMaxHDefault = [];
+  const defaultReporter = rpc.createSizeReporter({
+    observeEl: cardEl,
+    scrollEl,
+    maxScrollHeight: (maxH) => {
+      seenMaxHDefault.push(maxH);
+      return maxH - 300;
+    },
+    fallbackMaxHeight: 800,
+  });
+  const heights = () =>
+    env.posted.filter((m) => m.method === 'ui/notifications/size-changed').map((m) => m.params.height);
+
+  // maxH=700 => maxScroll=400 => overflow=300 => total=500.
+  defaultReporter.report();
+  assert.deepEqual(seenMaxHDefault, [700]);
+  assert.equal(heights().at(-1), 500);
+
+  // Lift maxH to 900 => maxScroll=600 => overflow=500 => total=700.
+  emitHostContext(env, { containerDimensions: { maxHeight: 900 } });
+  defaultReporter.report();
+  assert.deepEqual(seenMaxHDefault, [700, 900]);
+  assert.equal(heights().at(-1), 700);
+
+  // Custom measureHeight branch also receives resolved dynamic maxScrollHeight.
+  const seenMaxHCustom = [];
+  const customReporter = rpc.createSizeReporter({
+    observeEl: cardEl,
+    scrollEl,
+    maxScrollHeight: (maxH) => {
+      seenMaxHCustom.push(maxH);
+      return maxH - 450;
+    },
+    measureHeight: ({ measureFlexCardHeight }) => measureFlexCardHeight() + 20,
+    fallbackMaxHeight: 800,
+  });
+  // maxH=900 => maxScroll=450 => overflow=350 => flex=550 => +20 = 570.
+  customReporter.report();
+  assert.deepEqual(seenMaxHCustom, [900]);
+  assert.equal(heights().at(-1), 570);
+});
+
+test('copyFiles dedupes paths in order, startNewConversationMany gates/dedupes/caps/locks, and itemKeyFor/findRowByKey isolate literal #L9', async () => {
+  const env = createBrowserSandbox();
+  env.loadScript('ui/shared/rpc.js');
+  env.loadScript('ui/shared/actions.js');
+  env.loadScript('ui/shared/item-ui.js');
+
+  const { captureListFocus, restoreListFocus } = env.sandbox.window.WinExplorerUtils;
+  const { itemKeyFor, findRowByKey, getRowActionFocusCandidates } = env.sandbox.window.WinExplorerItemUi;
+
+  // 1) itemKeyFor & findRowByKey isolate literal "a.js#L9" from ({ path: "a.js", location: "L9" }).
+  const litKey = itemKeyFor({ path: 'D:\\repo\\a.js#L9' });
+  const locKey = itemKeyFor({ path: 'D:/repo/a.js', location: ' #l9 ' });
+  const locKey2 = itemKeyFor({ path: 'D:\\repo\\a.js', location: 'L85' });
+  assert.equal(itemKeyFor(null), '');
+  assert.notEqual(litKey, locKey);
+  assert.equal(locKey, 'd:\\repo\\a.js\0L9');
+  assert.equal(litKey, 'd:\\repo\\a.js#l9');
+
+  const list = env.sandbox.document.createElement('div');
+  env.sandbox.document.body.appendChild(list);
+  const makeRow = (filePath, key, withBtn = true) => {
+    const row = env.sandbox.document.createElement('div');
+    row.className = 'row';
+    row.dataset.path = filePath;
+    if (key !== undefined) row.dataset.itemKey = key;
+    if (withBtn) {
+      const btn = env.sandbox.document.createElement('button');
+      btn.className = 'mini-btn';
+      btn.dataset.rowAction = 'reveal';
+      row.appendChild(btn);
+    }
+    list.appendChild(row);
+    return row;
+  };
+  const rowLit = makeRow('D:\\repo\\a.js#L9', litKey);
+  const rowLoc9 = makeRow('D:\\repo\\a.js', locKey);
+  const rowLoc85 = makeRow('D:\\repo\\a.js', locKey2);
+  const rowLegacy = makeRow('D:\\repo\\legacy.js', undefined);
+
+  assert.strictEqual(findRowByKey(list, litKey), rowLit);
+  assert.strictEqual(findRowByKey(list, locKey), rowLoc9);
+  assert.strictEqual(findRowByKey(list, locKey2), rowLoc85);
+  assert.equal(findRowByKey(list, 'd:\\repo\\a.js'), null, 'must not fall back onto rows that have dataset.itemKey');
+  assert.strictEqual(findRowByKey(list, 'D:/repo/legacy.js'), rowLegacy, 'legacy rows without itemKey fall back to samePath');
+  assert.equal(findRowByKey(null, litKey), null);
+
+  // captureListFocus + restoreListFocus distinguishes multi-line rows on the same file.
+  const btn85 = rowLoc85.querySelector('button');
+  btn85.focus();
+  const focusSnap = captureListFocus(list, '.row');
+  assert.equal(focusSnap.kind, 'row');
+  assert.equal(focusSnap.itemKey, locKey2);
+  assert.equal(focusSnap.action, 'reveal');
+  env.sandbox.document.body.focus();
+  restoreListFocus(list, focusSnap, {
+    rowSelector: '.row',
+    actionSelector: 'button',
+    getActionCandidates: getRowActionFocusCandidates,
+  });
+  assert.strictEqual(env.sandbox.document.activeElement, btn85);
+
+  // 2) copyFiles deduplicates paths by normalizeUiPath while preserving order.
+  const notices = [];
+  const rpc = env.sandbox.window.WinExplorerRpc.createBridge();
+  const actions = env.sandbox.window.WinExplorerActions.createActions({
+    rpc,
+    notify: (msg, isError = false) => notices.push({ msg, isError }),
+  });
+
+  // Before connect (no message capability), startNewConversationMany rejects cleanly.
+  assert.equal(await actions.startNewConversationMany([{ path: 'D:\\repo\\a.js', exists: true }]), false);
+  assert.equal(notices.at(-1).isError, true);
+  assert.equal(env.posted.some((m) => m.method === 'ui/message'), false);
+
+  const conn = rpc.connect();
+  reply(env, env.posted[0].id, { hostCapabilities: { message: {}, updateModelContext: {} } });
+  await conn;
+
+  const copyP = actions.copyFiles(['D:\\repo\\a.js', 'd:/repo/a.js', 'D:\\repo\\b.js', 'D:\\REPO\\A.JS\\']);
+  const copyReq = env.posted.findLast((m) => m.params?.name === 'copy_file_to_clipboard');
+  assert.deepEqual(Array.from(copyReq.params.arguments.paths), ['D:\\repo\\a.js', 'D:\\repo\\b.js']);
+  reply(env, copyReq.id, { structuredContent: { count: 2 } });
+  assert.equal(await copyP, true);
+
+  // 3) startNewConversationMany filters missing/broken, dedupes path+location, single-flights, and flashes button.
+  assert.equal(
+    await actions.startNewConversationMany([
+      { path: 'D:\\repo\\gone.js', exists: false },
+      { path: 'D:\\repo\\broken.lnk', exists: true, isBrokenLink: true },
+    ]),
+    false
+  );
+  assert.equal(notices.at(-1).isError, true);
+
+  const triggerBtn = env.sandbox.document.createElement('button');
+  const batchItems = [
+    { name: 'a.js', path: 'D:\\repo\\a.js', location: 'L10', exists: true },
+    { name: 'a.js', path: 'd:/repo/a.js', location: '#l10', exists: true },
+    { name: 'a.js', path: 'D:\\repo\\a.js', location: 'L85', exists: true },
+    { name: 'gone.js', path: 'D:\\repo\\gone.js', exists: false },
+  ];
+  const conv1 = actions.startNewConversationMany(batchItems, triggerBtn, '文件卡片');
+  const conv2 = actions.startNewConversationMany(batchItems, triggerBtn, '文件卡片');
+  const msgReqs = env.posted.filter((m) => m.method === 'ui/message');
+  assert.equal(msgReqs.length, 1, 'newConv:batch lock must block concurrent duplicate clicks');
+  assert.equal(msgReqs[0].params.role, 'user');
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(msgReqs[0].params._meta)),
+    { 'com.google.antigravity/message': { target: 'new' } }
+  );
+  const promptText = msgReqs[0].params.content[0].text;
+  assert.ok(promptText.includes('D:\\repo\\a.js#L10'));
+  assert.ok(promptText.includes('D:\\repo\\a.js#L85'));
+  assert.equal(promptText.includes('gone.js'), false);
+
+  reply(env, msgReqs[0].id, { _meta: { 'com.google.antigravity/message': { conversationId: 'batch9876-5432' } } });
+  assert.equal(await conv1, true);
+  assert.equal(await conv2, false);
+  assert.match(notices.at(-1).msg, /已针对这 2 项新开后台对话/);
+  assert.equal(triggerBtn.classList.contains('is-copied'), true);
+
+  // Over 30 items caps at 30 and includes omission hint.
+  const manyItems = Array.from({ length: 34 }, (_, i) => ({
+    name: `f${i}.js`,
+    path: `D:\\repo\\f${i}.js`,
+    exists: true,
+  }));
+  const capP = actions.startNewConversationMany(manyItems, null, '文件浏览器');
+  const capReq = env.posted.filter((m) => m.method === 'ui/message').at(-1);
+  assert.ok(capReq.params.content[0].text.includes('30 项'));
+  assert.ok(capReq.params.content[0].text.includes('另有 4 项'));
+  assert.equal(capReq.params.content[0].text.includes('f30.js'), false);
+  reply(env, capReq.id, {});
+  assert.equal(await capP, true);
+});
+
+test('update_browser_prefs schema and handler validate and clamp v4 preferences without redundant disk writes', async (t) => {
+  // Schema validation: valid values accepted; invalid types/enums rejected.
+  assert.deepEqual(
+    validateToolCallAgainstSchema('update_browser_prefs', {
+      groupByDir: true,
+      browserViewMode: 'grid',
+      previewPaneOpen: false,
+      previewPaneWidth: 420,
+    }),
+    { ok: true, errors: [] }
+  );
+  assert.equal(validateToolCallAgainstSchema('update_browser_prefs', { groupByDir: 'true' }).ok, false);
+  assert.equal(validateToolCallAgainstSchema('update_browser_prefs', { browserViewMode: 'columns' }).ok, false);
+  assert.equal(validateToolCallAgainstSchema('update_browser_prefs', { previewPaneOpen: 1 }).ok, false);
+  assert.equal(validateToolCallAgainstSchema('update_browser_prefs', { previewPaneWidth: 380.5 }).ok, false);
+
+  // Runtime handler clamps previewPaneWidth, ignores invalid values, skips roots, and avoids redundant writes.
+  const dir = useTempDir(t);
+  const stateStore = createStateStore(path.join(dir, 'state.json'));
+  let rootsCalls = 0;
+  const browserService = {
+    getQuickRoots: async () => {
+      rootsCalls += 1;
+      return [];
+    },
+  };
+  const shell = { getDrives: async () => [], getCachedDrives: () => [] };
+
+  const resLow = await handleUpdateBrowserPrefs(
+    {
+      groupByDir: true,
+      browserViewMode: 'grid',
+      previewPaneOpen: false,
+      previewPaneWidth: 100,
+    },
+    { stateStore, shell, browserService }
+  );
+  assert.equal(resLow.isError, undefined);
+  assert.equal(rootsCalls, 0);
+  assert.equal('roots' in resLow.structuredContent, false);
+  assert.equal(resLow.structuredContent.prefs.groupByDir, true);
+  assert.equal(resLow.structuredContent.prefs.browserViewMode, 'grid');
+  assert.equal(resLow.structuredContent.prefs.previewPaneOpen, false);
+  assert.equal(resLow.structuredContent.prefs.previewPaneWidth, 260);
+
+  // Repeating previewPaneWidth=100 when already clamped at 260 must be a no-op (no version bump).
+  const versionAt260 = stateStore.getVersion();
+  const resRepeat = await handleUpdateBrowserPrefs({ previewPaneWidth: 100 }, { stateStore, shell, browserService });
+  assert.equal(resRepeat.structuredContent.prefs.previewPaneWidth, 260);
+  assert.equal(stateStore.getVersion(), versionAt260);
+
+  // High value clamps to 720; invalid runtime values are ignored without mutating persisted state.
+  const resHigh = await handleUpdateBrowserPrefs(
+    {
+      previewPaneWidth: 999,
+      browserViewMode: 'invalid-mode',
+      groupByDir: 'nope',
+      previewPaneOpen: null,
+    },
+    { stateStore, shell, browserService }
+  );
+  assert.equal(resHigh.structuredContent.prefs.previewPaneWidth, 720);
+  assert.equal(resHigh.structuredContent.prefs.browserViewMode, 'grid');
+  assert.equal(resHigh.structuredContent.prefs.groupByDir, true);
+  assert.equal(resHigh.structuredContent.prefs.previewPaneOpen, false);
+
+  const versionAt720 = stateStore.getVersion();
+  await handleUpdateBrowserPrefs({ previewPaneWidth: NaN }, { stateStore, shell, browserService });
+  assert.equal(stateStore.getVersion(), versionAt720);
 });

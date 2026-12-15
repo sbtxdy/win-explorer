@@ -1,4 +1,4 @@
-const { formatItemRef, formatMarkdownLink, flashButtonCopied, samePath } = window.WinExplorerUtils;
+const { formatItemRef, formatMarkdownLink, flashButtonCopied, normalizeUiPath, samePath } = window.WinExplorerUtils;
 
 function compactMenuSeparators(entries) {
   const out = [];
@@ -221,6 +221,24 @@ function openItemDefault(item, rowEl, actions, { onUnreachable = null } = {}) {
   else actions.reveal(item.path, rowEl);
 }
 
+function itemKeyFor(item) {
+  if (!item || !item.path) return '';
+  const base = normalizeUiPath(item.path);
+  if (!base) return '';
+  const loc = typeof item.location === 'string'
+    ? item.location.trim().replace(/^#/, '').toUpperCase()
+    : '';
+  return loc ? `${base}\0${loc}` : base;
+}
+
+function findRowByKey(container, targetKey, selector = '.row') {
+  if (!container || !targetKey) return null;
+  const rows = Array.from(container.querySelectorAll(selector));
+  const exact = rows.find((r) => r.dataset && r.dataset.itemKey === targetKey);
+  if (exact) return exact;
+  return rows.find((r) => !r.dataset?.itemKey && samePath(r.dataset?.path, targetKey)) || null;
+}
+
 function findRowByPath(container, rowSelector, targetPath) {
   return Array.from(container.querySelectorAll(rowSelector)).find((r) => samePath(r.dataset.path, targetPath));
 }
@@ -372,5 +390,7 @@ window.WinExplorerItemUi = {
   createActionButton,
   openItemDefault,
   findRowByPath,
+  itemKeyFor,
+  findRowByKey,
   getRowActionFocusCandidates,
 };

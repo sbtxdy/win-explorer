@@ -50,7 +50,7 @@ function cleanupActiveHtmlPreview() {
 }
 
 function syncHtmlQuickLookTheme() {
-  if (!activeHtmlPreview || !el.quickLookDialog?.open) return;
+  if (!activeHtmlPreview || !isQuickLookActive()) return;
   const nextTheme = getActiveBrowserTheme();
   if (activeHtmlPreview.theme === nextTheme) return;
   if (typeof activeHtmlPreview.reloadForTheme === 'function') {
@@ -770,7 +770,7 @@ function renderMarkdownInto(container, rawMarkdown) {
   container.appendChild(frag);
 }
 
-function renderMarkdownQuickLook(container, preview, item, seq) {
+function renderMarkdownQuickLook(container, preview, item, seq, sessionSeq = seq) {
   let fullText = typeof preview.text === 'string' ? preview.text : '';
   const hasTextContent = Boolean(fullText);
 
@@ -823,7 +823,7 @@ function renderMarkdownQuickLook(container, preview, item, seq) {
       pending = true;
       nextBtn.setAttribute('aria-disabled', 'true');
       status.textContent = '正在读取下一段…';
-      const isCurrent = () => seq === quickLookReqSeq && state.quickLookItem === item && el.quickLookDialog.open;
+      const isCurrent = () => sessionSeq === quickLookSessionSeq && state.quickLookItem === item && isQuickLookActive();
       try {
         const res = await rpc.callServerTool('preview_file_content', { path: item.path, cursor });
         if (!isCurrent()) return;
@@ -848,9 +848,9 @@ function renderMarkdownQuickLook(container, preview, item, seq) {
             const wasFocused = document.activeElement === nextBtn;
             nextBtn.style.display = 'none';
             nextBtn.disabled = true;
-            if ((wasFocused || isFocusLost()) && el.quickLookDialog.open) {
+            if ((wasFocused || isFocusLost()) && isQuickLookActive()) {
               const copyBtnEl = toolbar.querySelector('.ql-text-copy');
-              if (!focusIfAvailable(copyBtnEl)) focusIfAvailable(el.quickLookDialog);
+              if (!focusIfAvailable(copyBtnEl)) focusIfAvailable(getQuickLookFocusHost());
             }
           }
         }
@@ -888,8 +888,9 @@ function renderMarkdownQuickLook(container, preview, item, seq) {
   scheduleRaf(() => modeSwitch.sync(true));
 }
 
-function openHtmlQuickLook(item, seq) {
+function openHtmlQuickLook(item, seq, sessionSeq = seq) {
   cleanupActiveHtmlPreview();
+  if (el.quickLookDialog) el.quickLookDialog.classList.remove('is-compact');
   // Enable sandboxed scripts by default for Antigravity artifacts (e.g. Generative UI widgets);
   // default to zero-script static sandbox for arbitrary local HTML files.
   let allowScripts = state.mode === 'artifacts';
@@ -898,7 +899,7 @@ function openHtmlQuickLook(item, seq) {
   let sourceLoaded = false;
   let sourceLoading = false;
 
-  const isCurrent = () => seq === quickLookReqSeq && state.quickLookItem === item && el.quickLookDialog.open;
+  const isCurrent = () => sessionSeq === quickLookSessionSeq && state.quickLookItem === item && isQuickLookActive();
 
   const wrap = document.createElement('div');
   wrap.className = 'ql-html-wrap ql-content-enter';
@@ -946,7 +947,7 @@ function openHtmlQuickLook(item, seq) {
         }
         sourceLoaded = true;
         sourceStage.replaceChildren();
-        renderQuickLookText(sourceStage, preview, item, seq, { forcePlain: true });
+        renderQuickLookText(sourceStage, preview, item, seq, { forcePlain: true, sessionSeq });
       })
       .catch((err) => {
         if (!isCurrent()) return;
@@ -969,7 +970,7 @@ function openHtmlQuickLook(item, seq) {
     statusText.style.display = isRender ? 'inline' : 'none';
     if (hidingFocusedEl) {
       if (!focusIfAvailable(isRender ? modeSwitch.btnRender : modeSwitch.btnSource)) {
-        focusIfAvailable(el.quickLookDialog);
+        focusIfAvailable(getQuickLookFocusHost());
       }
     }
     if (!isRender) ensureSourceLoaded();
@@ -1007,6 +1008,7 @@ function openHtmlQuickLook(item, seq) {
       .then((res) => {
         const html = res?.structuredContent?.html;
         if (!isCurrent() || myLoad !== htmlLoadSeq) return;
+        if (seq === quickLookReqSeq) quickLookInFlight = false;
         if (!html || typeof html.srcdoc !== 'string') {
           setEmptyMessage(renderStage, '无法准备 HTML 渲染预览', 'ql-placeholder', [
             { label: '查看源码', className: 'pill-btn primary', onClick: () => modeSwitch.setMode('source') },
@@ -1038,6 +1040,7 @@ function openHtmlQuickLook(item, seq) {
       })
       .catch((err) => {
         if (!isCurrent() || myLoad !== htmlLoadSeq) return;
+        if (seq === quickLookReqSeq) quickLookInFlight = false;
         setEmptyMessage(renderStage, `HTML 渲染预览失败：${err.message}`, 'ql-placeholder', [
           { label: '查看源码', className: 'pill-btn primary', onClick: () => modeSwitch.setMode('source') },
           {

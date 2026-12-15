@@ -302,16 +302,65 @@ export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
     if (detachedActive) hooks.resetFocus?.();
   };
   let display = '';
+  const styleProps = new Map();
   const style = {
     get display() {
       return display;
     },
     set display(val) {
       display = String(val ?? '');
+      styleProps.set('display', display);
       if (display.trim().toLowerCase() === 'none') {
         hooks.onBlurSubtree?.(el);
       }
     },
+    setProperty(name, val) {
+      const key = String(name);
+      const strVal = String(val ?? '');
+      styleProps.set(key, strVal);
+      if (key === 'display') {
+        style.display = strVal;
+      } else if (!key.startsWith('--')) {
+        const camel = key.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+        style[camel] = strVal;
+      }
+    },
+    getPropertyValue(name) {
+      const key = String(name);
+      if (key === 'display') return display;
+      if (styleProps.has(key)) return styleProps.get(key);
+      if (!key.startsWith('--')) {
+        const camel = key.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+        if (style[camel] !== undefined) return String(style[camel]);
+      }
+      return '';
+    },
+    removeProperty(name) {
+      const key = String(name);
+      const prev = style.getPropertyValue(key);
+      styleProps.delete(key);
+      if (key === 'display') {
+        style.display = '';
+      } else if (!key.startsWith('--')) {
+        const camel = key.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+        delete style[camel];
+      }
+      return prev;
+    },
+  };
+  const detachFromOldParent = (node) => {
+    if (!node) return;
+    const oldParent = node.parentElement || node.parentNode || null;
+    if (oldParent && Array.isArray(oldParent.children)) {
+      const oldIdx = oldParent.children.indexOf(node);
+      if (oldIdx >= 0) oldParent.children.splice(oldIdx, 1);
+    }
+    node.parentElement = null;
+  };
+  const attachTree = (node, connected) => {
+    if (!node) return;
+    node.isConnected = connected;
+    for (const g of node.children || []) attachTree(g, connected);
   };
   let ownText = '';
   let tabIndexVal = ['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'A'].includes(tag.toUpperCase()) ? 0 : -1;
@@ -349,7 +398,19 @@ export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
     clientHeight: 300,
     isConnected: true,
     parentElement: null,
+    get parentNode() {
+      return el.parentElement;
+    },
+    set parentNode(val) {
+      el.parentElement = val;
+    },
     children,
+    get firstElementChild() {
+      for (let i = 0; i < children.length; i += 1) {
+        if (children[i] && children[i].tagName) return children[i];
+      }
+      return null;
+    },
     get lastElementChild() {
       for (let i = children.length - 1; i >= 0; i -= 1) {
         if (children[i] && children[i].tagName) return children[i];
@@ -446,22 +507,58 @@ export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
       contains: (n) => classSet.has(n),
     },
     appendChild(child) {
-      const attach = (node) => {
-        node.isConnected = el.isConnected;
-        for (const g of node.children || []) attach(g);
-      };
       if (child && child._isFragment) {
-        for (const ch of child.children) {
+        const list = child.children.splice(0);
+        for (const ch of list) {
+          detachFromOldParent(ch);
           ch.parentElement = el;
-          attach(ch);
+          attachTree(ch, el.isConnected);
           children.push(ch);
         }
       } else if (child) {
+        detachFromOldParent(child);
         child.parentElement = el;
-        attach(child);
+        attachTree(child, el.isConnected);
         children.push(child);
       }
       return child;
+    },
+    insertBefore(node, refNode = null) {
+      const insertSingle = (item) => {
+        if (!item || item === refNode) return;
+        detachFromOldParent(item);
+        item.parentElement = el;
+        attachTree(item, el.isConnected);
+        if (refNode !== null && refNode !== undefined) {
+          const refIdx = children.indexOf(refNode);
+          if (refIdx >= 0) {
+            children.splice(refIdx, 0, item);
+            return;
+          }
+        }
+        children.push(item);
+      };
+      if (node && node._isFragment) {
+        const list = node.children.splice(0);
+        for (const ch of list) insertSingle(ch);
+      } else if (node) {
+        insertSingle(node);
+      }
+      return node;
+    },
+    moveBefore(node, refNode = null) {
+      if (!node || node === refNode) return;
+      detachFromOldParent(node);
+      node.parentElement = el;
+      attachTree(node, el.isConnected);
+      if (refNode !== null && refNode !== undefined) {
+        const refIdx = children.indexOf(refNode);
+        if (refIdx >= 0) {
+          children.splice(refIdx, 0, node);
+          return;
+        }
+      }
+      children.push(node);
     },
     setAttribute(name, val) {
       const key = String(name);
@@ -641,16 +738,19 @@ export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
       const flat = [];
       for (const node of nodes) {
         if (node && node._isFragment) {
-          for (const ch of node.children) flat.push(ch);
+          for (const ch of node.children.splice(0)) flat.push(ch);
         } else if (node !== undefined && node !== null) {
           flat.push(node);
         }
       }
       for (const ch of flat) {
+        if (ch !== el) detachFromOldParent(ch);
         ch.parentElement = parent;
-        ch.isConnected = true;
+        attachTree(ch, parent.isConnected);
       }
-      parent.children.splice(idx, 1, ...flat);
+      const curIdx = parent.children.indexOf(el);
+      if (curIdx < 0) return;
+      parent.children.splice(curIdx, 1, ...flat);
       el.parentElement = null;
       detach(el);
     },
@@ -809,12 +909,12 @@ export function createBrowserSandbox(
       }
     },
     onBlurSubtree(container) {
-      if (activeElement && container.contains(activeElement)) {
+      if (activeElement && typeof container?.contains === 'function' && container.contains(activeElement)) {
         activeElement = bodyEl;
       }
     },
     isActiveInside(container) {
-      return Boolean(activeElement && container.contains(activeElement));
+      return Boolean(activeElement && typeof container?.contains === 'function' && container.contains(activeElement));
     },
     resetFocus() {
       activeElement = bodyEl;
@@ -862,7 +962,6 @@ export function createBrowserSandbox(
   };
 
   const docEl = makeFakeElement('html', '', focusControl);
-  docEl.style.setProperty = () => {};
   docEl.appendChild(bodyEl);
 
   const sandbox = {
@@ -912,7 +1011,19 @@ export function createBrowserSandbox(
       querySelector: (selector) => bodyEl.querySelector(selector),
       querySelectorAll: (selector) => bodyEl.querySelectorAll(selector),
       createElement: (tag) => makeFakeElement(tag, '', focusControl),
-      createTextNode: (text) => ({ nodeType: 3, textContent: String(text ?? ''), parentElement: null, children: [] }),
+      createTextNode: (text) => ({
+        nodeType: 3,
+        textContent: String(text ?? ''),
+        parentElement: null,
+        get parentNode() {
+          return this.parentElement;
+        },
+        set parentNode(val) {
+          this.parentElement = val;
+        },
+        isConnected: false,
+        children: [],
+      }),
       createDocumentFragment: () => ({ _isFragment: true, children: [], appendChild(c) { this.children.push(c); } }),
       addEventListener(type, fn, options) {
         if (!docListeners.has(type)) docListeners.set(type, []);
@@ -1012,4 +1123,113 @@ export function createPageSandbox(target, { loadScripts = true, strictIds = true
     }
   }
   return env;
+}
+
+export function installIntersectionObserver(env) {
+  const instances = [];
+  class MockIntersectionObserver {
+    constructor(callback, options = {}) {
+      this.callback = callback;
+      this.options = options;
+      this.observed = new Set();
+      this.disconnected = false;
+      instances.push(this);
+    }
+    observe(target) {
+      if (this.disconnected || !target) return;
+      this.observed.add(target);
+    }
+    unobserve(target) {
+      this.observed.delete(target);
+    }
+    disconnect() {
+      this.disconnected = true;
+      this.observed.clear();
+    }
+    takeRecords() {
+      return [];
+    }
+  }
+  const prevGlobal = env.sandbox.IntersectionObserver;
+  const prevWin = env.sandbox.window.IntersectionObserver;
+  env.sandbox.IntersectionObserver = MockIntersectionObserver;
+  env.sandbox.window.IntersectionObserver = MockIntersectionObserver;
+  return {
+    instances,
+    trigger(targets, isIntersecting = true) {
+      const targetList = Array.isArray(targets) ? targets : [targets];
+      for (const inst of instances.slice()) {
+        if (inst.disconnected) continue;
+        const entries = [];
+        for (const target of targetList) {
+          if (inst.observed.has(target)) {
+            entries.push({ target, isIntersecting, intersectionRatio: isIntersecting ? 1 : 0 });
+          }
+        }
+        if (entries.length > 0) inst.callback(entries, inst);
+      }
+    },
+    triggerAll(isIntersecting = true) {
+      for (const inst of instances.slice()) {
+        if (inst.disconnected || inst.observed.size === 0) continue;
+        const entries = [...inst.observed].map((target) => ({
+          target,
+          isIntersecting,
+          intersectionRatio: isIntersecting ? 1 : 0,
+        }));
+        inst.callback(entries, inst);
+      }
+    },
+    restore() {
+      env.sandbox.IntersectionObserver = prevGlobal;
+      env.sandbox.window.IntersectionObserver = prevWin;
+    },
+  };
+}
+
+export function installResizeObserver(env) {
+  const instances = [];
+  class MockResizeObserver {
+    constructor(callback) {
+      this.callback = callback;
+      this.observed = new Set();
+      this.disconnected = false;
+      instances.push(this);
+    }
+    observe(target) {
+      if (this.disconnected || !target) return;
+      this.observed.add(target);
+    }
+    unobserve(target) {
+      this.observed.delete(target);
+    }
+    disconnect() {
+      this.disconnected = true;
+      this.observed.clear();
+    }
+  }
+  const prevGlobal = env.sandbox.ResizeObserver;
+  const prevWin = env.sandbox.window.ResizeObserver;
+  env.sandbox.ResizeObserver = MockResizeObserver;
+  env.sandbox.window.ResizeObserver = MockResizeObserver;
+  return {
+    instances,
+    trigger(target = null) {
+      for (const inst of instances.slice()) {
+        if (inst.disconnected) continue;
+        if (target && !inst.observed.has(target)) continue;
+        const targets = target ? [target] : [...inst.observed];
+        if (!targets.length) continue;
+        const entries = targets.map((t) => ({
+          target: t,
+          contentRect: { width: t.clientWidth || 0, height: t.clientHeight || 0 },
+        }));
+        inst.callback(entries, inst);
+      }
+    },
+    restore() {
+      env.sandbox.ResizeObserver = prevGlobal;
+      env.sandbox.window.ResizeObserver = prevWin;
+    },
+  };
 }

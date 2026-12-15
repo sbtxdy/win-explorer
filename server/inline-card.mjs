@@ -53,7 +53,7 @@ async function buildGitInlineItems(
   args,
   explicitBaseDir,
   stateStore,
-  { knownDrives, directoryTimeoutMs, maxVisible, diffWrap }
+  { knownDrives, directoryTimeoutMs, maxVisible, diffWrap, groupByDir }
 ) {
   const rawTarget = args.git.trim();
   const { dirPath, highlightPath } = await resolveExplicitPath(rawTarget, {
@@ -79,6 +79,7 @@ async function buildGitInlineItems(
     sourceMode: 'git',
     maxVisible,
     diffWrap,
+    groupByDir,
     items: result.items,
     git: {
       root: result.root,
@@ -178,6 +179,7 @@ export async function buildInlineItems(
     ? Math.min(50, args.maxVisible)
     : 5;
   const diffWrap = stateStore?.getState?.()?.diffWrap !== false;
+  const groupByDir = Boolean(stateStore?.getState?.()?.groupByDir);
 
   if (hasGit && richEntries.length === 0) {
     return buildGitInlineItems(args, explicitBaseDir, stateStore, {
@@ -185,6 +187,7 @@ export async function buildInlineItems(
       directoryTimeoutMs,
       maxVisible,
       diffWrap,
+      groupByDir,
     });
   }
 
@@ -201,6 +204,8 @@ export async function buildInlineItems(
       knownDrives,
       remoteTimeoutMs,
       fallbackToParentDir: true,
+      dedupeWithLocation: true,
+      getLocation: (entry) => (entry?.line ? `L${entry.line}` : ''),
       mapItem: (meta, resolvedEntry) => ({
         ...meta,
         location: resolvedEntry.location || (resolvedEntry.entry.line ? `L${resolvedEntry.entry.line}` : null),
@@ -226,6 +231,7 @@ export async function buildInlineItems(
       sourceMode: 'list',
       maxVisible,
       diffWrap,
+      groupByDir,
       items,
       ...(gitBase ? { gitBase } : {}),
       ...(truncated ? { truncated: true } : {}),
@@ -251,6 +257,7 @@ export async function buildInlineItems(
       sourceDirectory: listing.currentPath,
       maxVisible,
       diffWrap,
+      groupByDir,
       items,
       ...(listing.truncated ? { truncated: true, totalCount: listing.totalCount } : {}),
       ...(omittedCount > 0 ? { omittedCount } : {}),
@@ -263,6 +270,8 @@ export async function buildInlineItems(
     sourceDir: recent.brainDir,
     sourceMode: 'artifacts',
     maxVisible,
+    diffWrap,
+    groupByDir,
     items: recent.items,
   };
 }

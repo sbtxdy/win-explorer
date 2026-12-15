@@ -9,8 +9,19 @@ import {
 
 export const VALID_SORT_BY = new Set(['name', 'mtime', 'size', 'ext']);
 export const VALID_TERMINAL_APPS = new Set(['auto', 'wt', 'pwsh', 'gitbash', 'powershell']);
+export const VALID_BROWSER_VIEW_MODES = new Set(['list', 'grid']);
+export const MIN_PREVIEW_PANE_WIDTH = 260;
+export const MAX_PREVIEW_PANE_WIDTH = 720;
+export const DEFAULT_PREVIEW_PANE_WIDTH = 380;
 export const MAX_PINNED_PATHS = 50;
 export const MAX_RECENT_DIRS = 12;
+
+export function clampPreviewPaneWidth(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return DEFAULT_PREVIEW_PANE_WIDTH;
+  }
+  return Math.max(MIN_PREVIEW_PANE_WIDTH, Math.min(MAX_PREVIEW_PANE_WIDTH, Math.round(value)));
+}
 
 const DEFAULT_STATE = Object.freeze({
   pinnedPaths: [],
@@ -23,6 +34,10 @@ const DEFAULT_STATE = Object.freeze({
   terminalApp: 'auto', // 'auto' | 'wt' | 'pwsh' | 'gitbash' | 'powershell'
   wtMode: 'new_tab', // 'new_tab' | 'new_window'
   diffWrap: true,
+  groupByDir: false,
+  browserViewMode: 'list', // 'list' | 'grid'
+  previewPaneOpen: true,
+  previewPaneWidth: DEFAULT_PREVIEW_PANE_WIDTH,
 });
 
 function createDefaultState() {
@@ -47,6 +62,10 @@ function sanitizeState(parsed) {
     terminalApp: VALID_TERMINAL_APPS.has(parsed.terminalApp) ? parsed.terminalApp : 'auto',
     wtMode: parsed.wtMode === 'new_window' ? 'new_window' : 'new_tab',
     diffWrap: parsed.diffWrap !== false,
+    groupByDir: Boolean(parsed.groupByDir),
+    browserViewMode: VALID_BROWSER_VIEW_MODES.has(parsed.browserViewMode) ? parsed.browserViewMode : 'list',
+    previewPaneOpen: parsed.previewPaneOpen !== false,
+    previewPaneWidth: clampPreviewPaneWidth(parsed.previewPaneWidth),
   };
 }
 

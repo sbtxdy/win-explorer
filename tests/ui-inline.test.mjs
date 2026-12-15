@@ -70,13 +70,13 @@ test('inline card updates header labels, pushes stateless context, and preserves
   reply(env, secondAttachReq.id, {});
   await flush();
 
-  // Natural height measurement expands past clamped 100vh viewport while respecting 360px list cap.
+  // Natural height measurement expands past clamped 100vh viewport while respecting 480px list cap.
   env.elements.get('card').scrollHeight = 220;
   env.elements.get('list').clientHeight = 140;
   env.elements.get('list').scrollHeight = 900;
   emitHostContext(env, { containerDimensions: { maxHeight: 700 } });
   const lastSize = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').at(-1);
-  assert.equal(lastSize.params.height, 440);
+  assert.equal(lastSize.params.height, 560);
 
   // Tall viewport opens context menu with top quick-action bar without expanding iframe height.
   env.sandbox.window.innerHeight = 260;
@@ -1857,7 +1857,7 @@ test('inline card does not let hidden open diffs swallow Escape or trigger redun
   });
   await flush();
   const alphaPanel = Array.from(el('list').querySelectorAll('.diff-panel')).find(
-    (p) => p.dataset?.diffFor === 'D:\\repo\\alpha.js'
+    (p) => p.dataset?.diffFor === 'd:\\repo\\alpha.js'
   );
   assert.ok(alphaPanel);
   assert.match(alphaPanel.textContent, /fresh-after-refresh/);
@@ -1946,7 +1946,7 @@ test('inline card reloads stale diff on status-filter reveal, cancels pre-refres
   });
   await flush();
   const f3Panel = Array.from(el('list').querySelectorAll('.diff-panel')).find(
-    (p) => p.dataset?.diffFor === 'D:\\repo\\f3.js'
+    (p) => p.dataset?.diffFor === 'd:\\repo\\f3.js'
   );
   assert.ok(f3Panel);
   assert.match(f3Panel.textContent, /fresh-after-reveal/);
@@ -2289,7 +2289,7 @@ test('inline card preserves .diff-body scroll positions and diff panel button fo
   await flush();
 
   const findPanel = (targetPath) =>
-    Array.from(listEl.querySelectorAll('.diff-panel')).find((p) => p.dataset?.diffFor === targetPath);
+    Array.from(listEl.querySelectorAll('.diff-panel')).find((p) => p.dataset?.diffFor === targetPath.toLowerCase());
 
   const panelA = findPanel('D:\\repo\\a.js');
   assert.ok(panelA);
@@ -2382,7 +2382,7 @@ test('inline card refresh reloads open diffs in one render without collapsing he
 
   const listEl = el('list');
   const findPanel = (targetPath) =>
-    Array.from(listEl.querySelectorAll('.diff-panel')).find((p) => p.dataset?.diffFor === targetPath);
+    Array.from(listEl.querySelectorAll('.diff-panel')).find((p) => p.dataset?.diffFor === targetPath.toLowerCase());
 
   // Open both diffs and populate ready content.
   listEl.querySelectorAll('.row')[0].querySelector('.mini-btn.diff').click();
@@ -2770,4 +2770,462 @@ test('context-menu uses pixel maxHeight on expand, converges height on click/swi
   inlineEnv.emitWindowEvent('keydown', { key: 'f', ctrlKey: true, target: inlineEnv.elements.get('list') });
   assert.equal(inlineEnv.posted.length, postedBeforePostTeardownKey, 'window keydown listener must be detached on teardown');
   assert.equal(inlineEnv.elements.get('filter-bar').style.display, 'none');
+});
+
+test('inline card dynamically expands height cap when a diff panel is open and resets on close', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  emitToolResult(env, {
+    title: 'Diff 动态高度',
+    sourceMode: 'git',
+    sourceDir: 'D:\\repo',
+    git: { root: 'D:\\repo', scope: 'D:\\repo', branch: 'main' },
+    maxVisible: 5,
+    items: [
+      {
+        name: 'a.js',
+        path: 'D:\\repo\\a.js',
+        exists: true,
+        size: 120,
+        ext: '.js',
+        status: { key: 'modified', label: '修改' },
+        git: { added: 10, deleted: 2, binary: false },
+      },
+    ],
+  });
+
+  el('card').scrollHeight = 220;
+  el('list').clientHeight = 140;
+  el('list').scrollHeight = 900;
+  emitHostContext(env, { containerDimensions: { maxHeight: 700 } });
+  const closedHeight = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').at(-1).params.height;
+  assert.equal(closedHeight, 560);
+  assert.equal(el('card').classList.contains('has-open-diff'), false);
+
+  el('list').querySelector('.mini-btn.diff').click();
+  const diffReq = env.posted.filter((m) => m.params?.name === 'get_git_diff').at(-1);
+  reply(env, diffReq.id, {
+    structuredContent: {
+      sections: [{
+        label: '未暂存',
+        added: 1,
+        deleted: 0,
+        binary: false,
+        hunks: [{ header: '@@ -1 +1 @@', lines: [{ t: '+', o: null, n: 1, s: 'hello' }] }],
+      }],
+    },
+  });
+  await flush();
+
+  assert.equal(el('card').classList.contains('has-open-diff'), true);
+  // maxH=700 -> min(640, max(480, 700 - 120)) = 580 -> 220 + (580 - 140) = 660.
+  const openHeight700 = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').at(-1).params.height;
+  assert.equal(openHeight700, 660);
+
+  // maxH=800 -> min(640, max(480, 800 - 120)) = 640 -> 220 + (640 - 140) = 720.
+  emitHostContext(env, { containerDimensions: { maxHeight: 800 } });
+  const openHeight800 = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').at(-1).params.height;
+  assert.equal(openHeight800, 720);
+
+  // Closing the diff removes .has-open-diff and restores the 480px list cap.
+  el('list').querySelector('.diff-close-btn').click();
+  assert.equal(el('card').classList.contains('has-open-diff'), false);
+  const restoredHeight = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').at(-1).params.height;
+  assert.equal(restoredHeight, 560);
+});
+
+test('inline card isolates same-file multi-line bookmarks across check, arrow nav, diff panels, copy, and refresh', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  const items = [
+    {
+      name: 'a.js',
+      path: 'D:\\repo\\a.js',
+      relativePath: 'a.js',
+      location: 'L10',
+      note: '入口函数',
+      exists: true,
+      isDirectory: false,
+      size: 100,
+      ext: '.js',
+      status: { key: 'modified', label: '修改' },
+      git: { added: 3, deleted: 1, binary: false },
+    },
+    {
+      name: 'a.js',
+      path: 'D:\\repo\\a.js',
+      relativePath: 'a.js',
+      location: 'L85',
+      note: '出口清理',
+      exists: true,
+      isDirectory: false,
+      size: 100,
+      ext: '.js',
+      status: { key: 'modified', label: '修改' },
+      git: { added: 3, deleted: 1, binary: false },
+    },
+    {
+      name: 'b.js',
+      path: 'D:\\repo\\b.js',
+      relativePath: 'b.js',
+      exists: true,
+      isDirectory: false,
+      size: 50,
+      ext: '.js',
+    },
+  ];
+  emitToolResult(env, { title: '同文件多行号', sourceDir: 'D:\\repo', maxVisible: 5, items });
+
+  const listEl = el('list');
+  const rows = listEl.querySelectorAll('.row');
+  assert.equal(rows.length, 3);
+  assert.equal(rows[0].dataset.path, 'D:\\repo\\a.js');
+  assert.equal(rows[1].dataset.path, 'D:\\repo\\a.js');
+  assert.equal(rows[0].dataset.itemKey, 'd:\\repo\\a.js\0L10');
+  assert.equal(rows[1].dataset.itemKey, 'd:\\repo\\a.js\0L85');
+  assert.equal(el('git-summary-stat').textContent, '+3−1', 'same-file bookmarks must not double-count git summary stats');
+
+  // Independent checkbox toggling: check only #L85.
+  rows[1].querySelector('.row-check').checked = true;
+  rows[1].querySelector('.row-check').dispatch('change');
+  assert.equal(rows[0].querySelector('.row-check').checked, false);
+  assert.equal(rows[1].querySelector('.row-check').checked, true);
+  assert.equal(el('count-pill').textContent, '已选 1 / 3');
+
+  // Check #L10 too -> copy-files dedupes to 1 path while copy-all keeps both #L10 and #L85.
+  rows[0].querySelector('.row-check').checked = true;
+  rows[0].querySelector('.row-check').dispatch('change');
+  assert.equal(el('count-pill').textContent, '已选 2 / 3');
+  assert.equal(el('btn-copy-files').textContent, '复制文件（已选 1）');
+
+  el('btn-copy-files').click();
+  const copyFilesReq = env.posted.filter((m) => m.params?.name === 'copy_file_to_clipboard').at(-1);
+  assert.deepEqual(Array.from(copyFilesReq.params.arguments.paths), ['D:\\repo\\a.js']);
+  reply(env, copyFilesReq.id, { structuredContent: { count: 1 } });
+  await flush();
+
+  el('btn-copy-all').click();
+  const copyPathsReq = env.posted.filter((m) => m.params?.name === 'copy_text_to_clipboard').at(-1);
+  assert.equal(copyPathsReq.params.arguments.text, 'D:\\repo\\a.js#L10\nD:\\repo\\a.js#L85');
+  reply(env, copyPathsReq.id, { structuredContent: { ok: true } });
+  await flush();
+
+  // ArrowDown / ArrowUp move cleanly across a.js#L10 -> a.js#L85 -> b.js -> a.js#L85.
+  env.emitWindowEvent('keydown', { key: 'ArrowDown', target: listEl, preventDefault() {} });
+  assert.equal(listEl.querySelector('.row.selected')?.dataset.itemKey, 'd:\\repo\\a.js\0L10');
+  env.emitWindowEvent('keydown', { key: 'ArrowDown', target: listEl, preventDefault() {} });
+  assert.equal(listEl.querySelector('.row.selected')?.dataset.itemKey, 'd:\\repo\\a.js\0L85');
+  env.emitWindowEvent('keydown', { key: 'ArrowDown', target: listEl, preventDefault() {} });
+  assert.equal(listEl.querySelector('.row.selected')?.dataset.itemKey, 'd:\\repo\\b.js');
+  env.emitWindowEvent('keydown', { key: 'ArrowUp', target: listEl, preventDefault() {} });
+  assert.equal(listEl.querySelector('.row.selected')?.dataset.itemKey, 'd:\\repo\\a.js\0L85');
+
+  // Independent diff panels per bookmark row.
+  listEl.querySelectorAll('.row')[1].querySelector('.mini-btn.diff').click();
+  const diffReq1 = env.posted.filter((m) => m.params?.name === 'get_git_diff').at(-1);
+  reply(env, diffReq1.id, {
+    structuredContent: {
+      sections: [{ label: '未暂存', added: 1, deleted: 0, binary: false, hunks: [{ header: '@@ -85 +85 @@', lines: [{ t: '+', o: null, n: 85, s: 'cleanup()' }] }] }],
+    },
+  });
+  await flush();
+  assert.equal(listEl.querySelectorAll('.diff-panel').length, 1);
+  assert.equal(listEl.querySelector('.diff-panel').dataset.diffFor, 'd:\\repo\\a.js\0L85');
+  assert.equal(listEl.querySelectorAll('.row')[0].classList.contains('diff-open'), false);
+  assert.equal(listEl.querySelectorAll('.row')[1].classList.contains('diff-open'), true);
+
+  listEl.querySelectorAll('.row')[0].querySelector('.mini-btn.diff').click();
+  const diffReq2 = env.posted.filter((m) => m.params?.name === 'get_git_diff').at(-1);
+  reply(env, diffReq2.id, {
+    structuredContent: {
+      sections: [{ label: '未暂存', added: 1, deleted: 0, binary: false, hunks: [{ header: '@@ -10 +10 @@', lines: [{ t: '+', o: null, n: 10, s: 'init()' }] }] }],
+    },
+  });
+  await flush();
+  assert.deepEqual(
+    listEl.querySelectorAll('.diff-panel').map((p) => p.dataset.diffFor),
+    ['d:\\repo\\a.js\0L10', 'd:\\repo\\a.js\0L85']
+  );
+
+  // Refresh sends deduplicated paths and merges metadata into both bookmarks while preserving location/note.
+  el('btn-refresh').click();
+  const refreshReq = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
+  assert.deepEqual(Array.from(refreshReq.params.arguments.paths), ['D:\\repo\\a.js', 'D:\\repo\\b.js']);
+  reply(env, refreshReq.id, {
+    structuredContent: {
+      items: [
+        { name: 'a.js', path: 'D:\\repo\\a.js', exists: true, size: 256, ext: '.js', git: { added: 4, deleted: 1, binary: false } },
+        { name: 'b.js', path: 'D:\\repo\\b.js', exists: true, size: 64, ext: '.js', git: null },
+      ],
+    },
+  });
+  await flush();
+  const updatedRows = listEl.querySelectorAll('.row');
+  assert.equal(updatedRows[0].querySelector('.size').textContent, '256 B');
+  assert.equal(updatedRows[1].querySelector('.size').textContent, '256 B');
+  assert.match(updatedRows[0].querySelector('.sub').textContent, /入口函数.*L10/);
+  assert.match(updatedRows[1].querySelector('.sub').textContent, /出口清理.*L85/);
+});
+
+test('inline diff renders word-level marks with intact textContent, copies full diff/single hunk, and copies line refs on line-number click', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  const el = (id) => env.elements.get(id);
+  const copied = [];
+  env.sandbox.navigator.clipboard = {
+    async writeText(text) {
+      copied.push(text);
+    },
+  };
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  emitToolResult(env, {
+    title: 'Diff 词级高亮与复制',
+    sourceMode: 'git',
+    sourceDir: 'D:\\repo',
+    git: { root: 'D:\\repo', scope: 'D:\\repo', branch: 'main' },
+    maxVisible: 5,
+    items: [
+      {
+        name: 'app.js',
+        path: 'D:\\repo\\app.js',
+        exists: true,
+        size: 320,
+        ext: '.js',
+        status: { key: 'modified', label: '修改' },
+        git: { added: 3, deleted: 3, binary: false },
+      },
+    ],
+  });
+
+  const listEl = el('list');
+  listEl.querySelector('.mini-btn.diff').click();
+  const diffReq = env.posted.filter((m) => m.params?.name === 'get_git_diff').at(-1);
+  const longA = `const longVal = "${'a'.repeat(1005)}";`;
+  const longB = `const longVal = "${'b'.repeat(1005)}";`;
+  reply(env, diffReq.id, {
+    structuredContent: {
+      sections: [
+        {
+          label: '未暂存',
+          added: 3,
+          deleted: 3,
+          binary: false,
+          hunks: [
+            {
+              header: '@@ -9,3 +9,3 @@',
+              lines: [
+                { t: ' ', o: 9, n: 9, s: 'function run() {' },
+                { t: '-', o: 10, n: null, s: 'const count = oldValue + 1;' },
+                { t: '+', o: null, n: 10, s: 'const count = newValue + 1;' },
+              ],
+            },
+            {
+              header: '@@ -20,2 +20,1 @@',
+              lines: [
+                { t: '-', o: 20, n: null, s: 'legacyCall();' },
+                { t: '-', o: 21, n: null, s: longA },
+                { t: '+', o: null, n: 20, s: longB },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  });
+  await flush();
+
+  const lines = listEl.querySelectorAll('.diff-line');
+  assert.equal(lines.length, 6);
+
+  // Word-level <mark> highlights only the changed token while keeping .diff-code.textContent 100% byte-identical.
+  const delMark = lines[1].querySelector('mark.diff-word-del');
+  const addMark = lines[2].querySelector('mark.diff-word-add');
+  assert.equal(delMark?.textContent, 'oldValue');
+  assert.equal(addMark?.textContent, 'newValue');
+  assert.equal(lines[1].querySelector('.diff-code').textContent, '-const count = oldValue + 1;');
+  assert.equal(lines[2].querySelector('.diff-code').textContent, '+const count = newValue + 1;');
+
+  // Unpaired / >1000-char lines skip <mark> while keeping intact textContent.
+  assert.equal(lines[4].querySelector('mark'), null);
+  assert.equal(lines[5].querySelector('mark'), null);
+  assert.equal(lines[5].querySelector('.diff-code').textContent, `+${longB}`);
+
+  // Hunk row preserves exact .diff-hunk.textContent alongside .diff-hunk-copy.
+  const hunks = listEl.querySelectorAll('.diff-hunk');
+  assert.equal(hunks[0].textContent, '@@ -9,3 +9,3 @@');
+  assert.equal(hunks[1].textContent, '@@ -20,2 +20,1 @@');
+
+  // Copy full diff button.
+  listEl.querySelector('.diff-copy-btn').click();
+  await flush();
+  assert.ok(copied.at(-1).includes('@@ -9,3 +9,3 @@'));
+  assert.ok(copied.at(-1).includes('@@ -20,2 +20,1 @@'));
+  assert.ok(copied.at(-1).includes('+const count = newValue + 1;'));
+
+  // Copy single hunk button copies only that hunk.
+  listEl.querySelectorAll('.diff-hunk-copy')[0].click();
+  await flush();
+  assert.equal(
+    copied.at(-1),
+    ['@@ -9,3 +9,3 @@', ' function run() {', '-const count = oldValue + 1;', '+const count = newValue + 1;'].join('\n')
+  );
+
+  // Clickable .diff-ln copies path#L<n> (context uses line.n, added uses line.n, deleted uses line.o).
+  const ctxLn = lines[0].querySelector('.diff-ln.is-copyable');
+  assert.equal(ctxLn?.title, '点击复制路径与行号');
+  ctxLn.click();
+  await flush();
+  assert.equal(copied.at(-1), 'D:\\repo\\app.js#L9');
+
+  lines[2].querySelector('.diff-ln.is-copyable').click();
+  await flush();
+  assert.equal(copied.at(-1), 'D:\\repo\\app.js#L10');
+
+  lines[3].querySelector('.diff-ln.is-copyable').click();
+  await flush();
+  assert.equal(copied.at(-1), 'D:\\repo\\app.js#L20');
+});
+
+test('inline card renders git meta pill, clickable source dir bar, persisted groupByDir, toggle-all-diffs, and batch new chat', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {}, message: {} });
+  await flush();
+
+  const items = [
+    { name: 'a.js', path: 'D:\\work\\proj\\src\\a.js', relativePath: 'src\\a.js', exists: true, size: 100, ext: '.js', git: { added: 2, deleted: 1 } },
+    { name: 'b.js', path: 'D:\\work\\proj\\src\\b.js', relativePath: 'src\\b.js', exists: true, size: 110, ext: '.js', git: { added: 3, deleted: 0 } },
+    { name: 'c.js', path: 'D:\\work\\proj\\lib\\c.js', relativePath: 'lib\\c.js', exists: true, size: 120, ext: '.js', git: { added: 1, deleted: 2 } },
+    { name: 'd.js', path: 'D:\\work\\proj\\lib\\d.js', relativePath: 'lib\\d.js', exists: true, size: 130, ext: '.js', git: { added: 4, deleted: 1 } },
+    { name: 'e.js', path: 'D:\\work\\proj\\lib\\e.js', relativePath: 'lib\\e.js', exists: true, size: 140, ext: '.js' },
+  ];
+  emitToolResult(env, {
+    title: 'Git 改动：proj',
+    sourceDir: 'D:\\work\\proj',
+    sourceMode: 'git',
+    groupByDir: true,
+    maxVisible: 3,
+    git: {
+      root: 'D:\\work\\proj',
+      scope: 'D:\\work\\proj',
+      branch: '(detached)',
+      oid: 'abcdef1234567890',
+      ahead: 3,
+      behind: 1,
+    },
+    items,
+  });
+
+  // 1) #git-meta-pill shows @shortOid, ↑ahead, ↓behind.
+  const gitMeta = el('git-meta-pill');
+  assert.equal(gitMeta.style.display, 'inline-flex');
+  assert.match(gitMeta.textContent, /@abcdef1/);
+  assert.match(gitMeta.textContent, /↑3/);
+  assert.match(gitMeta.textContent, /↓1/);
+
+  // 2) #source-dir-bar displays sourceDir and opens folder on click.
+  const sourceDirBar = el('source-dir-bar');
+  assert.equal(sourceDirBar.style.display, 'flex');
+  assert.equal(sourceDirBar.title, 'D:\\work\\proj');
+  assert.equal(sourceDirBar.textContent, 'D:\\work\\proj');
+  sourceDirBar.click();
+  const openDirReq = env.posted.filter((m) => m.params?.name === 'open_folder_in_explorer').at(-1);
+  assert.equal(openDirReq?.params?.arguments?.path, 'D:\\work\\proj');
+  reply(env, openDirReq.id, { structuredContent: { ok: true } });
+
+  // 3) Persisted groupByDir: true groups visible items WITHOUT auto-expanding past maxVisible=3.
+  const btnGroup = el('btn-group-dir');
+  assert.equal(btnGroup.getAttribute('aria-pressed'), 'true');
+  assert.equal(el('list').querySelectorAll('.dir-group').length, 2);
+  assert.equal(el('list').querySelectorAll('.row').length, 3, 'persisted groupByDir must keep collapsed cap');
+
+  // Manual toggle persists groupByDir via update_browser_prefs (and turning on auto-expands).
+  btnGroup.click();
+  assert.equal(btnGroup.getAttribute('aria-pressed'), 'false');
+  let prefReq = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
+  assert.equal(prefReq?.params?.arguments?.groupByDir, false);
+  reply(env, prefReq.id, { structuredContent: { ok: true } });
+  await flush();
+
+  btnGroup.click();
+  assert.equal(btnGroup.getAttribute('aria-pressed'), 'true');
+  assert.equal(el('list').querySelectorAll('.row').length, 5, 'manual group toggle expands full list');
+  prefReq = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
+  assert.equal(prefReq?.params?.arguments?.groupByDir, true);
+  reply(env, prefReq.id, { structuredContent: { ok: true } });
+  await flush();
+
+  // 4) #btn-toggle-all-diffs expands all visible diffable items (4) and collapses them in one click.
+  const btnToggleAll = el('btn-toggle-all-diffs');
+  assert.equal(btnToggleAll.style.display, 'inline-flex');
+  assert.equal(btnToggleAll.textContent, '展开差异');
+  const diffsBefore = env.posted.filter((m) => m.params?.name === 'get_git_diff').length;
+  btnToggleAll.click();
+  const openedReqs = env.posted.filter((m) => m.params?.name === 'get_git_diff').slice(diffsBefore);
+  assert.equal(openedReqs.length, 4);
+  for (const r of openedReqs) reply(env, r.id, { structuredContent: { sections: [] } });
+  await flush();
+  assert.equal(btnToggleAll.textContent, '收起差异');
+  assert.equal(btnToggleAll.getAttribute('aria-pressed'), 'true');
+  assert.equal(el('list').querySelectorAll('.diff-panel').length, 4);
+
+  btnToggleAll.click();
+  assert.equal(el('list').querySelectorAll('.diff-panel').length, 0);
+  assert.equal(btnToggleAll.textContent, '展开差异');
+  assert.equal(btnToggleAll.getAttribute('aria-pressed'), 'false');
+
+  // 5) #btn-chat-selected shows when >= 2 visible rows are checked and caps.message is true, then starts batch chat.
+  const btnChat = el('btn-chat-selected');
+  assert.equal(btnChat.style.display, 'none');
+  const rows = el('list').querySelectorAll('.row');
+  rows[0].querySelector('.row-check').checked = true;
+  rows[0].querySelector('.row-check').dispatch('change');
+  assert.equal(btnChat.style.display, 'none', '1 checked item must not show batch chat button');
+  rows[1].querySelector('.row-check').checked = true;
+  rows[1].querySelector('.row-check').dispatch('change');
+  assert.equal(btnChat.style.display, 'inline-flex');
+  assert.equal(btnChat.textContent, '新开对话');
+
+  btnChat.click();
+  const msgReq = env.posted.filter((m) => m.method === 'ui/message').at(-1);
+  assert.ok(msgReq, 'clicking #btn-chat-selected must send ui/message');
+  assert.equal(msgReq.params?._meta?.['com.google.antigravity/message']?.target, 'new');
+  assert.ok(msgReq.params.content[0].text.includes('a.js'));
+  assert.ok(msgReq.params.content[0].text.includes('b.js'));
+
+  // 6) #btn-toggle-all-diffs caps batch expansion at 10 items, and empty git meta hides #git-meta-pill.
+  const twelveItems = Array.from({ length: 12 }, (_, i) => ({
+    name: `m-${i}.js`,
+    path: `D:\\work\\proj\\m-${i}.js`,
+    exists: true,
+    size: 50,
+    ext: '.js',
+    git: { added: 1, deleted: 0, binary: false },
+  }));
+  emitToolResult(env, {
+    title: '12 差异上限',
+    sourceDir: 'D:\\work\\proj',
+    sourceMode: 'git',
+    maxVisible: 12,
+    git: { root: 'D:\\work\\proj', scope: 'D:\\work\\proj', branch: 'main', oid: '1234567', ahead: 0, behind: 0 },
+    items: twelveItems,
+  });
+  assert.equal(el('git-meta-pill').style.display, 'none', 'non-detached HEAD with 0 ahead/behind hides #git-meta-pill');
+  const diffsBeforeCap = env.posted.filter((m) => m.params?.name === 'get_git_diff').length;
+  el('btn-toggle-all-diffs').click();
+  assert.equal(el('list').querySelectorAll('.diff-panel').length, 10, 'expand-all diffs must cap open panels at 10');
+  const firstWave = env.posted.filter((m) => m.params?.name === 'get_git_diff').slice(diffsBeforeCap);
+  assert.equal(firstWave.length, 8, 'RPC concurrency limiter dispatches first 8 immediately');
+  reply(env, firstWave[0].id, { structuredContent: { sections: [] } });
+  reply(env, firstWave[1].id, { structuredContent: { sections: [] } });
+  await flush();
+  const cappedReqs = env.posted.filter((m) => m.params?.name === 'get_git_diff').slice(diffsBeforeCap);
+  assert.equal(cappedReqs.length, 10, 'expand-all diffs must cap total queued requests at 10 (never 12)');
 });

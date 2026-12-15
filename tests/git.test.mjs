@@ -265,6 +265,75 @@ test('state store and buildInlineItems persist diffWrap preference and default l
   }
 });
 
+test('buildInlineItems forwards persisted groupByDir preference and preserves same-file multi-line items', async (t) => {
+  const { createStateStore } = await import('../server/state.mjs');
+  const { handleUpdateBrowserPrefs } = await import('../server/tools/browser-tools.mjs');
+  const tmp = useTempDir(t, 'win-explorer-inline-groupbydir-');
+  const stateFile = path.join(tmp, 'state.json');
+
+  // Legacy state file without groupByDir must default to false.
+  fs.writeFileSync(stateFile, JSON.stringify({ showHidden: false }), 'utf8');
+  const store = createStateStore(stateFile);
+  assert.equal(store.getState().groupByDir, false);
+
+  const res = await handleUpdateBrowserPrefs(
+    { groupByDir: true },
+    {
+      stateStore: store,
+      shell: {},
+      browserService: { getQuickRoots: async () => [], clearInvalidPins: async () => 0 },
+    }
+  );
+  assert.equal(res.structuredContent.prefs.groupByDir, true);
+  assert.equal(store.getState().groupByDir, true);
+
+  const reloaded = createStateStore(stateFile);
+  assert.equal(reloaded.getState().groupByDir, true);
+
+  const targetFile = path.join(tmp, 'app.js');
+  fs.writeFileSync(targetFile, 'line1\nline2\n', 'utf8');
+
+  // List mode forwards groupByDir and keeps distinct line bookmarks on the same file while deduping identical locations.
+  const listCard = await buildInlineItems(
+    {
+      items: [
+        { path: `${targetFile}#L10`, note: '顶部入口' },
+        { path: `${targetFile}#L85`, note: '底部出口' },
+        { path: targetFile, line: 85, note: '重复85' },
+        { path: targetFile, line: 120, note: '第三处' },
+      ],
+    },
+    reloaded
+  );
+  assert.equal(listCard.groupByDir, true);
+  assert.equal(listCard.items.length, 3);
+  assert.deepEqual(
+    listCard.items.map((it) => [it.location, it.note]),
+    [
+      ['L10', '顶部入口'],
+      ['L85', '底部出口'],
+      ['L120', '第三处'],
+    ]
+  );
+
+  // Directory mode also forwards groupByDir.
+  const dirCard = await buildInlineItems({ directory: tmp }, reloaded);
+  assert.equal(dirCard.groupByDir, true);
+
+  // Git mode also forwards groupByDir when git is available.
+  if (hasGit) {
+    const repoDir = path.join(tmp, 'repo');
+    fs.mkdirSync(repoDir);
+    const git = createTestRepo(repoDir);
+    fs.writeFileSync(path.join(repoDir, 'tracked.txt'), 'v1\n', 'utf8');
+    git('add', '.');
+    git('commit', '-qm', 'init');
+    fs.writeFileSync(path.join(repoDir, 'tracked.txt'), 'v2\n', 'utf8');
+    const gitCard = await buildInlineItems({ git: repoDir }, reloaded);
+    assert.equal(gitCard.groupByDir, true);
+  }
+});
+
 function createTestRepo(dir) {
   const git = (...args) => execFileSync(
     'git',

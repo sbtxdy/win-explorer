@@ -27,6 +27,8 @@ const {
   createItemRowActions,
   openItemDefault,
   findRowByPath,
+  itemKeyFor,
+  findRowByKey,
   getRowActionFocusCandidates,
 } = window.WinExplorerItemUi;
 const {
@@ -68,11 +70,14 @@ const state = {
 
 const elTitle = document.getElementById('title');
 const elCountPill = document.getElementById('count-pill');
+const elGitMetaPill = document.getElementById('git-meta-pill');
 const elGitSummary = document.getElementById('git-summary-stat');
 const elBtnClearCheck = document.getElementById('btn-clear-check');
 const elBtnAttachAll = document.getElementById('btn-attach-all');
+const elBtnChatSelected = document.getElementById('btn-chat-selected');
 const elBtnCopyFiles = document.getElementById('btn-copy-files');
 const elBtnCopyAll = document.getElementById('btn-copy-all');
+const elBtnToggleAllDiffs = document.getElementById('btn-toggle-all-diffs');
 const elBtnGroupDir = document.getElementById('btn-group-dir');
 const elBtnDir = document.getElementById('btn-open-dir');
 const elBtnRefresh = document.getElementById('btn-refresh');
@@ -80,6 +85,7 @@ const elStatusFilters = document.getElementById('status-filters');
 const elFilterBar = document.getElementById('filter-bar');
 const elFilterInput = document.getElementById('filter-input');
 const elClearFilter = document.getElementById('btn-clear-filter');
+const elSourceDirBar = document.getElementById('source-dir-bar');
 const elList = document.getElementById('list');
 const elCollapseBar = document.getElementById('collapse-bar');
 const elStatus = document.getElementById('status-bar');
@@ -143,6 +149,7 @@ const rpc = window.WinExplorerRpc.createBridge({
 let inlineLoadSeq = 0;
 
 function showInlineErrorState(message, onRetry = retryInlineLoad) {
+  elCard.classList.remove('has-open-diff');
   setEmptyMessage(
     elList,
     message,
@@ -189,7 +196,7 @@ const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
 const sizeReporter = rpc.createSizeReporter({
   observeEl: elCard,
   scrollEl: elList,
-  maxScrollHeight: 360,
+  maxScrollHeight: (maxH) => (hasAnyOpenDiff() ? Math.min(640, Math.max(480, maxH - 120)) : 480),
   minHeight: 96,
   fallbackMaxHeight: 800,
 });
@@ -212,10 +219,27 @@ const ctxMenu = window.WinExplorerMenu.createContextMenu({
   onTeardown: rpc.onTeardown,
 });
 
+function inlineItemKey(item) {
+  return itemKeyFor(item);
+}
+
+function dedupeItemPaths(items) {
+  const out = [];
+  const seen = new Set();
+  for (const it of items || []) {
+    const p = it && it.path;
+    const norm = normalizeUiPath(p);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(p);
+  }
+  return out;
+}
+
 function getInlinePayloadSignature(sc) {
   if (!sc || typeof sc !== 'object') return '';
   const items = Array.isArray(sc.items)
-    ? sc.items.map((it) => `${normalizeUiPath(it?.path)}#${it?.location || ''}`)
+    ? sc.items.map((it) => inlineItemKey(it))
     : [];
   return JSON.stringify([
     sc.sourceMode || 'list',
@@ -262,7 +286,7 @@ function applyPayload(sc, signature = getInlinePayloadSignature(sc)) {
   state.selectedPath = null;
   state.lastCheckedAnchorPath = null;
   state.checkedPaths.clear();
-  state.groupByDir = false;
+  state.groupByDir = sc.groupByDir === true;
   state.collapsedGroups.clear();
   resetInlineFilters();
   state.collapsed = state.items.length > state.maxVisible;
@@ -317,7 +341,7 @@ function reconcileStatusFilter() {
 
 function pruneCheckedToItems(items) {
   if (!state.checkedPaths.size) return;
-  const keep = new Set((items || []).map((it) => normalizeUiPath(it?.path)).filter(Boolean));
+  const keep = new Set((items || []).map((it) => inlineItemKey(it)).filter(Boolean));
   for (const key of [...state.checkedPaths]) {
     if (!keep.has(key)) state.checkedPaths.delete(key);
   }
@@ -334,7 +358,7 @@ function pruneOpenDiffsToItems(items) {
 function getVisibleCheckedItems(visibleItems = null) {
   if (!state.checkedPaths.size) return [];
   const list = Array.isArray(visibleItems) ? visibleItems : computeViewState().visibleItems;
-  return list.filter((item) => state.checkedPaths.has(normalizeUiPath(item.path)));
+  return list.filter((item) => state.checkedPaths.has(inlineItemKey(item)));
 }
 
 function getCheckedItems() {
@@ -363,45 +387,45 @@ function getActionScopeItems() {
   return visibleCheckedItems.length > 0 ? visibleCheckedItems : filtered;
 }
 
-function toggleCheckedPath(targetPath) {
-  const key = normalizeUiPath(targetPath);
+function toggleCheckedPath(targetKey) {
+  const key = typeof targetKey === 'string' ? targetKey : inlineItemKey(targetKey);
   if (!key) return;
   if (state.checkedPaths.has(key)) state.checkedPaths.delete(key);
   else state.checkedPaths.add(key);
-  state.lastCheckedAnchorPath = targetPath;
+  state.lastCheckedAnchorPath = key;
 }
 
-function applyInlineRangeCheck(targetPath, desiredChecked) {
+function applyInlineRangeCheck(targetKey, desiredChecked) {
+  const key = typeof targetKey === 'string' ? targetKey : inlineItemKey(targetKey);
   const { renderedItems } = computeViewState();
-  const targetIdx = renderedItems.findIndex((it) => samePath(it.path, targetPath));
+  const targetIdx = renderedItems.findIndex((it) => inlineItemKey(it) === key);
   if (targetIdx < 0) {
-    toggleCheckedPath(targetPath);
+    toggleCheckedPath(key);
     return;
   }
-  const anchorPath = state.lastCheckedAnchorPath || state.selectedPath;
-  const anchorIdx = anchorPath
-    ? renderedItems.findIndex((it) => samePath(it.path, anchorPath))
+  const anchorKey = state.lastCheckedAnchorPath || state.selectedPath;
+  const anchorIdx = anchorKey
+    ? renderedItems.findIndex((it) => inlineItemKey(it) === anchorKey)
     : -1;
   if (anchorIdx < 0) {
-    const key = normalizeUiPath(targetPath);
     if (key) {
       if (desiredChecked) state.checkedPaths.add(key);
       else state.checkedPaths.delete(key);
     }
-    state.selectedPath = targetPath;
-    state.lastCheckedAnchorPath = targetPath;
+    state.selectedPath = key;
+    state.lastCheckedAnchorPath = key;
     return;
   }
   const from = Math.min(anchorIdx, targetIdx);
   const to = Math.max(anchorIdx, targetIdx);
   for (let i = from; i <= to; i += 1) {
-    const key = normalizeUiPath(renderedItems[i].path);
-    if (!key) continue;
-    if (desiredChecked) state.checkedPaths.add(key);
-    else state.checkedPaths.delete(key);
+    const k = inlineItemKey(renderedItems[i]);
+    if (!k) continue;
+    if (desiredChecked) state.checkedPaths.add(k);
+    else state.checkedPaths.delete(k);
   }
-  state.selectedPath = targetPath;
-  state.lastCheckedAnchorPath = targetPath;
+  state.selectedPath = key;
+  state.lastCheckedAnchorPath = key;
 }
 
 function syncInlineRowActionTabIndex(hasChecked = getVisibleCheckedItems().length > 0) {
@@ -413,15 +437,15 @@ function syncInlineRowActionTabIndex(hasChecked = getVisibleCheckedItems().lengt
   }
 }
 
-function selectInlineRowByPath(targetPath, scrollIntoView = false) {
-  state.selectedPath = targetPath;
-  let matchedRow = null;
+function selectInlineRowByPath(targetKey, scrollIntoView = false) {
+  const key = typeof targetKey === 'string' ? targetKey : inlineItemKey(targetKey);
+  state.selectedPath = key || null;
+  const matchedRow = key ? findRowByKey(elList, key, '.row') : null;
   for (const r of elList.querySelectorAll('.row')) {
-    const isMatch = samePath(r.dataset.path, targetPath);
+    const isMatch = r === matchedRow;
     r.classList.toggle('selected', isMatch);
     if (isMatch) {
       r.setAttribute('aria-current', 'true');
-      matchedRow = r;
     } else {
       r.removeAttribute('aria-current');
     }
@@ -467,6 +491,7 @@ function getInlineItemGroupMeta(item) {
 function buildInlineDirGroups(items) {
   const groups = [];
   const byKey = new Map();
+  const seenGitByGroup = new Map();
   for (const item of items || []) {
     const meta = getInlineItemGroupMeta(item);
     let group = byKey.get(meta.key);
@@ -481,10 +506,14 @@ function buildInlineDirGroups(items) {
         conflictCount: 0,
       };
       byKey.set(meta.key, group);
+      seenGitByGroup.set(meta.key, new Set());
       groups.push(group);
     }
     group.items.push(item);
-    if (item?.git && !item.git.binary) {
+    const normPath = normalizeUiPath(item?.path);
+    const seenGit = seenGitByGroup.get(meta.key);
+    if (item?.git && !item.git.binary && normPath && !seenGit.has(normPath)) {
+      seenGit.add(normPath);
       if (item.git.added > 0) group.added += item.git.added;
       if (item.git.deleted > 0) group.deleted += item.git.deleted;
     }
@@ -503,6 +532,31 @@ function pruneCollapsedGroups(items) {
   }
 }
 
+let inlinePrefInFlight = false;
+const inlinePrefPending = [];
+function drainInlinePrefQueue() {
+  if (inlinePrefInFlight || inlinePrefPending.length === 0) return;
+  const patch = inlinePrefPending.shift();
+  inlinePrefInFlight = true;
+  let req;
+  try {
+    req = rpc.callServerTool('update_browser_prefs', patch);
+  } catch {
+    inlinePrefInFlight = false;
+    drainInlinePrefQueue();
+    return;
+  }
+  Promise.resolve(req).catch(() => {}).finally(() => {
+    inlinePrefInFlight = false;
+    drainInlinePrefQueue();
+  });
+}
+function persistInlinePref(patch) {
+  if (typeof rpc.callServerTool !== 'function') return;
+  inlinePrefPending.push(patch);
+  drainInlinePrefQueue();
+}
+
 function toggleInlineGroupByDir({ notifyStatus = false } = {}) {
   const allGroups = buildInlineDirGroups(state.items);
   if (allGroups.length < 2) return false;
@@ -515,6 +569,7 @@ function toggleInlineGroupByDir({ notifyStatus = false } = {}) {
   const msg = nextGrouped ? '已切换为按目录分组视图' : '已切换为平铺列表视图';
   announceAria(msg);
   if (notifyStatus) showStatus(msg);
+  persistInlinePref({ groupByDir: state.groupByDir });
   return true;
 }
 
@@ -527,8 +582,7 @@ function computeViewState() {
   }
   reconcileStatusFilter();
   const hasMultipleDirs = buildInlineDirGroups(state.items).length >= 2;
-  if (!hasMultipleDirs && state.groupByDir) {
-    state.groupByDir = false;
+  if (!hasMultipleDirs && state.collapsedGroups.size > 0) {
     state.collapsedGroups.clear();
   }
   const filtered = getFilteredItems();
@@ -541,7 +595,7 @@ function computeViewState() {
     ? dirGroups.flatMap((group) => (state.collapsedGroups.has(group.key) ? [] : group.items))
     : visibleItems;
   const visibleCheckedItems = state.checkedPaths.size
-    ? visibleItems.filter((item) => state.checkedPaths.has(normalizeUiPath(item.path)))
+    ? visibleItems.filter((item) => state.checkedPaths.has(inlineItemKey(item)))
     : [];
   return {
     totalAll,
@@ -615,7 +669,7 @@ async function refreshFiles() {
         ? { directory: state.sourceDirectory }
         : canRescanArtifacts
           ? { mode: 'artifacts' }
-          : { paths: state.items.map((item) => item.path), ...(listGitBase ? { gitBase: listGitBase } : {}) };
+          : { paths: dedupeItemPaths(state.items), ...(listGitBase ? { gitBase: listGitBase } : {}) };
     const res = await rpc.callServerTool('refresh_inline_files', args);
     if (generation !== refreshGeneration) return;
     const updates = res?.structuredContent?.items;
@@ -643,14 +697,14 @@ async function refreshFiles() {
       state.totalCount = Number.isInteger(rescanSc?.totalCount) && rescanSc.totalCount >= updates.length
         ? rescanSc.totalCount
         : null;
-      const presentKeys = new Set(state.items.map((it) => normalizeUiPath(it.path)));
+      const presentKeys = new Set(state.items.map((it) => inlineItemKey(it)).filter(Boolean));
       for (const k of [...state.checkedPaths]) {
         if (!presentKeys.has(k)) state.checkedPaths.delete(k);
       }
-      if (state.selectedPath && !presentKeys.has(normalizeUiPath(state.selectedPath))) {
+      if (state.selectedPath && !presentKeys.has(state.selectedPath)) {
         state.selectedPath = null;
       }
-      if (state.lastCheckedAnchorPath && !presentKeys.has(normalizeUiPath(state.lastCheckedAnchorPath))) {
+      if (state.lastCheckedAnchorPath && !presentKeys.has(state.lastCheckedAnchorPath)) {
         state.lastCheckedAnchorPath = null;
       }
       pruneCollapsedGroups(state.items);
@@ -694,25 +748,41 @@ async function refreshFiles() {
 
 function mergeRefreshedItem(item, update) {
   const merged = { ...item, ...update };
+  if (item.location !== undefined) merged.location = item.location;
   const git = update.git || null;
   merged.git = git;
   if (item.statusFromGit || (!item.status && git?.badge)) {
     merged.status = git?.badge || null;
     merged.statusFromGit = true;
+  } else if (item.status !== undefined) {
+    merged.status = item.status;
   }
   if (item.noteFromGit || (!item.note && git?.note)) {
     merged.note = git?.note || null;
     merged.noteFromGit = true;
+  } else if (item.note !== undefined) {
+    merged.note = item.note;
   }
   return merged;
 }
 
 function diffKey(item) {
-  return normalizeUiPath(item.path);
+  return inlineItemKey(item);
 }
 
 function canShowDiff(item) {
   return Boolean(item && item.git && !item.isDirectory);
+}
+
+function hasAnyOpenDiff(renderedItems = null) {
+  if (!state.diffs.size) return false;
+  if (Array.isArray(renderedItems)) {
+    return renderedItems.some((it) => canShowDiff(it) && state.diffs.has(diffKey(it)));
+  }
+  if (elList && typeof elList.querySelector === 'function') {
+    return Boolean(elList.querySelector('.diff-panel'));
+  }
+  return state.diffs.size > 0;
 }
 
 function getDiffMenuOptions(item) {
@@ -730,10 +800,10 @@ function captureInlineListRects() {
   if (!raw) return map;
   for (const [node, rect] of raw) {
     if (node.classList?.contains('diff-panel')) {
-      const key = normalizeUiPath(node.dataset?.diffFor);
+      const key = node.dataset?.diffFor || '';
       if (key) map.set(`diff:${key}`, rect);
     } else {
-      const key = normalizeUiPath(node.dataset?.path);
+      const key = node.dataset?.itemKey || normalizeUiPath(node.dataset?.path);
       if (key) map.set(`row:${key}`, rect);
     }
   }
@@ -744,11 +814,13 @@ function remapInlineListRects(prevRects) {
   const remapped = new Map();
   if (!prevRects || prevRects.size === 0 || !elList) return remapped;
   for (const rowEl of elList.querySelectorAll('.row')) {
-    const prevRect = prevRects.get(`row:${normalizeUiPath(rowEl.dataset?.path)}`);
+    const key = rowEl.dataset?.itemKey || normalizeUiPath(rowEl.dataset?.path);
+    const prevRect = prevRects.get(`row:${key}`);
     if (prevRect) remapped.set(rowEl, prevRect);
   }
   for (const panelEl of elList.querySelectorAll('.diff-panel')) {
-    const prevRect = prevRects.get(`diff:${normalizeUiPath(panelEl.dataset?.diffFor)}`);
+    const key = panelEl.dataset?.diffFor || '';
+    const prevRect = prevRects.get(`diff:${key}`);
     if (prevRect) remapped.set(panelEl, prevRect);
   }
   return remapped;
@@ -779,9 +851,7 @@ function toggleDiffWrap({ notifyStatus = false } = {}) {
   const statusMsg = state.diffWrap ? '已开启差异自动换行' : '已切换为横向滚动查看差异';
   announceAria(statusMsg);
   if (notifyStatus) showStatus(statusMsg);
-  if (typeof rpc.callServerTool === 'function') {
-    Promise.resolve(rpc.callServerTool('update_browser_prefs', { diffWrap: state.diffWrap })).catch(() => {});
-  }
+  persistInlinePref({ diffWrap: state.diffWrap });
 }
 
 function beginDiffLoadingEntry(item) {
@@ -861,8 +931,32 @@ function toggleDiff(item) {
     announceAria(`已收起 ${item.name} 的差异`);
     return;
   }
-  state.selectedPath = item.path;
+  state.selectedPath = key;
   loadDiff(item);
+}
+
+function toggleAllVisibleDiffs() {
+  const { renderedItems } = computeViewState();
+  const diffable = renderedItems.filter((it) => canShowDiff(it));
+  if (hasAnyOpenDiff(renderedItems)) {
+    const prevRects = captureInlineListRects();
+    const closedCount = state.diffs.size;
+    state.diffs.clear();
+    pendingDiffMotion = { prevRects, revealKey: null, isClosing: true };
+    render();
+    announceAria(`已收起全部 ${closedCount} 个差异`);
+    return;
+  }
+  const targets = diffable.filter((it) => !state.diffs.has(diffKey(it))).slice(0, 10);
+  if (!targets.length) return;
+  const prevRects = captureInlineListRects();
+  const started = targets.map((item) => ({ item, ...beginDiffLoadingEntry(item) }));
+  pendingDiffMotion = { prevRects, revealKey: null, isClosing: false };
+  render();
+  for (const req of started) {
+    fetchDiffForToken(req.item, req.key, req.token, { isRefresh: false });
+  }
+  announceAria(`正在展开 ${started.length} 个差异`);
 }
 
 function reloadOpenDiffs({ alwaysRender = false } = {}) {

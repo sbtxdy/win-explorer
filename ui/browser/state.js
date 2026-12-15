@@ -4,6 +4,7 @@ const {
   formatSize,
   formatTime,
   formatFullTime,
+  isImageFile,
   openModalDialog,
   closeModalDialog,
   announceAria,
@@ -61,6 +62,9 @@ const state = {
     sortDir: 'asc',
     terminalApp: 'auto',
     wtMode: 'new_tab',
+    browserViewMode: 'list',
+    previewPaneOpen: true,
+    previewPaneWidth: 380,
   },
   includeInternal: false,
   sortBy: 'name',
@@ -83,8 +87,27 @@ const state = {
 
 let listReqSeq = 0;
 let quickLookReqSeq = 0;
+let quickLookSessionSeq = 0;
+let quickLookInFlight = false;
 let actionDialogReqSeq = 0;
 let inlineRenameSeq = 0;
+const WIDE_VIEWPORT_MIN_WIDTH = 860;
+const PREVIEW_PANE_MIN_WIDTH = 260;
+const PREVIEW_PANE_MAX_WIDTH = 720;
+const PREVIEW_PANE_DEFAULT_WIDTH = 380;
+const SPLIT_PREVIEW_DEBOUNCE_MS = 120;
+const SPLIT_PREVIEW_MIN_HEIGHT = 420;
+const GRID_THUMB_CACHE_MAX = 120;
+const GRID_THUMB_FALLBACK_LIMIT = 24;
+let splitPreviewActive = false;
+let splitPreviewTimer = null;
+let suppressQuickLookCloseClear = false;
+let cancelActiveSplitDrag = null;
+const gridThumbCache = new Map();
+const gridThumbInFlight = new Map();
+let gridThumbObserver = null;
+let gridThumbTargetMap = null;
+let gridThumbGen = 0;
 const enqueuePinMutation = createAsyncQueue();
 const prefBaseline = new Map();
 let inlineRenameNeedsRefreshDir = null;
@@ -126,7 +149,97 @@ function getBrowserItemByRow(row) {
   return itemByKey.get(normalizeUiPath(targetPath)) || null;
 }
 
+function getGridThumbCacheKey(item) {
+  return `${normalizeUiPath(item?.path || '')}|${item?.mtimeMs || 0}|${item?.size || 0}`;
+}
+
+function getCachedGridThumb(cacheKey) {
+  if (!cacheKey || !gridThumbCache.has(cacheKey)) return null;
+  const val = gridThumbCache.get(cacheKey);
+  gridThumbCache.delete(cacheKey);
+  gridThumbCache.set(cacheKey, val);
+  return val;
+}
+
+function setCachedGridThumb(cacheKey, dataUrl) {
+  if (!cacheKey || !dataUrl) return;
+  if (gridThumbCache.has(cacheKey)) gridThumbCache.delete(cacheKey);
+  gridThumbCache.set(cacheKey, dataUrl);
+  while (gridThumbCache.size > GRID_THUMB_CACHE_MAX) {
+    const oldestKey = gridThumbCache.keys().next().value;
+    gridThumbCache.delete(oldestKey);
+  }
+}
+
+function disconnectGridThumbObserver() {
+  gridThumbGen += 1;
+  if (gridThumbObserver) {
+    try {
+      gridThumbObserver.disconnect();
+    } catch {
+      // Ignore disconnect errors during teardown.
+    }
+    gridThumbObserver = null;
+  }
+  gridThumbTargetMap = null;
+}
+
+function applyGridThumbImg(imgEl, dataUrl) {
+  if (!imgEl || !dataUrl) return;
+  imgEl.setAttribute('src', dataUrl);
+  imgEl.src = dataUrl;
+  imgEl.classList.add('is-loaded');
+  const box = imgEl.parentElement;
+  if (box && box.classList) box.classList.add('has-thumb');
+}
+
+function requestGridThumb(imgEl, item, gen = gridThumbGen) {
+  if (!imgEl || !item || !item.path || item.isBrokenLink || item.exists === false) return;
+  if (imgEl.dataset?.thumbLoaded === '1') return;
+  const cacheKey = getGridThumbCacheKey(item);
+  const cached = getCachedGridThumb(cacheKey);
+  if (cached) {
+    imgEl.dataset.thumbLoaded = '1';
+    applyGridThumbImg(imgEl, cached);
+    return;
+  }
+  let req = gridThumbInFlight.get(cacheKey);
+  if (!req) {
+    req = rpc.callServerTool(
+      'get_image_preview',
+      { path: item.path, maxDim: 220 },
+      { priority: 'low' }
+    )
+      .then((res) => {
+        const dataUrl = res?.structuredContent?.dataUrl || null;
+        if (dataUrl) setCachedGridThumb(cacheKey, dataUrl);
+        return dataUrl;
+      })
+      .catch(() => null)
+      .finally(() => {
+        gridThumbInFlight.delete(cacheKey);
+      });
+    gridThumbInFlight.set(cacheKey, req);
+  }
+  req.then((dataUrl) => {
+    if (!dataUrl || gen !== gridThumbGen || imgEl.isConnected === false) return;
+    imgEl.dataset.thumbLoaded = '1';
+    applyGridThumbImg(imgEl, dataUrl);
+  });
+}
+
+function observeGridThumbElement(imgEl, item) {
+  if (!imgEl || !item) return;
+  if (gridThumbObserver && gridThumbTargetMap) {
+    gridThumbTargetMap.set(imgEl, { img: imgEl, item });
+    gridThumbObserver.observe(imgEl);
+  } else {
+    requestGridThumb(imgEl, item, gridThumbGen);
+  }
+}
+
 function resetBrowserListIndex() {
+  disconnectGridThumbObserver();
   rowByKey.clear();
   itemByKey.clear();
   renderedSelectedKeys.clear();
@@ -188,6 +301,7 @@ const el = {
   loadingBar: document.getElementById('loading-bar'),
   btnNewFolder: document.getElementById('btn-new-folder'),
   btnOpenCurrent: document.getElementById('btn-open-current'),
+  btnTogglePreviewPane: document.getElementById('btn-toggle-preview-pane'),
   btnRefresh: document.getElementById('btn-refresh'),
   btnClearInvalidPins: document.getElementById('btn-clear-invalid-pins'),
   btnCleanCache: document.getElementById('btn-clean-cache'),
@@ -214,19 +328,26 @@ const el = {
   searchInput: document.getElementById('search-input'),
   btnClearSearch: document.getElementById('btn-clear-search'),
   btnRecursive: document.getElementById('btn-recursive'),
+  btnViewMode: document.getElementById('btn-view-mode'),
   selSort: document.getElementById('sel-sort'),
   hintText: document.getElementById('hint-text'),
   countText: document.getElementById('count-text'),
+  browserWorkspace: document.getElementById('browser-workspace'),
   listContainer: document.getElementById('list-container'),
+  previewSplitter: document.getElementById('preview-splitter'),
+  previewPane: document.getElementById('preview-pane'),
+  previewPaneEmpty: document.getElementById('preview-pane-empty'),
   batchBar: document.getElementById('batch-bar'),
   batchCount: document.getElementById('batch-count'),
   btnBatchAttach: document.getElementById('btn-batch-attach'),
+  btnBatchChat: document.getElementById('btn-batch-chat'),
   btnBatchCopyFiles: document.getElementById('btn-batch-copy-files'),
   btnBatchCopyPaths: document.getElementById('btn-batch-copy-paths'),
   btnBatchTrash: document.getElementById('btn-batch-trash'),
   btnBatchSelectAll: document.getElementById('btn-batch-select-all'),
   btnBatchClear: document.getElementById('btn-batch-clear'),
   quickLookDialog: document.getElementById('quick-look-dialog'),
+  qlSurface: document.getElementById('ql-surface'),
   qlTitle: document.getElementById('ql-title'),
   qlBadge: document.getElementById('ql-badge'),
   qlNavGroup: document.getElementById('ql-nav-group'),
@@ -251,6 +372,230 @@ const el = {
   ctxMenu: document.getElementById('ctx-menu'),
   toast: document.getElementById('toast'),
 };
+
+function clampPreviewPaneWidth(raw) {
+  const num = Math.round(Number(raw));
+  if (!Number.isFinite(num)) return PREVIEW_PANE_DEFAULT_WIDTH;
+  return Math.max(PREVIEW_PANE_MIN_WIDTH, Math.min(PREVIEW_PANE_MAX_WIDTH, num));
+}
+
+function isWideViewport() {
+  return ((el.app && el.app.clientWidth) || window.innerWidth || 0) >= WIDE_VIEWPORT_MIN_WIDTH;
+}
+
+function isSplitPreviewActive() {
+  return isWideViewport() && state.prefs.previewPaneOpen !== false;
+}
+
+function isQuickLookActive() {
+  return Boolean(el.quickLookDialog.open || (isSplitPreviewActive() && state.quickLookItem));
+}
+
+function getQuickLookFocusHost() {
+  if (el.quickLookDialog && el.quickLookDialog.open) return el.quickLookDialog;
+  if (isSplitPreviewActive() && el.previewPane) return el.previewPane;
+  return el.listContainer;
+}
+
+function isGridViewActive() {
+  return state.mode === 'directory' && state.prefs.browserViewMode === 'grid';
+}
+
+function applyPreviewPaneWidth(width) {
+  const clamped = clampPreviewPaneWidth(width);
+  if (el.app?.style && typeof el.app.style.setProperty === 'function') {
+    el.app.style.setProperty('--preview-pane-width', `${clamped}px`);
+  }
+  if (el.previewSplitter) {
+    el.previewSplitter.setAttribute('aria-valuemin', String(PREVIEW_PANE_MIN_WIDTH));
+    el.previewSplitter.setAttribute('aria-valuemax', String(PREVIEW_PANE_MAX_WIDTH));
+    el.previewSplitter.setAttribute('aria-valuenow', String(clamped));
+  }
+  return clamped;
+}
+
+function moveQuickLookSurfaceTo(host) {
+  if (!host || !el.qlSurface) return false;
+  if (el.qlSurface.parentElement === host) return false;
+  if (typeof host.moveBefore === 'function') {
+    host.moveBefore(el.qlSurface, null);
+  } else {
+    host.appendChild(el.qlSurface);
+  }
+  return true;
+}
+
+function cancelSplitPreviewTimer() {
+  clearTimeout(splitPreviewTimer);
+  splitPreviewTimer = null;
+}
+
+function syncSplitPreviewPaneContentVisibility() {
+  if (!isSplitPreviewActive()) return;
+  const hasItem = Boolean(state.quickLookItem);
+  if (el.qlSurface) el.qlSurface.style.display = hasItem ? 'flex' : 'none';
+  if (el.previewPaneEmpty) el.previewPaneEmpty.style.display = hasItem ? 'none' : 'flex';
+}
+
+function clearQuickLookContent({ keepPlaceholder = false } = {}) {
+  quickLookReqSeq += 1;
+  quickLookSessionSeq += 1;
+  quickLookInFlight = false;
+  cancelSplitPreviewTimer();
+  pendingQuickLookDir = null;
+  lastQlNavIndex = null;
+  cleanupActiveHtmlPreview();
+  cleanupQuickLookZoomPan();
+  state.quickLookItem = null;
+  if (el.quickLookDialog) el.quickLookDialog.classList.remove('is-compact');
+  if (el.qlBody) el.qlBody.replaceChildren();
+  if (el.qlMeta) el.qlMeta.replaceChildren();
+  if (keepPlaceholder && isSplitPreviewActive()) {
+    syncSplitPreviewPaneContentVisibility();
+  }
+}
+
+function getSplitPreviewTargetItem() {
+  if (!state.selectedPath) return null;
+  const key = normalizeUiPath(state.selectedPath);
+  return itemByKey.get(key) || getCurrentItems().find((it) => samePath(it.path, state.selectedPath)) || null;
+}
+
+function scheduleSplitPreviewForSelection({ immediate = false } = {}) {
+  if (!isSplitPreviewActive()) {
+    cancelSplitPreviewTimer();
+    return;
+  }
+  const target = getSplitPreviewTargetItem();
+  if (!target) {
+    clearQuickLookContent({ keepPlaceholder: true });
+    return;
+  }
+  if (
+    state.quickLookItem &&
+    samePath(state.quickLookItem.path, target.path) &&
+    state.quickLookItem.mtimeMs === target.mtimeMs &&
+    state.quickLookItem.size === target.size &&
+    el.qlSurface &&
+    el.qlSurface.style.display !== 'none'
+  ) {
+    syncQuickLookNav();
+    return;
+  }
+  cancelSplitPreviewTimer();
+  if (immediate) {
+    openQuickLook(target, null, { keepFocus: true, inSplitPane: true });
+    return;
+  }
+  splitPreviewTimer = setTimeout(() => {
+    splitPreviewTimer = null;
+    if (!isSplitPreviewActive()) return;
+    const live = getSplitPreviewTargetItem();
+    if (!live) {
+      clearQuickLookContent({ keepPlaceholder: true });
+      return;
+    }
+    openQuickLook(live, null, { keepFocus: true, inSplitPane: true });
+  }, SPLIT_PREVIEW_DEBOUNCE_MS);
+}
+
+function closeQuickLookDialogSilently() {
+  if (!el.quickLookDialog || !el.quickLookDialog.open) return;
+  // In real Chromium dialog.close() dispatches 'close' asynchronously as a macrotask;
+  // leave the flag set so the 'close' listener consumes and clears it without wiping migrated split state.
+  suppressQuickLookCloseClear = true;
+  closeModalDialog(el.quickLookDialog);
+}
+
+function syncSplitPreviewLayout() {
+  const wide = isWideViewport();
+  const wantOpen = state.prefs.previewPaneOpen !== false;
+  const nextActive = wide && wantOpen;
+  const wasActive = splitPreviewActive;
+
+  if (el.btnTogglePreviewPane) {
+    el.btnTogglePreviewPane.style.display = wide ? 'inline-flex' : 'none';
+    el.btnTogglePreviewPane.setAttribute('aria-pressed', String(wantOpen));
+    el.btnTogglePreviewPane.classList.toggle('active', wantOpen);
+  }
+
+  if (nextActive) {
+    splitPreviewActive = true;
+    applyPreviewPaneWidth(state.prefs.previewPaneWidth);
+    if (el.app) el.app.classList.add('is-split-preview');
+    if (el.previewSplitter) el.previewSplitter.style.display = 'flex';
+    if (el.previewPane) el.previewPane.style.display = 'flex';
+
+    if (!wasActive) {
+      const dialogWasOpen = Boolean(el.quickLookDialog && el.quickLookDialog.open);
+      const carriedItem = dialogWasOpen ? state.quickLookItem : null;
+      const carriedInFlight = dialogWasOpen && quickLookInFlight;
+      if (dialogWasOpen) {
+        closeQuickLookDialogSilently();
+      }
+      quickLookReqSeq += 1;
+      moveQuickLookSurfaceTo(el.previewPane);
+      if (el.btnQlClose) el.btnQlClose.style.display = 'none';
+      activeQuickLookZoomPan?.reset?.(true);
+      if (carriedItem) {
+        state.quickLookItem = carriedItem;
+        syncSplitPreviewPaneContentVisibility();
+        syncQuickLookNav();
+        if (carriedInFlight) {
+          openQuickLook(carriedItem, null, { keepFocus: true, inSplitPane: true });
+        }
+      } else {
+        if (el.qlBody) el.qlBody.replaceChildren();
+        if (el.qlMeta) el.qlMeta.replaceChildren();
+        state.quickLookItem = null;
+        syncSplitPreviewPaneContentVisibility();
+        if (state.selectedPath) {
+          scheduleSplitPreviewForSelection();
+        }
+      }
+    } else {
+      if (moveQuickLookSurfaceTo(el.previewPane)) {
+        quickLookReqSeq += 1;
+        activeQuickLookZoomPan?.reset?.(true);
+      }
+      if (el.btnQlClose) el.btnQlClose.style.display = 'none';
+      syncSplitPreviewPaneContentVisibility();
+    }
+  } else {
+    splitPreviewActive = false;
+    cancelSplitPreviewTimer();
+    if (typeof cancelActiveSplitDrag === 'function') cancelActiveSplitDrag();
+    if (el.app) el.app.classList.remove('is-split-preview');
+    if (el.previewSplitter) el.previewSplitter.style.display = 'none';
+    if (el.previewPane) el.previewPane.style.display = 'none';
+
+    if (wasActive) {
+      const focusWasInPane = Boolean(
+        document.activeElement && el.previewPane && el.previewPane.contains(document.activeElement)
+      );
+      activeQuickLookZoomPan?.reset?.(true);
+      moveQuickLookSurfaceTo(el.quickLookDialog);
+      if (el.qlSurface) el.qlSurface.style.display = '';
+      if (el.btnQlClose) el.btnQlClose.style.display = '';
+      clearQuickLookContent();
+      if (focusWasInPane) {
+        if (!focusIfAvailable(el.btnTogglePreviewPane)) {
+          focusIfAvailable(el.listContainer);
+        }
+      }
+    } else if (el.qlSurface && el.quickLookDialog && el.qlSurface.parentElement !== el.quickLookDialog) {
+      quickLookReqSeq += 1;
+      moveQuickLookSurfaceTo(el.quickLookDialog);
+      el.qlSurface.style.display = '';
+      if (el.btnQlClose) el.btnQlClose.style.display = '';
+      activeQuickLookZoomPan?.reset?.(true);
+    }
+  }
+
+  if (wasActive !== nextActive) {
+    reportBrowserSize();
+  }
+}
 
 function getCurrentItems() {
   return state.mode === 'directory' ? state.entries : state.artifacts;
@@ -499,7 +844,7 @@ function showToast(text, isError = false, options = null) {
 
 function showBrowserErrorState(message, onRetry = retryBrowserLoad) {
   resetBrowserListIndex();
-  el.listContainer.classList.remove('is-multi-select');
+  el.listContainer.classList.remove('is-multi-select', 'is-grid-view');
   setEmptyMessage(
     el.listContainer,
     message,
@@ -541,7 +886,7 @@ function retryBrowserLoad() {
   const seq = ++browserInitLoadSeq;
   recovery.cancel();
   resetBrowserListIndex();
-  el.listContainer.classList.remove('is-multi-select');
+  el.listContainer.classList.remove('is-multi-select', 'is-grid-view');
   setEmptyMessage(el.listContainer, '正在重新加载…', 'empty-state');
   reportBrowserSize();
   fetchInitialBrowserPayload(() => seq === browserInitLoadSeq);
@@ -586,19 +931,20 @@ const rpc = window.WinExplorerRpc.createBridge({
     recovery.cancel();
     if (!state.receivedInitialResult) {
       resetBrowserListIndex();
-      el.listContainer.classList.remove('is-multi-select');
+      el.listContainer.classList.remove('is-multi-select', 'is-grid-view');
       setEmptyMessage(el.listContainer, '工具调用已取消', 'empty-state');
     }
   },
   onHostContext: () => {
+    syncSplitPreviewLayout();
     reportBrowserSize();
     syncHtmlQuickLookTheme();
   },
 });
 
 rpc.onTeardown(() => {
-  cleanupActiveHtmlPreview();
-  cleanupQuickLookZoomPan();
+  clearQuickLookContent();
+  disconnectGridThumbObserver();
   cancelSearchTimer();
   clearTimeout(toastTimer);
   if (layoutTransitionSizeRaf && typeof cancelAnimationFrame === 'function') {
@@ -666,7 +1012,10 @@ function measureBrowserHeight(helpers = null) {
     el.app.clientHeight >= el.listContainer.clientHeight
   ) {
     const chromeH = el.app.clientHeight - el.listContainer.clientHeight;
-    return chromeH + measureListContentHeight(measureScrollHeight) + 4;
+    const contentH = isSplitPreviewActive()
+      ? Math.max(measureListContentHeight(measureScrollHeight), SPLIT_PREVIEW_MIN_HEIGHT)
+      : measureListContentHeight(measureScrollHeight);
+    return chromeH + contentH + 4;
   }
   return docH;
 }
@@ -855,7 +1204,11 @@ function handleStructuredPayload(
     }
     el.chkHidden.checked = Boolean(state.prefs.showHidden);
     el.selFolderDbl.value = state.prefs.folderDoubleClick || 'enter';
+    if (state.prefs.previewPaneWidth !== undefined) {
+      state.prefs.previewPaneWidth = clampPreviewPaneWidth(state.prefs.previewPaneWidth);
+    }
     syncTerminalPrefControls();
+    syncSplitPreviewLayout();
   }
   if (resetSort) {
     state.sortBy = (sc.prefs && sc.prefs.sortBy) || 'name';
@@ -906,6 +1259,12 @@ function handleStructuredPayload(
   }
   if (shouldScrollSelected && state.selectedPath) {
     selectItemByPath(state.selectedPath, true);
+  } else if (isSplitPreviewActive()) {
+    if (locationChanged || !state.selectedPath) {
+      clearQuickLookContent({ keepPlaceholder: true });
+    } else {
+      scheduleSplitPreviewForSelection();
+    }
   }
   if (
     navFocusedBeforeRender &&
@@ -1280,6 +1639,7 @@ function syncSelectionDom() {
   syncRowActionsTabindex();
   renderBatchBar();
   updateHintStrip();
+  scheduleSplitPreviewForSelection();
   return matchedRow;
 }
 
@@ -1423,7 +1783,7 @@ function syncQuickLookNav() {
 }
 
 function stepQuickLookItem(delta) {
-  if (!state.quickLookItem || !el.quickLookDialog.open) return false;
+  if (!state.quickLookItem || !isQuickLookActive()) return false;
   const items = getCurrentItems();
   const idx = items.findIndex((it) => samePath(it.path, state.quickLookItem.path));
   if (idx < 0) return false;
@@ -1431,18 +1791,29 @@ function stepQuickLookItem(delta) {
   if (nextIdx < 0 || nextIdx >= items.length) return false;
   const nextItem = items[nextIdx];
   selectItemByPath(nextItem.path, true);
-  openQuickLook(nextItem, null, { keepFocus: true, dir: delta > 0 ? 'forward' : 'back' });
+  cancelSplitPreviewTimer();
+  openQuickLook(nextItem, null, {
+    keepFocus: true,
+    dir: delta > 0 ? 'forward' : 'back',
+    inSplitPane: isSplitPreviewActive(),
+  });
   return true;
 }
 
-function openQuickLook(item, triggerEl = null, { keepFocus = false, dir = null } = {}) {
+function openQuickLook(item, triggerEl = null, { keepFocus = false, dir = null, inSplitPane = false } = {}) {
   if (!item || !item.path) return;
+  cancelSplitPreviewTimer();
+  const useSplitPane = Boolean(inSplitPane || isSplitPreviewActive());
   pendingQuickLookDir = dir || null;
   ctxMenu.close();
   cleanupActiveHtmlPreview();
   cleanupQuickLookZoomPan();
   const wasOpen = Boolean(el.quickLookDialog.open);
   state.quickLookItem = item;
+  quickLookInFlight = true;
+  if (el.quickLookDialog) {
+    el.quickLookDialog.classList.toggle('is-compact', Boolean(item.isDirectory));
+  }
   setQuickLookHeader(item.name || item.path, item.ext || '');
   syncQuickLookNav();
   el.qlBody.replaceChildren();
@@ -1452,22 +1823,40 @@ function openQuickLook(item, triggerEl = null, { keepFocus = false, dir = null }
   el.qlBody.appendChild(loading);
   el.qlMeta.textContent = item.path;
   el.btnQlAux.style.display = !item.isDirectory && item.fileUri && rpc.canPreview() ? 'inline-flex' : 'none';
-  if (!wasOpen) {
-    const originEl =
-      triggerEl ||
-      getBrowserRowByPath(item.path) ||
-      document.activeElement;
-    openModalDialog(el.quickLookDialog, originEl);
-  }
-  if (!keepFocus && typeof el.quickLookDialog.focus === 'function') {
-    el.quickLookDialog.focus({ preventScroll: true });
-  } else if (keepFocus && isFocusLost() && typeof el.quickLookDialog.focus === 'function') {
-    el.quickLookDialog.focus({ preventScroll: true });
+
+  if (useSplitPane) {
+    if (wasOpen) {
+      closeQuickLookDialogSilently();
+    }
+    moveQuickLookSurfaceTo(el.previewPane);
+    if (el.btnQlClose) el.btnQlClose.style.display = 'none';
+    syncSplitPreviewPaneContentVisibility();
+    if (!keepFocus && el.previewPane && typeof el.previewPane.focus === 'function') {
+      el.previewPane.focus({ preventScroll: true });
+    }
+  } else {
+    moveQuickLookSurfaceTo(el.quickLookDialog);
+    if (el.qlSurface) el.qlSurface.style.display = '';
+    if (el.btnQlClose) el.btnQlClose.style.display = '';
+    if (!wasOpen) {
+      suppressQuickLookCloseClear = false;
+      const originEl =
+        triggerEl ||
+        getBrowserRowByPath(item.path) ||
+        document.activeElement;
+      openModalDialog(el.quickLookDialog, originEl);
+    }
+    if (!keepFocus && typeof el.quickLookDialog.focus === 'function') {
+      el.quickLookDialog.focus({ preventScroll: true });
+    } else if (keepFocus && isFocusLost() && typeof el.quickLookDialog.focus === 'function') {
+      el.quickLookDialog.focus({ preventScroll: true });
+    }
   }
 
   const seq = ++quickLookReqSeq;
+  const sessionSeq = ++quickLookSessionSeq;
   if (isHtmlQuickLookItem(item)) {
-    openHtmlQuickLook(item, seq);
+    openHtmlQuickLook(item, seq, sessionSeq);
     return;
   }
   runQuickLookToolCall(item, seq, 'preview_file_content', { path: item.path }, {
@@ -1479,7 +1868,7 @@ function openQuickLook(item, triggerEl = null, { keepFocus = false, dir = null }
         consumeQuickLookDirEnter();
         return;
       }
-      renderQuickLookBody(preview, item, seq);
+      renderQuickLookBody(preview, item, seq, sessionSeq);
     },
   });
 }
@@ -1616,9 +2005,16 @@ function replaceBrowserRowByPath(targetPath) {
   if (!oldRow || oldRow.isConnected === false || !item || typeof oldRow.replaceWith !== 'function') {
     return false;
   }
-  const newRow = createBrowserRow(item, true, { eagerActions: !isLazyRowActionsMode });
+  const isGridView = isGridViewActive();
+  const newRow = createBrowserRow(item, true, { eagerActions: !isLazyRowActionsMode, isGridView });
   oldRow.replaceWith(newRow);
   rowByKey.set(key, newRow);
+  if (isGridView) {
+    const thumbImg = newRow.querySelector('.grid-thumb-img');
+    if (thumbImg && thumbImg.dataset?.thumbLoaded !== '1') {
+      observeGridThumbElement(thumbImg, item);
+    }
+  }
   if (activeTabRow === oldRow) {
     activeTabRow = null;
   }

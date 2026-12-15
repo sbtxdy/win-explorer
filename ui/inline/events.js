@@ -1,7 +1,7 @@
 function clearInlineCheckedSelection() {
   const hadFocus = document.activeElement === elBtnClearCheck;
   const visibleChecked = getVisibleCheckedItems();
-  const prevChecked = new Set(visibleChecked.map((it) => normalizeUiPath(it.path)));
+  const prevChecked = new Set(visibleChecked.map((it) => inlineItemKey(it)).filter(Boolean));
   const prevAnchor = state.lastCheckedAnchorPath;
   for (const k of prevChecked) {
     state.checkedPaths.delete(k);
@@ -12,11 +12,11 @@ function clearInlineCheckedSelection() {
     showStatus(`已取消 ${prevChecked.size} 项选择`, false, {
       actionLabel: '撤销',
       onAction: () => {
-        const visibleKeys = new Set(computeViewState().visibleItems.map((it) => normalizeUiPath(it.path)));
+        const visibleKeys = new Set(computeViewState().visibleItems.map((it) => inlineItemKey(it)).filter(Boolean));
         for (const k of prevChecked) {
           if (visibleKeys.has(k)) state.checkedPaths.add(k);
         }
-        if (prevAnchor && visibleKeys.has(normalizeUiPath(prevAnchor))) {
+        if (prevAnchor && visibleKeys.has(prevAnchor)) {
           state.lastCheckedAnchorPath = prevAnchor;
         }
         syncInlineCheckedUi();
@@ -24,7 +24,7 @@ function clearInlineCheckedSelection() {
     });
   }
   if (hadFocus) {
-    for (const node of [elBtnAttachAll, elBtnCopyFiles, elBtnCopyAll, elBtnDir, elBtnRefresh, elList]) {
+    for (const node of [elBtnAttachAll, elBtnCopyFiles, elBtnCopyAll, elBtnToggleAllDiffs, elBtnGroupDir, elBtnDir, elBtnRefresh, elList]) {
       if (focusIfAvailable(node)) break;
     }
   }
@@ -39,10 +39,16 @@ elBtnAttachAll.addEventListener('click', () => {
   actions.attachManyToContext(list, '文件卡片');
 });
 
+elBtnChatSelected.addEventListener('click', () => {
+  const checkedItems = getVisibleCheckedItems();
+  if (checkedItems.length < 2) return;
+  actions.startNewConversationMany(checkedItems, elBtnChatSelected, '文件卡片');
+});
+
 elBtnCopyFiles.addEventListener('click', async () => {
-  const existing = getActionScopeItems()
-    .filter((it) => it.exists !== false && !it.isBrokenLink)
-    .map((it) => it.path);
+  const existing = dedupeItemPaths(
+    getActionScopeItems().filter((it) => it.exists !== false && !it.isBrokenLink)
+  );
   if (await actions.copyFiles(existing)) flashButtonCopied(elBtnCopyFiles);
 });
 
@@ -55,7 +61,15 @@ elBtnCopyAll.addEventListener('click', async () => {
   }
 });
 
+elBtnToggleAllDiffs.addEventListener('click', () => {
+  toggleAllVisibleDiffs();
+});
+
 elBtnDir.addEventListener('click', () => {
+  if (state.sourceDir) actions.openFolder(state.sourceDir);
+});
+
+elSourceDirBar.addEventListener('click', () => {
   if (state.sourceDir) actions.openFolder(state.sourceDir);
 });
 
@@ -99,7 +113,7 @@ elCollapseBar.addEventListener('click', () => {
         elClearFilter.style.display = prevFilterQuery ? 'inline-flex' : 'none';
         state.statusFilter = prevStatusFilter;
         state.forceShowFilter = prevForceShowFilter;
-        const presentKeys = new Set(state.items.map((it) => normalizeUiPath(it.path)));
+        const presentKeys = new Set(state.items.map((it) => inlineItemKey(it)).filter(Boolean));
         for (const k of prevCheckedSnapshot) {
           if (presentKeys.has(k)) state.checkedPaths.add(k);
         }
@@ -199,12 +213,12 @@ function handleWindowKeydown(e) {
       const { renderedItems } = computeViewState();
       const targetPanel =
         target && typeof target.closest === 'function' ? target.closest('.diff-panel') : null;
-      const targetDiffKey = normalizeUiPath(targetPanel?.dataset?.diffFor);
+      const targetDiffKey = targetPanel?.dataset?.diffFor || '';
       const targetDiffItem = targetDiffKey
         ? renderedItems.find((it) => diffKey(it) === targetDiffKey && canShowDiff(it) && state.diffs.has(targetDiffKey))
         : null;
       const selectedDiffItem = targetDiffItem || (state.selectedPath
-        ? renderedItems.find((it) => samePath(it.path, state.selectedPath) && canShowDiff(it) && state.diffs.has(diffKey(it)))
+        ? renderedItems.find((it) => inlineItemKey(it) === state.selectedPath && canShowDiff(it) && state.diffs.has(diffKey(it)))
         : null);
       const openKeys = Array.from(state.diffs.keys());
       let fallbackDiffItem = selectedDiffItem;
@@ -254,7 +268,7 @@ function handleWindowKeydown(e) {
   }
 
   const { visibleItems, renderedItems, visibleCheckedItems } = computeViewState();
-  const curIdx = renderedItems.findIndex((it) => samePath(it.path, state.selectedPath));
+  const curIdx = renderedItems.findIndex((it) => inlineItemKey(it) === state.selectedPath);
 
   if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'c') {
     const selText = window.getSelection ? window.getSelection().toString() : '';
@@ -280,11 +294,11 @@ function handleWindowKeydown(e) {
 
   if (!inDiffBody && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a') {
     e.preventDefault();
-    const allChecked = visibleItems.every((it) => state.checkedPaths.has(normalizeUiPath(it.path)));
+    const allChecked = visibleItems.every((it) => state.checkedPaths.has(inlineItemKey(it)));
     if (allChecked) {
       clearInlineCheckedSelection();
     } else {
-      state.checkedPaths = new Set(visibleItems.map((it) => normalizeUiPath(it.path)));
+      state.checkedPaths = new Set(visibleItems.map((it) => inlineItemKey(it)).filter(Boolean));
       syncInlineCheckedUi();
       announceAria(`已全选 ${visibleItems.length} 项`);
     }
@@ -298,7 +312,7 @@ function handleWindowKeydown(e) {
     const next = e.key === 'ArrowDown'
       ? (curIdx < 0 ? 0 : Math.min(renderedItems.length - 1, curIdx + 1))
       : (curIdx <= 0 ? 0 : curIdx - 1);
-    selectInlineRowByPath(renderedItems[next].path, true);
+    selectInlineRowByPath(inlineItemKey(renderedItems[next]), true);
     if (document.activeElement !== elList) focusIfAvailable(elList);
     announceInlineRowSelection(renderedItems[next], next, renderedItems.length);
     return;
@@ -306,9 +320,10 @@ function handleWindowKeydown(e) {
 
   if (isContextMenuShortcut(e)) {
     const focusedRow = closestShortcutTarget(e, '.row');
+    const focusedKey = focusedRow?.dataset?.itemKey || '';
     const focusedItem =
       focusedRow && elList.contains(focusedRow)
-        ? renderedItems.find((it) => samePath(it.path, focusedRow.dataset?.path))
+        ? renderedItems.find((it) => (focusedKey ? inlineItemKey(it) === focusedKey : samePath(it.path, focusedRow.dataset?.path)))
         : null;
     const menuItem = focusedItem || (curIdx >= 0 ? renderedItems[curIdx] : null);
     const menuRow = focusedItem ? focusedRow : (curIdx >= 0 ? elList.querySelector('.row.selected') : null);
@@ -343,7 +358,7 @@ function handleWindowKeydown(e) {
   if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
     if (inDiffBody || isInteractiveControlTarget(target, { includeInput: true, includeAnchors: false })) return;
     e.preventDefault();
-    toggleCheckedPath(selectedItem.path);
+    toggleCheckedPath(inlineItemKey(selectedItem));
     syncInlineCheckedUi();
     return;
   }
@@ -358,9 +373,10 @@ window.addEventListener(
 function announceInlineRowSelection(item, index, total) {
   if (!item) return;
   const name = item.name || item.relativePath || item.path || '';
+  const locText = item.location ? `:${item.location}` : '';
   const statusText = item.status?.label ? `，${item.status.label}` : '';
-  const checkedText = state.checkedPaths.has(normalizeUiPath(item.path)) ? '，已勾选' : '';
-  announceAria(`${name}${statusText}${checkedText}，第 ${index + 1} / ${total} 项`);
+  const checkedText = state.checkedPaths.has(inlineItemKey(item)) ? '，已勾选' : '';
+  announceAria(`${name}${locText}${statusText}${checkedText}，第 ${index + 1} / ${total} 项`);
 }
 
 observeIndicatorResize(elStatusFilters, () => syncFilterIndicator({ immediate: true }), rpc.onTeardown);

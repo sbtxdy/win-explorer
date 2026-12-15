@@ -1,3 +1,146 @@
+const ASCII_ALNUM_RE = /^[A-Za-z0-9]$/;
+
+function isAsciiAlnum(ch) {
+  return Boolean(ch && ASCII_ALNUM_RE.test(ch));
+}
+
+function findClosingDoubleStar(line, from) {
+  let k = from;
+  while (k < line.length) {
+    if (line[k] === '`') {
+      const closeTick = line.indexOf('`', k + 1);
+      if (closeTick > k + 1) {
+        k = closeTick + 1;
+        continue;
+      }
+    }
+    if (line[k] === '*' && line[k + 1] === '*') {
+      let endIdx = k;
+      while (line[endIdx + 2] === '*') endIdx += 1;
+      if (endIdx > from && !/\s/.test(line[endIdx - 1])) {
+        return endIdx;
+      }
+      k = endIdx + 2;
+      continue;
+    }
+    k += 1;
+  }
+  return -1;
+}
+
+function findClosingSingleStar(line, from) {
+  let k = from;
+  while (k < line.length) {
+    if (line[k] === '`') {
+      const closeTick = line.indexOf('`', k + 1);
+      if (closeTick > k + 1) {
+        k = closeTick + 1;
+        continue;
+      }
+    }
+    if (line[k] === '*') {
+      if (line[k + 1] === '*') {
+        k += 2;
+        continue;
+      }
+      if (k > from && !/\s/.test(line[k - 1]) && !isAsciiAlnum(line[k + 1])) {
+        return k;
+      }
+    }
+    k += 1;
+  }
+  return -1;
+}
+
+function appendLightMarkdownInline(target, line, { allowBold = true, allowItalic = true } = {}) {
+  let buf = '';
+  let i = 0;
+  const flushPlain = () => {
+    if (!buf) return;
+    target.appendChild(document.createTextNode(buf));
+    buf = '';
+  };
+
+  while (i < line.length) {
+    const ch = line[i];
+
+    if (ch === '`') {
+      const close = line.indexOf('`', i + 1);
+      if (close > i + 1) {
+        flushPlain();
+        const codeEl = document.createElement('code');
+        codeEl.className = 'q-inline-code';
+        codeEl.appendChild(document.createTextNode(line.slice(i + 1, close)));
+        target.appendChild(codeEl);
+        i = close + 1;
+        continue;
+      }
+    }
+
+    if (allowBold && ch === '*' && line[i + 1] === '*') {
+      const nextCh = line[i + 2];
+      if (nextCh && !/\s/.test(nextCh)) {
+        const close = findClosingDoubleStar(line, i + 2);
+        if (close > i + 2) {
+          flushPlain();
+          const strongEl = document.createElement('strong');
+          strongEl.className = 'q-inline-strong';
+          appendLightMarkdownInline(strongEl, line.slice(i + 2, close), { allowBold: false, allowItalic });
+          target.appendChild(strongEl);
+          i = close + 2;
+          continue;
+        }
+      }
+    }
+
+    if (allowItalic && ch === '*' && line[i + 1] !== '*') {
+      const prevCh = i > 0 ? line[i - 1] : '';
+      const nextCh = line[i + 1];
+      if (!isAsciiAlnum(prevCh) && nextCh && !/\s/.test(nextCh)) {
+        const close = findClosingSingleStar(line, i + 1);
+        if (close > i + 1) {
+          flushPlain();
+          const emEl = document.createElement('em');
+          emEl.className = 'q-inline-em';
+          appendLightMarkdownInline(emEl, line.slice(i + 1, close), { allowBold, allowItalic: false });
+          target.appendChild(emEl);
+          i = close + 1;
+          continue;
+        }
+      }
+    }
+
+    buf += ch;
+    i += 1;
+  }
+
+  flushPlain();
+}
+
+function renderLightMarkdown(container, text) {
+  if (!container) return;
+  const raw = text == null ? '' : String(text);
+  if (!raw) {
+    container.replaceChildren();
+    return;
+  }
+  if (!/[`*\r\n]/.test(raw)) {
+    container.replaceChildren(document.createTextNode(raw));
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  const lines = raw.split(/\r\n|\r|\n/);
+  lines.forEach((line, idx) => {
+    if (idx > 0) {
+      frag.appendChild(document.createElement('br'));
+    }
+    if (line) {
+      appendLightMarkdownInline(frag, line, { allowBold: true, allowItalic: true });
+    }
+  });
+  container.replaceChildren(frag);
+}
+
 function buildChipSig(fileItem, { removable = false, onRemove = null } = {}) {
   const exists = fileItem?.exists !== false;
   const pathKey = normalizeUiPath(fileItem?.path || '');
@@ -167,7 +310,7 @@ function focusAfterChipRemove({ questionId = null, removedIdx = 0, scroll = fals
     const globalBtnVisible = elBtnPasteGlobal.style.display !== 'none' && !elBtnPasteGlobal.disabled;
     const fallback = globalBtnVisible
       ? elBtnPasteGlobal
-      : (elBody.querySelector('.q-textarea') || elBtnSubmit);
+      : (elQuestions.querySelector('.q-textarea') || elBtnSubmit);
     target = rmBtns[Math.min(removedIdx, rmBtns.length - 1)] || fallback;
   }
   if (scroll && target && typeof target.scrollIntoView === 'function') {
@@ -533,7 +676,7 @@ function renderInputBox({ questionId, label, promptText, value, placeholder, fil
 
 function withQuestionBlocksFlip(flipEnabled, { exit = false, base = false } = {}, mutateFn) {
   const motion = window.WinExplorerMotion;
-  const blocks = motion && flipEnabled ? Array.from(elBody.querySelectorAll('.q-item')) : null;
+  const blocks = motion && flipEnabled ? Array.from(elQuestions.querySelectorAll('.q-item')) : null;
   const prevRects = motion && blocks ? motion.captureRects(blocks) : null;
   const res = mutateFn(motion);
   if (motion && prevRects) {
@@ -590,13 +733,14 @@ function applyQuestionInvalidState(block, isInvalid, { animate = false, flipSibl
 function syncQuestionValidationUi({ shake = false } = {}) {
   const firstInvalidBlock = withQuestionBlocksFlip(true, { exit: false }, () => {
     let firstInvalid = null;
-    for (const block of elBody.querySelectorAll('.q-item')) {
+    for (const block of elQuestions.querySelectorAll('.q-item')) {
       const isInvalid = state.invalidQuestionIds.has(block.dataset?.qid);
       applyQuestionInvalidState(block, isInvalid, { animate: true, flipSiblings: false });
       if (isInvalid && !firstInvalid) firstInvalid = block;
     }
     return firstInvalid;
   });
+  syncQuestionNavPills();
   if (shake && firstInvalidBlock) {
     triggerShake(firstInvalidBlock);
   }
@@ -609,6 +753,7 @@ function clearQuestionInvalid(questionId, { syncDom = false } = {}) {
   if (syncDom) {
     const block = findQuestionBlock(questionId);
     applyQuestionInvalidState(block, false, { animate: true });
+    syncQuestionNavPills();
     reportSize();
   }
 }
@@ -630,7 +775,7 @@ function renderQuestionBlock(q, index) {
 
   const prompt = document.createElement('span');
   prompt.className = 'q-prompt';
-  prompt.textContent = q.prompt;
+  renderLightMarkdown(prompt, q.prompt);
   promptRow.appendChild(prompt);
 
   if (q.type === 'multi') {
@@ -690,7 +835,7 @@ function renderQuestionBlock(q, index) {
     top.className = 'q-opt-top';
     const lbl = document.createElement('span');
     lbl.className = 'q-opt-label';
-    lbl.textContent = opt.label;
+    renderLightMarkdown(lbl, opt.label);
     top.appendChild(lbl);
 
     if (recSet.has(opt.value)) {
@@ -704,7 +849,7 @@ function renderQuestionBlock(q, index) {
     if (opt.hint) {
       const hint = document.createElement('div');
       hint.className = 'q-opt-hint';
-      hint.textContent = opt.hint;
+      renderLightMarkdown(hint, opt.hint);
       body.appendChild(hint);
     }
 
@@ -736,7 +881,7 @@ function renderQuestionBlock(q, index) {
     const customSelected = draft.customOpen;
     const btnOther = document.createElement('button');
     btnOther.type = 'button';
-    btnOther.className = `q-opt ${q.type === 'multi' ? 'multi' : 'single'}${customSelected ? ' selected' : ''}`;
+    btnOther.className = `q-opt is-custom-opt ${q.type === 'multi' ? 'multi' : 'single'}${customSelected ? ' selected active' : ''}`;
     btnOther.dataset.qid = q.id;
     btnOther.dataset.optKind = 'custom';
     btnOther.setAttribute('aria-pressed', String(customSelected));
@@ -852,6 +997,7 @@ function patchQuestionBlock(block, q, canPreview, { flipSiblings = true } = {}) 
     } else if (btn.dataset?.optKind === 'custom') {
       const customSel = Boolean(draft.customOpen);
       btn.classList.toggle('selected', customSel);
+      btn.classList.toggle('active', customSel);
       btn.setAttribute('aria-pressed', String(customSel));
     }
   }
@@ -897,7 +1043,7 @@ function canPatchEditBody() {
   if (!state.card || state.submission) return false;
   if (state.renderedEditCardId !== state.card.cardId) return false;
   const questions = state.card.questions || [];
-  const blocks = elBody.querySelectorAll('.q-item');
+  const blocks = elQuestions.querySelectorAll('.q-item');
   if (blocks.length !== questions.length) return false;
   for (let i = 0; i < questions.length; i += 1) {
     if (blocks[i].dataset?.qid !== questions[i].id) return false;
@@ -981,21 +1127,61 @@ function syncTextareaResizeObserver() {
     textareaResizeObserver = new ResizeObserver(reportObservedSize);
   }
   if (!textareaResizeObserver) return;
-  for (const ta of elBody.querySelectorAll('.q-textarea')) {
+  for (const ta of elQuestions.querySelectorAll('.q-textarea')) {
     textareaResizeObserver.observe(ta);
   }
 }
 
-function isQuestionAnswered(q) {
-  const d = state.drafts[q.id];
-  if (!d) return false;
-  if (q.type === 'text') {
-    return Boolean((typeof d.text === 'string' && d.text.trim()) || (Array.isArray(d.files) && d.files.length > 0));
+function syncQuestionNavPills() {
+  if (!elNavBar) return;
+  const questions = (state.card && state.card.questions) || [];
+  const showNav = Boolean(state.card && !state.submission && questions.length > 1);
+  if (!showNav) {
+    elNavBar.style.display = 'none';
+    elNavBar.classList.add('is-hidden');
+    if (state.renderedNavCardId !== null) {
+      elNavBar.replaceChildren();
+      state.renderedNavCardId = null;
+    }
+    return;
   }
-  const hasSelected = Array.isArray(d.selected) && d.selected.length > 0;
-  const hasCustom = Boolean(d.customOpen && typeof d.custom === 'string' && d.custom.trim());
-  const hasFiles = Boolean(d.customOpen && Array.isArray(d.files) && d.files.length > 0);
-  return hasSelected || hasCustom || hasFiles;
+  let pills = elNavBar.querySelectorAll('.q-nav-pill');
+  const needsRebuild =
+    state.renderedNavCardId !== state.card.cardId ||
+    pills.length !== questions.length ||
+    questions.some((q, idx) => pills[idx].dataset?.qNav !== q.id);
+  if (needsRebuild) {
+    const frag = document.createDocumentFragment();
+    questions.forEach((q, idx) => {
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      pill.className = 'q-nav-pill';
+      pill.dataset.qNav = q.id;
+      pill.textContent = String(idx + 1);
+      pill.title = `${idx + 1}. ${q.prompt}`;
+      pill.setAttribute('aria-label', `跳转到第 ${idx + 1} 题：${q.prompt}`);
+      pill.addEventListener('click', () => {
+        if (!state.card || state.submission) return;
+        const block = findQuestionBlock(q.id);
+        if (block && typeof block.scrollIntoView === 'function') {
+          block.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+        focusQuestionPrimaryControl(q.id);
+      });
+      frag.appendChild(pill);
+    });
+    elNavBar.replaceChildren(frag);
+    state.renderedNavCardId = state.card.cardId;
+    pills = elNavBar.querySelectorAll('.q-nav-pill');
+  }
+  questions.forEach((q, idx) => {
+    const pill = pills[idx];
+    if (!pill) return;
+    pill.classList.toggle('is-answered', isQuestionAnswered(q));
+    pill.classList.toggle('is-invalid', state.invalidQuestionIds.has(q.id));
+  });
+  elNavBar.style.display = 'flex';
+  elNavBar.classList.remove('is-hidden');
 }
 
 function syncQuestionProgressUi() {
@@ -1004,6 +1190,7 @@ function syncQuestionProgressUi() {
   const total = questions.length;
   const settled = Boolean(state.submission);
   const prevText = elCount.textContent;
+  syncQuestionNavPills();
   if (total <= 1) {
     elCount.textContent = '';
     elCount.title = '';
@@ -1117,7 +1304,10 @@ function render() {
 
   const showSubtitle = Boolean(state.card.subtitle && !settled);
   if (showSubtitle) {
-    elSubtitle.textContent = state.card.subtitle;
+    if (elSubtitle.dataset.mdSource !== state.card.subtitle) {
+      renderLightMarkdown(elSubtitle, state.card.subtitle);
+      elSubtitle.dataset.mdSource = state.card.subtitle;
+    }
     elSubtitle.style.display = 'block';
   } else {
     elSubtitle.style.display = 'none';
@@ -1153,7 +1343,7 @@ function render() {
     if (textareaResizeObserver) textareaResizeObserver.disconnect();
     state.renderedEditCardId = null;
     state.renderedExtraKey = null;
-    elBody.replaceChildren();
+    elQuestions.replaceChildren();
     const needsUnconfirmedNotice =
       Boolean(state.submission.messageUnconfirmed) || channel === 'pending' || channel === 'send';
     if (showUnsaved || needsUnconfirmedNotice || channel === 'failed') {
@@ -1167,10 +1357,10 @@ function render() {
       } else {
         notice.textContent = '未能自动投递回答。可点击上方「重试发送」重试，或点击「复制回答」手动发送。';
       }
-      elBody.appendChild(notice);
+      elQuestions.appendChild(notice);
     }
     const receiptEl = renderSettledReceipt();
-    elBody.appendChild(receiptEl);
+    elQuestions.appendChild(receiptEl);
     if (viewSwitched && window.WinExplorerMotion) {
       window.WinExplorerMotion.animateDirectionalEnter(receiptEl, 'up', {
         distance: 6,
@@ -1182,7 +1372,7 @@ function render() {
     elFooter.style.display = 'none';
   } else {
     if (canPatchEditBody()) {
-      const blocks = Array.from(elBody.querySelectorAll('.q-item'));
+      const blocks = Array.from(elQuestions.querySelectorAll('.q-item'));
       const motion = window.WinExplorerMotion;
       const prevRects = motion ? motion.captureRects(blocks) : null;
       let textareaChanged = false;
@@ -1205,12 +1395,12 @@ function render() {
       (state.card.questions || []).forEach((q, idx) => {
         frag.appendChild(renderQuestionBlock(q, idx));
       });
-      elBody.replaceChildren(frag);
+      elQuestions.replaceChildren(frag);
       state.renderedEditCardId = state.card.cardId;
       elBody.scrollTop = prevScrollTop;
       syncTextareaResizeObserver();
       if (viewSwitched && window.WinExplorerMotion) {
-        window.WinExplorerMotion.animateDirectionalEnter(elBody, 'down', {
+        window.WinExplorerMotion.animateDirectionalEnter(elQuestions, 'down', {
           distance: 6,
           duration: window.WinExplorerMotion.MOTION_DURATIONS.enterFast,
         });

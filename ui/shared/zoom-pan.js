@@ -28,12 +28,12 @@ function attachZoomPanSurface(viewportEl, contentEl, opts = {}) {
     allowClickToggle = true, showHud = false, onChange = null, onScaleChange = null,
   } = opts || {};
   const safeMin = Number.isFinite(minScale) && minScale > 0 ? minScale : 1;
-  const safeMax = Number.isFinite(maxScale) && maxScale >= safeMin ? maxScale : Math.max(safeMin, 4);
-  const safeToggle = clamp(Number.isFinite(toggleScale) ? toggleScale : 2.2, safeMin, safeMax);
+  let currentMax = Number.isFinite(maxScale) && maxScale >= safeMin ? maxScale : Math.max(safeMin, 4);
+  const safeToggle = clamp(Number.isFinite(toggleScale) ? toggleScale : 2.2, safeMin, currentMax);
 
   if (!viewportEl || !contentEl || typeof viewportEl.addEventListener !== 'function') {
     return {
-      setZoom() {}, toggleZoom() {}, reset() {}, destroy() {},
+      setZoom() {}, toggleZoom() {}, reset() {}, setMaxScale() {}, destroy() {},
       getState: () => ({ scale: safeMin, tx: 0, ty: 0, zoomed: false }),
     };
   }
@@ -140,13 +140,22 @@ function attachZoomPanSurface(viewportEl, contentEl, opts = {}) {
     const { anchor = null, immediate = false } = zoomOpts || {};
     const raw = Number(nextScale);
     if (!Number.isFinite(raw)) return;
-    const clamped = clamp(raw, safeMin, safeMax);
+    const clamped = clamp(raw, safeMin, currentMax);
     const nextPos = clamped <= safeMin + 0.001 ? { x: 0, y: 0 } : computeAnchoredTranslation(clamped, anchor);
     clearDragState();
     scale = clamped;
     tx = nextPos.x;
     ty = nextPos.y;
     applyTransform({ immediate });
+  }
+
+  function setMaxScale(nextMax) {
+    if (destroyed) return;
+    if (typeof nextMax !== 'number' || !Number.isFinite(nextMax) || nextMax < safeMin) return;
+    currentMax = nextMax;
+    if (scale > currentMax) {
+      setZoom(currentMax, { immediate: true });
+    }
   }
 
   function toggleZoom(anchor = null) {
@@ -251,6 +260,7 @@ function attachZoomPanSurface(viewportEl, contentEl, opts = {}) {
     setZoom,
     toggleZoom,
     reset,
+    setMaxScale,
     getState: () => ({ scale, tx, ty, zoomed: isZoomed(scale) }),
     destroy() {
       if (destroyed) return;

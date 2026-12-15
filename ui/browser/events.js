@@ -224,6 +224,126 @@ function bindToolbarEvents() {
     reloadIntendedView({ forceRefresh: true });
   });
 
+  if (el.btnTogglePreviewPane) {
+    el.btnTogglePreviewPane.addEventListener('click', () => {
+      const nextOpen = state.prefs.previewPaneOpen === false;
+      persistBrowserPref('previewPaneOpen', nextOpen, {
+        syncControl: () => syncSplitPreviewLayout(),
+      });
+    });
+  }
+
+  if (el.btnViewMode) {
+    el.btnViewMode.addEventListener('click', () => {
+      if (state.mode !== 'directory') return;
+      const nextMode = state.prefs.browserViewMode === 'grid' ? 'list' : 'grid';
+      persistBrowserPref('browserViewMode', nextMode, {
+        syncControl: () => {
+          syncViewModeButton();
+          const shouldGrid = isGridViewActive();
+          if (el.listContainer.classList.contains('is-grid-view') !== shouldGrid) {
+            renderList();
+            reportBrowserSize();
+          }
+        },
+      });
+    });
+  }
+
+  if (el.previewSplitter) {
+    let splitDragActive = false;
+    let splitDragPointerId = null;
+    let splitDragStartX = 0;
+    let splitDragStartWidth = PREVIEW_PANE_DEFAULT_WIDTH;
+    let splitDragWidth = PREVIEW_PANE_DEFAULT_WIDTH;
+
+    const releaseSplitCapture = (ptrId) => {
+      if (ptrId === null || typeof el.previewSplitter.releasePointerCapture !== 'function') return;
+      try {
+        el.previewSplitter.releasePointerCapture(ptrId);
+      } catch {
+        // Ignore synthetic pointer capture errors.
+      }
+    };
+
+    const finishSplitDrag = (e) => {
+      if (!splitDragActive) return;
+      const ptrId = e && typeof e.pointerId === 'number' ? e.pointerId : null;
+      if (splitDragPointerId !== null && ptrId !== null && ptrId !== splitDragPointerId) return;
+      const committed = splitDragWidth;
+      const initial = splitDragStartWidth;
+      const capturedId = splitDragPointerId;
+      splitDragActive = false;
+      splitDragPointerId = null;
+      releaseSplitCapture(capturedId);
+      el.previewSplitter.classList.remove('is-dragging');
+      if (el.app) el.app.classList.remove('is-resizing-pane');
+      if (committed !== initial) {
+        persistBrowserPref('previewPaneWidth', committed, {
+          syncControl: () => applyPreviewPaneWidth(state.prefs.previewPaneWidth),
+        });
+      }
+    };
+    cancelActiveSplitDrag = () => {
+      if (!splitDragActive) return;
+      const capturedId = splitDragPointerId;
+      splitDragActive = false;
+      splitDragPointerId = null;
+      releaseSplitCapture(capturedId);
+      el.previewSplitter.classList.remove('is-dragging');
+      if (el.app) el.app.classList.remove('is-resizing-pane');
+    };
+
+    el.previewSplitter.addEventListener('pointerdown', (e) => {
+      if (!isSplitPreviewActive()) return;
+      if (typeof e.button === 'number' && e.button !== 0) return;
+      splitDragActive = true;
+      splitDragPointerId = typeof e.pointerId === 'number' ? e.pointerId : null;
+      splitDragStartX = Number(e.clientX) || 0;
+      const renderedW = el.previewPane?.getBoundingClientRect?.()?.width || 0;
+      splitDragStartWidth = clampPreviewPaneWidth(
+        renderedW >= PREVIEW_PANE_MIN_WIDTH ? renderedW : state.prefs.previewPaneWidth
+      );
+      splitDragWidth = splitDragStartWidth;
+      el.previewSplitter.classList.add('is-dragging');
+      if (el.app) el.app.classList.add('is-resizing-pane');
+      if (splitDragPointerId !== null && typeof el.previewSplitter.setPointerCapture === 'function') {
+        try {
+          el.previewSplitter.setPointerCapture(splitDragPointerId);
+        } catch {
+          // Ignore synthetic pointer capture errors.
+        }
+      }
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+    });
+
+    el.previewSplitter.addEventListener('pointermove', (e) => {
+      if (!splitDragActive) return;
+      const ptrId = typeof e.pointerId === 'number' ? e.pointerId : null;
+      if (splitDragPointerId !== null && ptrId !== null && ptrId !== splitDragPointerId) return;
+      const dx = (Number(e.clientX) || 0) - splitDragStartX;
+      splitDragWidth = applyPreviewPaneWidth(splitDragStartWidth - dx);
+    });
+
+    el.previewSplitter.addEventListener('pointerup', finishSplitDrag);
+    el.previewSplitter.addEventListener('pointercancel', finishSplitDrag);
+    el.previewSplitter.addEventListener('lostpointercapture', finishSplitDrag);
+
+    el.previewSplitter.addEventListener('keydown', (e) => {
+      if (!isSplitPreviewActive() || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault();
+      e.stopPropagation();
+      const cur = clampPreviewPaneWidth(state.prefs.previewPaneWidth);
+      const next = clampPreviewPaneWidth(cur + (e.key === 'ArrowLeft' ? 20 : -20));
+      if (next === cur) return;
+      applyPreviewPaneWidth(next);
+      persistBrowserPref('previewPaneWidth', next, {
+        syncControl: () => applyPreviewPaneWidth(state.prefs.previewPaneWidth),
+      });
+    });
+  }
+
   el.btnClearInvalidPins.addEventListener('click', async () => {
     if (el.btnClearInvalidPins.disabled) return;
     const wasFocused = document.activeElement === el.btnClearInvalidPins;
@@ -464,6 +584,14 @@ function bindToolbarEvents() {
     const selected = getSelectedItems();
     if (selected.length) actions.attachManyToContext(selected, '文件浏览器');
   });
+  if (el.btnBatchChat) {
+    el.btnBatchChat.addEventListener('click', () => {
+      const selected = getSelectedItems();
+      if (selected.length && typeof actions.startNewConversationMany === 'function') {
+        actions.startNewConversationMany(selected, el.btnBatchChat, '文件浏览器');
+      }
+    });
+  }
   el.btnBatchCopyFiles.addEventListener('click', async () => {
     const paths = getSelectedItems()
       .filter((it) => it.exists !== false && !it.isBrokenLink)
@@ -507,19 +635,27 @@ function bindToolbarEvents() {
       if (ok) flashButtonCopied(el.btnQlCopy);
     }
   });
-  el.quickLookDialog.addEventListener('keydown', (e) => {
+  const handleQuickLookSurfaceKeydown = (e, { isModal }) => {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
+      if (focusQuickLookFindInput()) {
+        e.preventDefault();
+        e.stopPropagation();
+        return true;
+      }
+      return false;
+    }
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
       if (e.key === 'ArrowUp') {
-        if (stepQuickLookItem(-1)) {
+        if (stepQuickLookItem(-1) || !isModal) {
           e.preventDefault();
           e.stopPropagation();
-          return;
+          return true;
         }
       } else if (e.key === 'ArrowDown') {
-        if (stepQuickLookItem(1)) {
+        if (stepQuickLookItem(1) || !isModal) {
           e.preventDefault();
           e.stopPropagation();
-          return;
+          return true;
         }
       }
     }
@@ -531,32 +667,51 @@ function bindToolbarEvents() {
           e.preventDefault();
           e.stopPropagation();
           zoomCtrl.setZoom(1);
-          return;
+          return true;
         }
       }
     }
-    if (e.key === ' ' && !e.repeat && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (isModal && e.key === ' ' && !e.repeat && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
       if (e.target !== el.quickLookDialog) {
         const tag = ((e.target && e.target.tagName) || '').toUpperCase();
-        if (tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'IFRAME' || tag === 'SUMMARY' || tag === 'DETAILS') return;
+        if (tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'IFRAME' || tag === 'SUMMARY' || tag === 'DETAILS') return false;
         if (el.qlBody && typeof el.qlBody.contains === 'function' && el.qlBody.contains(e.target)) {
-          if (el.qlBody.scrollHeight > el.qlBody.clientHeight) return;
+          if (el.qlBody.scrollHeight > el.qlBody.clientHeight) return false;
         }
       }
       e.preventDefault();
       e.stopPropagation();
       closeModalDialog(el.quickLookDialog);
+      return true;
     }
+    return false;
+  };
+  el.quickLookDialog.addEventListener('keydown', (e) => {
+    handleQuickLookSurfaceKeydown(e, { isModal: true });
   });
+  if (el.previewPane) {
+    el.previewPane.addEventListener('keydown', (e) => {
+      if (!isSplitPreviewActive()) return;
+      handleQuickLookSurfaceKeydown(e, { isModal: false });
+    });
+  }
   el.quickLookDialog.addEventListener('close', () => {
+    if (el.quickLookDialog.open) return;
+    if (suppressQuickLookCloseClear) {
+      suppressQuickLookCloseClear = false;
+      return;
+    }
     const closeSeq = ++quickLookReqSeq;
+    quickLookSessionSeq += 1;
+    quickLookInFlight = false;
     pendingQuickLookDir = null;
     lastQlNavIndex = null;
     cleanupActiveHtmlPreview();
     cleanupQuickLookZoomPan();
     state.quickLookItem = null;
+    el.quickLookDialog.classList.remove('is-compact');
     const clearClosedQuickLookDom = () => {
-      if (closeSeq !== quickLookReqSeq || el.quickLookDialog.open) return;
+      if (closeSeq !== quickLookReqSeq || el.quickLookDialog.open || isSplitPreviewActive()) return;
       el.qlBody.replaceChildren();
       el.qlMeta.replaceChildren();
     };
@@ -615,6 +770,10 @@ function bindToolbarEvents() {
   bindHorizontalWheel(el.breadcrumbs);
 
   observeIndicatorResize(el.tabs, () => syncTabsIndicator({ immediate: true }), rpc.onTeardown);
+  observeIndicatorResize(el.app, () => syncSplitPreviewLayout(), rpc.onTeardown);
+  const onWindowResize = () => syncSplitPreviewLayout();
+  window.addEventListener('resize', onWindowResize);
+  rpc.onTeardown(() => window.removeEventListener('resize', onWindowResize));
 }
 
 function bindListEvents() {
@@ -698,10 +857,57 @@ function isAnyModalOpen() {
   return Boolean(el.quickLookDialog.open || el.actionDialog.open);
 }
 
+function focusQuickLookFindInput() {
+  const input = el.qlBody && typeof el.qlBody.querySelector === 'function'
+    ? el.qlBody.querySelector('.ql-find-input')
+    : null;
+  if (!input) return false;
+  if (!focusIfAvailable(input)) return false;
+  if (typeof input.select === 'function') input.select();
+  return true;
+}
+
+function computeGridColumnCount() {
+  const rows = el.listContainer ? el.listContainer.querySelectorAll('.file-row') : [];
+  if (!rows || rows.length < 2) return 1;
+  const firstTop = rows[0].offsetTop;
+  if (typeof firstTop !== 'number') return 1;
+  let sameRowCount = 0;
+  let sawDifferentTop = false;
+  for (let i = 0; i < rows.length; i += 1) {
+    const top = rows[i].offsetTop;
+    if (typeof top !== 'number') return 1;
+    if (Math.abs(top - firstTop) <= 4) {
+      sameRowCount += 1;
+    } else {
+      sawDifferentTop = true;
+      break;
+    }
+  }
+  if (!sawDifferentTop) {
+    const firstLeft = rows[0].offsetLeft;
+    const secondLeft = rows[1].offsetLeft;
+    if (typeof firstLeft === 'number' && typeof secondLeft === 'number' && secondLeft > firstLeft) {
+      return Math.max(1, sameRowCount);
+    }
+    return 1;
+  }
+  return Math.max(1, sameRowCount);
+}
+
 function handleGlobalKeydown(e) {
   if (ctxMenu.isOpen()) {
     ctxMenu.handleKeydown(e);
     return;
+  }
+
+  if (el.quickLookDialog.open && !el.actionDialog.open) {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
+      if (focusQuickLookFindInput()) {
+        e.preventDefault();
+      }
+      return;
+    }
   }
 
   if (isAnyModalOpen()) {
@@ -723,6 +929,16 @@ function handleGlobalKeydown(e) {
   }
 
   if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
+    const focusInPreviewPane = Boolean(
+      isSplitPreviewActive() &&
+      el.previewPane &&
+      ((document.activeElement && el.previewPane.contains(document.activeElement)) ||
+        (isFocusLost() && e.target && el.previewPane.contains(e.target)))
+    );
+    if (focusInPreviewPane && focusQuickLookFindInput()) {
+      e.preventDefault();
+      return;
+    }
     e.preventDefault();
     el.searchInput.focus();
     if (typeof el.searchInput.select === 'function') el.searchInput.select();
@@ -739,6 +955,42 @@ function handleGlobalKeydown(e) {
   }
 
   if (isInput) return;
+
+  const inSplitPreviewPane = Boolean(
+    isSplitPreviewActive() &&
+    el.previewPane &&
+    ((e.target && el.previewPane.contains(e.target)) ||
+      (document.activeElement && el.previewPane.contains(document.activeElement)))
+  );
+
+  if (inSplitPreviewPane) {
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        stepQuickLookItem(-1);
+        return;
+      }
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        stepQuickLookItem(1);
+        return;
+      }
+    }
+    if (e.key === '0' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const zoomCtrl = activeQuickLookZoomPan;
+      if (zoomCtrl && typeof zoomCtrl.getState === 'function' && zoomCtrl.getState().zoomed) {
+        e.preventDefault();
+        zoomCtrl.setZoom(1);
+      }
+      return;
+    }
+    if (e.key === 'F5') {
+      e.preventDefault();
+      reloadIntendedView({ forceRefresh: true });
+      return;
+    }
+    return;
+  }
 
   if (e.altKey && e.key === 'ArrowLeft' && state.mode === 'directory') {
     e.preventDefault();
@@ -804,12 +1056,31 @@ function handleGlobalKeydown(e) {
   }
 
   const curIdx = items.findIndex((it) => samePath(it.path, state.selectedPath));
+  const isGridView = isGridViewActive();
+  const isVertArrow = e.key === 'ArrowDown' || e.key === 'ArrowUp';
+  const isHorizArrow = isGridView && (e.key === 'ArrowLeft' || e.key === 'ArrowRight');
 
-  if (!e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+  if (!e.altKey && !e.ctrlKey && !e.metaKey && (isVertArrow || isHorizArrow)) {
+    if (
+      isHorizArrow &&
+      document.activeElement &&
+      !el.listContainer.contains(document.activeElement) &&
+      document.activeElement !== document.body
+    ) {
+      return;
+    }
     e.preventDefault();
-    const next = e.key === 'ArrowDown'
-      ? (curIdx < 0 ? 0 : Math.min(items.length - 1, curIdx + 1))
-      : (curIdx <= 0 ? 0 : curIdx - 1);
+    let next;
+    if (isHorizArrow) {
+      next = e.key === 'ArrowRight'
+        ? (curIdx < 0 ? 0 : Math.min(items.length - 1, curIdx + 1))
+        : (curIdx <= 0 ? 0 : curIdx - 1);
+    } else {
+      const step = isGridView ? computeGridColumnCount() : 1;
+      next = e.key === 'ArrowDown'
+        ? (curIdx < 0 ? 0 : Math.min(items.length - 1, curIdx + step))
+        : (curIdx <= 0 ? 0 : Math.max(0, curIdx - step));
+    }
     if (e.shiftKey) selectRangeToPath(items[next].path, true);
     else selectItemByPath(items[next].path, true);
     if (document.activeElement !== el.listContainer) focusIfAvailable(el.listContainer);
@@ -948,6 +1219,7 @@ async function connectBrowser() {
 function init() {
   bindToolbarEvents();
   bindListEvents();
+  syncSplitPreviewLayout();
   window.addEventListener('keydown', handleGlobalKeydown);
   connectBrowser();
 }

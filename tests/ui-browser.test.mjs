@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createPageSandbox } from './helpers/dom-sandbox.mjs';
+import { createPageSandbox, installIntersectionObserver, installResizeObserver } from './helpers/dom-sandbox.mjs';
 import { answerInitialize, createTimedPageSandbox, emitHostContext, emitToolResult, emitToolResultParams, flush, getTarget, installManualTimers, reply } from './helpers/ui-host.mjs';
 
 test('browser view reports inline height from list content, resets sort on new tool-result, and protects history index on error', async () => {
@@ -4780,4 +4780,539 @@ test('browser large-directory (>80 items) lazy-mounts row-actions, toggles is-mu
     nextOpenBtn,
     'F5 refresh in >80-item list must restore focus precisely to row 50 matching action button'
   );
+});
+
+test('browser wide viewport (>=860px) activates split live preview pane with debounce, toggle, splitter resize, close-anim guard, and shortcut isolation', async () => {
+  const target = getTarget('browser');
+  const env = createPageSandbox(target, { loadScripts: false });
+  const ro = installResizeObserver(env);
+  const clock = installManualTimers(env);
+  for (const rel of target.sharedScripts) env.loadScript(rel);
+  env.loadScriptsTogether(target.pageScripts);
+
+  const el = (id) => env.elements.get(id);
+  const appEl = el('app');
+  const previewPane = el('preview-pane');
+  const previewEmpty = el('preview-pane-empty');
+  const splitter = el('preview-splitter');
+  const qlDialog = el('quick-look-dialog');
+  const qlSurface = el('ql-surface');
+  const btnTogglePane = el('btn-toggle-preview-pane');
+  const btnQlClose = el('btn-ql-close');
+
+  // Narrow viewport (<860px) starts in modal Quick Look mode.
+  appEl.clientWidth = 420;
+  answerInitialize(env, { updateModelContext: {}, message: {} }, { theme: 'light' });
+  await flush();
+
+  const itemA = { name: 'a.txt', path: 'D:\\repo\\a.txt', isDirectory: false, size: 16, mtimeMs: 1000, ext: '.txt' };
+  const itemB = { name: 'b.txt', path: 'D:\\repo\\b.txt', isDirectory: false, size: 24, mtimeMs: 2000, ext: '.txt' };
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: [itemA, itemB],
+      totalCount: 2,
+      truncated: false,
+    },
+    roots: [{ label: 'D:', path: 'D:\\', category: 'drive', badge: '磁盘' }],
+    prefs: {
+      showHidden: false,
+      folderDoubleClick: 'enter',
+      pinnedPaths: [],
+      browserViewMode: 'list',
+      previewPaneOpen: true,
+      previewPaneWidth: 380,
+    },
+  });
+  await flush();
+
+  assert.equal(btnTogglePane.style.display, 'none');
+  assert.equal(previewPane.style.display, 'none');
+  assert.strictEqual(qlSurface.parentElement, qlDialog);
+
+  // 1) Widen to >=860px -> auto-activates split preview pane, moves #ql-surface into #preview-pane, hides #btn-ql-close.
+  let moveBeforeCalls = 0;
+  const origMoveBefore = previewPane.moveBefore.bind(previewPane);
+  previewPane.moveBefore = (node, ref) => {
+    moveBeforeCalls += 1;
+    return origMoveBefore(node, ref);
+  };
+  appEl.clientWidth = 1040;
+  ro.trigger(appEl);
+
+  assert.equal(moveBeforeCalls, 1, 'migrating #ql-surface into #preview-pane should prefer moveBefore');
+  assert.equal(appEl.classList.contains('is-split-preview'), true);
+  assert.equal(btnTogglePane.style.display, 'inline-flex');
+  assert.equal(btnTogglePane.getAttribute('aria-pressed'), 'true');
+  assert.equal(previewPane.style.display, 'flex');
+  assert.equal(splitter.style.display, 'flex');
+  assert.strictEqual(qlSurface.parentElement, previewPane);
+  assert.equal(qlDialog.contains(qlSurface), false);
+  assert.equal(btnQlClose.style.display, 'none');
+  assert.equal(previewEmpty.style.display, 'flex');
+  assert.equal(qlSurface.style.display, 'none');
+
+  // 2) Selecting rows debounces split preview refresh by 120ms (rapid click A -> B only requests B).
+  const rows = el('list-container').querySelectorAll('.file-row');
+  rows[0].dispatch('click');
+  assert.equal(env.posted.filter((m) => m.params?.name === 'preview_file_content').length, 0);
+  const timerA = clock.active().find((t) => t.ms === 120);
+  assert.ok(timerA, 'selection in split mode must schedule 120ms debounce timer');
+
+  rows[1].dispatch('click');
+  assert.equal(timerA.cleared, true, 'changing selection must cancel prior split-preview debounce timer');
+  clock.runNext((t) => t.ms === 120);
+
+  const prevCalls1 = env.posted.filter((m) => m.params?.name === 'preview_file_content');
+  assert.equal(prevCalls1.length, 1);
+  assert.equal(prevCalls1[0].params.arguments.path, itemB.path);
+  assert.equal(qlDialog.open, false, 'split preview must not open modal quick-look-dialog');
+  assert.equal(previewEmpty.style.display, 'none');
+  assert.equal(qlSurface.style.display, 'flex');
+
+  reply(env, prevCalls1[0].id, {
+    structuredContent: {
+      ok: true,
+      preview: { kind: 'text', meta: itemB, text: 'hello split preview\nsecond line', truncated: false, lineCount: 2 },
+    },
+  });
+  await flush();
+  assert.ok(el('ql-body').textContent.includes('hello split preview'));
+
+  // 3) Ctrl+F focuses #search-input when list is focused, and .ql-find-input when preview pane is focused.
+  el('list-container').focus();
+  env.emitWindowEvent('keydown', { key: 'f', ctrlKey: true, target: el('list-container') });
+  assert.strictEqual(env.sandbox.document.activeElement, el('search-input'));
+
+  previewPane.focus();
+  env.emitWindowEvent('keydown', { key: 'f', ctrlKey: true, target: previewPane });
+  const findInput = el('ql-body').querySelector('.ql-find-input');
+  assert.ok(findInput);
+  assert.strictEqual(env.sandbox.document.activeElement, findInput);
+
+  // 4) Shortcut isolation inside #preview-pane: Alt+ArrowUp steps preview item (NOT parent directory); Delete/F2/Enter are skipped.
+  previewPane.focus();
+  const listDirCountBefore = env.posted.filter((m) => m.params?.name === 'list_directory').length;
+  env.emitWindowEvent('keydown', { key: 'ArrowUp', altKey: true, target: previewPane });
+  assert.equal(
+    env.posted.filter((m) => m.params?.name === 'list_directory').length,
+    listDirCountBefore,
+    'Alt+ArrowUp inside preview pane must not navigate to parent directory'
+  );
+  const prevStepReq = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  assert.equal(prevStepReq.params.arguments.path, itemA.path, 'Alt+ArrowUp inside preview pane should step to previous item');
+  reply(env, prevStepReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: { kind: 'text', meta: itemA, text: 'file A body', truncated: false, lineCount: 1 },
+    },
+  });
+  await flush();
+
+  env.emitWindowEvent('keydown', { key: 'Delete', target: previewPane });
+  assert.equal(el('action-dialog').open, false, 'Delete inside preview pane must not open trash confirm dialog');
+  env.emitWindowEvent('keydown', { key: 'F2', target: previewPane });
+  assert.equal(el('list-container').querySelector('.inline-rename-input'), null, 'F2 inside preview pane must not start rename');
+
+  // 5) Splitter pointer drag & keyboard ArrowLeft/ArrowRight update --preview-pane-width and persist previewPaneWidth.
+  splitter.dispatch('pointerdown', { button: 0, pointerId: 1, clientX: 600 });
+  splitter.dispatch('pointermove', { pointerId: 1, clientX: 520 });
+  assert.equal(appEl.style.getPropertyValue('--preview-pane-width'), '460px');
+  splitter.dispatch('pointerup', { pointerId: 1, clientX: 520 });
+  const widthReq1 = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
+  assert.deepEqual({ ...widthReq1.params.arguments }, { previewPaneWidth: 460 });
+  reply(env, widthReq1.id, { structuredContent: { prefs: { previewPaneWidth: 460 } } });
+  await flush();
+
+  splitter.dispatch('keydown', { key: 'ArrowLeft' });
+  assert.equal(appEl.style.getPropertyValue('--preview-pane-width'), '480px');
+  const widthReq2 = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
+  assert.deepEqual({ ...widthReq2.params.arguments }, { previewPaneWidth: 480 });
+  reply(env, widthReq2.id, { structuredContent: { prefs: { previewPaneWidth: 480 } } });
+  await flush();
+
+  // 6) Clicking #btn-toggle-preview-pane collapses split pane and persists previewPaneOpen: false.
+  btnTogglePane.click();
+  assert.equal(previewPane.style.display, 'none');
+  assert.equal(splitter.style.display, 'none');
+  assert.strictEqual(qlSurface.parentElement, qlDialog);
+  assert.equal(btnQlClose.style.display, '');
+  const toggleReq1 = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
+  assert.deepEqual({ ...toggleReq1.params.arguments }, { previewPaneOpen: false });
+  reply(env, toggleReq1.id, { structuredContent: { prefs: { previewPaneOpen: false } } });
+  await flush();
+
+  // 7) Narrow close animation settling AFTER widening into split pane must NOT wipe live split preview DOM.
+  appEl.clientWidth = 420;
+  env.emitWindowEvent('resize');
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: [itemA, itemB],
+      totalCount: 2,
+      truncated: false,
+    },
+    roots: [],
+    prefs: { previewPaneOpen: true, previewPaneWidth: 380 },
+  });
+  await flush();
+
+  const narrowRows = el('list-container').querySelectorAll('.file-row');
+  narrowRows[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ', target: el('list-container') });
+  const modalReq = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  reply(env, modalReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: { kind: 'text', meta: itemA, text: 'modal body', truncated: false, lineCount: 1 },
+    },
+  });
+  await flush();
+
+  let resolveCloseAnim;
+  qlDialog.getAnimations = () => [{
+    playState: 'running',
+    finished: new Promise((resolve) => { resolveCloseAnim = resolve; }),
+  }];
+  btnQlClose.click();
+  assert.equal(qlDialog.open, false);
+
+  // Widen while narrow close animation is still running.
+  appEl.clientWidth = 1040;
+  env.emitWindowEvent('resize');
+  clock.runNext((t) => t.ms === 120);
+  const splitAfterAnimReq = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  reply(env, splitAfterAnimReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: { kind: 'text', meta: itemA, text: 'live split body survives close anim', truncated: false, lineCount: 1 },
+    },
+  });
+  await flush();
+
+  resolveCloseAnim();
+  await flush();
+  assert.ok(el('ql-body').textContent.includes('live split body survives close anim'));
+  assert.ok(el('ql-meta').children.length > 0);
+
+  // 8) Real Chromium async dialog.close() ('close' fires on next macrotask) during narrow->wide migration
+  //    MUST NOT wipe migrated split-pane quickLookItem or controls.
+  appEl.clientWidth = 420;
+  env.emitWindowEvent('resize');
+  const origClose = qlDialog.close.bind(qlDialog);
+  let fireAsyncClose = null;
+  qlDialog.close = () => {
+    if (!qlDialog.open) return;
+    qlDialog.open = false;
+    qlDialog.removeAttribute('open');
+    fireAsyncClose = () => qlDialog.dispatch('close');
+  };
+  el('list-container').querySelectorAll('.file-row')[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ', target: el('list-container') });
+  const asyncModalReq = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  reply(env, asyncModalReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: { kind: 'text', meta: itemA, text: 'migrated content', truncated: false, lineCount: 1 },
+    },
+  });
+  await flush();
+  assert.equal(qlDialog.open, true);
+
+  appEl.clientWidth = 1040;
+  env.emitWindowEvent('resize');
+  assert.equal(typeof fireAsyncClose, 'function', 'widening must close open modal dialog');
+  // Fire deferred Chromium 'close' event AFTER syncSplitPreviewLayout() returned.
+  fireAsyncClose();
+  await flush();
+  assert.ok(el('ql-body').textContent.includes('migrated content'));
+  // Footer action still works because state.quickLookItem was NOT cleared by async close!
+  const revealBefore = env.posted.filter((m) => m.params?.name === 'reveal_in_explorer').length;
+  el('btn-ql-reveal').click();
+  const revealAfter = env.posted.filter((m) => m.params?.name === 'reveal_in_explorer').slice(revealBefore);
+  assert.equal(revealAfter.length, 1);
+  assert.equal(revealAfter[0].params.arguments.path, itemA.path);
+  qlDialog.close = origClose;
+
+  // 9) Splitter drag interrupted by lostpointercapture or narrowing <860px must clear .is-resizing-pane.
+  splitter.dispatch('pointerdown', { button: 0, pointerId: 7, clientX: 600 });
+  assert.equal(appEl.classList.contains('is-resizing-pane'), true);
+  splitter.dispatch('lostpointercapture', { pointerId: 7 });
+  assert.equal(appEl.classList.contains('is-resizing-pane'), false);
+  assert.equal(splitter.classList.contains('is-dragging'), false);
+
+  splitter.dispatch('pointerdown', { button: 0, pointerId: 8, clientX: 600 });
+  assert.equal(appEl.classList.contains('is-resizing-pane'), true);
+  appEl.clientWidth = 500;
+  env.emitWindowEvent('resize');
+  assert.equal(appEl.classList.contains('is-resizing-pane'), false);
+  assert.equal(splitter.classList.contains('is-dragging'), false);
+});
+
+test('browser thumbnail grid view persists mode, lazy-loads cached thumbs via IntersectionObserver, preserves grid on F2 rename, exits on artifacts, and navigates 2D with arrows', async () => {
+  const target = getTarget('browser');
+  const env = createPageSandbox(target, { loadScripts: false });
+  const io = installIntersectionObserver(env);
+  for (const rel of target.sharedScripts) env.loadScript(rel);
+  env.loadScriptsTogether(target.pageScripts);
+
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} }, { theme: 'light' });
+  await flush();
+
+  const entries = [
+    { name: 'img-1.png', path: 'D:\\pics\\img-1.png', isDirectory: false, size: 1024, mtimeMs: 1001, ext: '.png' },
+    { name: 'img-2.jpg', path: 'D:\\pics\\img-2.jpg', isDirectory: false, size: 2048, mtimeMs: 1002, ext: '.jpg' },
+    { name: 'notes.txt', path: 'D:\\pics\\notes.txt', isDirectory: false, size: 120, mtimeMs: 1003, ext: '.txt' },
+    { name: 'img-3.webp', path: 'D:\\pics\\img-3.webp', isDirectory: false, size: 3072, mtimeMs: 1004, ext: '.webp' },
+    { name: 'sub', path: 'D:\\pics\\sub', isDirectory: true, size: 0, mtimeMs: 1005, ext: '' },
+    { name: 'img-4.png', path: 'D:\\pics\\img-4.png', isDirectory: false, size: 4096, mtimeMs: 1006, ext: '.png' },
+  ];
+  const makeDirPayload = () => ({
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\pics',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'pics', path: 'D:\\pics' }],
+      entries,
+      totalCount: entries.length,
+      truncated: false,
+    },
+    roots: [{ label: 'D:', path: 'D:\\', category: 'drive', badge: '磁盘' }],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [], browserViewMode: 'list' },
+  });
+
+  emitToolResult(env, makeDirPayload());
+  await flush();
+
+  const listEl = el('list-container');
+  const btnViewMode = el('btn-view-mode');
+  assert.equal(btnViewMode.style.display, 'inline-flex');
+  assert.equal(btnViewMode.dataset.icon, 'grid');
+  assert.equal(listEl.classList.contains('is-grid-view'), false);
+
+  // 1) Toggle to grid view -> persists browserViewMode: 'grid' and observes image thumbs lazily.
+  btnViewMode.click();
+  assert.equal(listEl.classList.contains('is-grid-view'), true);
+  assert.equal(btnViewMode.dataset.icon, 'list');
+  assert.equal(btnViewMode.getAttribute('aria-pressed'), 'true');
+  const prefReq = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
+  assert.deepEqual({ ...prefReq.params.arguments }, { browserViewMode: 'grid' });
+  reply(env, prefReq.id, { structuredContent: { prefs: { browserViewMode: 'grid' } } });
+  await flush();
+
+  const thumbImgs = listEl.querySelectorAll('.grid-thumb-img');
+  assert.equal(thumbImgs.length, 4, 'only image entries should render .grid-thumb-img');
+  assert.equal(env.posted.filter((m) => m.params?.name === 'get_image_preview').length, 0);
+
+  // Trigger intersection for first image -> requests get_image_preview(maxDim: 220) and caches result.
+  io.trigger(thumbImgs[0], true);
+  const thumbReq1 = env.posted.filter((m) => m.params?.name === 'get_image_preview');
+  assert.equal(thumbReq1.length, 1);
+  assert.deepEqual({ ...thumbReq1[0].params.arguments }, { path: 'D:\\pics\\img-1.png', maxDim: 220 });
+  reply(env, thumbReq1[0].id, { structuredContent: { dataUrl: 'data:image/png;base64,AAA=' } });
+  await flush();
+  assert.equal(thumbImgs[0].getAttribute('src'), 'data:image/png;base64,AAA=');
+  assert.equal(thumbImgs[0].classList.contains('is-loaded'), true);
+  assert.equal(thumbImgs[0].parentElement.classList.contains('has-thumb'), true);
+
+  // 2) F2 inline rename in grid view preserves .grid-thumb-box structure and restores cached thumbnail on Escape.
+  const gridRows = listEl.querySelectorAll('.file-row');
+  gridRows[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: 'F2' });
+  const renameRow = listEl.querySelectorAll('.file-row')[0];
+  assert.ok(renameRow.querySelector('.grid-thumb-box'), 'F2 rename in grid mode must preserve .grid-thumb-box');
+  assert.ok(renameRow.querySelector('.inline-rename-input'));
+  renameRow.querySelector('.inline-rename-input').dispatch('keydown', { key: 'Escape' });
+  const restoredImg = listEl.querySelectorAll('.file-row')[0].querySelector('.grid-thumb-img');
+  assert.equal(restoredImg.getAttribute('src'), 'data:image/png;base64,AAA=', 'cached thumbnail should render immediately without refetch');
+  assert.equal(env.posted.filter((m) => m.params?.name === 'get_image_preview').length, 1);
+
+  // 3) 2D grid keyboard navigation (3 columns via offsetTop) + safe fallback to 1 column when all offsetTop === 0 + Alt+ArrowLeft untouched.
+  const navRows = listEl.querySelectorAll('.file-row');
+  for (let i = 0; i < navRows.length; i += 1) {
+    navRows[i].offsetTop = i < 3 ? 0 : 160;
+  }
+  navRows[0].dispatch('click');
+  listEl.focus();
+  env.emitWindowEvent('keydown', { key: 'ArrowRight', target: listEl });
+  assert.equal(listEl.querySelector('.file-row.selected')?.dataset.path, 'D:\\pics\\img-2.jpg');
+  env.emitWindowEvent('keydown', { key: 'ArrowDown', target: listEl });
+  assert.equal(listEl.querySelector('.file-row.selected')?.dataset.path, 'D:\\pics\\sub');
+  env.emitWindowEvent('keydown', { key: 'ArrowLeft', target: listEl });
+  assert.equal(listEl.querySelector('.file-row.selected')?.dataset.path, 'D:\\pics\\img-3.webp');
+  env.emitWindowEvent('keydown', { key: 'ArrowUp', target: listEl });
+  assert.equal(listEl.querySelector('.file-row.selected')?.dataset.path, 'D:\\pics\\img-1.png');
+
+  // When all rows have offsetTop === 0 (headless sandbox fallback), ArrowDown falls back to step 1.
+  for (const r of navRows) r.offsetTop = 0;
+  env.emitWindowEvent('keydown', { key: 'ArrowDown', target: listEl });
+  assert.equal(listEl.querySelector('.file-row.selected')?.dataset.path, 'D:\\pics\\img-2.jpg');
+
+  // 4) Switching to artifacts mode MUST exit grid view and disconnect IntersectionObserver.
+  const activeObserverBeforeArt = io.instances.at(-1);
+  assert.equal(activeObserverBeforeArt.disconnected, false);
+  el('tab-artifacts').click();
+  const artReq = env.posted.filter((m) => m.params?.name === 'get_recent_artifacts').at(-1);
+  reply(env, artReq.id, {
+    structuredContent: {
+      mode: 'artifacts',
+      artifacts: {
+        items: [{ name: 'plan.md', path: 'C:\\brain\\c1\\plan.md', conversationId: 'c1', relativePath: 'plan.md', isDirectory: false, size: 80, mtimeMs: 99 }],
+      },
+      roots: [],
+    },
+  });
+  await flush();
+  assert.equal(listEl.classList.contains('is-grid-view'), false, 'artifacts mode must exit grid view');
+  assert.equal(btnViewMode.style.display, 'none');
+  assert.equal(activeObserverBeforeArt.disconnected, true, 'switching mode must disconnect grid IntersectionObserver');
+});
+
+test('browser Quick Look supports wrap toggle, capped 1000-mark text find, image 1:1 setMaxScale, and batch #btn-batch-chat', async () => {
+  const target = getTarget('browser');
+  const env = createPageSandbox(target, { loadScripts: false });
+  for (const rel of target.sharedScripts) env.loadScript(rel);
+
+  const maxScaleCalls = [];
+  const origAttachZoom = env.sandbox.window.WinExplorerZoomPan.attachZoomPanSurface;
+  env.sandbox.window.WinExplorerZoomPan.attachZoomPanSurface = (vp, content, opts) => {
+    const ctrl = origAttachZoom(vp, content, opts);
+    const origSetMaxScale = ctrl.setMaxScale;
+    ctrl.setMaxScale = (nextMax) => {
+      maxScaleCalls.push(nextMax);
+      if (typeof origSetMaxScale === 'function') return origSetMaxScale(nextMax);
+    };
+    return ctrl;
+  };
+
+  const batchChatCalls = [];
+  const origCreateActions = env.sandbox.window.WinExplorerActions.createActions;
+  env.sandbox.window.WinExplorerActions.createActions = (opts) => {
+    const api = origCreateActions(opts);
+    const origMany = api.startNewConversationMany;
+    api.startNewConversationMany = (items, triggerEl, sourceLabel) => {
+      batchChatCalls.push({ count: items.length, paths: items.map((it) => it.path), triggerId: triggerEl?.id, sourceLabel });
+      if (typeof origMany === 'function') return origMany(items, triggerEl, sourceLabel);
+    };
+    return api;
+  };
+
+  env.loadScriptsTogether(target.pageScripts);
+
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {}, message: {} }, { theme: 'light' });
+  await flush();
+
+  const txtItem = { name: 'many.txt', path: 'D:\\repo\\many.txt', isDirectory: false, size: 5000, mtimeMs: 1000, ext: '.txt' };
+  const imgItem = { name: 'hi-res.png', path: 'D:\\repo\\hi-res.png', isDirectory: false, size: 900000, mtimeMs: 2000, ext: '.png' };
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: [txtItem, imgItem],
+      totalCount: 2,
+      truncated: false,
+    },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  await flush();
+
+  const rows = el('list-container').querySelectorAll('.file-row');
+
+  // 1) Quick Look text wrap toggle + in-page find with 1000 <mark> cap & intact copy of original text.
+  const hugeText = Array.from({ length: 1200 }, (_, i) => `ab-${i}`).join(' ');
+  rows[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ', target: el('list-container') });
+  const txtReq = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  reply(env, txtReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: { kind: 'text', meta: txtItem, text: hugeText, truncated: false, lineCount: 1 },
+    },
+  });
+  await flush();
+
+  const wrapBtn = el('ql-body').querySelector('.ql-wrap-btn');
+  const codePre = el('ql-body').querySelector('.ql-code');
+  assert.ok(wrapBtn && codePre);
+  assert.equal(wrapBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(codePre.classList.contains('is-nowrap'), false);
+  wrapBtn.click();
+  assert.equal(wrapBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(codePre.classList.contains('is-nowrap'), true);
+
+  const findInput = el('ql-body').querySelector('.ql-find-input');
+  const findCount = el('ql-body').querySelector('.ql-find-count');
+  const findNext = el('ql-body').querySelector('.ql-find-next');
+  findInput.value = 'ab';
+  findInput.dispatch('input');
+  const marks = el('ql-body').querySelectorAll('mark.ql-find-hit');
+  assert.equal(marks.length, 1000, 'in-page find must hard-cap rendered <mark> elements at 1000');
+  assert.equal(marks[0].classList.contains('is-current'), true);
+  assert.equal(findCount.textContent, '1/1000+');
+
+  findNext.click();
+  assert.equal(marks[0].classList.contains('is-current'), false);
+  assert.equal(marks[1].classList.contains('is-current'), true);
+  assert.equal(findCount.textContent, '2/1000+');
+
+  // Copy button must copy verbatim full raw text (all 1200 items, zero corruption from <mark> nodes).
+  let copiedText = '';
+  env.sandbox.navigator.clipboard = {
+    writeText: async (text) => { copiedText = text; },
+  };
+  el('ql-body').querySelector('.ql-text-copy').click();
+  await flush();
+  assert.equal(copiedText, hugeText);
+
+  // Clearing find query restores plain text node with zero <mark> nodes.
+  findInput.value = '';
+  findInput.dispatch('input');
+  assert.equal(el('ql-body').querySelectorAll('mark.ql-find-hit').length, 0);
+  assert.equal(codePre.textContent, hugeText);
+  el('btn-ql-close').click();
+
+  // 2) Image preview load computes natScale and unlocks 1:1 maxScale via setMaxScale(clamped 4..12).
+  rows[1].dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ', target: el('list-container') });
+  const imgReq = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  reply(env, imgReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: { kind: 'image', meta: imgItem, dataUrl: 'data:image/png;base64,BBB=', width: 3200, height: 1800 },
+    },
+  });
+  await flush();
+  const qlImg = el('ql-body').querySelector('img.ql-img');
+  qlImg.clientWidth = 400;
+  qlImg.clientHeight = 300;
+  qlImg.naturalWidth = 3200;
+  qlImg.naturalHeight = 1800;
+  qlImg.dispatch('load');
+  assert.equal(maxScaleCalls.at(-1), 8, '3200x1800 image in 400x300 box should call setMaxScale(8)');
+  el('btn-ql-close').click();
+
+  // 3) Batch bar #btn-batch-chat displays when >=2 items selected & host supports message, invoking startNewConversationMany.
+  rows[0].dispatch('click');
+  rows[1].dispatch('click', { ctrlKey: true });
+  const btnBatchChat = el('btn-batch-chat');
+  assert.equal(btnBatchChat.style.display, 'inline-flex');
+  btnBatchChat.click();
+  assert.equal(batchChatCalls.length, 1);
+  assert.deepEqual(batchChatCalls[0], {
+    count: 2,
+    paths: [txtItem.path, imgItem.path],
+    triggerId: 'btn-batch-chat',
+    sourceLabel: '文件浏览器',
+  });
 });

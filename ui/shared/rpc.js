@@ -336,6 +336,10 @@ function createBridge(options = {}) {
     });
   }
 
+  function getHostContext() {
+    return { ...hostContext };
+  }
+
   function getMaxInlineHeight(fallback = 800) {
     const raw = hostContext && hostContext.containerDimensions && hostContext.containerDimensions.maxHeight;
     if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 150) {
@@ -460,7 +464,7 @@ function createBridge(options = {}) {
         hasExplicitTheme = true;
       }
       markHostReady();
-      if (onHostContext) onHostContext(hostContext);
+      if (onHostContext) onHostContext(getHostContext());
     } else if (msg.method === 'ui/notifications/tool-input') {
       if (onToolInput) onToolInput(msg.params || {});
     } else if (msg.method === 'ui/notifications/tool-result') {
@@ -496,7 +500,7 @@ function createBridge(options = {}) {
         hasExplicitTheme = true;
       }
       markHostReady();
-      if (onHostContext) onHostContext(hostContext);
+      if (onHostContext) onHostContext(getHostContext());
     } else {
       markHostReady();
     }
@@ -644,13 +648,17 @@ function createBridge(options = {}) {
     function measureTarget() {
       const maxH = getMaxInlineHeight(fallbackMaxHeight);
       const effectiveMin = Math.min(minHeight, maxH);
+      const rawMaxScrollH =
+        typeof maxScrollHeight === 'function' ? maxScrollHeight(maxH) : maxScrollHeight;
+      const resolvedMaxScrollH =
+        typeof rawMaxScrollH === 'number' && !Number.isNaN(rawMaxScrollH) ? rawMaxScrollH : Infinity;
       const measured = typeof measureHeight === 'function'
         ? measureHeight({
-            measureFlexCardHeight: () => measureFlexCardHeight(observeEl, scrollEl, maxScrollHeight),
+            measureFlexCardHeight: () => measureFlexCardHeight(observeEl, scrollEl, resolvedMaxScrollH),
             measureScrollHeight: measureUntransformedScrollHeight,
             maxHeight: maxH,
           })
-        : measureFlexCardHeight(observeEl, scrollEl, maxScrollHeight);
+        : measureFlexCardHeight(observeEl, scrollEl, resolvedMaxScrollH);
       const h = Math.round(Math.min(maxH, Math.max(effectiveMin, measured || 0, menuMinHeight)));
       return { maxH, h };
     }
@@ -776,6 +784,7 @@ function createBridge(options = {}) {
     onTeardown,
     isConnected: () => connected,
     getHostCapabilities: () => hostCapabilities,
+    getHostContext,
     getMaxInlineHeight,
     hasConversationSurface,
     canPreview,

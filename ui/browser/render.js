@@ -165,6 +165,19 @@ function buildRootChipSig(root) {
   ].join('\u0001');
 }
 
+function syncViewModeButton() {
+  if (!el.btnViewMode) return;
+  const isDirMode = state.mode === 'directory';
+  const isGrid = isGridViewActive();
+  el.btnViewMode.style.display = isDirMode ? 'inline-flex' : 'none';
+  el.btnViewMode.dataset.icon = isGrid ? 'list' : 'grid';
+  el.btnViewMode.classList.toggle('active', isGrid);
+  el.btnViewMode.setAttribute('aria-pressed', String(isGrid));
+  const label = isGrid ? '切换到列表视图' : '切换到缩略图网格视图';
+  el.btnViewMode.title = label;
+  el.btnViewMode.setAttribute('aria-label', label);
+}
+
 function renderTabsAndToolbar() {
   const isDirMode = state.mode === 'directory';
   const pathRowWasVisible = el.pathRow.style.display !== 'none';
@@ -185,6 +198,7 @@ function renderTabsAndToolbar() {
   el.selSort.style.display = isDirMode ? 'inline-block' : 'none';
   el.btnRecursive.style.display = isDirMode ? 'inline-flex' : 'none';
   el.btnRecursive.setAttribute('aria-pressed', String(state.recursiveSearch));
+  syncViewModeButton();
   el.btnNewFolder.style.display = isDirMode ? 'inline-flex' : 'none';
   el.btnOpenCurrent.style.display = isDirMode ? 'inline-flex' : 'none';
   el.wrapInternal.style.display = isDirMode ? 'none' : 'inline-flex';
@@ -409,6 +423,7 @@ function renderBreadcrumbs() {
 function getAllBatchButtons() {
   return [
     el.btnBatchAttach,
+    el.btnBatchChat,
     el.btnBatchCopyFiles,
     el.btnBatchCopyPaths,
     el.btnBatchTrash,
@@ -485,15 +500,18 @@ function renderBatchBar() {
   }
   lastBatchCount = selected.length;
   const nextAttach = Boolean(caps && caps.updateModelContext) ? 'inline-flex' : 'none';
+  const nextChat = Boolean(caps && caps.message) ? 'inline-flex' : 'none';
   const nextCopyFiles = existing.length > 0 ? 'inline-flex' : 'none';
   const nextTrash = state.mode === 'directory' ? 'inline-flex' : 'none';
   const layoutChanged =
     !wasVisible ||
     el.btnBatchAttach.style.display !== nextAttach ||
+    (el.btnBatchChat && el.btnBatchChat.style.display !== nextChat) ||
     el.btnBatchCopyFiles.style.display !== nextCopyFiles ||
     el.btnBatchTrash.style.display !== nextTrash;
   const trashBlocked = state.mode === 'directory' ? getTrashBlockReason(selected.map((it) => it.path)) : null;
   el.btnBatchAttach.style.display = nextAttach;
+  if (el.btnBatchChat) el.btnBatchChat.style.display = nextChat;
   el.btnBatchCopyFiles.style.display = nextCopyFiles;
   el.btnBatchTrash.style.display = nextTrash;
   el.btnBatchTrash.disabled = Boolean(trashBlocked);
@@ -502,23 +520,24 @@ function renderBatchBar() {
   if (layoutChanged) reportBrowserSize();
 }
 
-function renderQuickLookText(container, preview, item, seq, { forcePlain = false } = {}) {
+const MAX_QL_FIND_MARKS = 1000;
+
+function renderQuickLookText(container, preview, item, seq, { forcePlain = false, sessionSeq = seq } = {}) {
   if (!forcePlain && isMarkdownQuickLookItem(item)) {
-    renderMarkdownQuickLook(container, preview, item, seq);
+    renderMarkdownQuickLook(container, preview, item, seq, sessionSeq);
     return;
   }
+  let rawText = typeof preview.text === 'string' ? preview.text : '';
   const pre = document.createElement('pre');
   pre.className = 'ql-code ql-content-enter';
   const code = document.createElement('code');
-  const appendText = (text) => {
-    const segment = document.createElement('span');
-    segment.textContent = text;
-    code.appendChild(segment);
+  const setPlainCodeText = () => {
+    code.replaceChildren(document.createTextNode(rawText || (preview.truncated ? '' : '（空文件）')));
   };
-  appendText(preview.text || (preview.truncated ? '' : '（空文件）'));
+  setPlainCodeText();
   pre.appendChild(code);
 
-  const hasTextContent = Boolean(preview.text);
+  const hasTextContent = Boolean(rawText);
   const makeCopyBtn = () => {
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
@@ -526,12 +545,176 @@ function renderQuickLookText(container, preview, item, seq, { forcePlain = false
     copyBtn.dataset.iconStart = 'copy';
     copyBtn.textContent = '复制内容';
     copyBtn.addEventListener('click', async () => {
-      const text = code.textContent || '';
-      if (!text) return;
-      const ok = await actions.copyText(text, '已复制预览文本');
+      if (!rawText) return;
+      const ok = await actions.copyText(rawText, '已复制预览文本');
       if (ok) flashButtonCopied(copyBtn);
     });
     return copyBtn;
+  };
+
+  let findQuery = '';
+  let findMarks = [];
+  let findIndex = -1;
+  let findTotal = 0;
+
+  const wrapBtn = document.createElement('button');
+  wrapBtn.type = 'button';
+  wrapBtn.className = 'pill-btn toggle-btn ql-wrap-btn';
+  wrapBtn.dataset.iconStart = 'wrap';
+  wrapBtn.textContent = '换行';
+  wrapBtn.setAttribute('aria-pressed', 'true');
+  wrapBtn.title = '切换自动换行 / 横向滚动';
+  wrapBtn.addEventListener('click', () => {
+    const nextWrap = pre.classList.contains('is-nowrap');
+    pre.classList.toggle('is-nowrap', !nextWrap);
+    wrapBtn.setAttribute('aria-pressed', String(nextWrap));
+  });
+
+  const findGroup = document.createElement('div');
+  findGroup.className = 'ql-find-group';
+  const findInput = document.createElement('input');
+  findInput.type = 'text';
+  findInput.className = 'ql-find-input';
+  findInput.placeholder = '查找…';
+  findInput.setAttribute('aria-label', '在预览文本中查找');
+  findInput.setAttribute('autocomplete', 'off');
+  findInput.setAttribute('spellcheck', 'false');
+  const findCount = document.createElement('span');
+  findCount.className = 'ql-find-count';
+  findCount.setAttribute('role', 'status');
+  findCount.setAttribute('aria-live', 'polite');
+  const findPrevBtn = document.createElement('button');
+  findPrevBtn.type = 'button';
+  findPrevBtn.className = 'icon-btn ui-icon ql-find-prev';
+  findPrevBtn.dataset.icon = 'arrow-l';
+  findPrevBtn.title = '上一个匹配 (Shift+Enter)';
+  findPrevBtn.setAttribute('aria-label', '上一个匹配');
+  findPrevBtn.disabled = true;
+  const findNextBtn = document.createElement('button');
+  findNextBtn.type = 'button';
+  findNextBtn.className = 'icon-btn ui-icon ql-find-next';
+  findNextBtn.dataset.icon = 'arrow-r';
+  findNextBtn.title = '下一个匹配 (Enter)';
+  findNextBtn.setAttribute('aria-label', '下一个匹配');
+  findNextBtn.disabled = true;
+  findGroup.appendChild(findInput);
+  findGroup.appendChild(findCount);
+  findGroup.appendChild(findPrevBtn);
+  findGroup.appendChild(findNextBtn);
+
+  const syncFindUi = ({ scroll = false } = {}) => {
+    if (!findQuery) {
+      findCount.textContent = '';
+      findCount.title = '';
+      findPrevBtn.disabled = true;
+      findNextBtn.disabled = true;
+      return;
+    }
+    if (findTotal === 0 || findMarks.length === 0) {
+      findCount.textContent = '0/0';
+      findCount.title = '';
+      findPrevBtn.disabled = true;
+      findNextBtn.disabled = true;
+      return;
+    }
+    const clampedIdx = Math.max(0, Math.min(findMarks.length - 1, findIndex));
+    findIndex = clampedIdx;
+    for (let i = 0; i < findMarks.length; i += 1) {
+      findMarks[i].classList.toggle('is-current', i === findIndex);
+    }
+    if (findTotal > MAX_QL_FIND_MARKS) {
+      findCount.textContent = `${findIndex + 1}/${findMarks.length}+`;
+      findCount.title = `仅高亮前 ${MAX_QL_FIND_MARKS} 处匹配，共 ${findTotal} 处`;
+    } else {
+      findCount.textContent = `${findIndex + 1}/${findTotal}`;
+      findCount.title = '';
+    }
+    const canStep = findMarks.length > 1;
+    findPrevBtn.disabled = !canStep;
+    findNextBtn.disabled = !canStep;
+    if (scroll && typeof findMarks[findIndex]?.scrollIntoView === 'function') {
+      findMarks[findIndex].scrollIntoView({ block: 'nearest' });
+    }
+  };
+
+  const applyFind = (nextQuery, { keepIndex = false, scroll = true } = {}) => {
+    findQuery = String(nextQuery || '');
+    findMarks = [];
+    findTotal = 0;
+    if (!findQuery) {
+      findIndex = -1;
+      setPlainCodeText();
+      syncFindUi();
+      return;
+    }
+    const needle = findQuery.toLowerCase();
+    const haystack = rawText.toLowerCase();
+    const frag = document.createDocumentFragment();
+    let pos = 0;
+    let lastEnd = 0;
+    while (pos <= haystack.length - needle.length) {
+      const hit = haystack.indexOf(needle, pos);
+      if (hit < 0) break;
+      if (findMarks.length < MAX_QL_FIND_MARKS) {
+        if (hit > lastEnd) {
+          frag.appendChild(document.createTextNode(rawText.slice(lastEnd, hit)));
+        }
+        const mark = document.createElement('mark');
+        mark.className = 'ql-find-hit';
+        mark.textContent = rawText.slice(hit, hit + needle.length);
+        frag.appendChild(mark);
+        findMarks.push(mark);
+        lastEnd = hit + needle.length;
+      }
+      findTotal += 1;
+      pos = hit + needle.length;
+    }
+    if (lastEnd < rawText.length) {
+      frag.appendChild(document.createTextNode(rawText.slice(lastEnd)));
+    }
+    code.replaceChildren(frag);
+    if (findMarks.length === 0) {
+      findIndex = -1;
+    } else if (keepIndex && findIndex >= 0 && findIndex < findMarks.length) {
+      // Preserve current match index on continuation appends.
+    } else {
+      findIndex = 0;
+    }
+    syncFindUi({ scroll });
+  };
+
+  const stepFind = (delta) => {
+    if (findMarks.length === 0) return;
+    findIndex = (findIndex + delta + findMarks.length) % findMarks.length;
+    syncFindUi({ scroll: true });
+  };
+
+  findInput.addEventListener('input', () => {
+    applyFind(findInput.value, { scroll: true });
+  });
+  findInput.addEventListener('keydown', (e) => {
+    if (isImeComposing(e)) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      stepFind(e.shiftKey ? -1 : 1);
+    } else if (e.key === 'Escape' && findInput.value) {
+      e.preventDefault();
+      e.stopPropagation();
+      findInput.value = '';
+      applyFind('', { scroll: false });
+    }
+  });
+  findPrevBtn.addEventListener('click', () => stepFind(-1));
+  findNextBtn.addEventListener('click', () => stepFind(1));
+
+  const appendExtraText = (chunk) => {
+    rawText += chunk;
+    if (findQuery) {
+      applyFind(findQuery, { keepIndex: true, scroll: false });
+    } else {
+      code.appendChild(document.createTextNode(chunk));
+    }
   };
 
   let cursor = preview.nextCursor;
@@ -552,6 +735,8 @@ function renderQuickLookText(container, preview, item, seq, { forcePlain = false
     status.textContent = formatProgress(preview);
     toolbar.appendChild(button);
     toolbar.appendChild(status);
+    toolbar.appendChild(wrapBtn);
+    toolbar.appendChild(findGroup);
     if (hasTextContent) toolbar.appendChild(makeCopyBtn());
     container.appendChild(toolbar);
     button.addEventListener('click', async () => {
@@ -559,7 +744,7 @@ function renderQuickLookText(container, preview, item, seq, { forcePlain = false
       pending = true;
       button.setAttribute('aria-disabled', 'true');
       status.textContent = '正在读取下一段…';
-      const isCurrent = () => seq === quickLookReqSeq && state.quickLookItem === item && el.quickLookDialog.open;
+      const isCurrent = () => sessionSeq === quickLookSessionSeq && state.quickLookItem === item && isQuickLookActive();
       try {
         const res = await rpc.callServerTool('preview_file_content', { path: item.path, cursor });
         if (!isCurrent()) return;
@@ -567,7 +752,10 @@ function renderQuickLookText(container, preview, item, seq, { forcePlain = false
         if (page?.kind !== 'text' || typeof page.text !== 'string' || page.nextCursor === cursor) {
           throw new Error(page?.reason || res?.content?.find((part) => part.type === 'text')?.text || '无法读取后续内容');
         }
-        appendText(page.text);
+        appendExtraText(page.text);
+        if (rawText && !toolbar.querySelector('.ql-text-copy')) {
+          toolbar.appendChild(makeCopyBtn());
+        }
         cursor = page.nextCursor;
         status.textContent = formatProgress(page);
       } catch (err) {
@@ -582,10 +770,10 @@ function renderQuickLookText(container, preview, item, seq, { forcePlain = false
             const wasFocused = document.activeElement === button;
             button.style.display = 'none';
             button.disabled = true;
-            if ((wasFocused || isFocusLost()) && el.quickLookDialog.open) {
+            if ((wasFocused || isFocusLost()) && isQuickLookActive()) {
               const copyBtnEl = toolbar.querySelector('.ql-text-copy');
               if (!focusIfAvailable(copyBtnEl)) {
-                focusIfAvailable(el.quickLookDialog);
+                focusIfAvailable(getQuickLookFocusHost());
               }
             }
           }
@@ -599,6 +787,8 @@ function renderQuickLookText(container, preview, item, seq, { forcePlain = false
     status.className = 'ql-text-status';
     status.textContent = `文件较大（${formatSize(preview.meta?.size)}），仅预览前 128 KB（约 ${preview.lineCount} 行）`;
     toolbar.appendChild(status);
+    toolbar.appendChild(wrapBtn);
+    toolbar.appendChild(findGroup);
     if (hasTextContent) toolbar.appendChild(makeCopyBtn());
     container.appendChild(toolbar);
   } else if (hasTextContent) {
@@ -610,18 +800,23 @@ function renderQuickLookText(container, preview, item, seq, { forcePlain = false
       status.textContent = `共 ${preview.lineCount} 行`;
       toolbar.appendChild(status);
     }
+    toolbar.appendChild(wrapBtn);
+    toolbar.appendChild(findGroup);
     toolbar.appendChild(makeCopyBtn());
     container.appendChild(toolbar);
   }
   container.appendChild(pre);
 }
 
-function renderQuickLookBody(preview, item, seq) {
+function renderQuickLookBody(preview, item, seq, sessionSeq = seq) {
   const meta = preview.meta || {};
   setQuickLookHeader(
     meta.name || meta.path || '快速预览',
     preview.kind === 'directory' ? '文件夹' : (meta.ext || '文件')
   );
+  if (el.quickLookDialog) {
+    el.quickLookDialog.classList.toggle('is-compact', preview.kind !== 'image' && preview.kind !== 'text');
+  }
 
   el.qlBody.replaceChildren();
   cleanupQuickLookZoomPan();
@@ -635,7 +830,7 @@ function renderQuickLookBody(preview, item, seq) {
     activeQuickLookZoomPan = mounted.controller;
     mountedImg = mounted.img;
   } else if (preview.kind === 'text') {
-    renderQuickLookText(el.qlBody, preview, item, seq);
+    renderQuickLookText(el.qlBody, preview, item, seq, { sessionSeq });
   } else {
     const info = document.createElement('div');
     info.className = 'ql-placeholder ql-content-enter';
@@ -647,20 +842,30 @@ function renderQuickLookBody(preview, item, seq) {
 
   const extraParts = preview.width && preview.height ? [`${preview.width}×${preview.height}`] : [];
   renderQuickLookMeta(meta, extraParts);
-  if (mountedImg && (preview.width == null || preview.height == null)) {
-    const applyNaturalDimensions = () => {
-      if (seq !== quickLookReqSeq || state.quickLookItem !== item || !el.quickLookDialog.open) return;
+  if (mountedImg) {
+    const needsMetaDims = preview.width == null || preview.height == null;
+    const applyImageLoadState = () => {
+      if (sessionSeq !== quickLookSessionSeq || state.quickLookItem !== item || !isQuickLookActive()) return;
       if (mountedImg.isConnected === false) return;
       const w = Number(mountedImg.naturalWidth);
       const h = Number(mountedImg.naturalHeight);
       if (w > 0 && h > 0) {
-        renderQuickLookMeta(meta, [`${w}×${h}`]);
+        if (needsMetaDims) {
+          renderQuickLookMeta(meta, [`${w}×${h}`]);
+        }
+        const natScale = Math.max(
+          w / Math.max(1, mountedImg.clientWidth || 1),
+          h / Math.max(1, mountedImg.clientHeight || 1)
+        );
+        if (Number.isFinite(natScale) && natScale > 0) {
+          activeQuickLookZoomPan?.setMaxScale?.(Math.max(4, Math.min(12, natScale)));
+        }
       }
     };
     if (mountedImg.complete && mountedImg.naturalWidth > 0 && mountedImg.naturalHeight > 0) {
-      applyNaturalDimensions();
+      applyImageLoadState();
     } else {
-      mountedImg.addEventListener('load', applyNaturalDimensions, { once: true });
+      mountedImg.addEventListener('load', applyImageLoadState, { once: true });
     }
   }
   consumeQuickLookDirEnter();
@@ -674,7 +879,7 @@ function openBrowserItemDefault(item, rowEl) {
   }
 }
 
-function createBrowserRow(item, isDirMode, { eagerActions = true } = {}) {
+function createBrowserRow(item, isDirMode, { eagerActions = true, isGridView = false, pendingThumbs = null } = {}) {
   const isSelected = state.selectedPaths.has(normalizeUiPath(item.path));
   const isCurrent = Boolean(state.selectedPath && samePath(state.selectedPath, item.path));
   const isRenaming = isDirMode && Boolean(state.renamingPath && samePath(state.renamingPath, item.path));
@@ -682,7 +887,8 @@ function createBrowserRow(item, isDirMode, { eagerActions = true } = {}) {
   row.className =
     'file-row' +
     (item.isDirectory ? ' is-dir' : '') +
-    (isSelected ? ' selected' : '');
+    (isSelected ? ' selected' : '') +
+    (isGridView ? ' is-grid-tile' : '');
   if (isCurrent) row.setAttribute('aria-current', 'true');
   row.dataset.path = item.path;
   row.title = `${item.path}\n右键打开快捷菜单 · Space 快速预览`;
@@ -691,7 +897,31 @@ function createBrowserRow(item, isDirMode, { eagerActions = true } = {}) {
   icon.className = 'file-icon ui-icon';
   icon.dataset.icon = getIconName(item);
   icon.setAttribute('aria-hidden', 'true');
-  row.appendChild(icon);
+
+  if (isGridView) {
+    const thumbBox = document.createElement('div');
+    thumbBox.className = 'grid-thumb-box';
+    thumbBox.appendChild(icon);
+    if (isImageFile(item) && !item.isBrokenLink && item.exists !== false) {
+      const thumbImg = document.createElement('img');
+      thumbImg.className = 'grid-thumb-img';
+      thumbImg.setAttribute('alt', '');
+      thumbImg.setAttribute('loading', 'lazy');
+      const cacheKey = getGridThumbCacheKey(item);
+      thumbImg.dataset.thumbKey = cacheKey;
+      thumbBox.appendChild(thumbImg);
+      const cached = getCachedGridThumb(cacheKey);
+      if (cached) {
+        thumbImg.dataset.thumbLoaded = '1';
+        applyGridThumbImg(thumbImg, cached);
+      } else if (Array.isArray(pendingThumbs)) {
+        pendingThumbs.push({ img: thumbImg, item });
+      }
+    }
+    row.appendChild(thumbBox);
+  } else {
+    row.appendChild(icon);
+  }
 
   const main = document.createElement('div');
   main.className = 'file-main';
@@ -807,6 +1037,8 @@ function renderList() {
   const listFocusSnapshot = captureListFocus(container, '.file-row');
 
   const isDirMode = state.mode === 'directory';
+  const isGridView = isDirMode && state.prefs.browserViewMode === 'grid';
+  container.classList.toggle('is-grid-view', isGridView);
   const items = getCurrentItems();
 
   const countScope = `${state.mode}:${isDirMode ? normalizeUiPath(state.currentPath) : 'artifacts'}`;
@@ -890,11 +1122,16 @@ function renderList() {
   resetBrowserListIndex();
   isLazyRowActionsMode = items.length > LAZY_ROW_ACTIONS_THRESHOLD;
   const currentKey = state.selectedPath ? normalizeUiPath(state.selectedPath) : null;
+  const pendingThumbs = isGridView ? [] : null;
   const frag = document.createDocumentFragment();
   for (const item of items) {
     const key = normalizeUiPath(item.path);
     itemByKey.set(key, item);
-    const row = createBrowserRow(item, isDirMode, { eagerActions: !isLazyRowActionsMode });
+    const row = createBrowserRow(item, isDirMode, {
+      eagerActions: !isLazyRowActionsMode,
+      isGridView,
+      pendingThumbs,
+    });
     rowByKey.set(key, row);
     if (state.selectedPaths.has(key)) renderedSelectedKeys.add(key);
     if (currentKey && key === currentKey) renderedCurrentKey = key;
@@ -904,6 +1141,36 @@ function renderList() {
   container.classList.toggle('is-multi-select', state.selectedPaths.size > 1);
   syncRowActionsTabindex();
   container.scrollTop = prevScrollTop;
+
+  if (isGridView && pendingThumbs && pendingThumbs.length > 0) {
+    const gen = gridThumbGen;
+    const IO = typeof IntersectionObserver !== 'undefined'
+      ? IntersectionObserver
+      : typeof window !== 'undefined' ? window.IntersectionObserver : undefined;
+    if (typeof IO === 'function') {
+      const targetMap = new Map();
+      gridThumbTargetMap = targetMap;
+      gridThumbObserver = new IO((entries) => {
+        if (gen !== gridThumbGen) return;
+        for (const entry of entries) {
+          if (!entry || !entry.isIntersecting) continue;
+          const rec = targetMap.get(entry.target);
+          if (!rec) continue;
+          targetMap.delete(entry.target);
+          gridThumbObserver?.unobserve?.(entry.target);
+          requestGridThumb(rec.img, rec.item, gen);
+        }
+      }, { root: container, rootMargin: '120px' });
+      for (const rec of pendingThumbs) {
+        targetMap.set(rec.img, rec);
+        gridThumbObserver.observe(rec.img);
+      }
+    } else {
+      for (const rec of pendingThumbs.slice(0, GRID_THUMB_FALLBACK_LIMIT)) {
+        requestGridThumb(rec.img, rec.item, gen);
+      }
+    }
+  }
 
   if (listFocusSnapshot && !state.renamingPath && !isAnyModalOpen()) {
     restoreListFocus(container, listFocusSnapshot, {

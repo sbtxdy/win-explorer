@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isImageExt, readImagePreviewDataUrl } from '../file-preview.mjs';
 import { isRemoteOrNetworkPath } from '../fs-browse.mjs';
-import { QUESTION_URI, parsePathReferenceLexical, pathExistsAsync } from '../paths.mjs';
+import { QUESTION_URI, parsePathReferenceLexical, pathExistsAsync, pathKey } from '../paths.mjs';
 import {
   MAX_CARD_ATTACHMENTS,
   PASTED_IMAGE_RECENT_GRACE_MS,
@@ -154,6 +154,51 @@ function resolveAttachmentDrives(answers, extraFiles, shell) {
   return resolveDrivesForPaths(paths, shell);
 }
 
+function normalizeAnswerForDiff(ans) {
+  if (!ans || typeof ans !== 'object') return null;
+  const selected = Array.isArray(ans.selected) ? ans.selected.map((v) => String(v)) : [];
+  const custom = typeof ans.custom === 'string' ? ans.custom : '';
+  const text = typeof ans.text === 'string' ? ans.text : '';
+  const files = Array.isArray(ans.files)
+    ? ans.files.map((f) => pathKey(typeof f === 'string' ? f : (f?.path || ''))).filter(Boolean)
+    : [];
+  return { selected, custom, text, files };
+}
+
+function sameStringSet(a, b) {
+  const setA = new Set(a);
+  const setB = new Set(b);
+  if (setA.size !== setB.size) return false;
+  for (const v of setA) {
+    if (!setB.has(v)) return false;
+  }
+  return true;
+}
+
+function computeChangedQuestionIds(card, prevAnswers, nextAnswers) {
+  const changedIds = new Set();
+  const prevMap = prevAnswers && typeof prevAnswers === 'object' ? prevAnswers : {};
+  const nextMap = nextAnswers && typeof nextAnswers === 'object' ? nextAnswers : {};
+  for (const q of card?.questions || []) {
+    const qId = typeof q?.id === 'string' ? q.id : '';
+    if (!qId) continue;
+    const prevNorm = normalizeAnswerForDiff(Object.hasOwn(prevMap, qId) ? prevMap[qId] : null);
+    const nextNorm = normalizeAnswerForDiff(Object.hasOwn(nextMap, qId) ? nextMap[qId] : null);
+    if (!prevNorm && !nextNorm) continue;
+    if (
+      !prevNorm ||
+      !nextNorm ||
+      prevNorm.custom !== nextNorm.custom ||
+      prevNorm.text !== nextNorm.text ||
+      !sameStringSet(prevNorm.selected, nextNorm.selected) ||
+      !sameStringSet(prevNorm.files, nextNorm.files)
+    ) {
+      changedIds.add(qId);
+    }
+  }
+  return changedIds;
+}
+
 function submissionResult(submission, alreadySubmitted = false) {
   return {
     content: [{ type: 'text', text: alreadySubmitted ? '该卡片已有回答记录' : '回答已处理' }],
@@ -204,13 +249,32 @@ export async function handleSubmitQuestionAnswer(args, { questionStore, shell } 
   });
   if (!validated.ok) return errorResult(validated.error);
 
+  const hadPriorDelivery = Boolean(
+    previous && (previous.deliveredVia !== 'failed' || previous.hadPriorDelivery === true || previous.isResubmit === true)
+  );
+  const retryingFailedResubmit = Boolean(
+    previous && !args.isResubmit && previous.deliveredVia === 'failed' && previous.isResubmit === true
+  );
+  const isResubmit = Boolean((args.isResubmit && hadPriorDelivery) || retryingFailedResubmit);
+  const baselineAnswers = isResubmit
+    ? (previous.deliveredVia === 'failed' && previous.baselineAnswers ? previous.baselineAnswers : previous.answers)
+    : null;
+  const changedIds = retryingFailedResubmit
+    ? new Set(Array.isArray(previous.changedIds) ? previous.changedIds : [])
+    : (isResubmit ? computeChangedQuestionIds(card, baselineAnswers, validated.answers) : null);
+  const formattedText = isResubmit
+    ? formatAnswerMessage(card, validated.answers, validated.extraFiles, { isResubmit: true, changedIds })
+    : formatAnswerMessage(card, validated.answers, validated.extraFiles);
+
   const submission = {
     answers: validated.answers,
     extraFiles: validated.extraFiles,
-    formattedText: formatAnswerMessage(card, validated.answers, validated.extraFiles),
+    formattedText,
     deliveryId: randomUUID(),
     deliveredVia: 'pending',
     submittedAt: Date.now(),
+    ...(hadPriorDelivery ? { hadPriorDelivery: true } : {}),
+    ...(isResubmit ? { isResubmit: true, changedIds: [...changedIds], baselineAnswers } : {}),
   };
   const saved = questionStore?.saveSubmission(args.cardId, card, submission, (current) =>
     current?.deliveryId === previous?.deliveryId && current?.submittedAt === previous?.submittedAt);
@@ -528,6 +592,7 @@ export const QUESTION_TOOLS = [
           deliveredVia: { type: 'string', enum: ['message', 'context', 'clipboard', 'failed'] },
           messageUnconfirmed: { type: 'boolean' },
           allowOverwrite: { type: 'boolean' },
+          isResubmit: { type: 'boolean', description: '是否为修改重填提交' },
           cardSnapshot: { type: 'object' },
         },
         required: ['cardId', 'phase'],

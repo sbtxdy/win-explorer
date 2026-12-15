@@ -734,3 +734,50 @@ test('Liquid Glass SVG refraction engine is removed while pure CSS glass tokens 
   assert.match(themeCss, /--glass-specular-rim\s*:/);
   assert.match(themeCss, /backdrop-filter:\s*var\(--glass-blur\)/);
 });
+
+test('WinExplorerZoomPan.attachZoomPanSurface setMaxScale lifts zoom cap above 4x and clamps active scale when lowered', () => {
+  const { dom, zoomPan } = loadZoomPanModule();
+  const vp = dom.document.createElement('div');
+  vp.clientWidth = 400;
+  vp.clientHeight = 300;
+  vp.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 300 });
+  const img = dom.document.createElement('img');
+  img.offsetWidth = 300;
+  img.offsetHeight = 200;
+  vp.appendChild(img);
+
+  const ctrl = zoomPan.attachZoomPanSurface(vp, img, {
+    minScale: 1,
+    maxScale: 4,
+    showHud: true,
+  });
+
+  // Initial ceiling clamps at 4x.
+  ctrl.setZoom(6);
+  assert.equal(ctrl.getState().scale, 4);
+
+  // Raising ceiling via setMaxScale allows zooming above 4x.
+  ctrl.setMaxScale(8);
+  ctrl.setZoom(6.5);
+  assert.equal(ctrl.getState().scale, 6.5);
+  assert.match(vp.querySelector('.zoom-hud').textContent, /^650%/);
+
+  // Invalid setMaxScale inputs are ignored.
+  ctrl.setMaxScale(NaN);
+  ctrl.setMaxScale(0.5);
+  ctrl.setMaxScale('2');
+  assert.equal(ctrl.getState().scale, 6.5);
+
+  // Lowering ceiling below current scale immediately clamps active scale and updates transform/HUD.
+  ctrl.setMaxScale(2.5);
+  assert.equal(ctrl.getState().scale, 2.5);
+  assert.ok(img.style.transform.includes('scale(2.5)'));
+  assert.match(vp.querySelector('.zoom-hud').textContent, /^250%/);
+
+  // Early-return no-op controller also exposes setMaxScale safely.
+  const noopCtrl = zoomPan.attachZoomPanSurface(null, null);
+  assert.equal(typeof noopCtrl.setMaxScale, 'function');
+  noopCtrl.setMaxScale(10);
+
+  ctrl.destroy();
+});

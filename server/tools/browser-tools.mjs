@@ -24,7 +24,13 @@ import {
   inspectPastedImagesCache,
   prunePastedImages,
 } from '../questions.mjs';
-import { MAX_PINNED_PATHS, VALID_SORT_BY, VALID_TERMINAL_APPS } from '../state.mjs';
+import {
+  MAX_PINNED_PATHS,
+  VALID_BROWSER_VIEW_MODES,
+  VALID_SORT_BY,
+  VALID_TERMINAL_APPS,
+  clampPreviewPaneWidth,
+} from '../state.mjs';
 import {
   REMOTE_ACTION_TIMEOUT_MS,
   REMOTE_FALLBACK_TIMEOUT_MS,
@@ -232,6 +238,14 @@ const PREF_VALIDATORS = {
   terminalApp: (v) => VALID_TERMINAL_APPS.has(v),
   wtMode: (v) => v === 'new_tab' || v === 'new_window',
   diffWrap: (v) => typeof v === 'boolean',
+  groupByDir: (v) => typeof v === 'boolean',
+  browserViewMode: (v) => VALID_BROWSER_VIEW_MODES.has(v),
+  previewPaneOpen: (v) => typeof v === 'boolean',
+  previewPaneWidth: (v) => typeof v === 'number' && Number.isFinite(v),
+};
+
+const PREF_NORMALIZERS = {
+  previewPaneWidth: clampPreviewPaneWidth,
 };
 
 export async function handleUpdateBrowserPrefs(args, { stateStore, shell, browserService }) {
@@ -271,8 +285,11 @@ export async function handleUpdateBrowserPrefs(args, { stateStore, shell, browse
       draft.pinnedPaths = nextPinned;
     }
     for (const [key, isValid] of Object.entries(PREF_VALIDATORS)) {
-      if (isValid(args[key]) && draft[key] !== args[key]) {
-        draft[key] = args[key];
+      if (!isValid(args[key])) continue;
+      const normalize = PREF_NORMALIZERS[key];
+      const nextValue = normalize ? normalize(args[key]) : args[key];
+      if (draft[key] !== nextValue) {
+        draft[key] = nextValue;
         changed = true;
       }
     }
@@ -661,6 +678,10 @@ export const BROWSER_TOOLS = [
           terminalApp: { type: 'string', enum: ['auto', 'wt', 'pwsh', 'gitbash', 'powershell'] },
           wtMode: { type: 'string', enum: ['new_tab', 'new_window'] },
           diffWrap: { type: 'boolean' },
+          groupByDir: { type: 'boolean' },
+          browserViewMode: { type: 'string', enum: ['list', 'grid'] },
+          previewPaneOpen: { type: 'boolean' },
+          previewPaneWidth: { type: 'integer' },
         },
       },
       _meta: { ui: { visibility: ['app'] } },

@@ -9,9 +9,12 @@ import {
   findDriveByPath,
   getDefaultPathCandidatesAsync,
   isRemoteOrNetworkPath,
+  normalizeEntryLocation,
   readDefaultDirectory,
   readDirectoryEntries,
+  resolveEntryListWithMeta,
   resolveExplicitPath,
+  resolveUniquePathEntries,
 } from '../server/fs-browse.mjs';
 import { buildInlineItems, normalizeStatusBadge } from '../server/inline-card.mjs';
 import { resetRemoteProbeState, samePath } from '../server/paths.mjs';
@@ -1441,4 +1444,103 @@ test('getQuickRoots consumes drives.knownFolders with fallback and assigns 光�
     badge: '光驱',
   });
   assert.equal(isRemoteOrNetworkPath('E:\\setup.exe', drives), false);
+});
+
+test('resolveUniquePathEntries and resolveEntryListWithMeta support dedupeWithLocation without breaking default path-only dedupe', async (t) => {
+  assert.equal(normalizeEntryLocation('#L10'), 'L10');
+  assert.equal(normalizeEntryLocation('  l10  '), 'L10');
+  assert.equal(normalizeEntryLocation('#l10:5-l12:8'), 'L10:5-L12:8');
+  assert.equal(normalizeEntryLocation('   '), '');
+  assert.equal(normalizeEntryLocation('#'), '');
+  assert.equal(normalizeEntryLocation(null), '');
+
+  const dir = useTempDir(t, 'win-explorer-loc-dedupe-');
+  const fileA = path.join(dir, 'a.js');
+  const fileLiteralHash = path.join(dir, 'a.js#L9');
+  fs.writeFileSync(fileA, 'line1\nline2\n', 'utf8');
+  fs.writeFileSync(fileLiteralHash, 'literal filename with #L9\n', 'utf8');
+
+  const getLoc = (entry) => (entry && typeof entry === 'object' && entry.line ? `L${entry.line}` : '');
+
+  // 1) Default dedupeWithLocation=false preserves legacy path-only deduplication.
+  const legacy = await resolveUniquePathEntries([`${fileA}#L10`, `${fileA}#L85`]);
+  assert.equal(legacy.entries.length, 1);
+  assert.equal(legacy.entries[0].location, 'L10');
+
+  // 2) dedupeWithLocation=true retains distinct lines on the same file (both #L suffix and { line } objects).
+  const multiLines = await resolveEntryListWithMeta(
+    [
+      { path: fileA, line: 10 },
+      { path: fileA, line: 85 },
+      `${fileA}#L120`,
+    ],
+    {
+      dedupeWithLocation: true,
+      getLocation: getLoc,
+      mapItem: (meta, resolvedEntry) => ({
+        ...meta,
+        location: resolvedEntry.location || (resolvedEntry.entry?.line ? `L${resolvedEntry.entry.line}` : null),
+      }),
+    }
+  );
+  assert.equal(multiLines.items.length, 3);
+  assert.deepEqual(multiLines.items.map((it) => it.location), ['L10', 'L85', 'L120']);
+
+  // 3) #L10 and { path, line: 10 } merge into 1 entry in either order.
+  const mergedA = await resolveUniquePathEntries(
+    [`${fileA}#L10`, { path: fileA, line: 10 }, `${fileA}#l10`],
+    { dedupeWithLocation: true, getLocation: getLoc }
+  );
+  assert.equal(mergedA.entries.length, 1);
+  assert.equal(mergedA.entries[0].location, 'L10');
+
+  const mergedB = await resolveUniquePathEntries(
+    [{ path: fileA, line: 10 }, `${fileA}#L10`],
+    { dedupeWithLocation: true, getLocation: getLoc }
+  );
+  assert.equal(mergedB.entries.length, 1);
+  assert.equal(mergedB.entries[0].entry.line, 10);
+
+  // 4) Literal on-disk filename "a.js#L9" never collides with ({ path: "a.js", line: 9 }).
+  const isolated = await resolveEntryListWithMeta(
+    [
+      fileLiteralHash,
+      { path: fileA, line: 9 },
+    ],
+    {
+      dedupeWithLocation: true,
+      getLocation: getLoc,
+      mapItem: (meta, resolvedEntry) => ({
+        ...meta,
+        location: resolvedEntry.location || (resolvedEntry.entry?.line ? `L${resolvedEntry.entry.line}` : null),
+      }),
+    }
+  );
+  assert.equal(isolated.items.length, 2);
+  assert.equal(samePath(isolated.items[0].path, fileLiteralHash), true);
+  assert.equal(isolated.items[0].location, null);
+  assert.equal(samePath(isolated.items[1].path, fileA), true);
+  assert.equal(isolated.items[1].location, 'L9');
+
+  // 5) Overflow counting past maxLen accurately deduplicates location-scoped entries.
+  const capped = await resolveUniquePathEntries(
+    [
+      `${fileA}#L1`,
+      `${fileA}#L2`,
+      `${fileA}#L1`,
+      { path: fileA, line: 2 },
+      `${fileA}#L3`,
+      `${fileA}#L4`,
+      { path: fileA, line: 3 },
+      `${fileA}#l4`,
+    ],
+    {
+      maxLen: 2,
+      dedupeWithLocation: true,
+      getLocation: getLoc,
+    }
+  );
+  assert.equal(capped.entries.length, 2);
+  assert.equal(capped.truncated, true);
+  assert.equal(capped.omittedCount, 2);
 });

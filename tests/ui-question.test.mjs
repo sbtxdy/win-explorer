@@ -4176,3 +4176,530 @@ test('question card ignores late saved response from previous card after switchi
   reply(env, draftReqs()[2].id, { structuredContent: { ok: true, saved: true } });
   await flush();
 });
+
+test('WP-2B-3: light Markdown renders pure DOM without XSS, preserves a*b*c, and keeps plain text tag-free', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  answerInitialize(env, { message: {} });
+  await flush();
+
+  emitToolResult(env, {
+    card: {
+      cardId: 'qcard_light_md_01',
+      title: '轻量 Markdown 测试',
+      subtitle: '请阅读 `config.json` 与 **重要说明**\n并注意 *斜体重点* 和 a*b*c 以及 <script>alert(1)</script>',
+      questions: [
+        {
+          id: 'q1',
+          prompt: '是否启用 **热更新** (`HMR`) 与 *安全模式*？',
+          type: 'single',
+          options: [
+            {
+              value: 'a',
+              label: '使用 `fast-path` 与 **默认策略**',
+              hint: '避免误伤 2*3*4\n支持 `*code*` 原始输出',
+            },
+            {
+              value: 'b',
+              label: '纯文本选项无标记',
+              hint: '纯文本说明',
+            },
+          ],
+        },
+      ],
+    },
+    submission: null,
+  });
+  const initReq = env.posted.findLast((m) => m.params?.name === 'get_question_state');
+  reply(env, initReq.id, { structuredContent: { submission: null } });
+  await flush();
+
+  const subtitleEl = env.elements.get('q-subtitle');
+  assert.equal(subtitleEl.querySelector('code.q-inline-code')?.textContent, 'config.json');
+  assert.equal(subtitleEl.querySelector('strong.q-inline-strong')?.textContent, '重要说明');
+  assert.equal(subtitleEl.querySelector('em.q-inline-em')?.textContent, '斜体重点');
+  assert.equal(subtitleEl.querySelectorAll('br').length, 1);
+  assert.equal(subtitleEl.querySelector('script'), null, 'HTML tags must never be parsed as DOM nodes');
+  assert.ok(subtitleEl.textContent.includes('a*b*c'), 'a*b*c must remain plain literal text');
+  assert.ok(subtitleEl.textContent.includes('<script>alert(1)</script>'));
+  assert.equal(subtitleEl.querySelectorAll('em.q-inline-em').length, 1, 'a*b*c must not spawn a second <em>');
+
+  const bodyEl = env.elements.get('q-body');
+  const promptEl = bodyEl.querySelector('.q-prompt');
+  assert.equal(promptEl.querySelector('strong.q-inline-strong')?.textContent, '热更新');
+  assert.equal(promptEl.querySelector('code.q-inline-code')?.textContent, 'HMR');
+  assert.equal(promptEl.querySelector('em.q-inline-em')?.textContent, '安全模式');
+
+  const optBtns = bodyEl.querySelectorAll('.q-opt');
+  const optALabel = optBtns[0].querySelector('.q-opt-label');
+  const optAHint = optBtns[0].querySelector('.q-opt-hint');
+  assert.equal(optALabel.querySelector('code.q-inline-code')?.textContent, 'fast-path');
+  assert.equal(optALabel.querySelector('strong.q-inline-strong')?.textContent, '默认策略');
+  assert.equal(optAHint.querySelectorAll('br').length, 1);
+  assert.equal(optAHint.querySelector('code.q-inline-code')?.textContent, '*code*');
+  assert.equal(optAHint.querySelector('em.q-inline-em'), null, 'asterisks inside code and 2*3*4 must not become <em>');
+  assert.ok(optAHint.textContent.includes('2*3*4'));
+
+  // Plain text without syntax markers must produce zero extra element nodes.
+  const optBLabel = optBtns[1].querySelector('.q-opt-label');
+  const optBHint = optBtns[1].querySelector('.q-opt-hint');
+  assert.equal(optBLabel.textContent, '纯文本选项无标记');
+  assert.equal(optBLabel.querySelectorAll('*').length, 0);
+  assert.equal(optBHint.textContent, '纯文本说明');
+  assert.equal(optBHint.querySelectorAll('*').length, 0);
+});
+
+test('WP-2B-3: single scroll surface keeps sub-chrome in #q-body, #extra-files-bar outside, error states preserve containers, and compact Other toggles .active', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  answerInitialize(env, { message: {} });
+  await flush();
+
+  const body = env.elements.get('q-body');
+  const subtitle = env.elements.get('q-subtitle');
+  const refBar = env.elements.get('ref-files-bar');
+  const navBar = env.elements.get('q-nav-bar');
+  const questionsEl = env.elements.get('q-questions');
+  const extraBar = env.elements.get('extra-files-bar');
+
+  // Verify unified scroll-surface hierarchy.
+  assert.equal(body.contains(subtitle), true);
+  assert.equal(body.contains(refBar), true);
+  assert.equal(body.contains(navBar), true);
+  assert.equal(body.contains(questionsEl), true);
+  assert.equal(body.contains(extraBar), false, '#extra-files-bar must stay outside #q-body');
+
+  // Trigger error state before any card loads -> renders .q-empty inside #q-questions without destroying siblings.
+  emitToolResultParams(env, { isError: true, content: [{ type: 'text', text: '测试加载失败' }] });
+  assert.equal(body.contains(subtitle), true);
+  assert.equal(body.contains(refBar), true);
+  assert.equal(body.contains(navBar), true);
+  assert.equal(body.contains(questionsEl), true);
+  assert.ok(questionsEl.querySelector('.q-empty')?.textContent.includes('测试加载失败'));
+  assert.equal(subtitle.style.display, 'none');
+  assert.equal(refBar.style.display, 'none');
+  assert.equal(navBar.style.display, 'none');
+  assert.equal(extraBar.style.display, 'none');
+
+  // Subsequent valid card renders cleanly into preserved containers.
+  emitToolResult(env, {
+    card: {
+      cardId: 'qcard_single_scroll_01',
+      title: '单滚动面恢复测试',
+      subtitle: '背景说明',
+      files: [{ name: 'a.md', path: 'D:\\repo\\a.md', exists: true, ext: '.md' }],
+      questions: [
+        {
+          id: 'q1',
+          prompt: '选择方向',
+          type: 'single',
+          allowCustom: true,
+          options: [
+            { value: 'a', label: 'A' },
+            { value: 'b', label: 'B' },
+          ],
+        },
+        { id: 'q2', prompt: '补充', type: 'text', optional: true },
+      ],
+    },
+    submission: null,
+  });
+  const initReq = env.posted.findLast((m) => m.params?.name === 'get_question_state');
+  reply(env, initReq.id, { structuredContent: { submission: null } });
+  await flush();
+
+  assert.equal(subtitle.style.display, 'block');
+  assert.equal(refBar.style.display, 'flex');
+  assert.equal(navBar.style.display, 'flex');
+  assert.equal(questionsEl.querySelectorAll('.q-item').length, 2);
+
+  // Compact "其他" option carries .is-custom-opt, starts inactive with no .q-input-box, toggles .active on click.
+  const q1Block = questionsEl.querySelectorAll('.q-item')[0];
+  const customOpt = q1Block.querySelectorAll('.q-opt').find((b) => b.dataset?.optKind === 'custom');
+  assert.ok(customOpt);
+  assert.equal(customOpt.classList.contains('is-custom-opt'), true);
+  assert.equal(customOpt.classList.contains('active'), false);
+  assert.equal(q1Block.querySelector('.q-input-box'), null);
+  customOpt.click();
+  assert.equal(customOpt.classList.contains('active'), true);
+  assert.equal(customOpt.classList.contains('selected'), true);
+  assert.ok(q1Block.querySelector('.q-input-box'));
+  q1Block.querySelectorAll('.q-opt')[0].click();
+  assert.equal(customOpt.classList.contains('active'), false);
+  assert.equal(q1Block.querySelector('.q-input-box'), null);
+
+  // CSS guard: .q-subtitle and .ref-files-bar must not declare nested overflow-y scroll caps.
+  const cssText = fs.readFileSync(path.join(PLUGIN_ROOT, 'ui', 'question', 'question.css'), 'utf8');
+  assert.doesNotMatch(cssText, /\.q-subtitle\s*\{[^}]*overflow-y:\s*auto/s);
+  assert.doesNotMatch(cssText, /\.qcard\[data-height-constrained\]\s*\.q-subtitle\s*\{/);
+  assert.doesNotMatch(cssText, /\.qcard\[data-height-constrained\]\s*\.ref-files-bar/);
+});
+
+test('WP-2B-3: full-recommended submit label, #btn-reset-recommended with undo, #q-nav-bar pills, and 1-9 quick-select guards', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  answerInitialize(env, { message: {}, updateModelContext: {} });
+  await flush();
+
+  const el = (id) => env.elements.get(id);
+  emitToolResult(env, {
+    card: {
+      cardId: 'qcard_rec_nav_keys_01',
+      title: '推荐与快选测试',
+      questions: [
+        {
+          id: 'q1',
+          prompt: '方案一',
+          type: 'single',
+          recommended: 'a',
+          options: [
+            { value: 'a', label: 'A' },
+            { value: 'b', label: 'B' },
+          ],
+        },
+        {
+          id: 'q2',
+          prompt: '方案二',
+          type: 'multi',
+          recommended: ['x'],
+          options: [
+            { value: 'x', label: 'X' },
+            { value: 'y', label: 'Y' },
+          ],
+        },
+        {
+          id: 'q3',
+          prompt: '可选备注',
+          type: 'text',
+          optional: true,
+        },
+      ],
+    },
+    submission: null,
+  });
+  const initReq = env.posted.findLast((m) => m.params?.name === 'get_question_state');
+  reply(env, initReq.id, { structuredContent: { submission: null } });
+  await flush();
+
+  // 1) Initial full-recommended state -> "按推荐提交", #btn-reset-recommended hidden.
+  assert.equal(el('btn-submit').textContent, '按推荐提交');
+  assert.equal(el('btn-reset-recommended').style.display, 'none');
+
+  // 2) #q-nav-bar renders 3 pills with answered states and clicks scroll+focus target question.
+  const navBar = el('q-nav-bar');
+  assert.equal(navBar.style.display, 'flex');
+  const pills = navBar.querySelectorAll('.q-nav-pill');
+  assert.equal(pills.length, 3);
+  assert.equal(pills[0].textContent, '1');
+  assert.equal(pills[0].dataset.qNav, 'q1');
+  assert.equal(pills[0].classList.contains('is-answered'), true);
+  assert.equal(pills[1].classList.contains('is-answered'), true);
+  assert.equal(pills[2].classList.contains('is-answered'), false);
+
+  const blocks = el('q-questions').querySelectorAll('.q-item');
+  let scrolledBlock = null;
+  blocks[2].scrollIntoView = () => {
+    scrolledBlock = blocks[2];
+  };
+  pills[2].click();
+  assert.strictEqual(scrolledBlock, blocks[2]);
+  assert.strictEqual(env.sandbox.document.activeElement, blocks[2].querySelector('.q-textarea'));
+
+  // 3) Modifying text switches submit label to "提交并发送" and shows #btn-reset-recommended; nav pill 3 marks answered.
+  const q3Ta = blocks[2].querySelector('.q-textarea');
+  q3Ta.value = '我的补充';
+  q3Ta.dispatch('input');
+  assert.equal(el('btn-submit').textContent, '提交并发送');
+  assert.equal(el('btn-reset-recommended').style.display, 'inline-flex');
+  assert.equal(navBar.querySelectorAll('.q-nav-pill')[2].classList.contains('is-answered'), true);
+
+  // 4) Clicking #btn-reset-recommended restores recommendations and offers Undo in #status-bar.
+  el('btn-reset-recommended').click();
+  assert.equal(el('btn-submit').textContent, '按推荐提交');
+  assert.equal(el('btn-reset-recommended').style.display, 'none');
+  assert.equal(blocks[2].querySelector('.q-textarea').value, '');
+  assert.match(el('status-bar').textContent, /已恢复推荐选项/);
+  const undoBtn = el('status-bar').querySelector('.status-bar-action');
+  assert.equal(undoBtn?.textContent, '撤销');
+  undoBtn.click();
+  assert.equal(blocks[2].querySelector('.q-textarea').value, '我的补充');
+  assert.equal(el('btn-submit').textContent, '提交并发送');
+  assert.equal(el('btn-reset-recommended').style.display, 'inline-flex');
+
+  // 5) Number keys 1-9 quick-select + guards.
+  // Focused inside textarea -> digit ignored.
+  q3Ta.focus();
+  let preventedInTa = false;
+  env.emitWindowEvent('keydown', { key: '2', target: q3Ta, preventDefault() { preventedInTa = true; } });
+  assert.equal(preventedInTa, false);
+  assert.equal(blocks[0].querySelectorAll('.q-opt')[1].classList.contains('selected'), false);
+
+  // Focused on Q2 option -> pressing '2' toggles Q2's 2nd preset option (y), NOT Q1.
+  const q2Opts = blocks[1].querySelectorAll('.q-opt');
+  q2Opts[0].focus();
+  let preventedQ2 = false;
+  env.emitWindowEvent('keydown', { key: '2', target: q2Opts[0], preventDefault() { preventedQ2 = true; } });
+  assert.equal(preventedQ2, true);
+  assert.equal(q2Opts[1].classList.contains('selected'), true);
+  assert.equal(blocks[0].querySelectorAll('.q-opt')[1].classList.contains('selected'), false);
+
+  // Pressing '3' on 2-preset Q2 (where 3rd button is "其他") must NOT open "其他".
+  let preventedCustom = false;
+  env.emitWindowEvent('keydown', { key: '3', target: q2Opts[0], preventDefault() { preventedCustom = true; } });
+  assert.equal(preventedCustom, false);
+  assert.equal(q2Opts[2].classList.contains('selected'), false);
+
+  // Modifier key / IME / repeat guards -> ignored.
+  let preventedMod = false;
+  env.emitWindowEvent('keydown', { key: '1', ctrlKey: true, target: q2Opts[0], preventDefault() { preventedMod = true; } });
+  env.emitWindowEvent('keydown', { key: '1', isComposing: true, target: q2Opts[0], preventDefault() { preventedMod = true; } });
+  env.emitWindowEvent('keydown', { key: '1', repeat: true, target: q2Opts[0], preventDefault() { preventedMod = true; } });
+  assert.equal(preventedMod, false);
+  assert.equal(q2Opts[0].classList.contains('selected'), true, 'guarded keys must not toggle Q2 option 1');
+
+  // Body focused with all choice Qs answered -> picks first choice Q (q1) and selects preset 2.
+  env.sandbox.document.activeElement = env.sandbox.document.body;
+  let preventedBody = false;
+  env.emitWindowEvent('keydown', { key: '2', target: env.sandbox.document.body, preventDefault() { preventedBody = true; } });
+  assert.equal(preventedBody, true);
+  assert.equal(blocks[0].querySelectorAll('.q-opt')[1].classList.contains('selected'), true);
+});
+
+test('WP-2B-3: Lightbox supports multi-image navigation, 2-up side-by-side compare with zoom disabled, and clean close reset', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  answerInitialize(env, { message: {} });
+  await flush();
+
+  const el = (id) => env.elements.get(id);
+  const img1 = { name: 'before.png', path: 'D:\\imgs\\before.png', exists: true, size: 1024, ext: '.png' };
+  const img2 = { name: 'after.png', path: 'D:\\imgs\\after.png', exists: true, size: 2048, ext: '.png' };
+  const img3 = { name: 'diff.png', path: 'D:\\imgs\\diff.png', exists: true, size: 3072, ext: '.png' };
+
+  emitToolResult(env, {
+    card: {
+      cardId: 'qcard_lb_multi_01',
+      title: '多图灯箱与并排对比',
+      files: [img1, img2],
+      questions: [{ id: 'q1', prompt: '确认截图', type: 'text' }],
+    },
+    draft: {
+      answers: { q1: { text: '', files: [img2, img3] } }, // img2 duplicated -> deduped to 3 images total
+      extraFiles: [],
+    },
+    submission: null,
+  });
+  const initReq = env.posted.findLast((m) => m.params?.name === 'get_question_state');
+  reply(env, initReq.id, { structuredContent: { submission: null } });
+  await flush();
+
+  // Fail thumbnail requests so we test clean hi-res transitions.
+  for (const req of env.posted.filter((m) => m.params?.name === 'get_image_preview')) {
+    reply(env, req.id, { isError: true, content: [{ type: 'text', text: 'skip thumb' }] });
+  }
+  await flush();
+
+  // Open lightbox from first reference image chip.
+  el('ref-files-list').querySelector('.file-chip-thumb-btn').click();
+  const lightbox = el('img-lightbox');
+  const lbBody = el('img-lightbox-body');
+  const lbImg = el('img-lightbox-img');
+  const lbImgB = el('img-lightbox-img-b');
+  const lbComparePane = el('img-lightbox-compare-pane');
+  const lbNav = el('img-lightbox-nav');
+  const lbPos = el('img-lightbox-pos');
+  const btnCompare = el('btn-lightbox-compare');
+
+  assert.equal(lightbox.open, true);
+  assert.equal(lbNav.style.display, 'inline-flex');
+  assert.equal(btnCompare.style.display, 'inline-flex');
+  assert.equal(btnCompare.getAttribute('aria-pressed'), 'false');
+  assert.equal(lbPos.textContent, '1 / 3');
+  assert.equal(el('img-lightbox-title').textContent, 'before.png');
+
+  const hiReq1 = env.posted.filter((m) => m.params?.name === 'get_image_preview').at(-1);
+  assert.equal(hiReq1.params.arguments.path, img1.path);
+  reply(env, hiReq1.id, {
+    structuredContent: { ok: true, dataUrl: 'data:image/png;base64,IMG1', origWidth: 2400, origHeight: 1200 },
+  });
+  await flush();
+  assert.equal(lbImg.src, 'data:image/png;base64,IMG1');
+
+  // Zoom in single mode, then press ArrowRight -> resets zoom and advances to img2 (2 / 3).
+  lbImg.dispatch('click', { clientX: 100, clientY: 100 });
+  assert.equal(lbBody.classList.contains('is-zoomed'), true);
+  lightbox.dispatch('keydown', { key: 'ArrowRight', target: lightbox, preventDefault() {}, stopPropagation() {} });
+  assert.equal(lbBody.classList.contains('is-zoomed'), false, 'switching image must reset zoom');
+  assert.equal(lbPos.textContent, '2 / 3');
+  assert.equal(el('img-lightbox-title').textContent, 'after.png');
+
+  const hiReq2 = env.posted.filter((m) => m.params?.name === 'get_image_preview').at(-1);
+  assert.equal(hiReq2.params.arguments.path, img2.path);
+  reply(env, hiReq2.id, {
+    structuredContent: { ok: true, dataUrl: 'data:image/png;base64,IMG2', origWidth: 1600, origHeight: 900 },
+  });
+  await flush();
+
+  // Toggle 2-up compare mode -> parallel loads img2 (idx 1) + img3 (idx 2), disables zoom, updates labels.
+  const reqsBeforeCompare = env.posted.filter((m) => m.params?.name === 'get_image_preview').length;
+  btnCompare.click();
+  assert.equal(btnCompare.getAttribute('aria-pressed'), 'true');
+  assert.equal(lightbox.classList.contains('is-comparing'), true);
+  assert.equal(lbBody.classList.contains('is-comparing'), true);
+  assert.notEqual(lbComparePane.style.display, 'none');
+  assert.match(el('img-lightbox-label-a').textContent, /after\.png/);
+  assert.match(el('img-lightbox-label-b').textContent, /diff\.png/);
+
+  // Zoom must be disabled in 2-up compare mode.
+  lbImg.dispatch('click', { clientX: 100, clientY: 100 });
+  assert.equal(lbBody.classList.contains('is-zoomed'), false, 'zoom must be disabled in 2-up compare mode');
+
+  const compareReqs = env.posted.filter((m) => m.params?.name === 'get_image_preview').slice(reqsBeforeCompare);
+  assert.equal(compareReqs.length, 2, '2-up compare must fetch both images in parallel');
+  assert.equal(compareReqs[0].params.arguments.path, img2.path);
+  assert.equal(compareReqs[1].params.arguments.path, img3.path);
+  reply(env, compareReqs[0].id, {
+    structuredContent: { ok: true, dataUrl: 'data:image/png;base64,CMP_A', origWidth: 1600, origHeight: 900 },
+  });
+  reply(env, compareReqs[1].id, {
+    structuredContent: { ok: true, dataUrl: 'data:image/png;base64,CMP_B', origWidth: 1600, origHeight: 900 },
+  });
+  await flush();
+  assert.equal(lbImg.src, 'data:image/png;base64,CMP_A');
+  assert.equal(lbImgB.src, 'data:image/png;base64,CMP_B');
+  assert.equal(lbImgB.style.display, 'block');
+
+  // ArrowLeft wraps back to idx 0 (before.png vs after.png).
+  lightbox.dispatch('keydown', { key: 'ArrowLeft', target: lightbox, preventDefault() {}, stopPropagation() {} });
+  assert.equal(lbPos.textContent, '1 / 3');
+  assert.match(el('img-lightbox-label-a').textContent, /before\.png/);
+  assert.match(el('img-lightbox-label-b').textContent, /after\.png/);
+
+  // Closing lightbox resets compare mode and clears secondary image.
+  el('btn-lightbox-close').click();
+  assert.equal(lightbox.open, false);
+  assert.equal(lightbox.classList.contains('is-comparing'), false);
+  assert.equal(lbBody.classList.contains('is-comparing'), false);
+  assert.equal(btnCompare.getAttribute('aria-pressed'), 'false');
+  assert.equal(lbComparePane.style.display, 'none');
+  assert.equal(lbImgB.getAttribute('src'), null);
+  assert.equal(lbImgB.style.display, 'none');
+});
+
+test('WP-2B-3: #q-nav-bar syncs .is-invalid on validation, and prepare sends isResubmit=true on edit-resubmit vs false on retry', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  answerInitialize(env, { message: {} });
+  await flush();
+
+  const el = (id) => env.elements.get(id);
+  emitToolResult(env, {
+    card: {
+      cardId: 'qcard_nav_invalid_resubmit_01',
+      title: '校验胶囊与重填标志',
+      questions: [
+        {
+          id: 'q1',
+          prompt: '必选一',
+          type: 'single',
+          options: [
+            { value: 'a', label: 'A' },
+            { value: 'b', label: 'B' },
+          ],
+        },
+        {
+          id: 'q2',
+          prompt: '必填二',
+          type: 'text',
+        },
+      ],
+    },
+    submission: null,
+  });
+  const initReq = env.posted.findLast((m) => m.params?.name === 'get_question_state');
+  reply(env, initReq.id, { structuredContent: { submission: null } });
+  await flush();
+
+  // Submitting empty triggers .is-invalid on both nav pills; answering q2 clears only pill 2.
+  el('btn-submit').click();
+  const pills = el('q-nav-bar').querySelectorAll('.q-nav-pill');
+  assert.equal(pills[0].classList.contains('is-invalid'), true);
+  assert.equal(pills[1].classList.contains('is-invalid'), true);
+
+  const q2Ta = el('q-questions').querySelector('.q-textarea');
+  q2Ta.value = '初版';
+  q2Ta.dispatch('input');
+  assert.equal(pills[0].classList.contains('is-invalid'), true);
+  assert.equal(pills[1].classList.contains('is-invalid'), false);
+  assert.equal(pills[1].classList.contains('is-answered'), true);
+
+  el('q-questions').querySelector('.q-opt').click();
+  assert.equal(pills[0].classList.contains('is-invalid'), false);
+  assert.equal(pills[0].classList.contains('is-answered'), true);
+
+  // Initial submit -> prepare carries isResubmit: false; fail delivery so retry button appears.
+  el('btn-submit').click();
+  const prep1 = env.posted.findLast((m) => m.params?.name === 'submit_question_answer');
+  assert.equal(prep1.params.arguments.phase, 'prepare');
+  assert.equal(prep1.params.arguments.isResubmit, false);
+  reply(env, prep1.id, {
+    structuredContent: {
+      ok: true,
+      alreadySubmitted: false,
+      formattedText: '初版回答',
+      submission: {
+        deliveryId: 'd-init-1',
+        deliveredVia: 'pending',
+        answers: { q1: { selected: ['a'] }, q2: { text: '初版', files: [] } },
+        extraFiles: [],
+        formattedText: '初版回答',
+      },
+    },
+  });
+  await flush();
+  reply(env, env.posted.findLast((m) => m.method === 'ui/message').id, { isError: true });
+  await flush();
+  reply(env, env.posted.findLast((m) => m.params?.name === 'copy_text_to_clipboard').id, { isError: true });
+  await flush();
+  const commit1 = env.posted.findLast((m) => m.params?.name === 'submit_question_answer');
+  reply(env, commit1.id, {
+    structuredContent: {
+      submission: {
+        deliveryId: 'd-init-1',
+        deliveredVia: 'failed',
+        answers: { q1: { selected: ['a'] }, q2: { text: '初版', files: [] } },
+        extraFiles: [],
+        formattedText: '初版回答',
+      },
+    },
+  });
+  await flush();
+
+  // Retry failed send -> allowOverwrite: true, isResubmit: false.
+  el('btn-retry-delivery').click();
+  const prepRetry = env.posted.findLast((m) => m.params?.name === 'submit_question_answer');
+  assert.equal(prepRetry.params.arguments.phase, 'prepare');
+  assert.equal(prepRetry.params.arguments.allowOverwrite, true);
+  assert.equal(prepRetry.params.arguments.isResubmit, false);
+  reply(env, prepRetry.id, {
+    structuredContent: {
+      ok: true,
+      alreadySubmitted: false,
+      formattedText: '初版回答',
+      submission: {
+        deliveryId: 'd-retry-2',
+        deliveredVia: 'pending',
+        answers: { q1: { selected: ['a'] }, q2: { text: '初版', files: [] } },
+        extraFiles: [],
+        formattedText: '初版回答',
+      },
+    },
+  });
+  await flush();
+  reply(env, env.posted.findLast((m) => m.method === 'ui/message').id, {});
+  await flush();
+  await acknowledgeCommit(env, { q1: { selected: ['a'] }, q2: { text: '初版', files: [] } }, '初版回答');
+
+  // Edit-resubmit -> allowOverwrite: true, isResubmit: true.
+  el('btn-edit-answer').click();
+  el('btn-submit').click();
+  const prepEdit = env.posted.findLast((m) => m.params?.name === 'submit_question_answer');
+  assert.equal(prepEdit.params.arguments.phase, 'prepare');
+  assert.equal(prepEdit.params.arguments.allowOverwrite, true);
+  assert.equal(prepEdit.params.arguments.isResubmit, true);
+});

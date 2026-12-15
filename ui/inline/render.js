@@ -172,12 +172,13 @@ function renderCollapseBar(hasOverflow, totalAll, limit) {
 }
 
 function createInlineRow(item, { grouped = false } = {}) {
+  const itemKey = inlineItemKey(item);
   const exists = item.exists !== false;
   const broken = Boolean(item.isBrokenLink);
   const canOpenParent = !exists && item.parentDir && item.parentExists !== false;
-  const isChecked = state.checkedPaths.has(normalizeUiPath(item.path));
+  const isChecked = state.checkedPaths.has(itemKey);
   const isDeleted = item.status?.key === 'deleted' || !exists;
-  const isSelected = samePath(state.selectedPath, item.path);
+  const isSelected = Boolean(state.selectedPath && state.selectedPath === itemKey);
   const row = document.createElement('div');
   row.className =
     'row' +
@@ -186,6 +187,7 @@ function createInlineRow(item, { grouped = false } = {}) {
     (isDeleted ? ' is-deleted' : '');
   if (isSelected) row.setAttribute('aria-current', 'true');
   row.dataset.path = item.path;
+  row.dataset.itemKey = itemKey;
   const mtimeFull = exists && item.mtimeMs ? `\n修改时间：${formatFullTime(item.mtimeMs)}` : '';
   const sizeLine = !item.isDirectory && exists && !broken ? ` · ${formatSize(item.size)}` : '';
   row.title = !exists
@@ -214,9 +216,9 @@ function createInlineRow(item, { grouped = false } = {}) {
     const useRange = checkShiftPending;
     checkShiftPending = false;
     if (useRange) {
-      applyInlineRangeCheck(item.path, check.checked);
+      applyInlineRangeCheck(itemKey, check.checked);
     } else {
-      toggleCheckedPath(item.path);
+      toggleCheckedPath(itemKey);
     }
     syncInlineCheckedUi();
   });
@@ -390,18 +392,18 @@ function createInlineRow(item, { grouped = false } = {}) {
     ctxMenu.close();
     if (e.shiftKey) {
       e.preventDefault();
-      const desired = !state.checkedPaths.has(normalizeUiPath(item.path));
-      applyInlineRangeCheck(item.path, desired);
+      const desired = !state.checkedPaths.has(itemKey);
+      applyInlineRangeCheck(itemKey, desired);
       syncInlineCheckedUi();
       return;
     }
     if (e.ctrlKey || e.metaKey) {
-      toggleCheckedPath(item.path);
-      state.selectedPath = item.path;
+      toggleCheckedPath(itemKey);
+      state.selectedPath = itemKey;
       syncInlineCheckedUi();
       return;
     }
-    selectInlineRowByPath(item.path, false);
+    selectInlineRowByPath(itemKey, false);
   });
 
   row.addEventListener('dblclick', (e) => {
@@ -414,7 +416,7 @@ function createInlineRow(item, { grouped = false } = {}) {
   row.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    selectInlineRowByPath(item.path, false);
+    selectInlineRowByPath(itemKey, false);
     openItemContextMenu({ ctxMenu, rpc, actions, item, rowEl: row, clientX: e.clientX, clientY: e.clientY, ...getDiffMenuOptions(item) });
   });
 
@@ -428,19 +430,146 @@ function appendDiffNote(parent, text, tone = '') {
   parent.appendChild(note);
 }
 
-function createDiffLine(line) {
+function tokenizeDiffWords(text) {
+  return text.match(/[A-Za-z0-9_]+|\s+|[^\s]/gu) || [];
+}
+
+function computeInlineWordDiff(delText, addText) {
+  if (typeof delText !== 'string' || typeof addText !== 'string') return null;
+  if (delText === addText || delText.length > 1000 || addText.length > 1000) return null;
+  const delTokens = tokenizeDiffWords(delText);
+  const addTokens = tokenizeDiffWords(addText);
+  const maxPrefix = Math.min(delTokens.length, addTokens.length);
+  let prefixLen = 0;
+  while (prefixLen < maxPrefix && delTokens[prefixLen] === addTokens[prefixLen]) {
+    prefixLen += 1;
+  }
+  let suffixLen = 0;
+  const maxSuffix = Math.min(delTokens.length - prefixLen, addTokens.length - prefixLen);
+  while (
+    suffixLen < maxSuffix &&
+    delTokens[delTokens.length - 1 - suffixLen] === addTokens[addTokens.length - 1 - suffixLen]
+  ) {
+    suffixLen += 1;
+  }
+  if (prefixLen === 0 && suffixLen === 0) return null;
+  const delPrefix = delTokens.slice(0, prefixLen).join('');
+  const delChanged = delTokens.slice(prefixLen, delTokens.length - suffixLen).join('');
+  const delSuffix = suffixLen > 0 ? delTokens.slice(delTokens.length - suffixLen).join('') : '';
+  const addPrefix = addTokens.slice(0, prefixLen).join('');
+  const addChanged = addTokens.slice(prefixLen, addTokens.length - suffixLen).join('');
+  const addSuffix = suffixLen > 0 ? addTokens.slice(addTokens.length - suffixLen).join('') : '';
+  return {
+    del: [delPrefix, delChanged, delSuffix],
+    add: [addPrefix, addChanged, addSuffix],
+  };
+}
+
+function computeHunkWordDiffs(lines) {
+  const slices = new Array(lines.length).fill(null);
+  let i = 0;
+  while (i < lines.length) {
+    if (lines[i].t !== '-') {
+      i += 1;
+      continue;
+    }
+    const delStart = i;
+    while (i < lines.length && lines[i].t === '-') i += 1;
+    const delCount = i - delStart;
+    const addStart = i;
+    while (i < lines.length && lines[i].t === '+') i += 1;
+    const addCount = i - addStart;
+    if (delCount > 0 && delCount === addCount && delCount <= 12) {
+      for (let k = 0; k < delCount; k += 1) {
+        const pair = computeInlineWordDiff(lines[delStart + k].s, lines[addStart + k].s);
+        if (pair) {
+          slices[delStart + k] = pair.del;
+          slices[addStart + k] = pair.add;
+        }
+      }
+    }
+  }
+  return slices;
+}
+
+function formatDiffLineText(line) {
+  return line.t === '\\' ? line.s : `${line.t}${line.s}`;
+}
+
+function formatDiffHunkText(hunk) {
+  const out = [];
+  if (hunk.header) out.push(hunk.header);
+  for (const line of hunk.lines || []) {
+    out.push(formatDiffLineText(line));
+  }
+  return out.join('\n');
+}
+
+function formatDiffFullText(sections) {
+  const blocks = [];
+  for (const section of sections || []) {
+    if (section.binary || !Array.isArray(section.hunks) || section.hunks.length === 0) continue;
+    const parts = [];
+    if (sections.length > 1 && section.label) {
+      parts.push(`--- ${section.label} ---`);
+    }
+    for (const hunk of section.hunks) {
+      parts.push(formatDiffHunkText(hunk));
+    }
+    if (parts.length > 0) blocks.push(parts.join('\n'));
+  }
+  return blocks.join('\n\n');
+}
+
+function bindCopyableLineNumber(lnEl, ln, item) {
+  if (ln == null || !item?.path) return;
+  lnEl.classList.add('is-copyable');
+  lnEl.title = '点击复制路径与行号';
+  lnEl.dataset.line = String(ln);
+  lnEl.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    const ref = `${item.path}#L${ln}`;
+    if (await actions.copyText(ref, `已复制位置：${item.name || item.path}#L${ln}`)) {
+      flashButtonCopied(lnEl);
+    }
+  });
+}
+
+function createDiffLine(line, wordDiffSlice = null, item = null) {
   const el = document.createElement('div');
   const kind = line.t === '+' ? 'add' : line.t === '-' ? 'del' : line.t === '\\' ? 'meta' : 'ctx';
   el.className = `diff-line ${kind}`;
   const oldNo = document.createElement('span');
   oldNo.className = 'diff-ln';
   oldNo.textContent = line.o != null ? String(line.o) : '';
+  if (line.n == null && line.o != null) {
+    bindCopyableLineNumber(oldNo, line.o, item);
+  }
   const newNo = document.createElement('span');
   newNo.className = 'diff-ln';
   newNo.textContent = line.n != null ? String(line.n) : '';
+  if (line.n != null) {
+    bindCopyableLineNumber(newNo, line.n, item);
+  }
   const code = document.createElement('span');
   code.className = 'diff-code';
-  code.textContent = kind === 'meta' ? line.s : `${line.t}${line.s}`;
+  if (wordDiffSlice && (kind === 'del' || kind === 'add')) {
+    const [prefix, changed, suffix] = wordDiffSlice;
+    if (changed) {
+      code.appendChild(document.createTextNode(`${line.t}${prefix}`));
+      const mark = document.createElement('mark');
+      mark.className = kind === 'del' ? 'diff-word-del' : 'diff-word-add';
+      mark.textContent = changed;
+      code.appendChild(mark);
+      if (suffix) {
+        code.appendChild(document.createTextNode(suffix));
+      }
+    } else {
+      code.textContent = `${line.t}${line.s}`;
+    }
+  } else {
+    code.textContent = kind === 'meta' ? line.s : `${line.t}${line.s}`;
+  }
   el.appendChild(oldNo);
   el.appendChild(newNo);
   el.appendChild(code);
@@ -467,7 +596,7 @@ function createDiffPanel(item, entry) {
   const panelKey = diffKey(item);
   const panel = document.createElement('div');
   panel.className = state.diffWrap ? 'diff-panel is-wrap' : 'diff-panel';
-  panel.dataset.diffFor = item.path;
+  panel.dataset.diffFor = panelKey;
   panel.setAttribute('role', 'region');
   panel.setAttribute('aria-label', `${item.name} 的 git 差异`);
   if (entry.status === 'loading') {
@@ -522,6 +651,22 @@ function createDiffPanel(item, entry) {
       const headActions = document.createElement('div');
       headActions.className = 'diff-head-actions';
       if (hasTextDiff) {
+        const copyDiffBtn = document.createElement('button');
+        copyDiffBtn.type = 'button';
+        copyDiffBtn.className = 'mini-btn diff-copy-btn';
+        copyDiffBtn.dataset.iconStart = 'copy';
+        copyDiffBtn.textContent = '复制差异';
+        copyDiffBtn.title = '复制当前文件的全部差异文本';
+        copyDiffBtn.setAttribute('aria-label', `复制 ${item.name} 的全部差异`);
+        copyDiffBtn.addEventListener('click', async () => {
+          const text = formatDiffFullText(sections);
+          if (!text) return;
+          if (await actions.copyText(text, `已复制 ${item.name} 的差异内容`)) {
+            flashButtonCopied(copyDiffBtn);
+          }
+        });
+        headActions.appendChild(copyDiffBtn);
+
         const wrapBtn = document.createElement('button');
         wrapBtn.type = 'button';
         wrapBtn.className = 'mini-btn diff-wrap-btn';
@@ -560,11 +705,32 @@ function createDiffPanel(item, entry) {
     const content = document.createElement('div');
     content.className = 'diff-content';
     for (const hunk of section.hunks) {
-      const hunkHead = document.createElement('div');
+      const hunkRow = document.createElement('div');
+      hunkRow.className = 'diff-hunk-row';
+      const hunkHead = document.createElement('span');
       hunkHead.className = 'diff-hunk';
       hunkHead.textContent = hunk.header;
-      content.appendChild(hunkHead);
-      for (const line of hunk.lines) content.appendChild(createDiffLine(line));
+      const hunkCopyBtn = document.createElement('button');
+      hunkCopyBtn.type = 'button';
+      hunkCopyBtn.className = 'diff-hunk-copy';
+      hunkCopyBtn.textContent = '复制块';
+      hunkCopyBtn.title = '复制此差异块';
+      hunkCopyBtn.setAttribute('aria-label', `复制差异块 ${hunk.header}`);
+      hunkCopyBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const text = formatDiffHunkText(hunk);
+        if (await actions.copyText(text, '已复制差异块')) {
+          flashButtonCopied(hunkCopyBtn);
+        }
+      });
+      hunkRow.appendChild(hunkHead);
+      hunkRow.appendChild(hunkCopyBtn);
+      content.appendChild(hunkRow);
+      const hunkLines = hunk.lines || [];
+      const wordSlices = computeHunkWordDiffs(hunkLines);
+      hunkLines.forEach((line, idx) => {
+        content.appendChild(createDiffLine(line, wordSlices[idx], item));
+      });
     }
     body.appendChild(content);
     panel.appendChild(body);
@@ -600,7 +766,7 @@ function syncDirGroupCheckboxes(dirGroups) {
     if (!chk) continue;
     let checkedInGroup = 0;
     for (const item of group.items) {
-      if (state.checkedPaths.has(normalizeUiPath(item.path))) checkedInGroup += 1;
+      if (state.checkedPaths.has(inlineItemKey(item))) checkedInGroup += 1;
     }
     chk.checked = checkedInGroup === group.items.length && group.items.length > 0;
     chk.indeterminate = checkedInGroup > 0 && checkedInGroup < group.items.length;
@@ -612,7 +778,7 @@ function createDirGroupSection(group, { onRenderItem }) {
   const isCollapsed = state.collapsedGroups.has(group.key);
   let checkedInGroup = 0;
   for (const item of group.items) {
-    if (state.checkedPaths.has(normalizeUiPath(item.path))) checkedInGroup += 1;
+    if (state.checkedPaths.has(inlineItemKey(item))) checkedInGroup += 1;
   }
   const allChecked = checkedInGroup === group.items.length && group.items.length > 0;
   const someChecked = checkedInGroup > 0 && checkedInGroup < group.items.length;
@@ -639,14 +805,15 @@ function createDirGroupSection(group, { onRenderItem }) {
     e.stopPropagation();
   });
   groupCheck.addEventListener('change', () => {
-    const shouldCheck = !group.items.every((it) => state.checkedPaths.has(normalizeUiPath(it.path)));
+    const shouldCheck = !group.items.every((it) => state.checkedPaths.has(inlineItemKey(it)));
     for (const item of group.items) {
-      const k = normalizeUiPath(item.path);
+      const k = inlineItemKey(item);
       if (!k) continue;
       if (shouldCheck) state.checkedPaths.add(k);
       else state.checkedPaths.delete(k);
     }
-    state.lastCheckedAnchorPath = group.items[group.items.length - 1]?.path || null;
+    const lastItem = group.items[group.items.length - 1];
+    state.lastCheckedAnchorPath = lastItem ? inlineItemKey(lastItem) : null;
     syncInlineCheckedUi();
   });
   head.appendChild(groupCheck);
@@ -784,11 +951,52 @@ function syncInlineHeaderAndCounts(viewState) {
     lastFilteredCount = 0;
   }
 
+  if (elGitMetaPill) {
+    const git = state.git;
+    const parts = [];
+    const titleParts = [];
+    if (git) {
+      if (git.branch === '(detached)' && typeof git.oid === 'string' && git.oid.trim()) {
+        const shortOid = git.oid.trim().slice(0, 7);
+        parts.push({ cls: 'git-oid', text: `@${shortOid}` });
+        titleParts.push(`游离 HEAD：${shortOid}`);
+      }
+      if (typeof git.ahead === 'number' && git.ahead > 0) {
+        parts.push({ cls: 'git-ahead', text: `↑${git.ahead}` });
+        titleParts.push(`领先上游 ${git.ahead} 个提交`);
+      }
+      if (typeof git.behind === 'number' && git.behind > 0) {
+        parts.push({ cls: 'git-behind', text: `↓${git.behind}` });
+        titleParts.push(`落后上游 ${git.behind} 个提交`);
+      }
+    }
+    if (parts.length > 0) {
+      const frag = document.createDocumentFragment();
+      for (const part of parts) {
+        const span = document.createElement('span');
+        span.className = part.cls;
+        span.textContent = part.text;
+        frag.appendChild(span);
+      }
+      elGitMetaPill.replaceChildren(frag);
+      elGitMetaPill.style.display = 'inline-flex';
+      elGitMetaPill.title = titleParts.join(' · ');
+    } else {
+      elGitMetaPill.replaceChildren();
+      elGitMetaPill.style.display = 'none';
+      elGitMetaPill.title = '';
+    }
+  }
+
   if (elGitSummary) {
     let totalAdded = 0;
     let totalDeleted = 0;
+    const seenGitPaths = new Set();
     for (const it of filtered) {
       if (it.git && !it.git.binary) {
+        const normPath = normalizeUiPath(it.path);
+        if (normPath && seenGitPaths.has(normPath)) continue;
+        if (normPath) seenGitPaths.add(normPath);
         if (it.git.added > 0) totalAdded += it.git.added;
         if (it.git.deleted > 0) totalDeleted += it.git.deleted;
       }
@@ -830,21 +1038,45 @@ function syncInlineHeaderAndCounts(viewState) {
   }
 
   const checkedVisibilityChanged = (checkedCount > 0) !== (lastCheckedCount > 0);
-  const hdrFlipBtns = [elBtnAttachAll, elBtnCopyFiles, elBtnCopyAll, elBtnGroupDir, elBtnDir, elBtnRefresh];
+  const hdrFlipBtns = [
+    elBtnAttachAll,
+    elBtnChatSelected,
+    elBtnCopyFiles,
+    elBtnCopyAll,
+    elBtnToggleAllDiffs,
+    elBtnGroupDir,
+    elBtnDir,
+    elBtnRefresh,
+  ].filter(Boolean);
   const prevHdrRects = checkedVisibilityChanged && window.WinExplorerMotion
     ? window.WinExplorerMotion.captureRects(hdrFlipBtns)
     : null;
   lastCheckedCount = checkedCount;
 
   const isSingleUnchecked = totalAll === 1 && checkedCount === 0 && !isFiltered;
+  const existingUniqueCount = dedupeItemPaths(existingScope).length;
   elBtnClearCheck.style.display = checkedCount > 0 ? 'inline-flex' : 'none';
   setScopedButtonLabel(elBtnAttachAll, '引用', checkedCount > 0 ? `（已选 ${checkedCount}）` : (isSingleUnchecked ? '' : `（${scopeLabel}）`));
   elBtnAttachAll.classList.toggle('subtle-fill', checkedCount > 0);
   elBtnAttachAll.style.display = Boolean(caps && caps.updateModelContext) && actionScope.length > 0 ? 'inline-flex' : 'none';
-  setScopedButtonLabel(elBtnCopyFiles, '复制文件', checkedCount > 0 ? `（已选 ${existingScope.length}）` : (isSingleUnchecked ? '' : `（${scopeLabel}）`));
-  elBtnCopyFiles.style.display = existingScope.length > 0 ? 'inline-flex' : 'none';
+  if (elBtnChatSelected) {
+    elBtnChatSelected.style.display = Boolean(caps && caps.message) && checkedCount >= 2 ? 'inline-flex' : 'none';
+  }
+  setScopedButtonLabel(elBtnCopyFiles, '复制文件', checkedCount > 0 ? `（已选 ${existingUniqueCount}）` : (isSingleUnchecked ? '' : `（${scopeLabel}）`));
+  elBtnCopyFiles.style.display = existingUniqueCount > 0 ? 'inline-flex' : 'none';
   setScopedButtonLabel(elBtnCopyAll, '复制路径', checkedCount > 0 ? `（已选 ${checkedCount}）` : (isSingleUnchecked ? '' : `（${scopeLabel}）`));
   elBtnCopyAll.style.display = actionScope.length > 0 ? 'inline-flex' : 'none';
+  if (elBtnToggleAllDiffs) {
+    const diffableCount = viewState.renderedItems.filter((it) => canShowDiff(it)).length;
+    const anyOpenDiff = hasAnyOpenDiff(viewState.renderedItems);
+    elBtnToggleAllDiffs.style.display = diffableCount >= 2 ? 'inline-flex' : 'none';
+    elBtnToggleAllDiffs.setAttribute('aria-pressed', String(anyOpenDiff));
+    elBtnToggleAllDiffs.classList.toggle('is-open', anyOpenDiff);
+    setScopedButtonLabel(elBtnToggleAllDiffs, anyOpenDiff ? '收起差异' : '展开差异');
+    elBtnToggleAllDiffs.title = anyOpenDiff
+      ? '收起全部已展开的 git 差异'
+      : '展开当前列表中的 git 差异（最多 10 个）';
+  }
   elBtnGroupDir.style.display = hasMultipleDirs ? 'inline-flex' : 'none';
   elBtnGroupDir.setAttribute('aria-pressed', String(grouped));
   elBtnGroupDir.title = grouped ? '当前为按目录分组视图（点击切换为平铺列表，快捷键 G）' : '按目录分组折叠展示文件 (G)';
@@ -858,6 +1090,23 @@ function syncInlineHeaderAndCounts(viewState) {
       : '重新检查文件是否存在、大小、修改时间和 git 状态';
   elBtnDir.title = state.sourceDir || '';
   elBtnDir.style.display = state.sourceDir ? 'inline-flex' : 'none';
+  if (elSourceDirBar) {
+    if (state.sourceDir) {
+      let textSpan = elSourceDirBar.querySelector('.source-dir-text');
+      if (!textSpan) {
+        textSpan = document.createElement('span');
+        textSpan.className = 'source-dir-text';
+        elSourceDirBar.replaceChildren(textSpan);
+      }
+      textSpan.textContent = state.sourceDir;
+      elSourceDirBar.title = state.sourceDir;
+      elSourceDirBar.setAttribute('aria-label', `打开目录 ${state.sourceDir}`);
+      elSourceDirBar.style.display = 'flex';
+    } else {
+      elSourceDirBar.style.display = 'none';
+      elSourceDirBar.title = '';
+    }
+  }
   if (prevHdrRects && window.WinExplorerMotion) {
     window.WinExplorerMotion.playFlip(prevHdrRects, hdrFlipBtns, {
       duration: window.WinExplorerMotion.MOTION_DURATIONS.enterFast,
@@ -874,7 +1123,7 @@ function syncInlineCheckedUi() {
     return;
   }
   for (let i = 0; i < rows.length; i += 1) {
-    if (!samePath(rows[i].dataset?.path, viewState.renderedItems[i]?.path)) {
+    if ((rows[i].dataset?.itemKey || '') !== inlineItemKey(viewState.renderedItems[i])) {
       render();
       return;
     }
@@ -890,9 +1139,9 @@ function syncInlineCheckedUi() {
   ctxMenu.close();
   syncInlineHeaderAndCounts(viewState);
   for (const row of rows) {
-    const key = normalizeUiPath(row.dataset?.path);
+    const key = row.dataset?.itemKey || '';
     const isChecked = state.checkedPaths.has(key);
-    const isSelected = samePath(state.selectedPath, row.dataset?.path);
+    const isSelected = Boolean(state.selectedPath && state.selectedPath === key);
     row.classList.toggle('checked', isChecked);
     row.classList.toggle('selected', isSelected);
     if (isSelected) row.setAttribute('aria-current', 'true');
@@ -934,9 +1183,10 @@ function render() {
       return null;
     }
     const panel = activeBeforeRender.closest('.diff-panel');
-    const key = normalizeUiPath(panel?.dataset?.diffFor);
+    const key = panel?.dataset?.diffFor || '';
     if (!key) return null;
     if (activeBeforeRender.closest('.diff-wrap-btn')) return { kind: 'diff-btn', key, role: 'wrap' };
+    if (activeBeforeRender.closest('.diff-copy-btn')) return { kind: 'diff-btn', key, role: 'copy' };
     if (activeBeforeRender.closest('.diff-close-btn')) return { kind: 'diff-btn', key, role: 'close' };
     if (activeBeforeRender.closest('.diff-retry-btn')) return { kind: 'diff-btn', key, role: 'retry' };
     return null;
@@ -945,7 +1195,7 @@ function render() {
   const existingReadyPanels = new Map();
   if (elList && typeof elList.querySelectorAll === 'function') {
     for (const panel of elList.querySelectorAll('.diff-panel')) {
-      const key = normalizeUiPath(panel.dataset?.diffFor);
+      const key = panel.dataset?.diffFor || '';
       if (!key) continue;
       const bodies = Array.from(panel.querySelectorAll('.diff-body'));
       if (bodies.length > 0) {
@@ -1003,6 +1253,7 @@ function render() {
   const checkedCount = visibleCheckedItems.length;
   const { canRescanDir, canRescanArtifacts, canRescanGit } = getRescanCapabilities();
 
+  elCard.classList.toggle('has-open-diff', totalAll > 0 && filtered.length > 0 && hasAnyOpenDiff(viewState.renderedItems));
   syncInlineHeaderAndCounts(viewState);
   const focusInFilterBar = Boolean(
     document.activeElement && elFilterBar.contains(document.activeElement)
@@ -1106,7 +1357,7 @@ function render() {
     }
     renderedRowIdx += 1;
     targetParent.appendChild(row);
-    const key = normalizeUiPath(item.path);
+    const key = diffKey(item);
     let diffEntry = state.diffs.get(key);
     if (diffEntry && canShowDiff(item)) {
       if (diffEntry.stale) {
@@ -1127,7 +1378,7 @@ function render() {
       let panelEl;
       if (reusablePanel && reusablePanel.dataset?.diffDataToken === expectedDataToken) {
         existingReadyPanels.delete(key);
-        reusablePanel.dataset.diffFor = item.path;
+        reusablePanel.dataset.diffFor = key;
         syncDiffPanelState(reusablePanel, diffEntry);
         panelEl = reusablePanel;
       } else {
@@ -1157,7 +1408,7 @@ function render() {
 
   if (diffScrollPositions.size > 0) {
     for (const panel of elList.querySelectorAll('.diff-panel')) {
-      const key = normalizeUiPath(panel.dataset?.diffFor);
+      const key = panel.dataset?.diffFor || '';
       const saved = key ? diffScrollPositions.get(key) : null;
       if (!saved || !saved.length) continue;
       const bodies = panel.querySelectorAll('.diff-body');
@@ -1231,14 +1482,16 @@ function render() {
   }
   if (focusedDiffBtn && focusedDiffBtn.key) {
     const targetPanel = Array.from(elList.querySelectorAll('.diff-panel')).find(
-      (p) => normalizeUiPath(p.dataset?.diffFor) === focusedDiffBtn.key
+      (p) => (p.dataset?.diffFor || '') === focusedDiffBtn.key
     );
     const roleSelector =
       focusedDiffBtn.role === 'wrap'
         ? '.diff-wrap-btn'
-        : focusedDiffBtn.role === 'close'
-          ? '.diff-close-btn'
-          : '.diff-retry-btn';
+        : focusedDiffBtn.role === 'copy'
+          ? '.diff-copy-btn'
+          : focusedDiffBtn.role === 'close'
+            ? '.diff-close-btn'
+            : '.diff-retry-btn';
     const restoreBtn = targetPanel?.querySelector(roleSelector);
     if (restoreBtn) focusIfAvailable(restoreBtn);
   }
@@ -1246,7 +1499,8 @@ function render() {
     rowSelector: '.row',
     actionSelector: '.actions button',
     checkSelector: '.row-check',
-    findRow: findRowByPath,
+    findRow: (container, rowSelector, target) =>
+      findRowByKey(container, target, rowSelector) || findRowByPath(container, rowSelector, target),
     getActionCandidates: getRowActionFocusCandidates,
   });
   reportSize();

@@ -272,3 +272,66 @@ test('legacy receipts remain editable and optional Other can be deselected', asy
   assert.match(env.elements.get('q-kind-badge').textContent, /发送未核实/);
   assert.equal(env.posted.filter((m) => m.method === 'ui/message').length, 0);
 });
+
+test('question UI sends isResubmit=false on failed-send retry and isResubmit=true on edit-resubmit end-to-end', async () => {
+  const questionStore = createQuestionStore();
+  const { card } = await normalizeQuestionCardInput({
+    title: '重填链路',
+    questions: [
+      { id: 'q1', prompt: '选择方案', options: ['方案 A', '方案 B'], recommended: '方案 A' },
+      { id: 'q2', prompt: '补充说明', type: 'text', recommended: '初版' },
+    ],
+  });
+  questionStore.saveCard(card);
+  const env = createPageSandbox(TARGETS.find((t) => t.name === 'question'));
+  const respond = (request, result) => reply(env, request.id, result);
+  const lastTool = (name) => env.posted.filter((m) => m.params?.name === name).at(-1);
+  const lastHost = (method) => env.posted.filter((m) => m.method === method).at(-1);
+  const runAnswerCall = async () => {
+    const req = lastTool('submit_question_answer');
+    respond(req, await handleSubmitQuestionAnswer(req.params.arguments, { questionStore }));
+    await flush();
+    return req;
+  };
+
+  respond(env.posted[0], { hostCapabilities: { message: {} } });
+  env.emitWindowMessage({ method: 'ui/notifications/tool-result', params: { structuredContent: { card } } });
+  respond(lastTool('get_question_state'), { structuredContent: { submission: null } });
+  await flush();
+
+  // 1) Initial submit fails ui/message & clipboard -> failed receipt.
+  env.elements.get('btn-submit').click();
+  const initPrep = await runAnswerCall();
+  assert.equal(initPrep.params.arguments.isResubmit, false);
+  respond(lastHost('ui/message'), { isError: true });
+  await flush();
+  respond(lastTool('copy_text_to_clipboard'), { isError: true });
+  await flush();
+  await runAnswerCall(); // commit failed
+
+  // 2) Failed-send retry sends allowOverwrite=true, isResubmit=false -> keeps 【回答】 header.
+  env.elements.get('btn-retry-delivery').click();
+  const retryPrep = await runAnswerCall();
+  assert.equal(retryPrep.params.arguments.allowOverwrite, true);
+  assert.equal(retryPrep.params.arguments.isResubmit, false);
+  const retryMsg = lastHost('ui/message');
+  assert.ok(retryMsg.params.content[0].text.startsWith('【回答 · 重填链路】\n'));
+  assert.equal(retryMsg.params.content[0].text.includes('(已修改)'), false);
+  respond(retryMsg, {});
+  await flush();
+  await runAnswerCall(); // commit message
+
+  // 3) Edit-resubmit modifies only q2 -> sends isResubmit=true -> 【修改回答】 + only q2 marked (已修改).
+  env.elements.get('btn-edit-answer').click();
+  const ta = env.elements.get('q-body').querySelector('.q-textarea');
+  ta.value = '修订版';
+  ta.dispatch('input');
+  env.elements.get('btn-submit').click();
+  const editPrep = await runAnswerCall();
+  assert.equal(editPrep.params.arguments.allowOverwrite, true);
+  assert.equal(editPrep.params.arguments.isResubmit, true);
+  const editMsg = lastHost('ui/message');
+  assert.ok(editMsg.params.content[0].text.startsWith('【修改回答 · 重填链路】（请以本次更新为准）\n'));
+  assert.equal(editMsg.params.content[0].text.includes('1. 选择方案 (已修改)'), false);
+  assert.ok(editMsg.params.content[0].text.includes('2. 补充说明 (已修改)\n'));
+});

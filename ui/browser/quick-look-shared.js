@@ -93,10 +93,12 @@ function runQuickLookToolCall(item, seq, toolName, args, { onSuccess, errorPrefi
         if (onStale) onStale(res);
         return;
       }
+      quickLookInFlight = false;
       onSuccess(res);
     })
     .catch((err) => {
       if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
+      quickLookInFlight = false;
       const retryAction =
         onRetry === false
           ? null
@@ -106,7 +108,12 @@ function runQuickLookToolCall(item, seq, toolName, args, { onSuccess, errorPrefi
                 className: 'pill-btn primary',
                 onClick: () => {
                   if (typeof onRetry === 'function') onRetry();
-                  else if (typeof openQuickLook === 'function') openQuickLook(item);
+                  else if (typeof openQuickLook === 'function') {
+                    openQuickLook(item, null, {
+                      keepFocus: isSplitPreviewActive(),
+                      inSplitPane: isSplitPreviewActive(),
+                    });
+                  }
                 },
               },
             ];

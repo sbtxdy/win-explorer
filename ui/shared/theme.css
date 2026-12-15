@@ -289,6 +289,10 @@
   --icon-chevron-d: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.55' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6.2 8 10.2 12 6.2'/%3E%3C/svg%3E");
   --icon-wrap: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4h11M2.5 8h8.3a2.2 2.2 0 1 1 0 4.4H8.5M10.2 10.7 8.5 12.4l1.7 1.7M2.5 12.4h3.2'/%3E%3C/svg%3E");
   --icon-tree: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.2 3v9.2M3.2 7.5h4.2M3.2 12.2h4.2M7.5 3h5.3M9.2 7.5h3.6M9.2 12.2h3.6'/%3E%3C/svg%3E");
+  --icon-grid: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.3' y='2.3' width='4.6' height='4.6' rx='1'/%3E%3Crect x='9.1' y='2.3' width='4.6' height='4.6' rx='1'/%3E%3Crect x='2.3' y='9.1' width='4.6' height='4.6' rx='1'/%3E%3Crect x='9.1' y='9.1' width='4.6' height='4.6' rx='1'/%3E%3C/svg%3E");
+  --icon-list: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4h11M2.5 8h11M2.5 12h11'/%3E%3C/svg%3E");
+  --icon-pane: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2' y='2.6' width='12' height='10.8' rx='1.6'/%3E%3Cpath d='M9.8 2.6v10.8'/%3E%3C/svg%3E");
+  --icon-columns: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.45' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2' y='2.6' width='12' height='10.8' rx='1.6'/%3E%3Cpath d='M8 2.6v10.8'/%3E%3C/svg%3E");
   --reduced-press-filter: brightness(0.92);
 }
 
@@ -488,6 +492,10 @@ html[data-host-ready] body {
 [data-icon="warn"] { --icon: var(--icon-warn); }
 [data-icon="wrap"] { --icon: var(--icon-wrap); }
 [data-icon="tree"] { --icon: var(--icon-tree); }
+[data-icon="grid"] { --icon: var(--icon-grid); }
+[data-icon="list"] { --icon: var(--icon-list); }
+[data-icon="pane"] { --icon: var(--icon-pane); }
+[data-icon="columns"] { --icon: var(--icon-columns); }
 
 [data-icon-start="folder"] { --icon-start: var(--icon-folder); }
 [data-icon-start="locate"] { --icon-start: var(--icon-locate); }
@@ -498,14 +506,20 @@ html[data-host-ready] body {
 [data-icon-start="star"] { --icon-start: var(--icon-star); }
 [data-icon-start="refresh"] { --icon-start: var(--icon-refresh); }
 [data-icon-start="edit"] { --icon-start: var(--icon-edit); }
+[data-icon-start="chat"] { --icon-start: var(--icon-chat); }
 [data-icon-start="quote"] { --icon-start: var(--icon-quote); }
 [data-icon-start="plus"] { --icon-start: var(--icon-plus); }
 [data-icon-start="close"] { --icon-start: var(--icon-close); }
 [data-icon-start="trash"] { --icon-start: var(--icon-trash); }
 [data-icon-start="link"] { --icon-start: var(--icon-link); }
 [data-icon-start="warn"] { --icon-start: var(--icon-warn); }
+[data-icon-start="chevron-d"] { --icon-start: var(--icon-chevron-d); }
 [data-icon-start="wrap"] { --icon-start: var(--icon-wrap); }
 [data-icon-start="tree"] { --icon-start: var(--icon-tree); }
+[data-icon-start="grid"] { --icon-start: var(--icon-grid); }
+[data-icon-start="list"] { --icon-start: var(--icon-list); }
+[data-icon-start="pane"] { --icon-start: var(--icon-pane); }
+[data-icon-start="columns"] { --icon-start: var(--icon-columns); }
 
 @container style(--icon-start) {
   ::before {

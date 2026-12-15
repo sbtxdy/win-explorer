@@ -317,6 +317,18 @@ test('theme tokens meet WCAG contrast, avoid IACVT light-dark() values, and temp
   assert.match(questionTpl, /<h1 class="img-lightbox-title win-modal-title" id="img-lightbox-title">/);
   assert.match(browserTpl, /<h1 class="ql-title win-modal-title" id="ql-title">/);
   assert.match(browserTpl, /<h1 class="action-dialog-title win-modal-title" id="action-dialog-title">/);
+  for (const id of [
+    'browser-workspace',
+    'preview-splitter',
+    'preview-pane',
+    'preview-pane-empty',
+    'ql-surface',
+    'btn-toggle-preview-pane',
+    'btn-view-mode',
+    'btn-batch-chat',
+  ]) {
+    assert.match(browserTpl, new RegExp(`\\bid="${id}"`), `browser template must declare #${id}`);
+  }
   const qScripts = ['ui/question/state.js', 'ui/question/render.js', 'ui/question/events.js']
     .map((rel) => fs.readFileSync(path.join(PLUGIN_ROOT, rel), 'utf8'))
     .join('\n');
@@ -383,6 +395,8 @@ test('theme tokens meet WCAG contrast, avoid IACVT light-dark() values, and temp
   const getIconBody = actionsJs.match(/function getIconName\([\s\S]*?\n\}/)?.[0] || '';
   for (const m of getIconBody.matchAll(/return\s+'([a-z0-9-]+)'/g)) usedIcons.add(m[1]);
   assert.ok(usedIcons.has('clip') && usedIcons.has('cut') && usedIcons.has('select-all'));
+  assert.ok(usedIcons.has('pane') && usedIcons.has('grid') && usedIcons.has('list'));
+  assert.ok(usedIconStarts.has('chat') && usedIconStarts.has('wrap'));
   for (const name of usedIcons) {
     assert.ok(mappedDataIcons.has(name), `missing [data-icon="${name}"] mapping in ui/shared/theme.css`);
   }

@@ -39,11 +39,16 @@ const state = {
   receivedInitial: false,
   thumbCache: new Map(),
   lightboxItem: null,
+  lightboxImages: [],
+  lightboxIndex: 0,
+  lightboxCompare: false,
+  lightboxOrigSc: null,
   invalidQuestionIds: new Set(),
   filesTruncated: false,
   filesOmittedCount: 0,
   renderedRefKey: null,
   renderedEditCardId: null,
+  renderedNavCardId: null,
   renderedExtraKey: null,
 };
 
@@ -106,12 +111,15 @@ const elSubtitle = document.getElementById('q-subtitle');
 const elRefBar = document.getElementById('ref-files-bar');
 const elRefLabel = document.getElementById('ref-files-label');
 const elRefList = document.getElementById('ref-files-list');
+const elNavBar = document.getElementById('q-nav-bar');
+const elQuestions = document.getElementById('q-questions');
 const elBody = document.getElementById('q-body');
 const elExtraBar = document.getElementById('extra-files-bar');
 const elExtraList = document.getElementById('extra-files-list');
 const elFooter = document.getElementById('q-footer');
 const elBtnPasteGlobal = document.getElementById('btn-paste-global');
 const elBtnPickGlobal = document.getElementById('btn-pick-global');
+const elBtnResetRecommended = document.getElementById('btn-reset-recommended');
 const elBtnAttach = document.getElementById('btn-attach');
 const elBtnSubmit = document.getElementById('btn-submit');
 const elStatus = document.getElementById('status-bar');
@@ -120,7 +128,16 @@ const elLightbox = document.getElementById('img-lightbox');
 const elLightboxBody = document.getElementById('img-lightbox-body') || elLightbox?.querySelector?.('.img-lightbox-body') || null;
 const elLightboxTitle = document.getElementById('img-lightbox-title');
 const elLightboxMeta = document.getElementById('img-lightbox-meta');
+const elLightboxNav = document.getElementById('img-lightbox-nav');
+const elBtnLightboxPrev = document.getElementById('btn-lightbox-prev');
+const elLightboxPos = document.getElementById('img-lightbox-pos');
+const elBtnLightboxNext = document.getElementById('btn-lightbox-next');
+const elBtnLightboxCompare = document.getElementById('btn-lightbox-compare');
 const elLightboxImg = document.getElementById('img-lightbox-img');
+const elLightboxComparePane = document.getElementById('img-lightbox-compare-pane');
+const elLightboxLabelA = document.getElementById('img-lightbox-label-a');
+const elLightboxLabelB = document.getElementById('img-lightbox-label-b');
+const elLightboxImgB = document.getElementById('img-lightbox-img-b');
 const elLightboxLoading = document.getElementById('img-lightbox-loading');
 const elLightboxStatus = document.getElementById('img-lightbox-status');
 const elBtnLightboxClose = document.getElementById('btn-lightbox-close');
@@ -170,18 +187,43 @@ notifyActionStatus.clear = () => {
   else if (typeof showStatus.clear === 'function') showStatus.clear();
 };
 
-function showQuestionErrorState(message, onRetry = retryQuestionLoad) {
+function hideQuestionSubChrome() {
+  if (elSubtitle) {
+    elSubtitle.style.display = 'none';
+    elSubtitle.classList.add('is-hidden');
+  }
+  if (elRefBar) {
+    elRefBar.style.display = 'none';
+    elRefBar.classList.add('is-hidden');
+  }
+  if (elNavBar) {
+    elNavBar.style.display = 'none';
+    elNavBar.classList.add('is-hidden');
+  }
+  if (elExtraBar) {
+    elExtraBar.style.display = 'none';
+    elExtraBar.classList.add('is-hidden');
+  }
+  state.renderedRefKey = null;
+  state.renderedExtraKey = null;
+  state.renderedNavCardId = null;
+}
+
+function setQuestionEmptyState(message, actions = null, options = null) {
   state.renderedEditCardId = null;
-  setEmptyMessage(
-    elBody,
+  hideQuestionSubChrome();
+  setEmptyMessage(elQuestions, message, 'q-empty', actions, options);
+  reportSize();
+}
+
+function showQuestionErrorState(message, onRetry = retryQuestionLoad) {
+  setQuestionEmptyState(
     message,
-    'q-empty',
     typeof onRetry === 'function'
       ? [{ label: '重试', className: 'mini-btn', onClick: onRetry }]
       : null,
     { icon: 'warn' }
   );
-  reportSize();
 }
 
 let questionLoadSeq = 0;
@@ -189,9 +231,7 @@ let questionLoadSeq = 0;
 async function fetchQuestionRecoveryState(isCurrent) {
   const cardInput = state.lastToolInputArgs;
   if (!cardInput) {
-    state.renderedEditCardId = null;
-    setEmptyMessage(elBody, '正在等待宿主提供问题内容…', 'q-empty');
-    reportSize();
+    setQuestionEmptyState('正在等待宿主提供问题内容…');
     return;
   }
   try {
@@ -218,9 +258,7 @@ function retryQuestionLoad() {
     if (typeof init === 'function') init();
     return;
   }
-  state.renderedEditCardId = null;
-  setEmptyMessage(elBody, '正在重新加载问题…', 'q-empty');
-  reportSize();
+  setQuestionEmptyState('正在重新加载问题…');
   fetchQuestionRecoveryState(() => !state.disposed && seq === questionLoadSeq);
 }
 
@@ -260,9 +298,7 @@ const rpc = window.WinExplorerRpc.createBridge({
     recovery.cancel();
     if (!state.receivedInitial) {
       state.receivedInitial = true;
-      state.renderedEditCardId = null;
-      setEmptyMessage(elBody, '提问卡片已取消', 'q-empty');
-      reportSize();
+      setQuestionEmptyState('提问卡片已取消');
     }
   },
   onHostContext: () => {
@@ -344,12 +380,12 @@ const ctxMenu = window.WinExplorerMenu.createContextMenu({
   },
 });
 
-function initDraftsForCard(card, { useRecommended = true } = {}) {
+function buildDraftsForCard(card, { useRecommended = true } = {}) {
   const drafts = {};
-  for (const q of card.questions || []) {
+  for (const q of (card && card.questions) || []) {
     const selected = [];
     if (useRecommended) {
-      if (q.type === 'single' && typeof q.recommended === 'string') {
+      if (q.type === 'single' && typeof q.recommended === 'string' && q.recommended) {
         selected.push(q.recommended);
       } else if (q.type === 'multi' && Array.isArray(q.recommended)) {
         selected.push(...q.recommended);
@@ -363,9 +399,64 @@ function initDraftsForCard(card, { useRecommended = true } = {}) {
       files: [],
     };
   }
-  state.drafts = drafts;
+  return drafts;
+}
+
+function initDraftsForCard(card, { useRecommended = true } = {}) {
+  state.drafts = buildDraftsForCard(card, { useRecommended });
   state.extraFiles = [];
   state.invalidQuestionIds.clear();
+}
+
+function isQuestionAnswered(q) {
+  const d = state.drafts[q.id];
+  if (!d) return false;
+  if (q.type === 'text') {
+    return Boolean((typeof d.text === 'string' && d.text.trim()) || (Array.isArray(d.files) && d.files.length > 0));
+  }
+  const hasSelected = Array.isArray(d.selected) && d.selected.length > 0;
+  const hasCustom = Boolean(d.customOpen && typeof d.custom === 'string' && d.custom.trim());
+  const hasFiles = Boolean(d.customOpen && Array.isArray(d.files) && d.files.length > 0);
+  return hasSelected || hasCustom || hasFiles;
+}
+
+function cardHasRecommended(card = state.card) {
+  if (!card || !Array.isArray(card.questions)) return false;
+  return card.questions.some((q) => {
+    if (q.type === 'multi') return Array.isArray(q.recommended) && q.recommended.length > 0;
+    return typeof q.recommended === 'string' && q.recommended.length > 0;
+  });
+}
+
+function isDraftEqualToDefaultRecommended(card = state.card) {
+  if (!card || !Array.isArray(card.questions)) return false;
+  if (Array.isArray(state.extraFiles) && state.extraFiles.length > 0) return false;
+  const defaults = buildDraftsForCard(card, { useRecommended: true });
+  for (const q of card.questions) {
+    const cur = state.drafts[q.id];
+    const def = defaults[q.id];
+    if (!cur || !def) return false;
+    if (Array.isArray(cur.files) && cur.files.length > 0) return false;
+    if (q.type === 'text') {
+      if ((cur.text || '') !== (def.text || '')) return false;
+    } else {
+      if (Boolean(cur.customOpen)) return false;
+      if (cur.custom || '') return false;
+      const curSel = Array.isArray(cur.selected) ? cur.selected : [];
+      const defSel = Array.isArray(def.selected) ? def.selected : [];
+      if (curSel.length !== defSel.length) return false;
+      if (!defSel.every((val) => curSel.includes(val))) return false;
+    }
+  }
+  return true;
+}
+
+function isUsingDefaultRecommended() {
+  if (!state.card || state.submission || state.isEditingResubmit) return false;
+  if (!cardHasRecommended(state.card)) return false;
+  const questions = state.card.questions || [];
+  if (!questions.every((q) => q.optional || isQuestionAnswered(q))) return false;
+  return isDraftEqualToDefaultRecommended(state.card);
 }
 
 function canSaveDraft(targetCard = state.card) {
@@ -607,7 +698,7 @@ function ensureImageThumb(fileItem, imgEl) {
         return;
       }
       state.thumbCache.set(key, dataUrl);
-      const targets = [elRefList, elBody, elExtraList];
+      const targets = [elRefList, elQuestions, elExtraList];
       for (const root of targets) {
         for (const node of root.querySelectorAll('.file-chip-thumb')) {
           if (node.dataset?.pathKey === key) {
@@ -640,102 +731,326 @@ function ensureLightboxZoomPan() {
   return lightboxZoomPan;
 }
 
+function destroyLightboxZoomPan() {
+  if (lightboxZoomPan) {
+    lightboxZoomPan.reset(true);
+    lightboxZoomPan.destroy();
+    lightboxZoomPan = null;
+  }
+}
+
+function applyLightboxDynamicMaxScale(sc) {
+  if (!lightboxZoomPan || typeof lightboxZoomPan.setMaxScale !== 'function') return;
+  const natW = Number(sc?.origWidth) || Number(elLightboxImg?.naturalWidth) || 0;
+  const natH = Number(sc?.origHeight) || Number(elLightboxImg?.naturalHeight) || 0;
+  const dispW = elLightboxImg?.clientWidth || elLightboxImg?.offsetWidth || elLightboxBody?.clientWidth || 0;
+  const dispH = elLightboxImg?.clientHeight || elLightboxImg?.offsetHeight || elLightboxBody?.clientHeight || 0;
+  let natScale = 4;
+  if (natW > 0 && dispW > 0) natScale = Math.max(natScale, natW / dispW);
+  if (natH > 0 && dispH > 0) natScale = Math.max(natScale, natH / dispH);
+  lightboxZoomPan.setMaxScale(Math.max(4, Math.min(12, natScale)));
+}
+
+if (elLightboxImg && typeof elLightboxImg.addEventListener === 'function') {
+  elLightboxImg.addEventListener('load', () => {
+    if (!state.lightboxCompare && state.lightboxItem) {
+      applyLightboxDynamicMaxScale(state.lightboxOrigSc);
+    }
+  });
+}
+
+function collectCardImages() {
+  if (!state.card) return [];
+  const out = [];
+  const seen = new Set();
+  const pushIfImage = (item) => {
+    if (!item || !item.path) return;
+    if (item.exists === false || item.isBrokenLink) return;
+    if (!isImageFile(item)) return;
+    const key = normalizeUiPath(item.path);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push(item);
+  };
+  for (const f of state.card.files || []) {
+    pushIfImage(f);
+  }
+  if (state.submission) {
+    const answers = state.submission.answers || {};
+    for (const q of state.card.questions || []) {
+      const ans = Object.hasOwn(answers, q.id) ? answers[q.id] : null;
+      for (const f of ans?.files || []) pushIfImage(f);
+    }
+    for (const f of state.submission.extraFiles || []) pushIfImage(f);
+  } else {
+    for (const q of state.card.questions || []) {
+      const d = state.drafts[q.id];
+      if (!d) continue;
+      if (q.type !== 'text' && !d.customOpen) continue;
+      for (const f of d.files || []) pushIfImage(f);
+    }
+    for (const f of state.extraFiles || []) pushIfImage(f);
+  }
+  return out;
+}
+
+function seedLightboxImageEl(imgEl, fileItem, fallbackAlt) {
+  const key = normalizeUiPath(fileItem.path);
+  const cachedThumb = state.thumbCache.get(key);
+  imgEl.alt = fileItem.name || fallbackAlt;
+  if (cachedThumb && cachedThumb !== 'pending' && cachedThumb !== 'failed') {
+    imgEl.src = cachedThumb;
+    imgEl.style.display = 'block';
+    return true;
+  }
+  imgEl.removeAttribute('src');
+  imgEl.style.display = 'none';
+  return false;
+}
+
+function clearLightboxCompareDom() {
+  if (elLightbox) elLightbox.classList.remove('is-comparing');
+  if (elLightboxBody) elLightboxBody.classList.remove('is-comparing');
+  if (elLightboxComparePane) elLightboxComparePane.style.display = 'none';
+  if (elLightboxLabelA) elLightboxLabelA.textContent = '';
+  if (elLightboxLabelB) elLightboxLabelB.textContent = '';
+  if (elLightboxImgB) {
+    elLightboxImgB.removeAttribute('src');
+    elLightboxImgB.style.display = 'none';
+  }
+  if (elBtnLightboxCompare) {
+    elBtnLightboxCompare.setAttribute('aria-pressed', 'false');
+  }
+}
+
+function syncLightboxChrome() {
+  const total = state.lightboxImages.length;
+  const hasMulti = total >= 2;
+  if (!hasMulti && state.lightboxCompare) {
+    state.lightboxCompare = false;
+  }
+  if (elLightboxNav) {
+    elLightboxNav.style.display = hasMulti ? 'inline-flex' : 'none';
+  }
+  if (elLightboxPos) {
+    elLightboxPos.textContent = hasMulti ? `${state.lightboxIndex + 1} / ${total}` : '1 / 1';
+  }
+  if (elBtnLightboxCompare) {
+    elBtnLightboxCompare.style.display = hasMulti ? 'inline-flex' : 'none';
+    elBtnLightboxCompare.setAttribute('aria-pressed', String(Boolean(state.lightboxCompare && hasMulti)));
+  }
+  if (state.lightboxCompare && hasMulti) {
+    if (elLightbox) elLightbox.classList.add('is-comparing');
+    if (elLightboxBody) elLightboxBody.classList.add('is-comparing');
+    if (elLightboxComparePane) elLightboxComparePane.style.display = 'contents';
+  } else {
+    clearLightboxCompareDom();
+  }
+}
+
+function showLightboxLoadingMessage(text) {
+  const focusInLoading = Boolean(
+    document.activeElement &&
+    typeof elLightboxLoading.contains === 'function' &&
+    elLightboxLoading.contains(document.activeElement)
+  );
+  elLightboxLoading.className = 'img-lightbox-loading';
+  elLightboxLoading.removeAttribute('role');
+  elLightboxLoading.textContent = text;
+  elLightboxLoading.style.display = 'block';
+  if ((focusInLoading || isFocusLost()) && elLightbox.open && typeof elLightbox.focus === 'function') {
+    elLightbox.focus({ preventScroll: true });
+  }
+}
+
+function showLightboxErrorMessage(msg) {
+  elLightboxLoading.className = 'img-lightbox-loading error';
+  elLightboxLoading.setAttribute('role', 'alert');
+  const textSpan = document.createElement('span');
+  textSpan.textContent = msg;
+  const retryBtn = document.createElement('button');
+  retryBtn.type = 'button';
+  retryBtn.className = 'mini-btn';
+  retryBtn.textContent = '重试';
+  retryBtn.addEventListener('click', () => loadLightboxCurrentView());
+  elLightboxLoading.replaceChildren(textSpan, retryBtn);
+  elLightboxLoading.style.display = 'flex';
+}
+
+function formatLightboxMeta(fileItem, sc) {
+  const dims = sc?.origWidth && sc?.origHeight ? `${sc.origWidth}×${sc.origHeight}` : '';
+  const sz = fileItem?.size ? formatSize(fileItem.size) : (sc?.size ? formatSize(sc.size) : '');
+  return [dims, sz].filter(Boolean).join(' · ');
+}
+
+function loadLightboxCurrentView() {
+  const list = state.lightboxImages;
+  const itemA = state.lightboxItem || list[state.lightboxIndex] || null;
+  if (!itemA || !itemA.path) return;
+  state.lightboxItem = itemA;
+  state.lightboxOrigSc = null;
+  syncLightboxChrome();
+
+  if (elBtnLightboxPreview) {
+    const canSidePreview = Boolean(rpc.canPreview() && itemA.fileUri);
+    elBtnLightboxPreview.style.display = canSidePreview ? 'inline-flex' : 'none';
+  }
+
+  if (state.lightboxCompare && list.length >= 2) {
+    destroyLightboxZoomPan();
+    const idxA = state.lightboxIndex;
+    const idxB = (idxA + 1) % list.length;
+    const itemB = list[idxB];
+    const nameA = itemA.name || itemA.relativePath || itemA.path;
+    const nameB = itemB.name || itemB.relativePath || itemB.path;
+    elLightboxTitle.textContent = `${nameA} / ${nameB}`;
+    elLightboxMeta.textContent = [
+      itemA.size ? formatSize(itemA.size) : '',
+      itemB.size ? formatSize(itemB.size) : '',
+    ].filter(Boolean).join(' | ');
+    if (elLightboxLabelA) elLightboxLabelA.textContent = `${idxA + 1}. ${nameA}`;
+    if (elLightboxLabelB) elLightboxLabelB.textContent = `${idxB + 1}. ${nameB}`;
+
+    let hasA = seedLightboxImageEl(elLightboxImg, itemA, '图片预览');
+    let hasB = elLightboxImgB ? seedLightboxImageEl(elLightboxImgB, itemB, '对比图片预览') : false;
+    showLightboxLoadingMessage('正在加载高清预览…');
+
+    const seq = ++lightboxReqSeq;
+    Promise.allSettled([
+      rpc.callServerTool('get_image_preview', { path: itemA.path, maxDim: 1440 }, { priority: 'high' }),
+      rpc.callServerTool('get_image_preview', { path: itemB.path, maxDim: 1440 }, { priority: 'high' }),
+    ]).then(([resA, resB]) => {
+      if (state.disposed || seq !== lightboxReqSeq || !state.lightboxCompare || state.lightboxItem !== itemA) return;
+      const scA = resA.status === 'fulfilled' ? resA.value?.structuredContent : null;
+      const scB = resB.status === 'fulfilled' ? resB.value?.structuredContent : null;
+      if (scA?.dataUrl) {
+        elLightboxImg.src = scA.dataUrl;
+        elLightboxImg.style.display = 'block';
+        hasA = true;
+      }
+      if (elLightboxImgB && scB?.dataUrl) {
+        elLightboxImgB.src = scB.dataUrl;
+        elLightboxImgB.style.display = 'block';
+        hasB = true;
+      }
+      elLightboxMeta.textContent = [
+        formatLightboxMeta(itemA, scA),
+        formatLightboxMeta(itemB, scB),
+      ].filter(Boolean).join(' | ');
+      if (hasA && hasB) {
+        elLightboxLoading.style.display = 'none';
+      } else if (hasA || hasB) {
+        const failedSide = hasA ? '右侧' : '左侧';
+        const failedRes = hasA ? resB : resA;
+        const errMsg = (failedRes.status === 'rejected' && failedRes.reason?.message) || '未返回可用的图片预览';
+        showLightboxErrorMessage(`${failedSide}对比图片加载失败：${errMsg}`);
+      } else {
+        const errMsg =
+          (resA.status === 'rejected' && resA.reason?.message) ||
+          (resB.status === 'rejected' && resB.reason?.message) ||
+          '未返回可用的图片预览';
+        showLightboxErrorMessage(`加载图片失败：${errMsg}`);
+      }
+    });
+    return;
+  }
+
+  const zoomPan = ensureLightboxZoomPan();
+  if (zoomPan) zoomPan.reset(true);
+  elLightboxTitle.textContent = itemA.name || itemA.relativePath || itemA.path;
+  elLightboxMeta.textContent = itemA.size ? formatSize(itemA.size) : '';
+  let hasPreviewImage = seedLightboxImageEl(elLightboxImg, itemA, '图片预览');
+  showLightboxLoadingMessage('正在加载高清预览…');
+
+  const seq = ++lightboxReqSeq;
+  rpc.callServerTool('get_image_preview', { path: itemA.path, maxDim: 1440 }, { priority: 'high' })
+    .then((res) => {
+      if (state.disposed || seq !== lightboxReqSeq || state.lightboxCompare || state.lightboxItem !== itemA) return;
+      const sc = res?.structuredContent;
+      if (sc?.dataUrl) {
+        const wasHidden = elLightboxImg.style.display === 'none';
+        elLightboxImg.src = sc.dataUrl;
+        elLightboxImg.style.display = 'block';
+        if (wasHidden && window.WinExplorerMotion) {
+          window.WinExplorerMotion.animateDirectionalEnter(elLightboxImg, 'fade', {
+            duration: window.WinExplorerMotion.MOTION_DURATIONS.enterFast,
+          });
+        }
+        hasPreviewImage = true;
+      }
+      state.lightboxOrigSc = sc || null;
+      applyLightboxDynamicMaxScale(sc);
+      elLightboxMeta.textContent = formatLightboxMeta(itemA, sc);
+      if (hasPreviewImage) {
+        elLightboxLoading.style.display = 'none';
+      } else {
+        showLightboxErrorMessage('加载图片失败：未返回可用的图片预览');
+      }
+    })
+    .catch((err) => {
+      if (state.disposed || seq !== lightboxReqSeq || state.lightboxCompare || state.lightboxItem !== itemA) return;
+      if (hasPreviewImage) {
+        elLightboxLoading.style.display = 'none';
+      } else {
+        showLightboxErrorMessage(`加载图片失败：${err?.message || '未知错误'}`);
+      }
+    });
+}
+
+function stepLightboxImage(delta) {
+  if (!elLightbox.open || state.lightboxImages.length < 2) return;
+  const total = state.lightboxImages.length;
+  state.lightboxIndex = (state.lightboxIndex + delta + total) % total;
+  state.lightboxItem = state.lightboxImages[state.lightboxIndex];
+  if (lightboxZoomPan) lightboxZoomPan.reset(true);
+  loadLightboxCurrentView();
+}
+
+function toggleLightboxCompare() {
+  if (!elLightbox.open || state.lightboxImages.length < 2) return;
+  if (lightboxZoomPan) lightboxZoomPan.reset(true);
+  state.lightboxCompare = !state.lightboxCompare;
+  loadLightboxCurrentView();
+}
+
+function resetLightboxStateOnClose() {
+  lightboxReqSeq += 1;
+  state.lightboxItem = null;
+  state.lightboxImages = [];
+  state.lightboxIndex = 0;
+  state.lightboxCompare = false;
+  state.lightboxOrigSc = null;
+  clearLightboxCompareDom();
+  if (elLightboxNav) elLightboxNav.style.display = 'none';
+  if (elBtnLightboxCompare) elBtnLightboxCompare.style.display = 'none';
+  if (lightboxZoomPan) lightboxZoomPan.reset(true);
+}
+
 function openImageLightbox(fileItem, triggerEl = null) {
   if (!fileItem || !fileItem.path) return;
   lightboxCloseSeq += 1;
   lightboxClosing = false;
   ctxMenu.close();
   clearLightboxStatus();
-  state.lightboxItem = fileItem;
-  const zoomPan = ensureLightboxZoomPan();
-  if (zoomPan) zoomPan.reset(true);
+  const list = collectCardImages();
   const key = normalizeUiPath(fileItem.path);
-  const cachedThumb = state.thumbCache.get(key);
-  let hasPreviewImage = false;
-  elLightboxTitle.textContent = fileItem.name || fileItem.relativePath || fileItem.path;
-  elLightboxMeta.textContent = fileItem.size ? formatSize(fileItem.size) : '';
-  if (elBtnLightboxPreview) {
-    const canSidePreview = Boolean(rpc.canPreview() && fileItem.fileUri);
-    elBtnLightboxPreview.style.display = canSidePreview ? 'inline-flex' : 'none';
+  let idx = list.findIndex((it) => normalizeUiPath(it.path) === key);
+  if (idx < 0) {
+    list.unshift(fileItem);
+    idx = 0;
   }
-  elLightboxImg.alt = fileItem.name || '图片预览';
-  if (cachedThumb && cachedThumb !== 'pending' && cachedThumb !== 'failed') {
-    elLightboxImg.src = cachedThumb;
-    elLightboxImg.style.display = 'block';
-    hasPreviewImage = true;
-  } else {
-    elLightboxImg.removeAttribute('src');
-    elLightboxImg.style.display = 'none';
-  }
+  state.lightboxImages = list;
+  state.lightboxIndex = idx;
+  state.lightboxItem = list[idx];
+  state.lightboxCompare = false;
+  state.lightboxOrigSc = null;
+
   if (sizeReporter) sizeReporter.expandForMenu(460);
   openModalDialog(elLightbox, triggerEl);
   if (typeof elLightbox.focus === 'function') {
     elLightbox.focus({ preventScroll: true });
   }
-
-  const showLightboxError = (msg) => {
-    elLightboxLoading.className = 'img-lightbox-loading error';
-    elLightboxLoading.setAttribute('role', 'alert');
-    const textSpan = document.createElement('span');
-    textSpan.textContent = msg;
-    const retryBtn = document.createElement('button');
-    retryBtn.type = 'button';
-    retryBtn.className = 'mini-btn';
-    retryBtn.textContent = '重试';
-    retryBtn.addEventListener('click', () => loadLightboxHighRes());
-    elLightboxLoading.replaceChildren(textSpan, retryBtn);
-    elLightboxLoading.style.display = 'flex';
-  };
-
-  const loadLightboxHighRes = () => {
-    const focusInLoading = Boolean(
-      document.activeElement &&
-      typeof elLightboxLoading.contains === 'function' &&
-      elLightboxLoading.contains(document.activeElement)
-    );
-    elLightboxLoading.className = 'img-lightbox-loading';
-    elLightboxLoading.removeAttribute('role');
-    elLightboxLoading.textContent = '正在加载高清预览…';
-    elLightboxLoading.style.display = 'block';
-    if ((focusInLoading || isFocusLost()) && elLightbox.open && typeof elLightbox.focus === 'function') {
-      elLightbox.focus({ preventScroll: true });
-    }
-    const seq = ++lightboxReqSeq;
-    rpc.callServerTool('get_image_preview', { path: fileItem.path, maxDim: 1440 }, { priority: 'high' })
-      .then((res) => {
-        if (state.disposed || seq !== lightboxReqSeq || state.lightboxItem !== fileItem) return;
-        const sc = res?.structuredContent;
-        if (sc?.dataUrl) {
-          const wasHidden = elLightboxImg.style.display === 'none';
-          elLightboxImg.src = sc.dataUrl;
-          elLightboxImg.style.display = 'block';
-          if (wasHidden && window.WinExplorerMotion) {
-            window.WinExplorerMotion.animateDirectionalEnter(elLightboxImg, 'fade', {
-              duration: window.WinExplorerMotion.MOTION_DURATIONS.enterFast,
-            });
-          }
-          hasPreviewImage = true;
-        }
-        const dims = sc?.origWidth && sc?.origHeight ? `${sc.origWidth}×${sc.origHeight}` : '';
-        const sz = fileItem.size ? formatSize(fileItem.size) : (sc?.size ? formatSize(sc.size) : '');
-        elLightboxMeta.textContent = [dims, sz].filter(Boolean).join(' · ');
-        if (hasPreviewImage) {
-          elLightboxLoading.style.display = 'none';
-        } else {
-          showLightboxError('加载图片失败：未返回可用的图片预览');
-        }
-      })
-      .catch((err) => {
-        if (state.disposed || seq !== lightboxReqSeq || state.lightboxItem !== fileItem) return;
-        if (hasPreviewImage) {
-          elLightboxLoading.style.display = 'none';
-        } else {
-          showLightboxError(`加载图片失败：${err?.message || '未知错误'}`);
-        }
-      });
-  };
-
-  loadLightboxHighRes();
+  loadLightboxCurrentView();
 }
 
 function restoreDraftsFromDraft(card, draftObj) {
@@ -878,6 +1193,7 @@ function applyPayload(sc, { skipHydrate = false } = {}) {
   state.hasUserEdited = false;
   state.invalidQuestionIds.clear();
   state.renderedEditCardId = null;
+  state.renderedNavCardId = null;
   state.renderedExtraKey = null;
   lastAnsweredCount = null;
   lastRenderedView = null;
@@ -976,13 +1292,26 @@ function syncSubmitDisabled() {
   elBtnPasteGlobal.disabled = locked;
   elBtnPickGlobal.disabled = locked;
   elBtnCancelEdit.disabled = locked;
-  for (const btn of elBody.querySelectorAll('.q-paste-btn, .file-chip-btn.remove')) {
+  if (elBtnResetRecommended) {
+    const showResetRec = Boolean(
+      state.card &&
+      !state.submission &&
+      cardHasRecommended(state.card) &&
+      !isDraftEqualToDefaultRecommended(state.card)
+    );
+    elBtnResetRecommended.style.display = showResetRec ? 'inline-flex' : 'none';
+    elBtnResetRecommended.disabled = locked;
+  }
+  for (const btn of elQuestions.querySelectorAll('.q-paste-btn, .file-chip-btn.remove')) {
     btn.disabled = locked;
   }
   for (const btn of elExtraList.querySelectorAll('.file-chip-btn.remove')) {
     btn.disabled = locked;
   }
-  const idleSubmitLabel = state.isEditingResubmit ? '重新提交并发送' : '提交并发送';
+  const useRecLabel = !state.isEditingResubmit && !state.submitting && isUsingDefaultRecommended();
+  const idleSubmitLabel = state.isEditingResubmit
+    ? '重新提交并发送'
+    : (useRecLabel ? '按推荐提交' : '提交并发送');
   const busySubmitLabel = state.isEditingResubmit ? '重新发送中…' : '发送中…';
   if (state.submitting) {
     elBtnSubmit.textContent = state.submittingAction === 'send' ? busySubmitLabel : idleSubmitLabel;
@@ -1041,6 +1370,7 @@ function syncTextareaDraftValue(questionId, value) {
   }
   clearQuestionInvalid(questionId, { syncDom: true });
   syncQuestionProgressUi();
+  syncSubmitDisabled();
   scheduleDraftSave();
 }
 
@@ -1082,7 +1412,7 @@ const fileChipItems = new WeakMap();
 
 function findQuestionBlock(qid) {
   if (!qid) return null;
-  return Array.from(elBody.querySelectorAll('.q-item')).find(
+  return Array.from(elQuestions.querySelectorAll('.q-item')).find(
     (node) => node.dataset?.qid === qid
   ) || null;
 }
@@ -1094,7 +1424,7 @@ function restoreQuestionFocus(snapshot) {
   let target = null;
   if (snapshot.kind === 'paste') {
     target =
-      Array.from(elBody.querySelectorAll('.q-paste-btn')).find(
+      Array.from(elQuestions.querySelectorAll('.q-paste-btn')).find(
         (b) =>
           b.dataset?.qid === snapshot.qid &&
           (b.dataset?.btnKind || 'paste') === snapshot.btnKind

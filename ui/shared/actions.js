@@ -280,12 +280,13 @@ function captureListFocus(container, rowSelector, { checkClass = null } = {}) {
   const activeEl = document.activeElement;
   if (!activeEl || !container || !container.contains(activeEl)) return null;
   const activeRow = typeof activeEl.closest === 'function' ? activeEl.closest(rowSelector) : null;
-  if (activeRow?.dataset?.path) {
+  if (activeRow?.dataset?.path || activeRow?.dataset?.itemKey) {
+    const itemKey = activeRow.dataset.itemKey || null;
     if (checkClass && activeEl.classList.contains(checkClass)) {
-      return { kind: 'check', path: activeRow.dataset.path };
+      return { kind: 'check', path: activeRow.dataset.path || '', itemKey };
     }
     if (activeEl.dataset?.rowAction) {
-      return { kind: 'row', path: activeRow.dataset.path, action: activeEl.dataset.rowAction };
+      return { kind: 'row', path: activeRow.dataset.path || '', itemKey, action: activeEl.dataset.rowAction };
     }
   }
   return { kind: 'container' };
@@ -298,7 +299,21 @@ function restoreListFocus(
 ) {
   if (!snapshot || !container) return;
   if (snapshot.kind === 'check' || snapshot.kind === 'row') {
-    const targetRow = findRow(container, rowSelector, snapshot.path);
+    let targetRow = null;
+    if (snapshot.itemKey) {
+      const rows = Array.from(container.querySelectorAll(rowSelector));
+      targetRow =
+        rows.find((r) => r.dataset?.itemKey === snapshot.itemKey) ||
+        rows.find((r) => !r.dataset?.itemKey && samePath(r.dataset?.path, snapshot.path)) ||
+        null;
+    } else if (typeof findRow === 'function') {
+      targetRow = findRow(container, rowSelector, snapshot.path);
+    } else {
+      targetRow =
+        Array.from(container.querySelectorAll(rowSelector)).find((r) =>
+          samePath(r.dataset?.path, snapshot.path)
+        ) || null;
+    }
     const candidates = [];
     if (targetRow) {
       if (snapshot.kind === 'check') {
@@ -840,7 +855,17 @@ function createActions({ rpc, notify }) {
   }
 
   function copyFiles(paths, okLabel) {
-    const valid = Array.isArray(paths) ? paths.filter(Boolean) : [];
+    const valid = [];
+    const seen = new Set();
+    if (Array.isArray(paths)) {
+      for (const p of paths) {
+        if (typeof p !== 'string' || !p.trim()) continue;
+        const key = normalizeUiPath(p);
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        valid.push(p);
+      }
+    }
     if (!valid.length) {
       notify('没有可复制的现存文件', true);
       return Promise.resolve(false);
@@ -960,6 +985,74 @@ function createActions({ rpc, notify }) {
     });
   }
 
+  function startNewConversationMany(items, triggerEl = null, sourceLabel = '文件卡片') {
+    const caps = rpc && typeof rpc.getHostCapabilities === 'function' ? rpc.getHostCapabilities() : null;
+    if (!caps || !caps.message) {
+      notify('当前视图暂不支持新开后台对话', true);
+      return Promise.resolve(false);
+    }
+    const entries = [];
+    const seen = new Set();
+    if (Array.isArray(items)) {
+      for (const it of items) {
+        if (!it || !it.path || it.exists === false || it.isBrokenLink) continue;
+        const loc = typeof it.location === 'string'
+          ? it.location.trim().replace(/^#/, '').toUpperCase()
+          : '';
+        const dedupeKey = loc ? `${normalizeUiPath(it.path)}\0${loc}` : normalizeUiPath(it.path);
+        if (!dedupeKey || seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        entries.push(toContextEntry(loc ? { ...it, location: loc } : it));
+      }
+    }
+    if (!entries.length) {
+      notify('没有可用于新开对话的现存文件或目录', true);
+      return Promise.resolve(false);
+    }
+    const MAX_BATCH_CONV_ITEMS = 30;
+    const included = entries.slice(0, MAX_BATCH_CONV_ITEMS);
+    const omitted = entries.length - included.length;
+    const listLines = included.map((it) => `- ${formatItemRef(it)}`).join('\n');
+    const omitNote = omitted > 0 ? `\n（已达单次上限，另有 ${omitted} 项已省略，共 ${entries.length} 项）` : '';
+    const promptText = `请阅读并综合审查以下 ${included.length} 项（来自${sourceLabel}），梳理核心变更、关联关系与值得关注的问题：\n${listLines}${omitNote}`;
+    return runTrackedAction('newConv:batch', '正在新开后台对话…', async (emit) => {
+      try {
+        const res = await rpc.sendRequest(
+          'ui/message',
+          {
+            role: 'user',
+            content: [{ type: 'text', text: promptText }],
+            _meta: {
+              'com.google.antigravity/message': {
+                target: 'new',
+              },
+            },
+          },
+          { timeoutMs: 15000 }
+        );
+        if (res && res.isError) {
+          emit('新开对话失败：宿主拒绝发送消息', true);
+          return false;
+        }
+        const meta = res && res._meta && res._meta['com.google.antigravity/message'];
+        const convId = meta && typeof meta.conversationId === 'string' ? meta.conversationId : '';
+        const suffix = convId ? `（${convId.slice(0, 8)}）` : '';
+        emit(`已针对这 ${included.length} 项新开后台对话${suffix}`);
+        if (triggerEl) {
+          if (String(triggerEl.tagName || '').toUpperCase() === 'BUTTON') {
+            flashButtonCopied(triggerEl);
+          } else {
+            flashRow(triggerEl);
+          }
+        }
+        return true;
+      } catch (err) {
+        emit(`新开对话失败：${err.message}`, true);
+        return false;
+      }
+    }, false);
+  }
+
   return {
     reveal,
     openFolder,
@@ -972,6 +1065,7 @@ function createActions({ rpc, notify }) {
     attachToContext,
     attachManyToContext,
     startNewConversation,
+    startNewConversationMany,
   };
 }
 

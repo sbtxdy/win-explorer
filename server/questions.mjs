@@ -481,20 +481,41 @@ export async function normalizeDraftInput(card, rawAnswers = {}, rawExtraFiles =
   };
 }
 
-export function formatAnswerMessage(card, answers = {}, extraFiles = []) {
+const FENCED_CODE_LINE_RE = /(?:^|\r?\n)\s*(?:```|~~~)/;
+
+function hasFencedCodeBlock(text) {
+  return typeof text === 'string' && (text.includes('```') || FENCED_CODE_LINE_RE.test(text));
+}
+
+export function formatAnswerMessage(
+  card,
+  answers = {},
+  extraFiles = [],
+  { isResubmit = false, changedIds = null } = {}
+) {
   const indent = (text) => text.replace(/\r\n?|\n/g, '\n     ');
-  const lines = [`【回答 · ${card.title}】`];
+  const formatAnswerText = (text) => {
+    if (hasFencedCodeBlock(text)) {
+      return `   →\n${text.replace(/\r\n?/g, '\n')}`;
+    }
+    return `   → ${indent(text)}`;
+  };
+  const header = isResubmit
+    ? `【修改回答 · ${card.title}】（请以本次更新为准）`
+    : `【回答 · ${card.title}】`;
+  const lines = [header];
 
   (card.questions || []).forEach((q, idx) => {
     const ans = answers && Object.hasOwn(answers, q.id) ? answers[q.id] : undefined;
-    lines.push(`${idx + 1}. ${q.prompt}`);
+    const changed = Boolean(isResubmit && changedIds && typeof changedIds.has === 'function' && changedIds.has(q.id));
+    lines.push(changed ? `${idx + 1}. ${q.prompt} (已修改)` : `${idx + 1}. ${q.prompt}`);
     if (!ans) {
       lines.push('   → （跳过）');
       return;
     }
 
     if (q.type === 'text') {
-      lines.push(ans.text ? `   → ${indent(ans.text)}` : '   → （仅附带文件）');
+      lines.push(ans.text ? formatAnswerText(ans.text) : '   → （仅附带文件）');
     } else {
       const parts = [];
       for (const val of ans.selected || []) {
@@ -504,7 +525,7 @@ export function formatAnswerMessage(card, answers = {}, extraFiles = []) {
       if (ans.custom) {
         parts.push(`其他：${ans.custom}`);
       }
-      lines.push(`   → ${parts.length > 0 ? indent(parts.join('、')) : '（仅附带文件）'}`);
+      lines.push(parts.length > 0 ? formatAnswerText(parts.join('、')) : '   → （仅附带文件）');
     }
 
     if (Array.isArray(ans.files) && ans.files.length > 0) {

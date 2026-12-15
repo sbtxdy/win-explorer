@@ -27,15 +27,19 @@
       </div>
     </header>
 
-    <div class="q-subtitle is-hidden" id="q-subtitle" style="display:none;"></div>
-
-    <div class="ref-files-bar is-hidden" id="ref-files-bar" style="display:none;">
-      <div class="ref-files-label" id="ref-files-label">关联参考文件</div>
-      <div class="file-chip-list" id="ref-files-list"></div>
-    </div>
-
     <div class="q-body" id="q-body">
-      <div class="q-empty">正在加载问题…</div>
+      <div class="q-subtitle is-hidden" id="q-subtitle" style="display:none;"></div>
+
+      <div class="ref-files-bar is-hidden" id="ref-files-bar" style="display:none;">
+        <div class="ref-files-label" id="ref-files-label">关联参考文件</div>
+        <div class="file-chip-list" id="ref-files-list"></div>
+      </div>
+
+      <nav class="q-nav-bar is-hidden" id="q-nav-bar" role="navigation" aria-label="题目导航" style="display:none;"></nav>
+
+      <div class="q-questions" id="q-questions">
+        <div class="q-empty">正在加载问题…</div>
+      </div>
     </div>
 
     <div class="extra-files-bar is-hidden" id="extra-files-bar" style="display:none;">
@@ -47,6 +51,7 @@
       <div class="q-footer-left">
         <button class="q-btn subtle" id="btn-paste-global" type="button" data-icon-start="clip" title="从剪贴板粘贴文件或截图作为整卡附带参考（也可直接按 Ctrl+V）">粘贴附件</button>
         <button class="q-btn subtle" id="btn-pick-global" type="button" data-icon-start="folder" title="选择本地文件作为整卡附带参考">添加附件</button>
+        <button class="q-btn subtle" id="btn-reset-recommended" type="button" data-icon-start="refresh" style="display:none;" title="恢复全部题目的推荐选项">恢复推荐</button>
         <span class="q-footer-hint">Ctrl+V 粘贴附件 · Ctrl+Enter 提交</span>
       </div>
       <div class="q-footer-actions">
@@ -64,10 +69,23 @@
         <h1 class="img-lightbox-title win-modal-title" id="img-lightbox-title">图片预览</h1>
         <span class="img-lightbox-meta" id="img-lightbox-meta"></span>
       </div>
-      <button class="hdr-btn" id="btn-lightbox-close" type="button" aria-label="关闭图片预览">关闭</button>
+      <div class="img-lightbox-head-tools">
+        <div class="img-lightbox-nav" id="img-lightbox-nav" style="display:none;">
+          <button class="hdr-btn ui-icon" id="btn-lightbox-prev" type="button" data-icon="arrow-l" title="上一张 (←)" aria-label="上一张图片"></button>
+          <span class="img-lightbox-pos" id="img-lightbox-pos">1 / 1</span>
+          <button class="hdr-btn ui-icon" id="btn-lightbox-next" type="button" data-icon="arrow-r" title="下一张 (→)" aria-label="下一张图片"></button>
+        </div>
+        <button class="hdr-btn" id="btn-lightbox-compare" type="button" data-icon-start="columns" aria-pressed="false" style="display:none;" title="并排对比相邻两张图片">并排对比</button>
+        <button class="hdr-btn" id="btn-lightbox-close" type="button" aria-label="关闭图片预览">关闭</button>
+      </div>
     </div>
     <div class="img-lightbox-body win-modal-body" id="img-lightbox-body">
       <img class="img-lightbox-img" id="img-lightbox-img" alt="" />
+      <div class="img-lightbox-compare-pane" id="img-lightbox-compare-pane" style="display:none;">
+        <div class="img-lightbox-compare-label" id="img-lightbox-label-a"></div>
+        <div class="img-lightbox-compare-label" id="img-lightbox-label-b"></div>
+        <img class="img-lightbox-img img-lightbox-compare-img" id="img-lightbox-img-b" alt="" style="display:none;" />
+      </div>
       <div class="img-lightbox-loading" id="img-lightbox-loading" style="display:none;">正在加载高清预览…</div>
     </div>
     <div class="img-lightbox-foot win-modal-foot">
