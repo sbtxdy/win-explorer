@@ -3868,3 +3868,133 @@ test('question card unlocked status message distinguishes message delivery vs no
     assert.equal(env.elements.get('btn-retry-delivery').textContent, '重试发送');
   }
 });
+
+test('question card slims draft payloads after server confirmation, retries once on cardMissing without looping, and resets on card switch', async () => {
+  const { env, timers } = createTimedPageSandbox('question');
+  answerInitialize(env, { message: {}, updateModelContext: {} });
+  await flush();
+
+  const card1 = {
+    cardId: 'qcard_draft_slim_01',
+    title: '草稿瘦身测试一',
+    questions: [{ id: 'q1', prompt: '补充说明', type: 'text' }],
+  };
+  emitToolResult(env, { card: card1, submission: null });
+  const initState1 = env.posted.findLast((m) => m.params?.name === 'get_question_state');
+  assert.ok(initState1);
+  reply(env, initState1.id, { structuredContent: { submission: null } });
+  await flush();
+
+  const draftReqs = () => env.posted.filter((m) => m.params?.name === 'save_question_draft');
+  const fireLatestDraftTimer = () => {
+    const t = timers.filter((item) => !item.cleared && item.ms === 500).at(-1);
+    assert.ok(t, 'expected a pending 500ms draft save timer');
+    t.cleared = true;
+    t.fn();
+  };
+
+  // 1) First debounced draft save carries cardSnapshot; server confirms with { ok: true, saved: true }.
+  const ta1 = env.elements.get('q-body').querySelector('.q-textarea');
+  ta1.value = '第一版草稿';
+  ta1.dispatch('input');
+  fireLatestDraftTimer();
+
+  assert.equal(draftReqs().length, 1);
+  assert.equal(draftReqs()[0].params.arguments.cardId, card1.cardId);
+  assert.equal(draftReqs()[0].params.arguments.answers.q1.text, '第一版草稿');
+  assert.equal(draftReqs()[0].params.arguments.cardSnapshot?.cardId, card1.cardId);
+
+  reply(env, draftReqs()[0].id, { structuredContent: { ok: true, saved: true } });
+  await flush();
+
+  // 2) Second debounced draft save omits cardSnapshot once server has confirmed the card.
+  ta1.value = '第二版草稿（已瘦身）';
+  ta1.dispatch('input');
+  fireLatestDraftTimer();
+
+  assert.equal(draftReqs().length, 2);
+  assert.equal(draftReqs()[1].params.arguments.cardId, card1.cardId);
+  assert.equal(draftReqs()[1].params.arguments.answers.q1.text, '第二版草稿（已瘦身）');
+  assert.equal(draftReqs()[1].params.arguments.cardSnapshot, undefined);
+
+  reply(env, draftReqs()[1].id, { structuredContent: { ok: true, saved: true } });
+  await flush();
+
+  // 3) Third edit hits simulated server restart (cardMissing: true, non-isError) -> immediately retries once with cardSnapshot.
+  ta1.value = '第三版草稿（服务端丢卡重试）';
+  ta1.dispatch('input');
+  fireLatestDraftTimer();
+
+  assert.equal(draftReqs().length, 3);
+  assert.equal(draftReqs()[2].params.arguments.cardSnapshot, undefined);
+
+  reply(env, draftReqs()[2].id, { structuredContent: { ok: false, saved: false, cardMissing: true } });
+  await flush();
+
+  assert.equal(draftReqs().length, 4, 'cardMissing must trigger an immediate automatic retry with cardSnapshot');
+  assert.equal(draftReqs()[3].params.arguments.cardId, card1.cardId);
+  assert.equal(draftReqs()[3].params.arguments.answers.q1.text, '第三版草稿（服务端丢卡重试）');
+  assert.equal(draftReqs()[3].params.arguments.cardSnapshot?.cardId, card1.cardId);
+
+  reply(env, draftReqs()[3].id, { structuredContent: { ok: true, saved: true } });
+  await flush();
+  assert.equal(draftReqs().length, 4);
+
+  // Confirm recovery re-established confirmed state so subsequent save omits cardSnapshot again.
+  ta1.value = '第四版草稿（恢复后再次瘦身）';
+  ta1.dispatch('input');
+  fireLatestDraftTimer();
+  assert.equal(draftReqs().length, 5);
+  assert.equal(draftReqs()[4].params.arguments.cardSnapshot, undefined);
+  reply(env, draftReqs()[4].id, { structuredContent: { ok: true, saved: true } });
+  await flush();
+
+  // 4) Switching to a new card while previous card was confirmed resets confirmation state and sends cardSnapshot again.
+  const card2 = {
+    cardId: 'qcard_draft_slim_02',
+    title: '草稿瘦身测试二',
+    questions: [{ id: 'q1', prompt: '新问题说明', type: 'text' }],
+  };
+  emitToolResult(env, { card: card2, submission: null });
+  const initState2 = env.posted.findLast((m) => m.params?.name === 'get_question_state');
+  assert.ok(initState2);
+  reply(env, initState2.id, { structuredContent: { submission: null } });
+  await flush();
+
+  const ta2 = env.elements.get('q-body').querySelector('.q-textarea');
+  ta2.value = '卡片二首版草稿';
+  ta2.dispatch('input');
+  fireLatestDraftTimer();
+
+  assert.equal(draftReqs().length, 6);
+  assert.equal(draftReqs()[5].params.arguments.cardId, card2.cardId);
+  assert.equal(draftReqs()[5].params.arguments.answers.q1.text, '卡片二首版草稿');
+  assert.equal(draftReqs()[5].params.arguments.cardSnapshot?.cardId, card2.cardId);
+
+  reply(env, draftReqs()[5].id, { structuredContent: { ok: true, saved: true } });
+  await flush();
+
+  // 5) Guard against infinite retry loops: if both slim save and auto-retry return cardMissing: true, stop after 1 retry.
+  ta2.value = '卡片二防死循环草稿';
+  ta2.dispatch('input');
+  fireLatestDraftTimer();
+
+  assert.equal(draftReqs().length, 7);
+  assert.equal(draftReqs()[6].params.arguments.cardSnapshot, undefined);
+
+  reply(env, draftReqs()[6].id, { structuredContent: { ok: false, saved: false, cardMissing: true } });
+  await flush();
+
+  assert.equal(draftReqs().length, 8);
+  assert.equal(draftReqs()[7].params.arguments.cardSnapshot?.cardId, card2.cardId);
+
+  reply(env, draftReqs()[7].id, { structuredContent: { ok: false, saved: false, cardMissing: true } });
+  await flush();
+  await flush();
+
+  assert.equal(
+    draftReqs().length,
+    8,
+    'persistent cardMissing must retry at most once and never enter an infinite retry loop'
+  );
+});

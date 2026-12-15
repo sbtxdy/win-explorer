@@ -1065,3 +1065,237 @@ test('win-shell-helper.ps1 self-terminates when WIN_EXPLORER_PARENT_PID exits ev
     }
   }
 });
+
+async function disposeWorkerAndWaitExit(worker) {
+  const proc = worker.proc;
+  const exited =
+    proc && proc.exitCode === null && proc.signalCode === null
+      ? new Promise((resolve) => {
+          const timer = setTimeout(resolve, 3000);
+          proc.once('exit', () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        })
+      : Promise.resolve();
+  worker.dispose();
+  await exited;
+}
+
+test('win-shell-helper.ps1 precompiles and reuses hashed WinExplorerNative DLL cache, cleans stale entries post-ready, and recovers from corrupt DLL', { skip: SKIP_PS_SPAWN }, async () => {
+  const tmpDir = fs.realpathSync.native(makeTempDir('win-explorer-dll-cache-'));
+  const cacheDir = path.join(tmpDir, 'cache');
+  const workers = [];
+
+  try {
+    // 1) Cold start compiles WinExplorerNative-<hash>.dll into cacheDir.
+    const w1 = new WinShellWorker(undefined, { cacheDir });
+    workers.push(w1);
+    const ping1 = await w1.send('ping', {}, 20000);
+    assert.equal(ping1.ok, true);
+    assert.equal(ping1.compiled, true);
+    await disposeWorkerAndWaitExit(w1);
+
+    const filesAfterCold = fs.readdirSync(cacheDir);
+    const dllFiles = filesAfterCold.filter((f) => /^WinExplorerNative-[0-9a-f]{16}\.dll$/.test(f));
+    assert.equal(dllFiles.length, 1, `expected 1 hashed DLL in cacheDir, got: ${filesAfterCold.join(', ')}`);
+    assert.equal(
+      filesAfterCold.some((f) => f.endsWith('.tmp.dll')),
+      false,
+      'no leftover .tmp.dll should remain after cold compile'
+    );
+    const activeDllPath = path.join(cacheDir, dllFiles[0]);
+    const dllBytes = fs.readFileSync(activeDllPath);
+    assert.ok(dllBytes.length > 1024, `cached DLL unexpectedly small: ${dllBytes.length}`);
+    assert.equal(dllBytes[0], 0x4d, 'cached DLL must start with PE MZ header');
+    assert.equal(dllBytes[1], 0x5a, 'cached DLL must start with PE MZ header');
+
+    // Seed stale (>24h) & recent (<24h) old DLLs and stale (>1h) & fresh (<1h) .tmp.dll files.
+    const nowSec = Date.now() / 1000;
+    const staleDll = path.join(cacheDir, 'WinExplorerNative-0000000000000000.dll');
+    const recentDll = path.join(cacheDir, 'WinExplorerNative-1111111111111111.dll');
+    const staleTmp = path.join(cacheDir, 'WinExplorerNative-deadbeef00000000.9999.abcd1234.tmp.dll');
+    const freshTmp = path.join(cacheDir, 'WinExplorerNative-deadbeef00000000.9999.efgh5678.tmp.dll');
+    fs.writeFileSync(staleDll, 'old-dll', 'utf8');
+    fs.utimesSync(staleDll, nowSec - 48 * 3600, nowSec - 48 * 3600);
+    fs.writeFileSync(recentDll, 'recent-dll', 'utf8');
+    fs.utimesSync(recentDll, nowSec - 3600, nowSec - 3600);
+    fs.writeFileSync(staleTmp, 'old-tmp', 'utf8');
+    fs.utimesSync(staleTmp, nowSec - 2 * 3600, nowSec - 2 * 3600);
+    fs.writeFileSync(freshTmp, 'fresh-tmp', 'utf8');
+    fs.utimesSync(freshTmp, nowSec - 60, nowSec - 60);
+
+    // 2) Second start loads precompiled DLL from cacheDir and prunes stale files after ready.
+    const w2 = new WinShellWorker(undefined, { cacheDir });
+    workers.push(w2);
+    const ping2 = await w2.send('ping', {}, 20000);
+    assert.equal(ping2.ok, true);
+    assert.equal(ping2.compiled, true);
+    await disposeWorkerAndWaitExit(w2);
+
+    assert.equal(fs.existsSync(activeDllPath), true, 'active cached DLL must remain intact');
+    assert.equal(fs.existsSync(staleDll), false, 'stale >24h old DLL must be cleaned up post-ready');
+    assert.equal(fs.existsSync(recentDll), true, 'recent <24h old DLL must be preserved');
+    assert.equal(fs.existsSync(staleTmp), false, 'stale >1h .tmp.dll must be cleaned up post-ready');
+    assert.equal(fs.existsSync(freshTmp), true, 'fresh <1h .tmp.dll must be preserved');
+
+    // 3) Corrupted cached DLL triggers automatic fallback/self-heal without breaking startup.
+    fs.writeFileSync(activeDllPath, Buffer.from('corrupted-not-a-valid-dll', 'utf8'));
+    const w3 = new WinShellWorker(undefined, { cacheDir });
+    workers.push(w3);
+    const ping3 = await w3.send('ping', {}, 20000);
+    assert.equal(ping3.ok, true);
+    assert.equal(ping3.compiled, true);
+    await disposeWorkerAndWaitExit(w3);
+
+    const healedBytes = fs.readFileSync(activeDllPath);
+    assert.ok(healedBytes.length > 1024, 'corrupted cached DLL should be self-healed on recompile');
+    assert.equal(healedBytes[0], 0x4d);
+    assert.equal(healedBytes[1], 0x5a);
+  } finally {
+    for (const w of workers) {
+      await disposeWorkerAndWaitExit(w);
+    }
+    for (let i = 0; i < 15; i += 1) {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 80));
+      }
+    }
+  }
+});
+
+test('recycle_items batches multiple files in a single IFileOperation with pre-validation, skipped counts, and accurate partial-failure reporting', { skip: SKIP_PS_SPAWN }, async () => {
+  const tmpDir = fs.realpathSync.native(makeTempDir('win-explorer-batch-recycle-'));
+  const cacheDir = path.join(tmpDir, 'cache');
+  const worker = new WinShellWorker(undefined, { cacheDir });
+  let locker = null;
+
+  try {
+    // 1) Illegal path in a mixed batch rejects the entire batch before deleting any valid file.
+    const keep1 = path.join(tmpDir, 'keep-1.txt');
+    const keep2 = path.join(tmpDir, 'keep-2.txt');
+    fs.writeFileSync(keep1, 'keep1', 'utf8');
+    fs.writeFileSync(keep2, 'keep2', 'utf8');
+    await assert.rejects(
+      () => worker.send('recycle_items', { paths: [keep1, 'C:\\', keep2] }),
+      /Refusing to recycle root/
+    );
+    await assert.rejects(
+      () => worker.send('recycle_items', { paths: [keep1, '\\\\localhost\\share\\nope.txt', keep2] }),
+      /Refusing to recycle network/
+    );
+    assert.equal(fs.existsSync(keep1), true, 'valid file before illegal path must not be deleted');
+    assert.equal(fs.existsSync(keep2), true, 'valid file after illegal path must not be deleted');
+
+    // 2) Normal 3-file batch recycle with a missing path (and duplicate) moves all 3 in one call.
+    const b1 = path.join(tmpDir, 'batch-1.txt');
+    const b2 = path.join(tmpDir, 'batch-2.txt');
+    const b3 = path.join(tmpDir, 'batch-3.txt');
+    const missing = path.join(tmpDir, 'missing-4.txt');
+    fs.writeFileSync(b1, 'b1', 'utf8');
+    fs.writeFileSync(b2, 'b2', 'utf8');
+    fs.writeFileSync(b3, 'b3', 'utf8');
+
+    const batchRes = await worker.send('recycle_items', { paths: [b1, missing, b2, b3, b1] }, 20000);
+    assert.equal(batchRes.ok, true);
+    assert.equal(batchRes.count, 3);
+    assert.equal(batchRes.skipped, 2);
+    assert.deepEqual(
+      batchRes.paths.map((p) => p.toLowerCase()),
+      [b1.toLowerCase(), b2.toLowerCase(), b3.toLowerCase()]
+    );
+    assert.equal(fs.existsSync(b1), false);
+    assert.equal(fs.existsSync(b2), false);
+    assert.equal(fs.existsSync(b3), false);
+
+    // All-missing batch succeeds cleanly without invoking IFileOperation.
+    const allMissingRes = await worker.send('recycle_items', {
+      paths: [missing, path.join(tmpDir, 'missing-5.txt')],
+    });
+    assert.equal(allMissingRes.ok, true);
+    assert.equal(allMissingRes.count, 0);
+    assert.deepEqual(allMissingRes.paths, []);
+    assert.equal(allMissingRes.skipped, 2);
+
+    // 3) 3-file batch with 2nd file locked reports exact already-moved count and failedPath.
+    const p1 = path.join(tmpDir, 'partial-1.txt');
+    const p2Locked = path.join(tmpDir, 'partial-2-locked.txt');
+    const p3 = path.join(tmpDir, 'partial-3.txt');
+    fs.writeFileSync(p1, 'p1', 'utf8');
+    fs.writeFileSync(p2Locked, 'p2-locked', 'utf8');
+    fs.writeFileSync(p3, 'p3', 'utf8');
+
+    locker = spawn(
+      'powershell.exe',
+      [
+        '-NoLogo',
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        '$fs = [System.IO.File]::Open($env:LOCK_TARGET, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None); Write-Output READY; Start-Sleep -Seconds 30; $fs.Close()',
+      ],
+      { env: { ...process.env, LOCK_TARGET: p2Locked }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
+    );
+    await new Promise((resolve, reject) => {
+      let buf = '';
+      const timer = setTimeout(() => reject(new Error('locker timed out')), 8000);
+      locker.stdout.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        if (buf.includes('READY')) {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+      locker.on('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+
+    let partialErr = null;
+    try {
+      await worker.send('recycle_items', { paths: [p1, p2Locked, p3] }, 15000);
+    } catch (err) {
+      partialErr = err;
+    }
+    assert.ok(partialErr instanceof Error, 'batch containing a locked file must reject');
+    assert.match(partialErr.message, /Failed to move to Recycle Bin/);
+    assert.equal(fs.existsSync(p2Locked), true, 'locked 2nd file must remain intact');
+    assert.equal(
+      partialErr.message.toLowerCase().includes(p2Locked.toLowerCase()),
+      true,
+      `error message must identify locked failedPath (${p2Locked}), got: ${partialErr.message}`
+    );
+    const movedActual = [p1, p2Locked, p3].filter((p) => !fs.existsSync(p)).length;
+    if (movedActual > 0) {
+      assert.equal(
+        partialErr.message.includes(`already moved ${movedActual},`),
+        true,
+        `expected exact already moved count ${movedActual} in: ${partialErr.message}`
+      );
+      assert.equal(fs.existsSync(p3), true, 'FOFX_EARLYFAILURE should stop before deleting 3rd file');
+    } else {
+      assert.equal(partialErr.message.includes('already moved'), false);
+    }
+
+    // Worker stays healthy immediately after partial batch failure.
+    const pingAfter = await worker.send('ping');
+    assert.equal(pingAfter.ok, true);
+  } finally {
+    if (locker && !locker.killed) {
+      try { locker.kill(); } catch {}
+    }
+    await disposeWorkerAndWaitExit(worker);
+    for (let i = 0; i < 15; i += 1) {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 80));
+      }
+    }
+  }
+});

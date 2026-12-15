@@ -17,12 +17,44 @@ const MAX_PASTED_IMAGE_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 export const PASTED_IMAGE_RECENT_GRACE_MS = 10 * 60 * 1000;
 
 const QUESTION_TYPES = new Set(['single', 'multi', 'text']);
+const QUESTION_TYPE_ALIASES = {
+  radio: 'single',
+  select: 'single',
+  single_select: 'single',
+  'single-select': 'single',
+  choice: 'single',
+  checkbox: 'multi',
+  multiple: 'multi',
+  multi_select: 'multi',
+  'multi-select': 'multi',
+  multiselect: 'multi',
+  textarea: 'text',
+  input: 'text',
+  string: 'text',
+  free_text: 'text',
+  'free-text': 'text',
+};
 const SAFE_ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,23}$/;
 
 function clipText(val, maxLen) {
   if (typeof val === 'number' && Number.isFinite(val)) return String(val).slice(0, maxLen);
   if (typeof val !== 'string') return '';
   return val.trim().slice(0, maxLen);
+}
+
+function pickClipText(maxLen, ...vals) {
+  for (const val of vals) {
+    const clipped = clipText(val, maxLen);
+    if (clipped) return clipped;
+  }
+  return '';
+}
+
+function pickNonEmptyString(...vals) {
+  for (const val of vals) {
+    if (typeof val === 'string' && val.trim()) return val;
+  }
+  return '';
 }
 
 function trimAnswerText(val) {
@@ -61,8 +93,12 @@ export async function resolveFileListWithMeta(
   }
   const candidates = [];
   for (const entry of rawList) {
-    const isObj = entry && typeof entry === 'object';
-    const rawPath = typeof entry === 'string' ? entry : isObj ? entry.path : '';
+    const isObj = Boolean(entry && typeof entry === 'object' && !Array.isArray(entry));
+    const rawPath = typeof entry === 'string'
+      ? entry
+      : isObj
+        ? pickNonEmptyString(entry.path, entry.file, entry.filePath)
+        : '';
     const note = isObj ? entry.note : null;
     const line = !literalOnly && isObj && Number.isSafeInteger(entry.line) && entry.line > 0 ? entry.line : null;
     if (typeof rawPath !== 'string' || !rawPath.trim()) continue;
@@ -109,7 +145,7 @@ function normalizeOptions(rawOptions, qPath, issues) {
   const optionRecommended = [];
   rawOptions.forEach((entry, idx) => {
     const isObj = entry && typeof entry === 'object' && !Array.isArray(entry);
-    const label = clipText(isObj ? entry.label : entry, 100);
+    const label = isObj ? pickClipText(100, entry.label, entry.text, entry.title, entry.name) : clipText(entry, 100);
     if (!label) {
       issues.push(`${qPath}.options[${idx}]: 缺少选项文本 label`);
       return;
@@ -120,7 +156,7 @@ function normalizeOptions(rawOptions, qPath, issues) {
       issues.push(`${qPath}.options[${idx}]: 选项值 "${val}" 重复`);
       return;
     }
-    const hint = clipText(isObj ? entry.hint : '', 160);
+    const hint = isObj ? pickClipText(160, entry.hint, entry.description, entry.desc) : '';
     options.push(hint ? { value: val, label, hint } : { value: val, label });
     if (isObj && entry.recommended === true) {
       optionRecommended.push(val);
@@ -153,7 +189,7 @@ function matchRecommended(rawRec, options, type, optionRecommended = []) {
 }
 
 export async function normalizeQuestionCardInput(args = {}, { knownDrives = [], remoteTimeoutMs = 0 } = {}) {
-  if (!args || typeof args !== 'object') {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) {
     return { ok: false, issues: ['参数必须是对象'] };
   }
 
@@ -171,17 +207,20 @@ export async function normalizeQuestionCardInput(args = {}, { knownDrives = [], 
     return { ok: false, issues };
   }
 
+  const isSafeQuestionId = (id) =>
+    Boolean(id && SAFE_ID_RE.test(id) && id !== '__proto__' && id !== 'prototype' && !(id in Object.prototype));
+
   const allocateId = createUniqueKeyAllocator(args.questions, 'q', (rawQ) => {
-    if (!rawQ || typeof rawQ !== 'object') return '';
+    if (!rawQ || typeof rawQ !== 'object' || Array.isArray(rawQ)) return '';
     const candidate = clipText(rawQ.id, 24);
-    return candidate && SAFE_ID_RE.test(candidate) ? candidate : '';
+    return isSafeQuestionId(candidate) ? candidate : '';
   });
 
   const questions = [];
 
   args.questions.forEach((rawQ, idx) => {
     const qPath = `questions[${idx}]`;
-    if (!rawQ || typeof rawQ !== 'object') {
+    if (!rawQ || typeof rawQ !== 'object' || Array.isArray(rawQ)) {
       issues.push(`${qPath}: 问题条目必须是对象`);
       return;
     }
@@ -192,7 +231,7 @@ export async function normalizeQuestionCardInput(args = {}, { knownDrives = [], 
       return;
     }
 
-    const prompt = clipText(rawQ.prompt || rawQ.question, 300);
+    const prompt = pickClipText(300, rawQ.prompt, rawQ.question, rawQ.title, rawQ.text);
     if (!prompt) {
       issues.push(`${qPath}.prompt: 缺少问题内容`);
       return;
@@ -200,7 +239,8 @@ export async function normalizeQuestionCardInput(args = {}, { knownDrives = [], 
 
     const hasNonEmptyOptions = Array.isArray(rawQ.options) && rawQ.options.length > 0;
     const inferredType = hasNonEmptyOptions ? 'single' : 'text';
-    const type = typeof rawQ.type === 'string' && rawQ.type.trim() ? rawQ.type.trim().toLowerCase() : inferredType;
+    const rawType = typeof rawQ.type === 'string' && rawQ.type.trim() ? rawQ.type.trim().toLowerCase() : inferredType;
+    const type = Object.hasOwn(QUESTION_TYPE_ALIASES, rawType) ? QUESTION_TYPE_ALIASES[rawType] : rawType;
     if (!QUESTION_TYPES.has(type)) {
       issues.push(`${qPath}.type: 仅支持 single / multi / text`);
       return;
@@ -298,7 +338,8 @@ async function normalizeAnswerSet(
   const answers = {};
 
   for (const q of card.questions) {
-    const raw = inputMap[q.id];
+    const qId = typeof q?.id === 'string' ? q.id : '';
+    const raw = qId && Object.hasOwn(inputMap, qId) ? inputMap[qId] : undefined;
     const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
     const allowFiles = q.type === 'text' || q.allowCustom !== false;
     const files = allowFiles
@@ -306,7 +347,9 @@ async function normalizeAnswerSet(
       : [];
     const result = normalizeQuestion(q, raw, obj, files);
     if (result.error) return { ok: false, error: result.error };
-    if (result.answer) answers[q.id] = result.answer;
+    if (result.answer && qId && qId !== '__proto__' && qId !== 'prototype' && !(qId in Object.prototype)) {
+      answers[qId] = result.answer;
+    }
   }
 
   const extraFiles = await resolveAttachments(rawExtraFiles, MAX_CARD_ATTACHMENTS);
@@ -431,7 +474,7 @@ export function formatAnswerMessage(card, answers = {}, extraFiles = []) {
   const lines = [`【回答 · ${card.title}】`];
 
   (card.questions || []).forEach((q, idx) => {
-    const ans = answers[q.id];
+    const ans = answers && Object.hasOwn(answers, q.id) ? answers[q.id] : undefined;
     lines.push(`${idx + 1}. ${q.prompt}`);
     if (!ans) {
       lines.push('   → （跳过）');

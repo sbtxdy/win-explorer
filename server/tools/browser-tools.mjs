@@ -134,9 +134,10 @@ async function handleListDirectory(args, { stateStore, shell, browserService }) 
     limit: 800,
   };
 
+  const hasExplicitPath = typeof args.path === 'string' && Boolean(args.path.trim());
   let listing;
   let highlightPath = null;
-  if (typeof args.path === 'string' && args.path.trim()) {
+  if (hasExplicitPath) {
     const knownDrives = await resolveDrivesForPaths([args.path], shell);
     const resolved = await browserService.resolveExplicitPath(args.path, {
       knownDrives,
@@ -180,14 +181,15 @@ async function handleListDirectory(args, { stateStore, shell, browserService }) 
       `[win-explorer:browser] Failed to persist ${args.saveSort ? 'lastPath/sort' : 'lastPath'}: ${err.message}\n`
     );
   }
-  const roots = await browserService.getQuickRoots(Boolean(args.forceRefresh));
+  const includeRoots = Boolean(args.forceRefresh) || !hasExplicitPath;
+  const roots = includeRoots ? await browserService.getQuickRoots(Boolean(args.forceRefresh)) : undefined;
 
   return {
     content: [{ type: 'text', text: `${listing.currentPath} (${listing.totalCount})` }],
     structuredContent: {
       mode: 'directory',
       listing,
-      roots,
+      ...(includeRoots ? { roots } : {}),
       prefs: serializePrefs(stateStore.getState()),
       highlightPath,
     },
@@ -268,13 +270,14 @@ export async function handleUpdateBrowserPrefs(args, { stateStore, shell, browse
     return errorResult(`收藏目录已达 ${MAX_PINNED_PATHS} 个上限，请先移除部分收藏后再添加`);
   }
   const removedPins = args.clearInvalidPins ? await browserService.clearInvalidPins() : 0;
+  const includeRoots = Boolean(args.pinPath || args.unpinPath || args.clearInvalidPins);
   // stateStore version bump automatically invalidates quick roots without re-probing Windows drives.
   return {
     content: [{ type: 'text', text: '偏好已保存' }],
     structuredContent: {
       removedPins,
       prefs: serializePrefs(stateStore.getState()),
-      roots: await browserService.getQuickRoots(false),
+      ...(includeRoots ? { roots: await browserService.getQuickRoots(false) } : {}),
     },
   };
 }

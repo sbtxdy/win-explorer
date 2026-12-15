@@ -14,6 +14,7 @@ import {
   normalizeDraftInput,
   validateAndNormalizeAnswers,
 } from '../server/questions.mjs';
+import { resolveDrivesForPaths } from '../server/tools/common.mjs';
 import { TOOLS, createToolHandler } from '../server/tools/index.mjs';
 import { ONE_PX_PNG, makeTempDir, useTempDir } from './helpers/fixtures.mjs';
 import { SAMPLE_DRIVES, createToolHarness } from './helpers/tool-harness.mjs';
@@ -2251,4 +2252,276 @@ test('inline paths retain line references and refresh exact paths after removal'
   const refresh = await createToolHandler({})('refresh_inline_files', { paths: card.items.map((it) => it.path) });
   assert.deepEqual(refresh.structuredContent.items.map((it) => [it.exists, it.size]),
     [[true, 7], [false, 0], [false, 0]]);
+});
+
+test('ask_card omits title from required schema with default fallback and resolves remote { filePath }/{ file } entries', async (t) => {
+  t.after(() => resetRemoteProbeState());
+  const tmpDir = useTempDir(t);
+  const h = createToolHarness(tmpDir, { drives: SAMPLE_DRIVES });
+
+  const askCardSchema = TOOLS.find((tool) => tool.name === 'ask_card');
+  assert.ok(askCardSchema);
+  assert.deepEqual(askCardSchema.inputSchema.required, ['questions']);
+  assert.equal(askCardSchema.inputSchema.required.includes('title'), false);
+
+  const noTitleAsk = await h.handle('ask_card', {
+    questions: [
+      {
+        title: '是否启用自动瘦身？',
+        type: 'radio',
+        options: [{ text: '启用' }, { name: '暂不启用' }],
+      },
+    ],
+  });
+  assert.equal(noTitleAsk.isError, undefined);
+  assert.equal(noTitleAsk.structuredContent.card.title, '方案确认');
+  assert.equal(noTitleAsk.structuredContent.card.questions[0].type, 'single');
+  assert.ok(noTitleAsk.content[0].text.includes('方案确认'));
+
+  // Direct resolveDrivesForPaths check: { filePath } and { file } must trigger drive probing for mapped network drives.
+  const queriesBeforeDirect = h.getShellDriveQueries();
+  const byFilePath = await resolveDrivesForPaths([{ filePath: 'Z:\\offline\\spec.md' }], h.shell);
+  assert.equal(h.getShellDriveQueries(), queriesBeforeDirect + 1);
+  assert.equal(byFilePath.some((d) => d.letter === 'Z' && d.driveType === 'network'), true);
+
+  const byFile = await resolveDrivesForPaths([{ file: 'Z:\\offline\\note.md' }], h.shell);
+  assert.equal(h.getShellDriveQueries(), queriesBeforeDirect + 2);
+  assert.equal(byFile.some((d) => d.letter === 'Z' && d.driveType === 'network'), true);
+
+  // End-to-end ask_card.files & show_files_inline.paths with hanging Z: lstat must treat { filePath } as remote.
+  const origAsyncLstat = fs.promises.lstat;
+  const remoteAsyncHits = [];
+  t.mock.method(fs.promises, 'lstat', (target, ...rest) => {
+    const s = String(target);
+    if (s.toUpperCase().startsWith('Z:')) {
+      remoteAsyncHits.push(s);
+      return new Promise(() => {});
+    }
+    return origAsyncLstat(target, ...rest);
+  });
+
+  resetRemoteProbeState();
+  const queriesBeforeAsk = h.getShellDriveQueries();
+  const askStarted = Date.now();
+  const askRemoteRes = await h.handle('ask_card', {
+    files: [{ filePath: 'Z:\\offline\\ref.md#L5', note: '远端参考' }],
+    questions: [{ prompt: '确认远端文件', type: 'text' }],
+  });
+  assert.equal(askRemoteRes.isError, undefined);
+  assert.equal(h.getShellDriveQueries(), queriesBeforeAsk + 1, 'ask_card.files { filePath } must probe drives');
+  assert.equal(askRemoteRes.structuredContent.card.title, '方案确认');
+  assert.equal(askRemoteRes.structuredContent.card.files.length, 1);
+  assert.equal(askRemoteRes.structuredContent.card.files[0].path, 'Z:\\offline\\ref.md');
+  assert.equal(askRemoteRes.structuredContent.card.files[0].location, 'L5');
+  assert.equal(askRemoteRes.structuredContent.card.files[0].note, '远端参考');
+  assert.equal(askRemoteRes.structuredContent.card.files[0].exists, false);
+  assert.equal(remoteAsyncHits.length, 1);
+  assert.ok(Date.now() - askStarted < 2000, 'ask_card remote { filePath } must settle within remote timeout');
+
+  resetRemoteProbeState();
+  remoteAsyncHits.length = 0;
+  const queriesBeforeInline = h.getShellDriveQueries();
+  const inlineStarted = Date.now();
+  const inlineRemoteRes = await h.handle('show_files_inline', {
+    paths: [{ filePath: 'Z:\\offline\\inline.ts#L12', note: '远端内联' }],
+  });
+  assert.equal(inlineRemoteRes.isError, undefined);
+  assert.equal(h.getShellDriveQueries(), queriesBeforeInline + 1, 'show_files_inline.paths { filePath } must probe drives');
+  assert.equal(inlineRemoteRes.structuredContent.items.length, 1);
+  assert.equal(inlineRemoteRes.structuredContent.items[0].path, 'Z:\\offline\\inline.ts');
+  assert.equal(inlineRemoteRes.structuredContent.items[0].location, 'L12');
+  assert.equal(inlineRemoteRes.structuredContent.items[0].note, '远端内联');
+  assert.equal(inlineRemoteRes.structuredContent.items[0].exists, false);
+  assert.equal(remoteAsyncHits.length, 1);
+  assert.equal(h.stateStore.getState().recentDirs.length, 0, 'remote { filePath } sourceDir must not enter recentDirs');
+  assert.ok(Date.now() - inlineStarted < 2000, 'show_files_inline remote { filePath } must settle within remote timeout');
+});
+
+test('show_files_inline normalizes mixed paths/items objects and rejects non-empty all-invalid inputs while keeping paths: [] valid', async (t) => {
+  const tmpDir = useTempDir(t);
+  const srcDir = path.join(tmpDir, 'src');
+  fs.mkdirSync(srcDir, { recursive: true });
+  fs.writeFileSync(path.join(srcDir, 'from-paths-obj.js'), 'export const a = 1;\n', 'utf8');
+  fs.writeFileSync(path.join(srcDir, 'from-paths-str.txt'), 'plain\n', 'utf8');
+  fs.writeFileSync(path.join(srcDir, 'from-items-filepath.ts'), 'export const b = 2;\n', 'utf8');
+  fs.writeFileSync(path.join(srcDir, 'from-items-str.md'), '# md\n', 'utf8');
+  fs.writeFileSync(path.join(srcDir, 'from-items-badge.json'), '{}\n', 'utf8');
+
+  const h = createToolHarness(tmpDir, { drives: SAMPLE_DRIVES });
+  const mixedRes = await h.handle('show_files_inline', {
+    baseDir: tmpDir,
+    paths: [
+      { file: 'src/from-paths-obj.js', line: 7, note: '来自 paths 对象' },
+      'src/from-paths-str.txt',
+    ],
+    items: [
+      { filePath: 'src/from-items-filepath.ts', status: 'modified', note: '来自 filePath' },
+      'src/from-items-str.md',
+      { file: 'src/from-items-badge.json', badge: 'added', line: 3 },
+    ],
+  });
+
+  assert.equal(mixedRes.isError, undefined);
+  assert.equal(mixedRes.structuredContent.sourceMode, 'list');
+  assert.equal(mixedRes.structuredContent.items.length, 5);
+  const byName = new Map(mixedRes.structuredContent.items.map((it) => [it.name, it]));
+
+  const pObj = byName.get('from-paths-obj.js');
+  assert.ok(pObj);
+  assert.equal(pObj.exists, true);
+  assert.equal(pObj.location, 'L7');
+  assert.equal(pObj.note, '来自 paths 对象');
+  assert.equal(pObj.relativePath.replace(/\\/g, '/'), 'src/from-paths-obj.js');
+
+  const pStr = byName.get('from-paths-str.txt');
+  assert.ok(pStr);
+  assert.equal(pStr.exists, true);
+
+  const iFilePath = byName.get('from-items-filepath.ts');
+  assert.ok(iFilePath);
+  assert.equal(iFilePath.exists, true);
+  assert.equal(iFilePath.status?.key, 'modified');
+  assert.equal(iFilePath.note, '来自 filePath');
+
+  const iStr = byName.get('from-items-str.md');
+  assert.ok(iStr);
+  assert.equal(iStr.exists, true);
+
+  const iBadge = byName.get('from-items-badge.json');
+  assert.ok(iBadge);
+  assert.equal(iBadge.exists, true);
+  assert.equal(iBadge.status?.key, 'added');
+  assert.equal(iBadge.location, 'L3');
+
+  // Non-empty all-invalid paths / items without directory or git must return isError: true (no ghost 0-item card).
+  const invalidPathsRes = await h.handle('show_files_inline', { paths: [null, '   ', {}] });
+  assert.equal(invalidPathsRes.isError, true);
+  assert.equal(invalidPathsRes.structuredContent, undefined);
+  assert.ok(invalidPathsRes.content?.[0]?.text?.length > 0);
+
+  const invalidItemsRes = await h.handle('show_files_inline', { items: [{ wrongKey: 'a.js' }] });
+  assert.equal(invalidItemsRes.isError, true);
+  assert.equal(invalidItemsRes.structuredContent, undefined);
+  assert.ok(invalidItemsRes.content?.[0]?.text?.length > 0);
+
+  const invalidMixedRes = await h.handle('show_files_inline', { paths: [123, ''], items: [{ path: '   ' }, null] });
+  assert.equal(invalidMixedRes.isError, true);
+  assert.equal(invalidMixedRes.structuredContent, undefined);
+
+  // Explicit empty arrays preserve 0-item non-error contract.
+  const emptyPathsRes = await h.handle('show_files_inline', { paths: [] });
+  assert.equal(emptyPathsRes.isError, undefined);
+  assert.equal(emptyPathsRes.structuredContent.sourceMode, 'list');
+  assert.deepEqual(emptyPathsRes.structuredContent.items, []);
+
+  const emptyItemsRes = await h.handle('show_files_inline', { items: [] });
+  assert.equal(emptyItemsRes.isError, undefined);
+  assert.equal(emptyItemsRes.structuredContent.sourceMode, 'list');
+  assert.deepEqual(emptyItemsRes.structuredContent.items, []);
+});
+
+test('update_browser_prefs and list_directory omit redundant roots, and save_question_draft signals cardMissing without isError', async (t) => {
+  const tmpDir = useTempDir(t);
+  const subDir = path.join(tmpDir, 'workspace');
+  const vanishedDir = path.join(tmpDir, 'vanished-pin');
+  fs.mkdirSync(subDir);
+  fs.mkdirSync(vanishedDir);
+  fs.writeFileSync(path.join(subDir, 'demo.txt'), 'ok', 'utf8');
+
+  const h = createToolHarness(tmpDir, { drives: SAMPLE_DRIVES });
+
+  // 1) update_browser_prefs: pure preference changes omit roots; pin mutations return roots.
+  const hideRes = await h.handle('update_browser_prefs', { showHidden: true });
+  assert.equal(hideRes.isError, undefined);
+  assert.equal(hideRes.structuredContent.prefs.showHidden, true);
+  assert.equal(hideRes.structuredContent.roots, undefined);
+
+  const sortRes = await h.handle('update_browser_prefs', { sortBy: 'mtime', sortDir: 'desc', diffWrap: false });
+  assert.equal(sortRes.isError, undefined);
+  assert.equal(sortRes.structuredContent.prefs.sortBy, 'mtime');
+  assert.equal(sortRes.structuredContent.prefs.diffWrap, false);
+  assert.equal(sortRes.structuredContent.roots, undefined);
+
+  const pinRes = await h.handle('update_browser_prefs', { pinPath: subDir });
+  assert.equal(pinRes.isError, undefined);
+  assert.ok(Array.isArray(pinRes.structuredContent.roots));
+  assert.equal(pinRes.structuredContent.roots.some((r) => r.category === 'pinned'), true);
+
+  const unpinRes = await h.handle('update_browser_prefs', { unpinPath: subDir });
+  assert.equal(unpinRes.isError, undefined);
+  assert.ok(Array.isArray(unpinRes.structuredContent.roots));
+  assert.equal(unpinRes.structuredContent.roots.some((r) => r.category === 'pinned'), false);
+
+  await h.handle('update_browser_prefs', { pinPath: vanishedDir });
+  fs.rmSync(vanishedDir, { recursive: true, force: true });
+  const clearRes = await h.handle('update_browser_prefs', { clearInvalidPins: true });
+  assert.equal(clearRes.isError, undefined);
+  assert.equal(clearRes.structuredContent.removedPins, 1);
+  assert.ok(Array.isArray(clearRes.structuredContent.roots));
+  assert.equal(clearRes.structuredContent.roots.some((r) => r.category === 'pinned'), false);
+
+  // 2) list_directory: explicit path without forceRefresh omits roots; forceRefresh: true or omitted path returns roots.
+  const navRes = await h.handle('list_directory', { path: subDir });
+  assert.equal(navRes.isError, undefined);
+  assert.equal(navRes.structuredContent.listing.currentPath.toLowerCase(), subDir.toLowerCase());
+  assert.equal(navRes.structuredContent.roots, undefined);
+
+  const navFalseRes = await h.handle('list_directory', { path: subDir, forceRefresh: false });
+  assert.equal(navFalseRes.isError, undefined);
+  assert.equal(navFalseRes.structuredContent.roots, undefined);
+
+  const forceRes = await h.handle('list_directory', { path: subDir, forceRefresh: true });
+  assert.equal(forceRes.isError, undefined);
+  assert.ok(Array.isArray(forceRes.structuredContent.roots));
+  assert.ok(forceRes.structuredContent.roots.length > 0);
+
+  const defaultRes = await h.handle('list_directory', {});
+  assert.equal(defaultRes.isError, undefined);
+  assert.ok(Array.isArray(defaultRes.structuredContent.roots));
+  assert.ok(defaultRes.structuredContent.roots.length > 0);
+
+  // 3) save_question_draft: missing card record + omitted cardSnapshot returns non-isError cardMissing; resending with cardSnapshot succeeds.
+  const cardId = 'qcard_missing_draft_01';
+  const cardSnapshot = {
+    cardId,
+    title: '重启后补发快照测试',
+    questions: [{ id: 'q1', prompt: '补充说明', type: 'text' }],
+  };
+
+  const missingRes = await h.handle('save_question_draft', {
+    cardId,
+    answers: { q1: { text: '尚未入库草稿', files: [] } },
+    extraFiles: [],
+  });
+  assert.equal(missingRes.isError, undefined);
+  assert.equal(missingRes.structuredContent.ok, false);
+  assert.equal(missingRes.structuredContent.saved, false);
+  assert.equal(missingRes.structuredContent.cardMissing, true);
+  assert.equal(h.questionStore.getRecord(cardId), null);
+
+  const recoveredRes = await h.handle('save_question_draft', {
+    cardId,
+    answers: { q1: { text: '补发快照草稿', files: [] } },
+    extraFiles: [],
+    cardSnapshot,
+  });
+  assert.equal(recoveredRes.isError, undefined);
+  assert.equal(recoveredRes.structuredContent.ok, true);
+  assert.equal(recoveredRes.structuredContent.saved, true);
+  assert.equal(recoveredRes.structuredContent.cardMissing, undefined);
+
+  const stateAfterRecover = await h.handle('get_question_state', { cardId });
+  assert.equal(stateAfterRecover.structuredContent.draft.answers.q1.text, '补发快照草稿');
+
+  // Once card record exists on server, subsequent slim draft saves without cardSnapshot succeed.
+  const slimRes = await h.handle('save_question_draft', {
+    cardId,
+    answers: { q1: { text: '后续瘦身草稿', files: [] } },
+    extraFiles: [],
+  });
+  assert.equal(slimRes.isError, undefined);
+  assert.equal(slimRes.structuredContent.ok, true);
+  assert.equal(slimRes.structuredContent.saved, true);
+  const stateAfterSlim = await h.handle('get_question_state', { cardId });
+  assert.equal(stateAfterSlim.structuredContent.draft.answers.q1.text, '后续瘦身草稿');
 });

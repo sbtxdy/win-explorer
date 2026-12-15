@@ -196,7 +196,7 @@ test('MCP stdio server handles handshake, tools, resources, validation, and drai
   } finally {
     srv.rl.close();
     if (!srv.child.killed) srv.child.kill();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 
@@ -254,6 +254,6 @@ test('MCP stdio server guards outbound payloads under 1 MiB and honors notificat
   } finally {
     srv.rl.close();
     if (!srv.child.killed) srv.child.kill();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

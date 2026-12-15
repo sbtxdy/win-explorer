@@ -36,7 +36,26 @@ async function latestTopLevelChange(dir) {
   return latest;
 }
 
-async function listConversations(brainDir, forceRefresh) {
+async function statMtime(target) {
+  try {
+    return (await fs.promises.stat(target)).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+async function refineConversations(entries) {
+  await mapWithConcurrency(entries, 8, async (entry) => {
+    const [topMtime, scratchMtime] = await Promise.all([
+      latestTopLevelChange(entry.full),
+      latestTopLevelChange(path.join(entry.full, 'scratch')),
+    ]);
+    entry.mtimeMs = Math.max(topMtime, scratchMtime);
+    entry.refined = true;
+  });
+}
+
+async function listConversations(brainDir, forceRefresh, refineCap = 40) {
   const now = Date.now();
   const rootMtime = (await fs.promises.stat(brainDir)).mtimeMs;
   if (
@@ -45,22 +64,38 @@ async function listConversations(brainDir, forceRefresh) {
     conversationCache.rootMtime === rootMtime &&
     now - conversationCache.at < 5000
   ) {
-    return conversationCache.dirs;
+    const dirs = conversationCache.dirs;
+    const targetRefineCap = Math.min(dirs.length, Math.max(0, refineCap));
+    const toRefine = dirs.slice(0, targetRefineCap).filter((entry) => !entry.refined);
+    if (toRefine.length === 0) {
+      return dirs;
+    }
+    await refineConversations(toRefine);
+    dirs.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    if (conversationCache?.dirs === dirs) {
+      conversationCache.refinedCount = Math.max(conversationCache.refinedCount, targetRefineCap);
+    }
+    return dirs;
   }
   const dirents = await fs.promises.readdir(brainDir, { withFileTypes: true });
   const convDirents = dirents.filter(
     (d) => d.isDirectory() && !isHiddenName(d.name) && !ignoredDirectories.has(d.name.toLowerCase())
   );
-  const dirs = await mapWithConcurrency(convDirents, 8, async (d) => {
+  const dirs = await mapWithConcurrency(convDirents, 16, async (d) => {
     const full = normalizePathValue(path.join(brainDir, d.name));
-    const [topMtime, scratchMtime] = await Promise.all([
-      latestTopLevelChange(full),
-      latestTopLevelChange(path.join(full, 'scratch')),
+    const [dirMtime, scratchMtime] = await Promise.all([
+      statMtime(full),
+      statMtime(path.join(full, 'scratch')),
     ]);
-    return { id: d.name, full, mtimeMs: Math.max(topMtime, scratchMtime) };
+    return { id: d.name, full, mtimeMs: Math.max(dirMtime, scratchMtime), refined: false };
   });
   dirs.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  conversationCache = { brainDir, rootMtime, at: Date.now(), dirs };
+  const targetRefineCap = Math.min(dirs.length, Math.max(0, refineCap));
+  if (targetRefineCap > 0) {
+    await refineConversations(dirs.slice(0, targetRefineCap));
+    dirs.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  }
+  conversationCache = { brainDir, rootMtime, at: Date.now(), dirs, refinedCount: targetRefineCap };
   return dirs;
 }
 
@@ -92,9 +127,10 @@ export async function collectRecentArtifacts({
         ? 6000
         : 3000;
 
+  const refineCap = Math.max(convCap * 2, 40);
   let allConvDirs = [];
   try {
-    allConvDirs = await listConversations(brainDir, forceRefresh);
+    allConvDirs = await listConversations(brainDir, forceRefresh, refineCap);
   } catch {
     return { brainDir, items: [], totalConversations: 0 };
   }

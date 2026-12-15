@@ -321,27 +321,74 @@ export function parseNumstat(text, { truncated = false } = {}) {
   return stats;
 }
 
-function parseNameStatus(text, { truncated = false } = {}) {
-  const raw = String(text || '');
-  const records = raw.split('\0');
-  if (truncated && !raw.endsWith('\0')) records.pop();
+export function parseRawAndNumstat(raw, { truncated = false } = {}) {
+  const text = String(raw || '');
+  const records = text.split('\0');
+  if (truncated && !text.endsWith('\0')) records.pop();
   const entries = [];
-  for (let i = 0; i < records.length; i += 1) {
-    const code = records[i];
-    if (!code) continue;
-    const letter = code[0];
-    if (letter === 'R' || letter === 'C') {
-      const oldRel = records[i + 1] || '';
-      const rel = records[i + 2] || '';
-      i += 2;
-      if (oldRel && rel) entries.push({ letter, oldRel, rel });
-    } else {
-      const rel = records[i + 1] || '';
+  const stats = new Map();
+
+  let i = 0;
+  // Section 1: --raw -z
+  while (i < records.length) {
+    const rec = records[i];
+    if (!rec) {
       i += 1;
-      if (rel) entries.push({ letter, rel });
+      continue;
+    }
+    if (!rec.startsWith(':')) break;
+    const fields = rec.slice(1).split(' ');
+    const statusField = fields[4] || '';
+    const letter = statusField[0] || '';
+    if (!letter) return { entries, stats };
+    if (letter === 'R' || letter === 'C') {
+      if (i + 2 >= records.length) return { entries, stats };
+      const oldRel = records[i + 1];
+      const newRel = records[i + 2];
+      if (!oldRel || !newRel) return { entries, stats };
+      entries.push({ letter, oldRel, rel: newRel });
+      i += 3;
+    } else {
+      if (i + 1 >= records.length) return { entries, stats };
+      const rel = records[i + 1];
+      if (!rel) return { entries, stats };
+      entries.push({ letter, oldRel: null, rel });
+      i += 2;
     }
   }
-  return entries;
+
+  // Section 2: --numstat -z
+  while (i < records.length) {
+    const rec = records[i];
+    if (!rec) {
+      i += 1;
+      continue;
+    }
+    const match = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(rec);
+    if (!match) {
+      i += 1;
+      continue;
+    }
+    let rel = match[3];
+    if (rel === '') {
+      if (i + 2 >= records.length) break;
+      const oldRel = records[i + 1];
+      const newRel = records[i + 2];
+      if (!oldRel || !newRel) break;
+      rel = newRel;
+      i += 3;
+    } else {
+      i += 1;
+    }
+    const binary = match[1] === '-';
+    stats.set(rel.toLowerCase(), {
+      added: binary ? 0 : Number(match[1]),
+      deleted: binary ? 0 : Number(match[2]),
+      binary,
+    });
+  }
+
+  return { entries, stats };
 }
 
 function describeWorkingEntry(entry) {
@@ -429,88 +476,154 @@ function pathspecArgs(pathspecs) {
   return Array.isArray(pathspecs) && pathspecs.length ? ['--', ...pathspecs.map(formatPathspec)] : [];
 }
 
+const inflightGitQueries = new Map();
+
+function buildInflightGitKey({
+  mode,
+  root,
+  base = '',
+  branch = false,
+  countUntracked = false,
+  timeoutMs = GIT_TIMEOUT_MS,
+  ioTimeoutMs = 0,
+  pathspecs = null,
+}) {
+  const specKey = Array.isArray(pathspecs) && pathspecs.length
+    ? pathspecs
+        .map((spec) => {
+          const formatted = formatPathspec(spec);
+          return IS_WIN ? formatted.toLowerCase() : formatted;
+        })
+        .sort()
+        .join('\0')
+    : '';
+  return `${mode}|${root.toLowerCase()}|${base || ''}|${branch ? 1 : 0}|${countUntracked ? 1 : 0}|${timeoutMs}|${ioTimeoutMs}|${specKey}`;
+}
+
+function cloneGitQueryResult(result) {
+  return {
+    ...result,
+    changes: result.changes.map((change) => ({ ...change })),
+  };
+}
+
+function runInflightGitQuery(key, fn) {
+  let promise = inflightGitQueries.get(key);
+  if (!promise) {
+    promise = Promise.resolve()
+      .then(fn)
+      .finally(() => {
+        if (inflightGitQueries.get(key) === promise) {
+          inflightGitQueries.delete(key);
+        }
+      });
+    inflightGitQueries.set(key, promise);
+  }
+  return promise.then(cloneGitQueryResult);
+}
+
 async function collectWorkingChanges(
   root,
   { pathspecs = null, branch = false, countUntracked = true, timeoutMs = GIT_TIMEOUT_MS, ioTimeoutMs = 0 } = {}
 ) {
-  const spec = pathspecArgs(pathspecs);
-  const [statusRes, unstagedRes, stagedRes] = await Promise.all([
-    runGit(['status', '--porcelain=v2', '-z', '--untracked-files=all', ...(branch ? ['--branch'] : []), ...spec], {
-      cwd: root,
-      timeoutMs,
-    }),
-    runGit(['diff', '--numstat', '-z', ...spec], { cwd: root, timeoutMs }).catch(() => null),
-    runGit(['diff', '--cached', '--numstat', '-z', '-M', ...spec], { cwd: root, timeoutMs }).catch(() => null),
-  ]);
-  const parsed = parsePorcelainV2(trimTruncatedZOutput(statusRes.stdout, statusRes.truncated), {
-    truncated: statusRes.truncated,
+  const key = buildInflightGitKey({
+    mode: 'working',
+    root,
+    branch,
+    countUntracked,
+    timeoutMs,
+    ioTimeoutMs,
+    pathspecs,
   });
-  const unstaged = parseNumstat(
-    unstagedRes ? trimTruncatedZOutput(unstagedRes.stdout, unstagedRes.truncated) : '',
-    { truncated: Boolean(unstagedRes?.truncated) }
-  );
-  const staged = parseNumstat(
-    stagedRes ? trimTruncatedZOutput(stagedRes.stdout, stagedRes.truncated) : '',
-    { truncated: Boolean(stagedRes?.truncated) }
-  );
-  const changes = parsed.entries.map((entry) => {
-    const info = describeWorkingEntry(entry);
-    let stat = null;
-    if (entry.type !== 'untracked') {
-      const relKey = entry.rel.toLowerCase();
-      const parts = [staged.get(relKey), unstaged.get(relKey)].filter(Boolean);
-      if (parts.length) {
-        stat = parts.reduce(
-          (acc, part) => ({
-            added: acc.added + part.added,
-            deleted: acc.deleted + part.deleted,
-            binary: acc.binary || part.binary,
-          }),
-          { added: 0, deleted: 0, binary: false }
-        );
+  return runInflightGitQuery(key, async () => {
+    const spec = pathspecArgs(pathspecs);
+    const [statusRes, unstagedRes, stagedRes] = await Promise.all([
+      runGit(['status', '--porcelain=v2', '-z', '--untracked-files=all', ...(branch ? ['--branch'] : []), ...spec], {
+        cwd: root,
+        timeoutMs,
+      }),
+      runGit(['diff', '--numstat', '-z', ...spec], { cwd: root, timeoutMs }).catch(() => null),
+      runGit(['diff', '--cached', '--numstat', '-z', '-M', ...spec], { cwd: root, timeoutMs }).catch(() => null),
+    ]);
+    const parsed = parsePorcelainV2(trimTruncatedZOutput(statusRes.stdout, statusRes.truncated), {
+      truncated: statusRes.truncated,
+    });
+    const unstaged = parseNumstat(
+      unstagedRes ? trimTruncatedZOutput(unstagedRes.stdout, unstagedRes.truncated) : '',
+      { truncated: Boolean(unstagedRes?.truncated) }
+    );
+    const staged = parseNumstat(
+      stagedRes ? trimTruncatedZOutput(stagedRes.stdout, stagedRes.truncated) : '',
+      { truncated: Boolean(stagedRes?.truncated) }
+    );
+    const changes = parsed.entries.map((entry) => {
+      const info = describeWorkingEntry(entry);
+      let stat = null;
+      if (entry.type !== 'untracked') {
+        const relKey = entry.rel.toLowerCase();
+        const parts = [staged.get(relKey), unstaged.get(relKey)].filter(Boolean);
+        if (parts.length) {
+          stat = parts.reduce(
+            (acc, part) => ({
+              added: acc.added + part.added,
+              deleted: acc.deleted + part.deleted,
+              binary: acc.binary || part.binary,
+            }),
+            { added: 0, deleted: 0, binary: false }
+          );
+        }
       }
+      return {
+        rel: entry.rel,
+        oldRel: entry.oldRel || null,
+        ...info,
+        note: buildNote(info.stage, entry.oldRel, info.badge),
+        ...(stat || {}),
+      };
+    });
+    if (countUntracked) {
+      await populateUntrackedLineCounts(root, changes, ioTimeoutMs);
     }
-    return {
-      rel: entry.rel,
-      oldRel: entry.oldRel || null,
-      ...info,
-      note: buildNote(info.stage, entry.oldRel, info.badge),
-      ...(stat || {}),
-    };
+    return { branch: parsed.branch, changes, truncated: Boolean(statusRes.truncated) };
   });
-  if (countUntracked) {
-    await populateUntrackedLineCounts(root, changes, ioTimeoutMs);
-  }
-  return { branch: parsed.branch, changes, truncated: Boolean(statusRes.truncated) };
 }
 
 async function collectRangeChanges(root, base, { pathspecs = null, timeoutMs = GIT_TIMEOUT_MS } = {}) {
   assertGitRef(base);
-  const spec = Array.isArray(pathspecs) && pathspecs.length ? pathspecs.map(formatPathspec) : [];
-  const [nameRes, numRes] = await Promise.all([
-    runGit(['diff', '--name-status', '-z', '-M', base, '--', ...spec], { cwd: root, timeoutMs }),
-    runGit(['diff', '--numstat', '-z', '-M', base, '--', ...spec], { cwd: root, timeoutMs }).catch(() => null),
-  ]);
-  const stats = parseNumstat(
-    numRes ? trimTruncatedZOutput(numRes.stdout, numRes.truncated) : '',
-    { truncated: Boolean(numRes?.truncated) }
-  );
-  const changes = parseNameStatus(trimTruncatedZOutput(nameRes.stdout, nameRes.truncated), {
-    truncated: nameRes.truncated,
-  }).map((entry) => {
-    const badge = badgeForLetter(entry.letter);
-    return {
-      rel: entry.rel,
-      oldRel: entry.oldRel || null,
-      badge,
-      stage: 'range',
-      index: entry.letter,
-      worktree: null,
-      note: buildNote('range', entry.oldRel, badge),
-      ...(stats.get(entry.rel.toLowerCase()) || {}),
-    };
+  const key = buildInflightGitKey({
+    mode: 'range',
+    root,
+    base,
+    branch: false,
+    countUntracked: false,
+    timeoutMs,
+    ioTimeoutMs: 0,
+    pathspecs,
   });
-  return { branch: null, changes, truncated: Boolean(nameRes.truncated) };
+  return runInflightGitQuery(key, async () => {
+    const spec = Array.isArray(pathspecs) && pathspecs.length ? pathspecs.map(formatPathspec) : [];
+    const res = await runGit(['diff', '--raw', '--numstat', '-z', '-M', base, '--', ...spec], {
+      cwd: root,
+      timeoutMs,
+    });
+    const { entries, stats } = parseRawAndNumstat(trimTruncatedZOutput(res.stdout, res.truncated), {
+      truncated: res.truncated,
+    });
+    const changes = entries.map((entry) => {
+      const badge = badgeForLetter(entry.letter);
+      return {
+        rel: entry.rel,
+        oldRel: entry.oldRel || null,
+        badge,
+        stage: 'range',
+        index: entry.letter,
+        worktree: null,
+        note: buildNote('range', entry.oldRel, badge),
+        ...(stats.get(entry.rel.toLowerCase()) || {}),
+      };
+    });
+    return { branch: null, changes, truncated: Boolean(res.truncated) };
+  });
 }
 
 function toGitInfo(root, change, base) {

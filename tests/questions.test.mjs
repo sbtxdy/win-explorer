@@ -14,7 +14,7 @@ import {
   validateAndNormalizeAnswers,
 } from '../server/questions.mjs';
 import { QUESTION_TOOLS } from '../server/tools/question-tools.mjs';
-import { samePath } from '../server/paths.mjs';
+import { resetRemoteProbeState, samePath } from '../server/paths.mjs';
 import { useTempDir } from './helpers/fixtures.mjs';
 
 test('normalizeQuestionCardInput infers types, tolerates LLM quirks, and avoids auto-id/value collisions', async (t) => {
@@ -556,4 +556,231 @@ test('ask_card schema exposes option recommended & file line, and pick_local_fil
   );
   assert.equal(abortedRes.structuredContent.cancelled, true);
   assert.deepEqual(abortedRes.structuredContent.items, []);
+});
+
+test('normalizeQuestionCardInput normalizes omitted title, type/prompt/option aliases, and mixed file object forms', async (t) => {
+  t.after(() => resetRemoteProbeState());
+  const dir = useTempDir(t);
+  const fileA = path.join(dir, 'a.md');
+  const fileB = path.join(dir, 'b.ts');
+  const fileC = path.join(dir, 'c.js');
+  const fileD = path.join(dir, 'd.txt');
+  fs.writeFileSync(fileA, '# a\n', 'utf8');
+  fs.writeFileSync(fileB, 'export const b = 1;\n', 'utf8');
+  fs.writeFileSync(fileC, 'export const c = 2;\n', 'utf8');
+  fs.writeFileSync(fileD, 'hello\n', 'utf8');
+
+  // 1) Omitted or blank title falls back to '方案确认'.
+  const noTitleRes = await normalizeQuestionCardInput({
+    questions: [{ prompt: '确认继续？', type: 'text' }],
+  });
+  assert.equal(noTitleRes.ok, true);
+  assert.equal(noTitleRes.card.title, '方案确认');
+
+  const blankTitleRes = await normalizeQuestionCardInput({
+    title: '   ',
+    questions: [{ prompt: '确认继续？', type: 'text' }],
+  });
+  assert.equal(blankTitleRes.ok, true);
+  assert.equal(blankTitleRes.card.title, '方案确认');
+
+  // 2) Full type alias matrix (single / multi / text) + case/whitespace tolerance + unknown type guard.
+  const typeAliases = [
+    ['radio', 'single'],
+    ['select', 'single'],
+    ['single_select', 'single'],
+    ['single-select', 'single'],
+    ['choice', 'single'],
+    ['  Single-Select  ', 'single'],
+    ['checkbox', 'multi'],
+    ['multiple', 'multi'],
+    ['multi_select', 'multi'],
+    ['multi-select', 'multi'],
+    ['multiselect', 'multi'],
+    ['textarea', 'text'],
+    ['input', 'text'],
+    ['string', 'text'],
+    ['free_text', 'text'],
+    ['free-text', 'text'],
+  ];
+  for (const [rawType, expectedType] of typeAliases) {
+    const q = {
+      prompt: `题型测试 ${rawType}`,
+      type: rawType,
+      ...(expectedType === 'text' ? {} : { options: ['选项一', '选项二'] }),
+    };
+    const res = await normalizeQuestionCardInput({ questions: [q] });
+    assert.equal(res.ok, true, `type alias "${rawType}" should normalize to "${expectedType}"`);
+    assert.equal(res.card.title, '方案确认');
+    assert.equal(res.card.questions[0].type, expectedType);
+  }
+
+  const badType = await normalizeQuestionCardInput({
+    questions: [{ prompt: '未知类型', type: 'boolean' }],
+  });
+  assert.equal(badType.ok, false);
+
+  // 3) Question prompt aliases (question/title/text), option label/hint aliases (text/title/name, description/desc), and mixed files.
+  const aliasRes = await normalizeQuestionCardInput({
+    baseDir: dir,
+    files: [
+      'a.md',
+      { file: 'b.ts', line: 12, note: '来自 file 字段' },
+      { filePath: 'c.js', line: 34, note: '来自 filePath 字段' },
+      { file: 'd.txt#L5-L9', line: 99, note: '行号后缀优先' },
+    ],
+    questions: [
+      {
+        question: '来自 question 题干',
+        type: 'radio',
+        recommended: '文本选项',
+        options: [
+          { text: '文本选项', description: '来自 description' },
+          { title: '标题选项', desc: '来自 desc' },
+          { name: '名称选项', hint: '来自 hint' },
+          { label: '标准标签', text: '低优先级文本', hint: '标准提示', description: '低优先级说明' },
+        ],
+      },
+      {
+        title: '来自 title 题干',
+        type: 'multi_select',
+        options: [
+          { name: '能力一', desc: '说明一' },
+          { text: '能力二', description: '说明二' },
+        ],
+      },
+      {
+        text: '来自 text 题干',
+        type: 'free_text',
+      },
+      {
+        prompt: '标准 prompt 题干',
+        title: '不应覆盖 prompt',
+        type: 'textarea',
+      },
+    ],
+  });
+
+  assert.equal(aliasRes.ok, true);
+  assert.equal(aliasRes.card.title, '方案确认');
+  assert.equal(aliasRes.card.questions.length, 4);
+
+  const [q1, q2, q3, q4] = aliasRes.card.questions;
+  assert.equal(q1.prompt, '来自 question 题干');
+  assert.equal(q1.type, 'single');
+  assert.equal(q1.recommended, 'o1');
+  assert.deepEqual(
+    q1.options.map((o) => [o.label, o.hint]),
+    [
+      ['文本选项', '来自 description'],
+      ['标题选项', '来自 desc'],
+      ['名称选项', '来自 hint'],
+      ['标准标签', '标准提示'],
+    ]
+  );
+
+  assert.equal(q2.prompt, '来自 title 题干');
+  assert.equal(q2.type, 'multi');
+  assert.deepEqual(
+    q2.options.map((o) => [o.label, o.hint]),
+    [
+      ['能力一', '说明一'],
+      ['能力二', '说明二'],
+    ]
+  );
+
+  assert.equal(q3.prompt, '来自 text 题干');
+  assert.equal(q3.type, 'text');
+  assert.equal(q4.prompt, '标准 prompt 题干');
+  assert.equal(q4.type, 'text');
+
+  assert.equal(aliasRes.card.files.length, 4);
+  assert.equal(samePath(aliasRes.card.files[0].path, fileA), true);
+  assert.equal(aliasRes.card.files[0].location, null);
+  assert.equal(aliasRes.card.files[0].note, null);
+  assert.equal(samePath(aliasRes.card.files[1].path, fileB), true);
+  assert.equal(aliasRes.card.files[1].location, 'L12');
+  assert.equal(aliasRes.card.files[1].note, '来自 file 字段');
+  assert.equal(samePath(aliasRes.card.files[2].path, fileC), true);
+  assert.equal(aliasRes.card.files[2].location, 'L34');
+  assert.equal(aliasRes.card.files[2].note, '来自 filePath 字段');
+  assert.equal(samePath(aliasRes.card.files[3].path, fileD), true);
+  assert.equal(aliasRes.card.files[3].location, 'L5-L9');
+  assert.equal(aliasRes.card.files[3].note, '行号后缀优先');
+
+  // 4) Remote mapped drive paths passed via { file } and { filePath } respect remoteTimeoutMs.
+  resetRemoteProbeState();
+  const drives = [
+    { letter: 'C', path: 'C:\\', driveType: 'fixed' },
+    { letter: 'Z', path: 'Z:\\', driveType: 'network' },
+  ];
+  const remoteProbes = [];
+  const origAsyncLstat = fs.promises.lstat;
+  t.mock.method(fs.promises, 'lstat', (target, ...rest) => {
+    const s = String(target);
+    if (s.toUpperCase().startsWith('Z:')) {
+      remoteProbes.push(s);
+      return new Promise(() => {});
+    }
+    return origAsyncLstat(target, ...rest);
+  });
+
+  const started = Date.now();
+  const remoteRes = await normalizeQuestionCardInput(
+    {
+      files: [
+        { file: 'Z:\\offline\\a.md#L3', note: '远端 file' },
+        { filePath: 'Z:\\offline\\b.md', line: 8, note: '远端 filePath' },
+      ],
+      questions: [{ prompt: '远端文件确认', type: 'text' }],
+    },
+    { knownDrives: drives, remoteTimeoutMs: 40 }
+  );
+  assert.equal(remoteRes.ok, true);
+  assert.equal(remoteRes.card.files.length, 2);
+  assert.equal(remoteRes.card.files[0].path, 'Z:\\offline\\a.md');
+  assert.equal(remoteRes.card.files[0].location, 'L3');
+  assert.equal(remoteRes.card.files[0].note, '远端 file');
+  assert.equal(remoteRes.card.files[0].exists, false);
+  assert.equal(remoteRes.card.files[1].path, 'Z:\\offline\\b.md');
+  assert.equal(remoteRes.card.files[1].location, 'L8');
+  assert.equal(remoteRes.card.files[1].note, '远端 filePath');
+  assert.equal(remoteRes.card.files[1].exists, false);
+  assert.ok(remoteProbes.length >= 1);
+  assert.ok(Date.now() - started < 1000);
+
+  // Prototype-key question IDs must fall back to safe generated IDs, and answer/format lookups must ignore Object.prototype.
+  const protoCard = await normalizeQuestionCardInput({
+    questions: [
+      { id: 'toString', prompt: '题1', type: 'text', optional: true },
+      { id: 'constructor', prompt: '题2', type: 'text', optional: true },
+      { id: '__proto__', prompt: '题3', type: 'text', optional: true },
+    ],
+  });
+  assert.equal(protoCard.ok, true);
+  assert.deepEqual(protoCard.card.questions.map((q) => q.id), ['q1', 'q2', 'q3']);
+
+  const craftedCard = {
+    cardId: 'qcard_proto_crafted',
+    title: '原型守卫',
+    questions: [
+      { id: 'toString', prompt: '跳过题', type: 'text', optional: true },
+      { id: '__proto__', prompt: '原型题', type: 'text', optional: true },
+    ],
+  };
+  const craftedValidated = await validateAndNormalizeAnswers(craftedCard, {}, []);
+  assert.equal(craftedValidated.ok, true);
+  assert.equal(Object.hasOwn(craftedValidated.answers, 'toString'), false);
+  assert.equal(Object.hasOwn(craftedValidated.answers, '__proto__'), false);
+  const craftedFormatted = formatAnswerMessage(craftedCard, craftedValidated.answers, craftedValidated.extraFiles);
+  assert.match(craftedFormatted, /1\. 跳过题\n\s+→ （跳过）/);
+  assert.equal(craftedFormatted.includes('仅附带文件'), false);
+
+  // Array inputs passed as top-level args or question entries report clear object errors.
+  const topArray = await normalizeQuestionCardInput([]);
+  assert.equal(topArray.ok, false);
+  assert.match(topArray.issues[0], /参数必须是对象/);
+  const itemArray = await normalizeQuestionCardInput({ questions: [['not-an-object']] });
+  assert.equal(itemArray.ok, false);
+  assert.match(itemArray.issues[0], /问题条目必须是对象/);
 });

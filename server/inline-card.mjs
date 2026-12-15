@@ -124,29 +124,39 @@ export async function buildInlineItems(
   stateStore = null,
   { knownDrives = [], remoteTimeoutMs = 0, directoryTimeoutMs = REMOTE_ACTION_TIMEOUT_MS } = {}
 ) {
+  const pickNonEmpty = (v) => (typeof v === 'string' && v.trim() ? v : '');
   const hasExplicitList = Array.isArray(args.items) || Array.isArray(args.paths);
   const hasDirectory = typeof args.directory === 'string' && Boolean(args.directory.trim());
   const hasGit = typeof args.git === 'string' && Boolean(args.git.trim());
-  const baseInfo = await resolveBaseDirAsync(args.baseDir, { knownDrives, remoteTimeoutMs });
-  const explicitBaseDir = baseInfo?.path || null;
-
-  const rawEntries = [
-    ...(Array.isArray(args.items) ? args.items : []),
-    ...(Array.isArray(args.paths) ? args.paths.filter((p) => typeof p === 'string') : []),
-  ];
+  const rawItems = Array.isArray(args.items) ? args.items : [];
+  const rawPaths = Array.isArray(args.paths) ? args.paths : [];
+  const rawExplicitCount = rawItems.length + rawPaths.length;
+  const rawEntries = [...rawItems, ...rawPaths];
   const richEntries = [];
   for (const entry of rawEntries) {
     if (typeof entry === 'string') {
       if (entry.trim()) richEntries.push({ path: entry, status: null, note: null });
-    } else if (entry && typeof entry === 'object' && typeof entry.path === 'string' && entry.path.trim()) {
-      richEntries.push({
-        path: entry.path,
-        line: Number.isSafeInteger(entry.line) && entry.line > 0 ? entry.line : null,
-        status: normalizeStatusBadge(entry.status || entry.badge),
-        note: typeof entry.note === 'string' && entry.note.trim() ? entry.note.trim().slice(0, 120) : null,
-      });
+    } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      const entryPath = pickNonEmpty(entry.path) || pickNonEmpty(entry.file) || pickNonEmpty(entry.filePath);
+      if (entryPath) {
+        richEntries.push({
+          path: entryPath,
+          line: Number.isSafeInteger(entry.line) && entry.line > 0 ? entry.line : null,
+          status: normalizeStatusBadge(pickNonEmpty(entry.status) || pickNonEmpty(entry.badge)),
+          note: typeof entry.note === 'string' && entry.note.trim() ? entry.note.trim().slice(0, 120) : null,
+        });
+      }
     }
   }
+
+  if (rawExplicitCount > 0 && richEntries.length === 0 && !hasDirectory && !hasGit) {
+    return {
+      error: 'paths/items 中未包含有效文件路径（请传入非空路径字符串或含 path/file/filePath 字段的对象）',
+    };
+  }
+
+  const baseInfo = await resolveBaseDirAsync(args.baseDir, { knownDrives, remoteTimeoutMs });
+  const explicitBaseDir = baseInfo?.path || null;
 
   const maxVisible = Number.isInteger(args.maxVisible) && args.maxVisible > 0
     ? Math.min(50, args.maxVisible)

@@ -12,6 +12,7 @@ import {
   listGitChanges,
   parseNumstat,
   parsePorcelainV2,
+  parseRawAndNumstat,
   parseUnifiedDiff,
   readGitDiff,
 } from '../server/git.mjs';
@@ -800,4 +801,147 @@ test('git prioritizes conflicts before 200-item cap, counts untracked lines only
   assert.equal(refreshed.structuredContent.mode, 'git');
   assert.equal(refreshed.structuredContent.git.branch, 'branch-refresh-test');
   assert.equal(refreshed.structuredContent.items.length, 1);
+});
+
+test('parseRawAndNumstat parses add/modify/delete, R100 renames, binary stats, and safely drops truncated tails', () => {
+  const combined = [
+    ':000000 100644 0000000 1111111 A', 'added.txt',
+    ':100644 100644 1111111 2222222 M', 'mod.txt',
+    ':100644 000000 2222222 0000000 D', 'gone.txt',
+    ':100644 100644 3333333 3333333 R100', 'old name.js', 'new name.js',
+    ':100644 100644 4444444 5555555 C095', 'src.js', 'copy.js',
+    ':100644 100644 6666666 7777777 M', 'logo.png',
+    '5\t0\tadded.txt',
+    '3\t2\tmod.txt',
+    '0\t4\tgone.txt',
+    '1\t1\t', 'old name.js', 'new name.js',
+    '2\t0\t', 'src.js', 'copy.js',
+    '-\t-\tlogo.png',
+    '',
+  ].join('\0');
+
+  const parsed = parseRawAndNumstat(combined);
+  assert.deepEqual(parsed.entries, [
+    { letter: 'A', oldRel: null, rel: 'added.txt' },
+    { letter: 'M', oldRel: null, rel: 'mod.txt' },
+    { letter: 'D', oldRel: null, rel: 'gone.txt' },
+    { letter: 'R', oldRel: 'old name.js', rel: 'new name.js' },
+    { letter: 'C', oldRel: 'src.js', rel: 'copy.js' },
+    { letter: 'M', oldRel: null, rel: 'logo.png' },
+  ]);
+  assert.deepEqual(parsed.stats.get('added.txt'), { added: 5, deleted: 0, binary: false });
+  assert.deepEqual(parsed.stats.get('mod.txt'), { added: 3, deleted: 2, binary: false });
+  assert.deepEqual(parsed.stats.get('gone.txt'), { added: 0, deleted: 4, binary: false });
+  assert.deepEqual(parsed.stats.get('new name.js'), { added: 1, deleted: 1, binary: false });
+  assert.deepEqual(parsed.stats.get('copy.js'), { added: 2, deleted: 0, binary: false });
+  assert.deepEqual(parsed.stats.get('logo.png'), { added: 0, deleted: 0, binary: true });
+
+  // Truncated in --raw right at R100\0old\0 (both with and without trailing NUL) safely drops tail.
+  const truncRawWithNul = parseRawAndNumstat(
+    [':100644 100644 a b M', 'ok.txt', ':100644 100644 a b R100', 'old.js', ''].join('\0'),
+    { truncated: true }
+  );
+  assert.deepEqual(truncRawWithNul.entries, [{ letter: 'M', oldRel: null, rel: 'ok.txt' }]);
+  assert.equal(truncRawWithNul.stats.size, 0);
+
+  const truncRawNoNul = parseRawAndNumstat(
+    [':100644 100644 a b M', 'ok.txt', ':100644 100644 a b R100', 'old.js'].join('\0'),
+    { truncated: true }
+  );
+  assert.deepEqual(truncRawNoNul.entries, [{ letter: 'M', oldRel: null, rel: 'ok.txt' }]);
+
+  // Truncated in --numstat right inside rename pair drops only the incomplete stat.
+  const truncNumstatRename = parseRawAndNumstat(
+    [
+      ':100644 100644 a b M', 'ok.txt',
+      ':100644 100644 c d R100', 'old.js', 'new.js',
+      '4\t1\tok.txt',
+      '1\t2\t', 'old.js', '',
+    ].join('\0'),
+    { truncated: true }
+  );
+  assert.equal(truncNumstatRename.entries.length, 2);
+  assert.deepEqual(truncNumstatRename.stats.get('ok.txt'), { added: 4, deleted: 1, binary: false });
+  assert.equal(truncNumstatRename.stats.has('new.js'), false);
+});
+
+test('listGitChanges range compare returns stats/rename/binary and concurrent annotateItemsWithGit + listGitChanges preserves branch', {
+  skip: !hasGit && 'git not installed',
+}, async (t) => {
+  const dir = useTempDir(t, 'win-explorer-git-range-inflight-');
+  const git = createTestRepo(dir);
+
+  fs.writeFileSync(path.join(dir, 'edit.txt'), 'line1\nline2\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'old-name.txt'), 'rename body 1\nrename body 2\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'deleted.txt'), 'bye1\nbye2\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'img.bin'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
+  // Add 41 clean tracked files so annotateItemsWithGit(manyItems) exceeds PATHSPEC_MAX_COUNT (40) and uses pathspecs=null.
+  for (let i = 0; i < 41; i += 1) {
+    fs.writeFileSync(path.join(dir, `clean-${String(i).padStart(2, '0')}.txt`), `c-${i}\n`, 'utf8');
+  }
+  git('add', '.');
+  git('commit', '-qm', 'base');
+
+  fs.writeFileSync(path.join(dir, 'edit.txt'), 'line1\nline2-mod\nline3\n', 'utf8');
+  git('mv', 'old-name.txt', 'new-name.txt');
+  fs.rmSync(path.join(dir, 'deleted.txt'));
+  fs.writeFileSync(path.join(dir, 'img.bin'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x02, 0x03]));
+  fs.writeFileSync(path.join(dir, 'added.txt'), 'a1\na2\na3\n', 'utf8');
+  git('add', '-A');
+  git('commit', '-qm', 'range-changes');
+
+  const [rangeA, rangeB] = await Promise.all([
+    listGitChanges(dir, { base: 'HEAD~1' }),
+    listGitChanges(dir, { base: 'HEAD~1' }),
+  ]);
+  for (const range of [rangeA, rangeB]) {
+    const byRel = Object.fromEntries(range.items.map((it) => [it.git.rel, it]));
+    assert.deepEqual(Object.keys(byRel).sort(), ['added.txt', 'deleted.txt', 'edit.txt', 'img.bin', 'new-name.txt']);
+    assert.equal(byRel['edit.txt'].status.key, 'modified');
+    assert.equal(byRel['edit.txt'].git.added, 2);
+    assert.equal(byRel['edit.txt'].git.deleted, 1);
+    assert.equal(byRel['edit.txt'].git.base, 'HEAD~1');
+
+    assert.equal(byRel['new-name.txt'].status.key, 'renamed');
+    assert.equal(byRel['new-name.txt'].git.oldRel, 'old-name.txt');
+    assert.equal(byRel['new-name.txt'].git.added, 0);
+    assert.equal(byRel['new-name.txt'].git.deleted, 0);
+    assert.match(byRel['new-name.txt'].note, /old-name\.txt/);
+
+    assert.equal(byRel['img.bin'].status.key, 'modified');
+    assert.equal(byRel['img.bin'].git.binary, true);
+
+    assert.equal(byRel['added.txt'].status.key, 'added');
+    assert.equal(byRel['added.txt'].git.added, 3);
+    assert.equal(byRel['added.txt'].git.deleted, 0);
+
+    assert.equal(byRel['deleted.txt'].status.key, 'deleted');
+    assert.equal(byRel['deleted.txt'].git.added, 0);
+    assert.equal(byRel['deleted.txt'].git.deleted, 2);
+  }
+
+  // Concurrent annotateItemsWithGit (branch=false, pathspecs=null) + listGitChanges (branch=true, pathspecs=null)
+  // must NOT share an in-flight key that drops branch.
+  const expectedBranch = git('rev-parse', '--abbrev-ref', 'HEAD').toString('utf8').trim();
+  fs.writeFileSync(path.join(dir, 'edit.txt'), 'line1\nline2-dirty\nline3\nline4\n', 'utf8');
+  const buildManyItems = () => [
+    { path: path.join(dir, 'edit.txt') },
+    ...Array.from({ length: 41 }, (_, i) => ({ path: path.join(dir, `clean-${String(i).padStart(2, '0')}.txt`) })),
+  ];
+
+  const [annFirst, listSecond] = await Promise.all([
+    annotateItemsWithGit(buildManyItems()),
+    listGitChanges(dir),
+  ]);
+  assert.equal(listSecond.branch, expectedBranch);
+  assert.equal(annFirst[0].git?.badge.key, 'modified');
+  assert.equal(annFirst[0].git?.added, 2);
+  assert.equal(annFirst[0].git?.deleted, 1);
+
+  const [listFirst, annSecond] = await Promise.all([
+    listGitChanges(dir),
+    annotateItemsWithGit(buildManyItems()),
+  ]);
+  assert.equal(listFirst.branch, expectedBranch);
+  assert.equal(annSecond[0].git?.badge.key, 'modified');
 });

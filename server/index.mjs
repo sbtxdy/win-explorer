@@ -47,6 +47,8 @@ const PASTED_IMAGES_DIR = DATA_DIR
   ? path.join(DATA_DIR, 'pasted-images')
   : path.join(os.tmpdir(), 'win-explorer-pasted');
 
+winShell.setCacheDir(DATA_DIR ? path.join(DATA_DIR, 'cache') : null);
+
 const stateStore = createStateStore(STATE_FILE);
 const questionStore = createQuestionStore(QUESTION_STORE_FILE);
 

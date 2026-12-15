@@ -125,9 +125,12 @@ test('buildInlineItems supports rich items, dedupes before 200 cap, computes com
   assert.equal(samePath(withBase.items[0].path, f1), true);
   assert.equal(withBase.items[0].relativePath.replace(/\\/g, '/'), 'server/a.mjs');
 
-  // Explicitly passing blank-only paths must return an empty card, not fall through to brain artifacts.
+  // Non-empty blank-only paths must reject cleanly with an error instead of falling through to brain artifacts or rendering a ghost card; explicit empty paths: [] still returns an empty list.
   const blankOnly = await buildInlineItems({ paths: ['   ', ''] });
-  assert.equal(blankOnly.items.length, 0);
+  assert.ok(typeof blankOnly.error === 'string' && blankOnly.error.length > 0);
+  assert.equal(blankOnly.items, undefined);
+  const emptyList = await buildInlineItems({ paths: [] });
+  assert.equal(emptyList.items.length, 0);
 });
 
 test('collectRecentArtifacts reports true totalConversations and expands scan cap when searching', async (t) => {
@@ -1029,4 +1032,238 @@ test('resolveBatchExistingPaths and copy_file_to_clipboard skip broken symlinks 
   const revealTool = SHELL_TOOLS.find((tool) => tool.schema.name === 'reveal_in_explorer');
   assert.deepEqual(openBrowserTool?.schema.annotations, expectedAnnotations);
   assert.deepEqual(revealTool?.schema.annotations, expectedAnnotations);
+});
+
+test('recursive search skips build/cache dirs while flat listing keeps them, and concurrent BFS prioritizes shallow layers with strict maxMatches cap', async (t) => {
+  const dir = useTempDir(t, 'win-explorer-bfs-ignore-');
+  for (const sub of ['dist', 'build', '.next', '.venv', 'src']) {
+    fs.mkdirSync(path.join(dir, sub));
+  }
+  fs.writeFileSync(path.join(dir, 'dist', 'needle-dist.js'), 'bundle', 'utf8');
+  fs.writeFileSync(path.join(dir, 'build', 'needle-build.js'), 'built', 'utf8');
+  fs.writeFileSync(path.join(dir, '.next', 'needle-next.js'), 'next', 'utf8');
+  fs.writeFileSync(path.join(dir, '.venv', 'needle-venv.py'), 'venv', 'utf8');
+  fs.writeFileSync(path.join(dir, 'src', 'needle-src.js'), 'source', 'utf8');
+
+  // Flat directory listing must still show dist/build (and .next/.venv when showHidden is true).
+  const flat = await readDirectoryEntries(dir, { showHidden: false });
+  assert.deepEqual(flat.entries.map((e) => e.name), ['build', 'dist', 'src']);
+  const flatHidden = await readDirectoryEntries(dir, { showHidden: true });
+  assert.deepEqual(flatHidden.entries.map((e) => e.name), ['.next', '.venv', 'build', 'dist', 'src']);
+
+  // Recursive search automatically skips dist/build/.next/.venv.
+  const rec = await readDirectoryEntries(dir, { query: 'needle-', recursive: true, showHidden: true });
+  assert.deepEqual(rec.entries.map((e) => e.name), ['needle-src.js']);
+
+  // Concurrent BFS: shallow match in zzz-shallow (depth 1) beats 2500 deep matches under aaa-deep (depth 2),
+  // stays within concurrency <= 6, and caps matches strictly at maxMatches = 1600.
+  const bfsDir = useTempDir(t, 'win-explorer-bfs-cap-');
+  fs.mkdirSync(path.join(bfsDir, 'aaa-deep'));
+  for (let i = 0; i < 8; i += 1) {
+    fs.mkdirSync(path.join(bfsDir, `sub-${i}`));
+  }
+  fs.mkdirSync(path.join(bfsDir, 'zzz-shallow'));
+
+  const makeDirent = (name, isDir) => ({
+    name,
+    isDirectory: () => isDir,
+    isSymbolicLink: () => false,
+    isFile: () => !isDir,
+  });
+
+  const deepRoot = path.join(bfsDir, 'aaa-deep');
+  const shallowRoot = path.join(bfsDir, 'zzz-shallow');
+  const batchDirs = Array.from({ length: 5 }, (_, i) => path.join(deepRoot, `batch-${i}`));
+  const origReaddir = fs.promises.readdir;
+  const origLstat = fs.promises.lstat;
+  let active = 0;
+  let peak = 0;
+
+  t.mock.method(fs.promises, 'readdir', async (target, opts) => {
+    const s = String(target);
+    if (s.toLowerCase().startsWith(bfsDir.toLowerCase()) && !samePath(s, bfsDir)) {
+      active += 1;
+      peak = Math.max(peak, active);
+      try {
+        await new Promise((resolve) => setImmediate(resolve));
+        if (samePath(s, deepRoot)) {
+          return batchDirs.map((b) => makeDirent(path.basename(b), true));
+        }
+        const batchIdx = batchDirs.findIndex((b) => samePath(s, b));
+        if (batchIdx >= 0) {
+          return Array.from({ length: 500 }, (_, i) =>
+            makeDirent(`needle-deep-${batchIdx}-${String(i).padStart(3, '0')}.txt`, false)
+          );
+        }
+        if (samePath(s, shallowRoot)) {
+          return [makeDirent('00-needle-shallow.txt', false)];
+        }
+        return [];
+      } finally {
+        active -= 1;
+      }
+    }
+    return origReaddir(target, opts);
+  });
+
+  t.mock.method(fs.promises, 'lstat', async (target, ...rest) => {
+    const s = String(target);
+    if (s.toLowerCase().startsWith(bfsDir.toLowerCase()) && !samePath(s, bfsDir)) {
+      return {
+        isDirectory: () => false,
+        isSymbolicLink: () => false,
+        size: 16,
+        mtimeMs: 1_700_000_000_000,
+      };
+    }
+    return origLstat(target, ...rest);
+  });
+
+  const bfsListing = await readDirectoryEntries(bfsDir, {
+    query: 'needle-',
+    recursive: true,
+    limit: 800,
+    maxDepth: 4,
+  });
+  assert.ok(peak > 1 && peak <= 6, `expected local recursive BFS concurrency in (1, 6], got ${peak}`);
+  assert.equal(bfsListing.totalCount, 1600, 'concurrent BFS must cap matches strictly at maxMatches=1600');
+  assert.equal(bfsListing.entries.length, 800);
+  assert.equal(bfsListing.truncated, true);
+  assert.equal(
+    bfsListing.entries[0].name,
+    '00-needle-shallow.txt',
+    'BFS must capture shallow depth-1 matches before deeper layers exhaust maxMatches'
+  );
+});
+
+test('collectRecentArtifacts uses two-stage scan for >45 conversations and upgrades refined cache range on query', async (t) => {
+  const brain = useTempDir(t, 'win-explorer-brain-2stage-');
+  const now = Date.now();
+  const totalConvs = 55;
+  for (let i = 0; i < totalConvs; i += 1) {
+    const conv = path.join(brain, `conv-${String(i).padStart(2, '0')}`);
+    fs.mkdirSync(conv);
+    const notePath = path.join(conv, 'note.md');
+    fs.writeFileSync(notePath, `# conv ${i}`, 'utf8');
+    const ts = new Date(now - (i + 1) * 60_000);
+    fs.utimesSync(notePath, ts, ts);
+    if (i === 50) {
+      const needlePath = path.join(conv, 'late-active-needle.md');
+      fs.writeFileSync(needlePath, '# updated inside older dir', 'utf8');
+      const future = new Date(now + 30_000);
+      fs.utimesSync(needlePath, future, future);
+    }
+    fs.utimesSync(conv, ts, ts);
+  }
+
+  const readdirCounts = new Map();
+  const origReaddir = fs.promises.readdir;
+  t.mock.method(fs.promises, 'readdir', (target, opts) => {
+    const key = path.resolve(String(target)).toLowerCase();
+    readdirCounts.set(key, (readdirCounts.get(key) || 0) + 1);
+    return origReaddir(target, opts);
+  });
+
+  const brainKey = path.resolve(brain).toLowerCase();
+  const convKey = (i) => path.resolve(path.join(brain, `conv-${String(i).padStart(2, '0')}`)).toLowerCase();
+
+  // Stage 1 + Stage 2 (default convCap=20 -> refineCap=40): exact totalConversations=55, tail [40..54] untouched.
+  const first = await collectRecentArtifacts({ brainDirOverride: brain, forceRefresh: true });
+  assert.equal(first.totalConversations, totalConvs);
+  assert.equal(first.items.length, 20);
+  for (let i = 40; i < totalConvs; i += 1) {
+    assert.equal(readdirCounts.get(convKey(i)) || 0, 0, `conv-${i} outside initial refineCap=40 must not be readdir-refined`);
+  }
+  for (let i = 0; i < 40; i += 1) {
+    assert.ok((readdirCounts.get(convKey(i)) || 0) >= 1, `conv-${i} within initial refineCap=40 must be refined`);
+  }
+
+  // Switching to query (convCap=80 -> refineCap=160 capped at 55) hits 5s cache and refines ONLY [40..54].
+  readdirCounts.clear();
+  const searched = await collectRecentArtifacts({ brainDirOverride: brain, query: 'late-active-needle' });
+  assert.equal(searched.totalConversations, totalConvs);
+  assert.equal(searched.items.length, 1);
+  assert.equal(searched.items[0].name, 'late-active-needle.md');
+  assert.equal(searched.items[0].conversationId, 'conv-50');
+  assert.equal(readdirCounts.get(brainKey) || 0, 0, 'query cache upgrade must reuse conversationCache without re-scanning brainDir');
+  for (let i = 0; i < 40; i += 1) {
+    assert.equal(readdirCounts.get(convKey(i)), 1, `conv-${i} already refined must only be walked once, not re-refined`);
+  }
+  for (let i = 40; i < totalConvs; i += 1) {
+    assert.equal(readdirCounts.get(convKey(i)), 2, `conv-${i} must be refined once during upgrade and walked once`);
+  }
+
+  // Subsequent default call within TTL reuses the upgraded cache and reflects conv-50 promoted to top.
+  readdirCounts.clear();
+  const afterUpgrade = await collectRecentArtifacts({ brainDirOverride: brain });
+  assert.equal(afterUpgrade.totalConversations, totalConvs);
+  assert.equal(readdirCounts.get(brainKey) || 0, 0);
+  assert.ok(afterUpgrade.items.some((item) => item.name === 'late-active-needle.md'));
+});
+
+test('list_directory and update_browser_prefs skip redundant getQuickRoots when roots are unaffected', async (t) => {
+  const dir = useTempDir(t, 'win-explorer-skip-roots-');
+  const subDir = path.join(dir, 'sub');
+  fs.mkdirSync(subDir);
+  fs.writeFileSync(path.join(subDir, 'a.txt'), 'a', 'utf8');
+
+  const stateStore = createStateStore(path.join(dir, 'state.json'));
+  const baseService = createBrowserService({ stateStore, getDrives: async () => [] });
+  const rootsCalls = [];
+  const browserService = {
+    ...baseService,
+    getQuickRoots: async (forceRefresh = false) => {
+      rootsCalls.push(Boolean(forceRefresh));
+      return baseService.getQuickRoots(forceRefresh);
+    },
+  };
+  const shell = { getDrives: async () => [], getCachedDrives: () => [] };
+  const listTool = BROWSER_TOOLS.find((tool) => tool.schema.name === 'list_directory');
+
+  // Explicit path without forceRefresh skips getQuickRoots and omits roots field.
+  const navRes = await listTool.handler({ path: subDir, sortBy: 'name', sortDir: 'asc' }, { stateStore, shell, browserService });
+  assert.equal(navRes.isError, undefined);
+  assert.equal(rootsCalls.length, 0);
+  assert.equal('roots' in navRes.structuredContent, false);
+
+  // forceRefresh: true recomputes and returns roots.
+  const refreshRes = await listTool.handler({ path: subDir, forceRefresh: true }, { stateStore, shell, browserService });
+  assert.deepEqual(rootsCalls, [true]);
+  assert.equal(Array.isArray(refreshRes.structuredContent.roots), true);
+
+  // Missing/blank path falls back to default dir and includes roots.
+  const defaultRes = await listTool.handler({}, { stateStore, shell, browserService });
+  assert.deepEqual(rootsCalls, [true, false]);
+  assert.equal(Array.isArray(defaultRes.structuredContent.roots), true);
+
+  // Pure preference changes skip getQuickRoots and omit roots field.
+  rootsCalls.length = 0;
+  const prefRes = await handleUpdateBrowserPrefs(
+    {
+      showHidden: true,
+      sortBy: 'mtime',
+      sortDir: 'desc',
+      folderDoubleClick: 'reveal',
+      terminalApp: 'wt',
+      wtMode: 'new_window',
+      diffWrap: false,
+    },
+    { stateStore, shell, browserService }
+  );
+  assert.equal(prefRes.isError, undefined);
+  assert.equal(rootsCalls.length, 0);
+  assert.equal('roots' in prefRes.structuredContent, false);
+
+  // Pin / unpin / clearInvalidPins recompute and return roots.
+  const pinRes = await handleUpdateBrowserPrefs({ pinPath: subDir }, { stateStore, shell, browserService });
+  assert.deepEqual(rootsCalls, [false]);
+  assert.equal(Array.isArray(pinRes.structuredContent.roots), true);
+
+  const unpinRes = await handleUpdateBrowserPrefs({ unpinPath: subDir }, { stateStore, shell, browserService });
+  assert.deepEqual(rootsCalls, [false, false]);
+  assert.equal(Array.isArray(unpinRes.structuredContent.roots), true);
+
+  const clearRes = await handleUpdateBrowserPrefs({ clearInvalidPins: true }, { stateStore, shell, browserService });
+  assert.deepEqual(rootsCalls, [false, false, false]);
+  assert.equal(Array.isArray(clearRes.structuredContent.roots), true);
 });

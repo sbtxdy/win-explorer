@@ -11,8 +11,14 @@ export { REMOTE_ACTION_TIMEOUT_MS, REMOTE_FALLBACK_TIMEOUT_MS, REMOTE_PROBE_TIME
 
 function mayResolveToDrivePath(entries) {
   if (!Array.isArray(entries)) return false;
+  const pick = (v) => (typeof v === 'string' && v.trim() ? v : '');
   return entries.some((raw) => {
-    const p = typeof raw === 'string' ? raw : raw && typeof raw === 'object' ? raw.path : '';
+    const p =
+      typeof raw === 'string'
+        ? raw
+        : raw && typeof raw === 'object'
+          ? pick(raw.path) || pick(raw.file) || pick(raw.filePath)
+          : '';
     if (typeof p !== 'string') return false;
     const t = p.trim().replace(/^["']|["']$/g, '').trim();
     if (!t) return false;

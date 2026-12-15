@@ -101,7 +101,7 @@ async function handleAskCard(args, { shell, questionStore }) {
     content: [
       {
         type: 'text',
-        text: `已在消息中展示提问卡片（${parsed.card.title}，共 ${parsed.card.questions.length} 题${refHint}）。${filesTruncatedNotice}${missingNotice}请直接结束回复等待用户作答，勿在卡片下方补话或重复列出选项；若随后触发 enter_plan_mode 切回计划模式并直接收口，须在最终回复末尾按原参数补调一次。`,
+        text: `已在消息中展示提问卡片（${parsed.card.title}，共 ${parsed.card.questions.length} 题${refHint}）。${filesTruncatedNotice}${missingNotice}请直接结束回复等待用户作答，勿补话；若触发 enter_plan_mode 切回计划模式直接收口，末尾按原参数补调一次。`,
       },
     ],
     structuredContent: {
@@ -322,6 +322,12 @@ async function handleSaveQuestionDraft(args, { questionStore, shell } = {}) {
       structuredContent: { ok: true, skipped: true },
     };
   }
+  if (!record?.card && !args.cardSnapshot) {
+    return {
+      content: [{ type: 'text', text: '未找到对应的提问卡片定义' }],
+      structuredContent: { ok: false, saved: false, cardMissing: true },
+    };
+  }
   const card = record?.card || args.cardSnapshot;
   if (!card || card.cardId !== cardId) {
     return errorResult('未找到对应的提问卡片定义');
@@ -480,7 +486,7 @@ export const QUESTION_TOOLS = [
           },
           baseDir: { type: 'string', description: '解析 files 相对路径的基准目录' },
         },
-        required: ['title', 'questions'],
+        required: ['questions'],
       },
       annotations: {
         readOnlyHint: true,

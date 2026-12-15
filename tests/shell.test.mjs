@@ -711,3 +711,70 @@ test('isCloudPlaceholder delegates to winShell is_cloud_placeholder with 5000ms 
   });
   await assert.rejects(() => isCloudPlaceholder('C:\\OneDrive\\hung.txt'), /timed out/);
 });
+
+test('WinShellWorker injects WIN_EXPLORER_CACHE_DIR when cacheDir is configured and omits it when null', async () => {
+  const prevCacheEnv = process.env.WIN_EXPLORER_CACHE_DIR;
+  process.env.WIN_EXPLORER_CACHE_DIR = 'C:\\ambient-cache-should-not-leak';
+
+  const capturedEnvs = [];
+  const makeSpawn = () => (_cmd, _args, opts) => {
+    capturedEnvs.push(opts?.env || {});
+    const child = createFakeChild({ autoRespond: true });
+    queueMicrotask(() => {
+      child.stdout.write(encodeMsg({ ready: true, pid: 6000 + capturedEnvs.length }));
+    });
+    return child;
+  };
+
+  const worker = new WinShellWorker('mock.ps1', {
+    cacheDir: '  C:\\win-explorer\\cache  ',
+    spawnImpl: makeSpawn(),
+  });
+  const defaultWorker = new WinShellWorker('mock.ps1', {
+    spawnImpl: makeSpawn(),
+  });
+  const nullWorker = new WinShellWorker('mock.ps1', {
+    cacheDir: null,
+    spawnImpl: makeSpawn(),
+  });
+
+  try {
+    assert.equal(worker.cacheDir, 'C:\\win-explorer\\cache');
+    await worker.ensureStarted();
+    assert.equal(capturedEnvs[0].WIN_EXPLORER_CACHE_DIR, 'C:\\win-explorer\\cache');
+
+    worker.setCacheDir('  D:\\next-cache\\dir  ');
+    assert.equal(worker.cacheDir, 'D:\\next-cache\\dir');
+    worker.recycle();
+    await worker.ensureStarted();
+    assert.equal(capturedEnvs[1].WIN_EXPLORER_CACHE_DIR, 'D:\\next-cache\\dir');
+
+    worker.setCacheDir('   ');
+    assert.equal(worker.cacheDir, null);
+    worker.recycle();
+    await worker.ensureStarted();
+    assert.equal(Object.hasOwn(capturedEnvs[2], 'WIN_EXPLORER_CACHE_DIR'), false);
+    assert.equal(capturedEnvs[2].WIN_EXPLORER_CACHE_DIR, undefined);
+
+    worker.setCacheDir('D:\\again');
+    worker.setCacheDir(null);
+    assert.equal(worker.cacheDir, null);
+    worker.recycle();
+    await worker.ensureStarted();
+    assert.equal(Object.hasOwn(capturedEnvs[3], 'WIN_EXPLORER_CACHE_DIR'), false);
+
+    assert.equal(defaultWorker.cacheDir, null);
+    await defaultWorker.ensureStarted();
+    assert.equal(Object.hasOwn(capturedEnvs[4], 'WIN_EXPLORER_CACHE_DIR'), false);
+
+    assert.equal(nullWorker.cacheDir, null);
+    await nullWorker.ensureStarted();
+    assert.equal(Object.hasOwn(capturedEnvs[5], 'WIN_EXPLORER_CACHE_DIR'), false);
+  } finally {
+    worker.dispose();
+    defaultWorker.dispose();
+    nullWorker.dispose();
+    if (prevCacheEnv === undefined) delete process.env.WIN_EXPLORER_CACHE_DIR;
+    else process.env.WIN_EXPLORER_CACHE_DIR = prevCacheEnv;
+  }
+});

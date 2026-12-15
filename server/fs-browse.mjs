@@ -454,6 +454,20 @@ const RECURSIVE_IGNORED_DIRS = new Set([
   '__pycache__',
   '$recycle.bin',
   'system volume information',
+  'dist',
+  'build',
+  'target',
+  '.next',
+  '.nuxt',
+  '.venv',
+  'venv',
+  'coverage',
+  '.cache',
+  '.turbo',
+  '.parcel-cache',
+  '.pytest_cache',
+  '.mypy_cache',
+  'out',
 ]);
 
 async function readDirentsOrThrow(dirPath, ioTimeoutMs, bypassRemoteCache) {
@@ -500,14 +514,16 @@ async function collectRecursiveMatches(
   const rootDirents = await readDirentsOrThrow(rootDir, ioTimeoutMs, bypassRemoteCache);
 
   const budget = createDeadlineBudget(Math.max(200, timeBudgetMs), { ioTimeoutMs });
-  const matches = [];
+  let matches = [];
   let timedOut = false;
+  const concurrency = ioTimeoutMs > 0 ? 1 : 6;
+  let frontier = [{ dir: rootDir, depth: 0, preloadedDirents: rootDirents }];
 
-  const walk = async (dir, depth, preloadedDirents = null) => {
-    if (timedOut || matches.length >= maxMatches) return;
+  const scanNode = async ({ dir, depth, preloadedDirents = null }) => {
+    if (timedOut || matches.length >= maxMatches) return [];
     if (budget.isExpired()) {
       timedOut = true;
-      return;
+      return [];
     }
     let dirents = preloadedDirents;
     if (!dirents) {
@@ -515,7 +531,7 @@ async function collectRecursiveMatches(
         const remainingMs = budget.remainingSlice();
         if (remainingMs <= 0) {
           timedOut = true;
-          return;
+          return [];
         }
         const readTimeout = ioTimeoutMs > 0 ? Math.min(ioTimeoutMs, remainingMs) : remainingMs;
         const recordNegativeCache = ioTimeoutMs > 0 && readTimeout >= ioTimeoutMs;
@@ -529,26 +545,28 @@ async function collectRecursiveMatches(
           : await withTimeout(fs.promises.readdir(dir, { withFileTypes: true }), readTimeout, TIMEOUT_SENTINEL);
         if (res === TIMEOUT_SENTINEL) {
           timedOut = true;
-          return;
+          return [];
         }
         dirents = res;
       } catch {
-        return;
+        return [];
       }
     }
+    if (timedOut || matches.length >= maxMatches) return [];
     const subdirs = [];
     for (const dirent of dirents) {
       if (budget.isExpired()) {
         timedOut = true;
-        return;
+        break;
       }
+      if (matches.length >= maxMatches) break;
       const name = dirent.name;
       if (!showHidden && isHiddenName(name, dir)) continue;
       const fullPath = normalizePathValue(path.join(dir, name));
       const rel = path.relative(rootDir, fullPath);
       if (name.toLowerCase().includes(normalizedQuery) || rel.toLowerCase().includes(normalizedQuery)) {
         matches.push({ dirent, fullPath, relativePath: rel });
-        if (matches.length >= maxMatches) return;
+        if (matches.length >= maxMatches) break;
       }
       if (
         depth < maxDepth &&
@@ -556,16 +574,26 @@ async function collectRecursiveMatches(
         !dirent.isSymbolicLink() &&
         !RECURSIVE_IGNORED_DIRS.has(name.toLowerCase())
       ) {
-        subdirs.push(fullPath);
+        subdirs.push({ dir: fullPath, depth: depth + 1, preloadedDirents: null });
       }
     }
-    for (const sub of subdirs) {
-      if (timedOut || matches.length >= maxMatches) break;
-      await walk(sub, depth + 1);
-    }
+    return subdirs;
   };
 
-  await walk(rootDir, 0, rootDirents);
+  while (frontier.length > 0 && !timedOut && matches.length < maxMatches) {
+    const nextLayers = await mapWithConcurrency(frontier, concurrency, scanNode);
+    if (matches.length > maxMatches) {
+      matches = matches.slice(0, maxMatches);
+    }
+    if (timedOut || matches.length >= maxMatches) break;
+    const nextFrontier = [];
+    for (const subdirs of nextLayers) {
+      if (!subdirs || subdirs.length === 0) continue;
+      for (const sub of subdirs) nextFrontier.push(sub);
+    }
+    frontier = nextFrontier;
+  }
+
   return { matches, timedOut };
 }
 

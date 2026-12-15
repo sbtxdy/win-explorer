@@ -17,6 +17,12 @@ function assertWindows() {
   }
 }
 
+function normalizeCacheDir(dir) {
+  if (typeof dir !== 'string') return null;
+  const trimmed = dir.trim();
+  return trimmed ? trimmed : null;
+}
+
 export class WinShellWorker {
   constructor(scriptPath = WIN_HELPER_SCRIPT, options = {}) {
     this.scriptPath = scriptPath;
@@ -34,6 +40,7 @@ export class WinShellWorker {
     ];
     this.readyTimeoutMs = options.readyTimeoutMs || 15000;
     this.onReady = typeof options.onReady === 'function' ? options.onReady : null;
+    this.cacheDir = normalizeCacheDir(options.cacheDir);
     this.proc = null;
     this.rlOut = null;
     this.readyTimer = null;
@@ -52,6 +59,10 @@ export class WinShellWorker {
     return this.activeSendCount > 0 || this.pending.size > 0;
   }
 
+  setCacheDir(dir) {
+    this.cacheDir = normalizeCacheDir(dir);
+  }
+
   ensureStarted() {
     if (this.disposed) {
       return Promise.reject(new Error('Win32 Shell helper disposed'));
@@ -62,16 +73,22 @@ export class WinShellWorker {
 
     this.isReady = false;
     this.readyPromise = new Promise((resolve, reject) => {
+      const env = {
+        ...process.env,
+        WIN_EXPLORER_PARENT_PID: String(process.pid),
+      };
+      if (this.cacheDir) {
+        env.WIN_EXPLORER_CACHE_DIR = this.cacheDir;
+      } else {
+        delete env.WIN_EXPLORER_CACHE_DIR;
+      }
       const child = this.spawnImpl(
         this.command,
         this.args,
         {
           stdio: ['pipe', 'pipe', 'pipe'],
           windowsHide: true,
-          env: {
-            ...process.env,
-            WIN_EXPLORER_PARENT_PID: String(process.pid),
-          },
+          env,
         }
       );
 

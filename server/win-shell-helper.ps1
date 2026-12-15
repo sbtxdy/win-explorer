@@ -54,7 +54,32 @@ public interface IFileOperationProgressSink {
 public sealed class RecycleOnlyProgressSink : IFileOperationProgressSink {
     public const uint TSF_DELETE_RECYCLE_IF_POSSIBLE = 0x0080;
     public const int COPYENGINE_E_USER_CANCELLED = unchecked((int)0x80270000);
+    private const uint SIGDN_FILESYSPATH = 0x80058000u;
     public bool PermanentDeleteBlocked { get; private set; }
+    public string FirstFailedPath { get; private set; }
+    public int FirstErrorHr { get; private set; }
+
+    private static string TryGetShellItemPath(IntPtr psiItem) {
+        if (psiItem == IntPtr.Zero) return null;
+        object comObj = null;
+        try {
+            comObj = Marshal.GetObjectForIUnknown(psiItem);
+            IShellItem shellItem = comObj as IShellItem;
+            if (shellItem == null) return null;
+            string name;
+            int hr = shellItem.GetDisplayName(SIGDN_FILESYSPATH, out name);
+            if (hr >= 0 && !string.IsNullOrWhiteSpace(name)) {
+                return name;
+            }
+            return null;
+        } catch {
+            return null;
+        } finally {
+            if (comObj != null && Marshal.IsComObject(comObj)) {
+                try { Marshal.ReleaseComObject(comObj); } catch {}
+            }
+        }
+    }
 
     public int StartOperations() { return 0; }
     public int FinishOperations(int hrResult) { return 0; }
@@ -67,11 +92,24 @@ public sealed class RecycleOnlyProgressSink : IFileOperationProgressSink {
     public int PreDeleteItem(uint dwFlags, IntPtr psiItem) {
         if ((dwFlags & TSF_DELETE_RECYCLE_IF_POSSIBLE) == 0) {
             PermanentDeleteBlocked = true;
+            if (FirstFailedPath == null) {
+                FirstFailedPath = TryGetShellItemPath(psiItem);
+            }
             return COPYENGINE_E_USER_CANCELLED;
         }
         return 0;
     }
-    public int PostDeleteItem(uint dwFlags, IntPtr psiItem, int hrDelete, IntPtr psiNewlyCreated) { return 0; }
+    public int PostDeleteItem(uint dwFlags, IntPtr psiItem, int hrDelete, IntPtr psiNewlyCreated) {
+        if (hrDelete < 0) {
+            if (FirstErrorHr == 0) {
+                FirstErrorHr = hrDelete;
+            }
+            if (FirstFailedPath == null) {
+                FirstFailedPath = TryGetShellItemPath(psiItem);
+            }
+        }
+        return 0;
+    }
     public int PreNewItem(uint dwFlags, IntPtr psiDestinationFolder, IntPtr pszNewName) { return 0; }
     public int PostNewItem(uint dwFlags, IntPtr psiDestinationFolder, IntPtr pszNewName, IntPtr pszTemplateName, uint dwFileAttributes, int hrNew, IntPtr psiNewItem) { return 0; }
     public int UpdateProgress(uint iWorkTotal, uint iWorkSoFar) { return 0; }
@@ -840,6 +878,103 @@ public static class WinExplorerNative {
         }
     }
 
+    public static int RecycleItems(string[] paths, out string[] moved, out string failedPath, out bool aborted) {
+        moved = new string[0];
+        failedPath = null;
+        aborted = false;
+        if (paths == null || paths.Length == 0) {
+            return 0;
+        }
+        List<string> validatedPaths = new List<string>(paths.Length);
+        for (int i = 0; i < paths.Length; i++) {
+            string p = paths[i];
+            try {
+                validatedPaths.Add(ValidateRecyclablePath(p));
+            } catch (ArgumentException) {
+                failedPath = p;
+                return unchecked((int)0x80070057);
+            } catch (NotSupportedException) {
+                failedPath = p;
+                return unchecked((int)0x80070032);
+            }
+        }
+        Type fileOpType = Type.GetTypeFromCLSID(CLSID_FileOperation, true);
+        IFileOperation fileOp = null;
+        List<IShellItem> items = new List<IShellItem>(validatedPaths.Count);
+        RecycleOnlyProgressSink sink = new RecycleOnlyProgressSink();
+        uint adviseCookie = 0;
+        bool advised = false;
+        try {
+            fileOp = (IFileOperation)Activator.CreateInstance(fileOpType);
+            uint flags = FOF_SILENT | FOF_NOCONFIRMATION | FOF_ALLOWUNDO | FOF_NOERRORUI | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE;
+            int hr = fileOp.SetOperationFlags(flags);
+            if (hr < 0) {
+                failedPath = validatedPaths[0];
+                return hr;
+            }
+            hr = fileOp.Advise(sink, out adviseCookie);
+            if (hr < 0) {
+                failedPath = validatedPaths[0];
+                return hr;
+            }
+            advised = true;
+            for (int i = 0; i < validatedPaths.Count; i++) {
+                string shellPath = validatedPaths[i];
+                IShellItem item = null;
+                Guid iid = IID_IShellItem;
+                hr = SHCreateItemFromParsingName(shellPath, IntPtr.Zero, ref iid, out item);
+                if (hr < 0 || item == null) {
+                    if (item != null && Marshal.IsComObject(item)) {
+                        try { Marshal.FinalReleaseComObject(item); } catch {}
+                    }
+                    failedPath = shellPath;
+                    return hr < 0 ? hr : unchecked((int)0x80070002);
+                }
+                items.Add(item);
+                hr = fileOp.DeleteItem(item, IntPtr.Zero);
+                if (hr < 0) {
+                    failedPath = shellPath;
+                    return hr;
+                }
+            }
+            hr = fileOp.PerformOperations();
+            bool anyAborted = false;
+            fileOp.GetAnyOperationsAborted(out anyAborted);
+            aborted = anyAborted || sink.PermanentDeleteBlocked;
+            List<string> movedList = new List<string>(validatedPaths.Count);
+            string firstStillExists = null;
+            for (int i = 0; i < validatedPaths.Count; i++) {
+                string p = validatedPaths[i];
+                if (!PathExists(p)) {
+                    movedList.Add(p);
+                } else if (firstStillExists == null) {
+                    firstStillExists = p;
+                }
+            }
+            moved = movedList.ToArray();
+            if (sink.PermanentDeleteBlocked && hr >= 0) {
+                hr = RecycleOnlyProgressSink.COPYENGINE_E_USER_CANCELLED;
+            } else if (hr >= 0 && sink.FirstErrorHr < 0) {
+                hr = sink.FirstErrorHr;
+            }
+            failedPath = sink.FirstFailedPath ?? firstStillExists ?? (hr < 0 || aborted ? validatedPaths[0] : null);
+            return hr;
+        } finally {
+            if (advised && fileOp != null) {
+                try { fileOp.Unadvise(adviseCookie); } catch {}
+            }
+            for (int i = 0; i < items.Count; i++) {
+                IShellItem it = items[i];
+                if (it != null && Marshal.IsComObject(it)) {
+                    try { Marshal.FinalReleaseComObject(it); } catch {}
+                }
+            }
+            if (fileOp != null && Marshal.IsComObject(fileOp)) {
+                try { Marshal.FinalReleaseComObject(fileOp); } catch {}
+            }
+        }
+    }
+
     public static void FocusWindow(IntPtr hWnd) {
         if (hWnd == IntPtr.Zero) return;
         if (IsIconic(hWnd)) {
@@ -866,7 +1001,59 @@ public static class WinExplorerNative {
 }
 '@
 
-Add-Type -TypeDefinition $code -Language CSharp
+$script:NativeCacheDir = $null
+$script:NativeDllPath = $null
+if (-not [string]::IsNullOrWhiteSpace($env:WIN_EXPLORER_CACHE_DIR)) {
+    $cacheDir = [System.IO.Path]::GetFullPath($env:WIN_EXPLORER_CACHE_DIR.Trim())
+    $tmpDll = $null
+    try {
+        $hashInput = "$code|$([Environment]::Version)|$([IntPtr]::Size)"
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $hashBytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($hashInput))
+            $codeHash = ([System.BitConverter]::ToString($hashBytes, 0, 8)).Replace('-', '').ToLowerInvariant()
+        } finally {
+            $sha.Dispose()
+        }
+        $dllPath = Join-Path $cacheDir ("WinExplorerNative-$codeHash.dll")
+        $script:NativeCacheDir = $cacheDir
+        $script:NativeDllPath = $dllPath
+
+        if (Test-Path -LiteralPath $dllPath) {
+            try {
+                [void][System.Reflection.Assembly]::Load([System.IO.File]::ReadAllBytes($dllPath))
+            } catch {
+                try {
+                    Remove-Item -LiteralPath $dllPath -Force -ErrorAction SilentlyContinue
+                } catch {}
+            }
+        }
+
+        if (-not ('WinExplorerNative' -as [type])) {
+            New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+            $tmpDll = Join-Path $cacheDir ("WinExplorerNative-{0}.{1}.{2}.tmp.dll" -f $codeHash, $PID, ([Guid]::NewGuid().ToString('N').Substring(0, 8)))
+            Add-Type -TypeDefinition $code -Language CSharp -OutputAssembly $tmpDll -OutputType Library
+            try {
+                [System.IO.File]::Move($tmpDll, $dllPath)
+            } catch {
+                if (Test-Path -LiteralPath $dllPath) {
+                    try { Remove-Item -LiteralPath $tmpDll -Force -ErrorAction SilentlyContinue } catch {}
+                } else {
+                    throw
+                }
+            }
+            [void][System.Reflection.Assembly]::Load([System.IO.File]::ReadAllBytes($dllPath))
+        }
+    } catch {
+        if ($tmpDll) {
+            try { Remove-Item -LiteralPath $tmpDll -Force -ErrorAction SilentlyContinue } catch {}
+        }
+    }
+}
+
+if (-not ('WinExplorerNative' -as [type])) {
+    Add-Type -TypeDefinition $code -Language CSharp
+}
 
 try {
     [void][WinExplorerNative]::SuppressCriticalErrorDialogs()
@@ -1328,7 +1515,44 @@ function Write-TerminalOpened($reqId, [string]$engine, [string]$wtMode = '') {
     Write-B64Response $res
 }
 
+function Invoke-NativeCacheCleanup([string]$cacheDir, [string]$currentDllPath) {
+    if ([string]::IsNullOrWhiteSpace($cacheDir)) { return }
+    if (-not [System.IO.Directory]::Exists($cacheDir)) { return }
+    $nowUtc = [DateTime]::UtcNow
+    $dllCutoff = $nowUtc.AddHours(-24)
+    $tmpCutoff = $nowUtc.AddHours(-1)
+    $currentName = if ($currentDllPath) { [System.IO.Path]::GetFileName($currentDllPath) } else { '' }
+    $candidates = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    try {
+        foreach ($f in [System.IO.Directory]::GetFiles($cacheDir, 'WinExplorerNative-*.dll')) {
+            [void]$candidates.Add($f)
+        }
+        foreach ($f in [System.IO.Directory]::GetFiles($cacheDir, '*.tmp.dll')) {
+            [void]$candidates.Add($f)
+        }
+    } catch {
+        return
+    }
+    foreach ($f in $candidates) {
+        try {
+            $leaf = [System.IO.Path]::GetFileName($f)
+            if ($currentName -and $leaf.Equals($currentName, [System.StringComparison]::OrdinalIgnoreCase)) {
+                continue
+            }
+            $isTmp = $leaf.EndsWith('.tmp.dll', [System.StringComparison]::OrdinalIgnoreCase)
+            $cutoff = if ($isTmp) { $tmpCutoff } else { $dllCutoff }
+            $mtime = [System.IO.File]::GetLastWriteTimeUtc($f)
+            if ($mtime -lt $cutoff) {
+                [System.IO.File]::Delete($f)
+            }
+        } catch {
+            # Ignore DLL locked by another live process or transient I/O errors.
+        }
+    }
+}
+
 Write-B64Response @{ ready = $true; pid = $PID }
+try { Invoke-NativeCacheCleanup $script:NativeCacheDir $script:NativeDllPath } catch {}
 
 while ($true) {
     $line = [Console]::In.ReadLine()
@@ -1504,30 +1728,51 @@ while ($true) {
                     throw
                 }
             }
-            $moved = New-Object 'System.Collections.Generic.List[string]'
+            $toRecycle = New-Object 'System.Collections.Generic.List[string]'
+            $seenRecycle = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
             $skipped = 0
             foreach ($full in $validated) {
                 if (-not [WinExplorerNative]::PathExists($full)) {
                     $skipped++
                     continue
                 }
-                $aborted = $false
-                $hr = [WinExplorerNative]::RecycleItem($full, [ref]$aborted)
-                if ($hr -lt 0 -or $aborted) {
-                    $reason = ("HRESULT 0x{0:X8}, aborted={1}" -f ($hr -band 0xFFFFFFFF), $aborted)
-                    throw (Format-RecycleFailureMessage $reason $full $moved.Count)
+                if (-not $seenRecycle.Add($full)) {
+                    $skipped++
+                    continue
                 }
-                if ([WinExplorerNative]::PathExists($full)) {
-                    throw (Format-RecycleFailureMessage 'item still exists' $full $moved.Count)
+                $toRecycle.Add($full)
+            }
+            if ($toRecycle.Count -eq 0) {
+                Write-B64Response @{
+                    id = $reqId
+                    ok = $true
+                    action = 'recycle_items'
+                    count = 0
+                    paths = @()
+                    skipped = $skipped
                 }
-                $moved.Add($full)
+                continue
+            }
+            [string[]]$batch = @($toRecycle.ToArray())
+            [string[]]$movedArr = New-Object string[] 0
+            [string]$failedPath = ''
+            [bool]$aborted = $false
+            $hr = [WinExplorerNative]::RecycleItems($batch, [ref]$movedArr, [ref]$failedPath, [ref]$aborted)
+            $movedCount = if ($null -ne $movedArr) { $movedArr.Length } else { 0 }
+            $errPath = if (-not [string]::IsNullOrWhiteSpace($failedPath)) { $failedPath } else { $batch[0] }
+            if ($hr -lt 0 -or $aborted) {
+                $reason = ("HRESULT 0x{0:X8}, aborted={1}" -f ($hr -band 0xFFFFFFFF), $aborted)
+                throw (Format-RecycleFailureMessage $reason $errPath $movedCount)
+            }
+            if ($movedCount -lt $batch.Length) {
+                throw (Format-RecycleFailureMessage 'item still exists' $errPath $movedCount)
             }
             Write-B64Response @{
                 id = $reqId
                 ok = $true
                 action = 'recycle_items'
-                count = $moved.Count
-                paths = @($moved)
+                count = $movedCount
+                paths = @($movedArr)
                 skipped = $skipped
             }
             continue

@@ -50,6 +50,7 @@ const state = {
 let draftSaveTimer = null;
 let draftSaveInFlight = false;
 let draftSaveDirty = false;
+let draftSnapshotAckCardId = null;
 let lastSyncedEditRefKey = '';
 let lightboxReqSeq = 0;
 let lightboxCloseSeq = 0;
@@ -445,13 +446,38 @@ function flushDraftSave(targetCard) {
   }
   draftSaveDirty = false;
   draftSaveInFlight = true;
-  const { answers, extraFiles } = collectDraftPayload({ includeCustomOpen: true });
-  rpc.callServerTool('save_question_draft', {
-    cardId: targetCard.cardId,
-    answers,
-    extraFiles,
-    cardSnapshot: targetCard,
-  })
+  const sentSnapshot = draftSnapshotAckCardId !== targetCard.cardId;
+  const buildArgs = (includeSnapshot) => {
+    const { answers, extraFiles } = collectDraftPayload({ includeCustomOpen: true });
+    return {
+      cardId: targetCard.cardId,
+      answers,
+      extraFiles,
+      ...(includeSnapshot ? { cardSnapshot: targetCard } : {}),
+    };
+  };
+  rpc.callServerTool('save_question_draft', buildArgs(sentSnapshot))
+    .then((res) => {
+      if (res?.structuredContent?.saved === true) {
+        if (state.card === targetCard && !state.disposed) {
+          draftSnapshotAckCardId = targetCard.cardId;
+        }
+        return;
+      }
+      if (!sentSnapshot && res?.structuredContent?.cardMissing === true) {
+        if (draftSnapshotAckCardId === targetCard.cardId) {
+          draftSnapshotAckCardId = null;
+        }
+        if (state.card === targetCard && !state.disposed && canSaveDraft(targetCard)) {
+          draftSaveDirty = false;
+          return rpc.callServerTool('save_question_draft', buildArgs(true)).then((retryRes) => {
+            if (retryRes?.structuredContent?.saved === true && state.card === targetCard && !state.disposed) {
+              draftSnapshotAckCardId = targetCard.cardId;
+            }
+          });
+        }
+      }
+    })
     .catch(() => {
       // Non-fatal background draft save error.
     })
@@ -717,8 +743,8 @@ function restoreDraftsFromDraft(card, draftObj) {
   const answers = (draftObj && draftObj.answers) || {};
   let hasContent = false;
   for (const q of card.questions || []) {
-    const saved = answers[q.id];
-    const draft = state.drafts[q.id];
+    const saved = Object.hasOwn(answers, q.id) ? answers[q.id] : undefined;
+    const draft = Object.hasOwn(state.drafts, q.id) ? state.drafts[q.id] : undefined;
     if (!saved || !draft) continue;
     if (q.type === 'text') {
       draft.files = Array.isArray(saved.files) ? [...saved.files] : [];
@@ -758,8 +784,8 @@ function restoreDraftsFromSubmission(card, submission) {
   initDraftsForCard(card, { useRecommended: false });
   const answers = (submission && submission.answers) || {};
   for (const q of card.questions || []) {
-    const ans = answers[q.id];
-    const draft = state.drafts[q.id];
+    const ans = Object.hasOwn(answers, q.id) ? answers[q.id] : undefined;
+    const draft = Object.hasOwn(state.drafts, q.id) ? state.drafts[q.id] : undefined;
     if (!ans || !draft) continue;
     if (q.type === 'text') {
       draft.text = ans.text || '';
@@ -847,6 +873,7 @@ function hydratePersistedState(cardId) {
 function applyPayload(sc, { skipHydrate = false } = {}) {
   if (!sc || typeof sc !== 'object' || !sc.card) return;
   cancelDraftSave();
+  draftSnapshotAckCardId = null;
   state.unsavedReceipt = null;
   state.hasUserEdited = false;
   state.invalidQuestionIds.clear();
