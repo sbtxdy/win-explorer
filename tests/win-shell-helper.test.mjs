@@ -1468,3 +1468,69 @@ test('win-shell-helper.ps1 handles concurrent cold DLL compilation race and fall
     }
   }
 });
+
+test('Batch 3C win-shell-helper: transfer_items (copy/collision/move/self-nest guard), create_zip, and cut CF_HDROP DropEffect', { skip: SKIP_PS_SPAWN }, async () => {
+  const tmpDir = fs.realpathSync.native(makeTempDir('win-explorer-batch3c-'));
+  const srcDir = path.join(tmpDir, 'src');
+  const destDir = path.join(tmpDir, 'dest');
+  const nestedSub = path.join(srcDir, 'sub');
+  fs.mkdirSync(nestedSub, { recursive: true });
+  fs.mkdirSync(destDir, { recursive: true });
+  const file1 = path.join(srcDir, 'hello.txt');
+  const file2 = path.join(nestedSub, 'inner.txt');
+  fs.writeFileSync(file1, 'hello-3c', 'utf8');
+  fs.writeFileSync(file2, 'inner-3c', 'utf8');
+
+  const worker = new WinShellWorker();
+  try {
+    // 1) transfer_items copy -> creates copy in destDir, then second copy auto-renames on collision.
+    const copy1 = await worker.send('transfer_items', { paths: [file1], destDir, mode: 'copy', renameOnCollision: true }, 20000);
+    assert.equal(copy1.ok, true);
+    assert.equal(copy1.mode, 'copy');
+    assert.equal(fs.existsSync(path.join(destDir, 'hello.txt')), true);
+
+    const copy2 = await worker.send('transfer_items', { paths: [file1], destDir, mode: 'copy', renameOnCollision: true }, 20000);
+    assert.equal(copy2.ok, true);
+    const destEntriesAfterCopy2 = fs.readdirSync(destDir);
+    assert.equal(destEntriesAfterCopy2.length, 2, 'collision copy must auto-rename instead of overwriting');
+
+    // 2) Self-nesting folder copy guard (copying srcDir into srcDir/sub must fail cleanly).
+    await assert.rejects(
+      () => worker.send('transfer_items', { paths: [srcDir], destDir: nestedSub, mode: 'copy' }, 20000),
+      /into itself/i
+    );
+
+    // 3) create_zip archives mixed file + folder atomically into a valid ZIP.
+    const zipPath = path.join(tmpDir, 'bundle.zip');
+    const zipRes = await worker.send('create_zip', { paths: [file1, nestedSub], destZip: zipPath }, 20000);
+    assert.equal(zipRes.ok, true);
+    assert.equal(fs.existsSync(zipPath), true);
+    assert.equal(zipRes.entryCount, 2);
+    assert.ok(zipRes.bytes > 22);
+    const zipBuf = fs.readFileSync(zipPath);
+    assert.equal(zipBuf[0], 0x50);
+    assert.equal(zipBuf[1], 0x4b);
+
+    // 4) transfer_items move removes source and places file in destDir.
+    const moveTarget = path.join(tmpDir, 'move-me.txt');
+    fs.writeFileSync(moveTarget, 'move-body', 'utf8');
+    const moveRes = await worker.send('transfer_items', { paths: [moveTarget], destDir, mode: 'move' }, 20000);
+    assert.equal(moveRes.ok, true);
+    assert.equal(moveRes.mode, 'move');
+    assert.equal(fs.existsSync(moveTarget), false);
+    assert.equal(fs.readFileSync(path.join(destDir, 'move-me.txt'), 'utf8'), 'move-body');
+
+    // 5) copy_file with cut=true writes DROPEFFECT_MOVE and get_clipboard_files reads dropEffect='move'.
+    const cutRes = await worker.send('copy_file', { paths: [zipPath], cut: true }, 15000);
+    assert.equal(cutRes.ok, true);
+    assert.equal(cutRes.effect, 'move');
+    const clipRes = await worker.send('get_clipboard_files', { imageDir: '' }, 15000);
+    assert.equal(clipRes.ok, true);
+    assert.equal(clipRes.kind, 'files');
+    assert.equal(clipRes.dropEffect, 'move');
+    assert.equal(clipRes.paths[0].toLowerCase(), zipPath.toLowerCase());
+  } finally {
+    await disposeWorkerAndWaitExit(worker);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

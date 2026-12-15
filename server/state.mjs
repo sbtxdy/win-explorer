@@ -9,6 +9,7 @@ import {
 
 export const VALID_SORT_BY = new Set(['name', 'mtime', 'size', 'ext']);
 export const VALID_TERMINAL_APPS = new Set(['auto', 'wt', 'pwsh', 'gitbash', 'powershell']);
+export const VALID_EDITOR_APPS = new Set(['auto', 'vscode', 'cursor', 'notepadpp', 'default']);
 export const VALID_BROWSER_VIEW_MODES = new Set(['list', 'grid']);
 export const MIN_PREVIEW_PANE_WIDTH = 260;
 export const MAX_PREVIEW_PANE_WIDTH = 720;
@@ -49,6 +50,7 @@ const DEFAULT_STATE = Object.freeze({
   sortDir: 'asc', // 'asc' | 'desc'
   terminalApp: 'auto', // 'auto' | 'wt' | 'pwsh' | 'gitbash' | 'powershell'
   wtMode: 'new_tab', // 'new_tab' | 'new_window'
+  editorApp: 'auto', // 'auto' | 'vscode' | 'cursor' | 'notepadpp' | 'default'
   diffWrap: true,
   groupByDir: false,
   browserViewMode: 'list', // 'list' | 'grid'
@@ -78,6 +80,7 @@ function sanitizeState(parsed) {
     sortDir: parsed.sortDir === 'desc' ? 'desc' : 'asc',
     terminalApp: VALID_TERMINAL_APPS.has(parsed.terminalApp) ? parsed.terminalApp : 'auto',
     wtMode: parsed.wtMode === 'new_window' ? 'new_window' : 'new_tab',
+    editorApp: VALID_EDITOR_APPS.has(parsed.editorApp) ? parsed.editorApp : 'auto',
     diffWrap: parsed.diffWrap !== false,
     groupByDir: Boolean(parsed.groupByDir),
     browserViewMode: VALID_BROWSER_VIEW_MODES.has(parsed.browserViewMode) ? parsed.browserViewMode : 'list',

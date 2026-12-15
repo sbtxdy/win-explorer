@@ -493,6 +493,7 @@ html[data-host-ready] body {
 [data-icon="wrap"] { --icon: var(--icon-wrap); }
 [data-icon="tree"] { --icon: var(--icon-tree); }
 [data-icon="grid"] { --icon: var(--icon-grid); }
+[data-icon="plus"] { --icon: var(--icon-plus); }
 [data-icon="list"] { --icon: var(--icon-list); }
 [data-icon="pane"] { --icon: var(--icon-pane); }
 [data-icon="columns"] { --icon: var(--icon-columns); }
@@ -521,6 +522,10 @@ html[data-host-ready] body {
 [data-icon-start="pane"] { --icon-start: var(--icon-pane); }
 [data-icon-start="columns"] { --icon-start: var(--icon-columns); }
 [data-icon-start="check"] { --icon-start: var(--icon-check); }
+[data-icon-start="file"] { --icon-start: var(--icon-file); }
+[data-icon-start="cut"] { --icon-start: var(--icon-cut); }
+[data-icon-start="archive"] { --icon-start: var(--icon-archive); }
+[data-icon-start="code"] { --icon-start: var(--icon-code); }
 
 @container style(--icon-start) {
   ::before {

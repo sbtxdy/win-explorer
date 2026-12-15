@@ -20,7 +20,9 @@
         <button class="tab-btn" id="tab-artifacts" type="button" role="tab" aria-selected="false" tabindex="-1">最近产出</button>
       </div>
       <div class="header-actions">
+        <button class="pill-btn" id="btn-new-file" type="button" data-icon-start="file" title="在当前目录新建空白文件">新建文件</button>
         <button class="pill-btn" id="btn-new-folder" type="button" data-icon-start="plus" title="在当前目录新建文件夹">新建文件夹</button>
+        <button class="pill-btn" id="btn-paste" type="button" data-icon-start="clip" title="从剪贴板粘贴文件或文件夹到当前目录 (Ctrl+V)">粘贴</button>
         <button class="pill-btn primary" id="btn-open-current" type="button" data-icon-start="folder" title="在资源管理器中打开当前目录">打开当前目录</button>
         <button class="icon-btn ui-icon" id="btn-toggle-preview-pane" type="button" data-icon="pane" aria-pressed="true" title="切换右侧实时预览窗格" aria-label="切换右侧实时预览窗格" style="display:none;"></button>
         <button class="icon-btn ui-icon" id="btn-refresh" type="button" data-icon="refresh" title="刷新列表 (F5)" aria-label="刷新列表"></button>
@@ -62,6 +64,18 @@
           <select class="select-sort" id="sel-wt-mode">
             <option value="new_tab">复用窗口新建标签页</option>
             <option value="new_window">新建独立窗口</option>
+          </select>
+        </span>
+      </label>
+      <label class="prefs-label" for="sel-editor-app">
+        外部编辑器：
+        <span class="select-wrap">
+          <select class="select-sort" id="sel-editor-app">
+            <option value="auto">自动探测</option>
+            <option value="vscode">VS Code</option>
+            <option value="cursor">Cursor</option>
+            <option value="notepadpp">Notepad++</option>
+            <option value="default">系统默认</option>
           </select>
         </span>
       </label>
@@ -139,6 +153,9 @@
         <button class="pill-btn primary" id="btn-batch-attach" type="button" data-icon-start="quote">引用到对话</button>
         <button class="pill-btn" id="btn-batch-chat" type="button" data-icon-start="chat" style="display:none;">新开对话</button>
         <button class="pill-btn" id="btn-batch-copy-files" type="button" data-icon-start="copy">复制文件</button>
+        <button class="pill-btn" id="btn-batch-cut" type="button" data-icon-start="cut" title="剪切已选项目 (Ctrl+X)">剪切</button>
+        <button class="pill-btn" id="btn-batch-zip" type="button" data-icon-start="archive" title="将已选项目打包为 ZIP">打包 ZIP</button>
+        <button class="pill-btn" id="btn-batch-compare" type="button" data-icon-start="code" style="display:none;" title="使用外部对比工具对比已选的两个文件">对比文件</button>
         <button class="pill-btn" id="btn-batch-copy-paths" type="button" data-icon-start="link">复制路径</button>
       </div>
       <span class="batch-sep batch-sep-danger" role="separator" aria-orientation="vertical"></span>
@@ -175,6 +192,7 @@
         <div class="ql-foot-actions">
           <button class="pill-btn" id="btn-ql-aux" type="button" data-icon-start="eye" style="display:none;">侧栏预览</button>
           <button class="pill-btn primary" id="btn-ql-reveal" type="button" data-icon-start="locate">定位</button>
+          <button class="pill-btn" id="btn-ql-editor" type="button" data-icon-start="code" style="display:none;">编辑器打开</button>
           <button class="pill-btn" id="btn-ql-open" type="button" data-icon-start="external">默认程序打开</button>
           <button class="pill-btn" id="btn-ql-copy" type="button" data-icon-start="copy">复制路径</button>
         </div>

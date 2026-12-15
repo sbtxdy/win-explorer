@@ -54,9 +54,9 @@ export function createToolHarness(tmpDir, { drives } = {}) {
       calls.push(['open_terminal', p, opts]);
       return { engine: 'mock', dir: p };
     },
-    copyFilesToSystemClipboard: async (paths) => {
-      calls.push(['copy_files', paths]);
-      return { engine: 'mock', count: paths.length };
+    copyFilesToSystemClipboard: async (paths, opts = {}) => {
+      calls.push(['copy_files', paths, opts]);
+      return { engine: 'mock', count: paths.length, effect: opts?.cut ? 'move' : 'copy' };
     },
     copyTextToSystemClipboard: async (text) => {
       calls.push(['copy_text', text]);
@@ -76,6 +76,37 @@ export function createToolHarness(tmpDir, { drives } = {}) {
       calls.push(['move_to_recycle_bin', paths]);
       for (const p of paths) fs.rmSync(p, { recursive: true, force: true });
       return { engine: 'mock_recycle', count: paths.length, paths, skipped: 0 };
+    },
+    transferFiles: async (paths, destDir, opts = {}) => {
+      calls.push(['transfer_files', paths, destDir, opts]);
+      const createdPaths = [];
+      for (const src of paths) {
+        const dst = path.join(destDir, path.basename(src));
+        if (opts.mode === 'move') {
+          fs.renameSync(src, dst);
+        } else {
+          fs.cpSync(src, dst, { recursive: true });
+        }
+        createdPaths.push(dst);
+      }
+      return { engine: 'mock_file_op', mode: opts.mode === 'move' ? 'move' : 'copy', count: paths.length, createdPaths, skipped: 0 };
+    },
+    showFileProperties: async (p) => {
+      calls.push(['show_properties', p]);
+      return { engine: 'mock_properties', path: p };
+    },
+    createZipArchive: async (paths, destZip) => {
+      calls.push(['create_zip', paths, destZip]);
+      fs.writeFileSync(destZip, Buffer.from('PK\x05\x06' + '\x00'.repeat(18)));
+      return { engine: 'mock_zip', path: destZip, entryCount: paths.length, bytes: 22 };
+    },
+    openInExternalEditor: async (p, opts = {}) => {
+      calls.push(['open_in_editor', p, opts]);
+      return { engine: 'mock_editor', editor: opts.editorApp || 'vscode', label: 'VS Code' };
+    },
+    compareTwoFiles: async (left, right, opts = {}) => {
+      calls.push(['compare_files', left, right, opts]);
+      return { engine: 'mock_diff', tool: 'vscode', label: 'VS Code' };
     },
     getDrives: async () => {
       shellDriveQueries += 1;

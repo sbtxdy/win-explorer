@@ -1,4 +1,4 @@
-import { requireExistingPath, resolveBatchExistingPaths } from './common.mjs';
+import { requireExistingFile, requireExistingPath, resolveBatchExistingPaths } from './common.mjs';
 
 async function handleRevealInExplorer(args, { shell }) {
   const check = await requireExistingPath(args.path, '文件或目录不存在', { shell });
@@ -56,13 +56,15 @@ async function handleOpenTerminal(args, { shell, stateStore }) {
 async function handleCopyFileToClipboard(args, { shell }) {
   const check = await resolveBatchExistingPaths(args, { shell, literalOnly: true, skipBrokenLinks: true });
   if (!check.ok) return check.error;
-  const meta = await shell.copyFilesToSystemClipboard(check.paths);
+  const cut = Boolean(args.cut);
+  const meta = await shell.copyFilesToSystemClipboard(check.paths, { cut });
   const paths = meta.paths || check.paths;
   const count = meta.count || paths.length;
   const skipped = check.skipped + (meta.skipped || 0);
+  const verb = cut ? '剪切' : '复制';
   const text = count > 1
-    ? `已复制 ${count} 个文件到剪贴板`
-    : `已复制文件到剪贴板：${paths[0]}`;
+    ? `已${verb} ${count} 个文件到剪贴板`
+    : `已${verb}文件到剪贴板：${paths[0]}`;
   return {
     content: [{ type: 'text', text: skipped ? text + '，已跳过 ' + skipped + ' 个失效路径' : text }],
     structuredContent: {
@@ -72,7 +74,59 @@ async function handleCopyFileToClipboard(args, { shell }) {
       paths,
       count,
       skipped,
+      effect: cut ? 'move' : 'copy',
       action: 'copy_file',
+    },
+  };
+}
+
+async function handleShowProperties(args, { shell }) {
+  const check = await requireExistingPath(args.path, '文件或目录不存在', { shell, literalOnly: true });
+  if (!check.ok) return check.error;
+  const meta = await shell.showFileProperties(check.targetPath);
+  return {
+    content: [{ type: 'text', text: `已弹出属性窗口：${check.targetPath}` }],
+    structuredContent: { ok: true, path: check.targetPath, action: 'show_properties', ...meta },
+  };
+}
+
+async function handleOpenInEditor(args, { shell, stateStore }) {
+  const check = await requireExistingPath(args.path, '文件或目录不存在', { shell, literalOnly: true });
+  if (!check.ok) return check.error;
+  let line = Number.isInteger(args.line) && args.line > 0 ? args.line : null;
+  if (!line && typeof args.location === 'string' && args.location.trim()) {
+    const m = /^#?L?(\d+)/i.exec(args.location.trim());
+    if (m) line = Number(m[1]);
+  }
+  const appState = stateStore?.getState?.();
+  const editorApp = appState?.editorApp || 'auto';
+  const meta = await shell.openInExternalEditor(check.targetPath, {
+    editorApp,
+    line,
+    isDirectory: check.isDirectory,
+  });
+  return {
+    content: [{ type: 'text', text: `已用 ${meta.label || '外部编辑器'} 打开：${check.targetPath}` }],
+    structuredContent: { ok: true, path: check.targetPath, action: 'open_in_editor', ...meta },
+  };
+}
+
+async function handleCompareFiles(args, { shell, stateStore }) {
+  const leftCheck = await requireExistingFile(args.leftPath, { notFoundPrefix: '左侧文件不存在', shell });
+  if (!leftCheck.ok) return leftCheck.error;
+  const rightCheck = await requireExistingFile(args.rightPath, { notFoundPrefix: '右侧文件不存在', shell });
+  if (!rightCheck.ok) return rightCheck.error;
+  const appState = stateStore?.getState?.();
+  const editorApp = appState?.editorApp || 'auto';
+  const meta = await shell.compareTwoFiles(leftCheck.targetPath, rightCheck.targetPath, { editorApp });
+  return {
+    content: [{ type: 'text', text: `已用 ${meta.label || '外部对比工具'} 对比两个文件` }],
+    structuredContent: {
+      ok: true,
+      leftPath: leftCheck.targetPath,
+      rightPath: rightCheck.targetPath,
+      action: 'compare_files',
+      ...meta,
     },
   };
 }
@@ -154,18 +208,68 @@ export const SHELL_TOOLS = [
   {
     schema: {
       name: 'copy_file_to_clipboard',
-      title: '复制文件到系统剪贴板',
-      description: '将一个或多个文件/目录写入 Windows CF_HDROP 文件剪贴板。',
+      title: '复制或剪切文件到系统剪贴板',
+      description: '将一个或多个文件/目录写入 Windows CF_HDROP 文件剪贴板（支持复制与剪切 DropEffect）。',
       inputSchema: {
         type: 'object',
         properties: {
           path: { type: 'string' },
           paths: { type: 'array', items: { type: 'string' } },
+          cut: { type: 'boolean' },
         },
       },
       _meta: { ui: { visibility: ['app'] } },
     },
     handler: handleCopyFileToClipboard,
+  },
+  {
+    schema: {
+      name: 'show_properties',
+      title: '查看系统文件属性',
+      description: '调用 Windows 原生 SHObjectProperties 弹出文件或目录属性对话框。',
+      inputSchema: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+        required: ['path'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleShowProperties,
+  },
+  {
+    schema: {
+      name: 'open_in_editor',
+      title: '用外部编辑器打开',
+      description: '使用已安装的外部代码编辑器（VS Code / Cursor / Notepad++，无则回退默认程序）打开文件或目录，支持行号跳转。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          line: { type: 'integer' },
+          location: { type: 'string' },
+        },
+        required: ['path'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleOpenInEditor,
+  },
+  {
+    schema: {
+      name: 'compare_files',
+      title: '用外部对比工具对比两个文件',
+      description: '调用本机 VS Code / Cursor / WinMerge / Beyond Compare 对比两个文件。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          leftPath: { type: 'string' },
+          rightPath: { type: 'string' },
+        },
+        required: ['leftPath', 'rightPath'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleCompareFiles,
   },
   {
     schema: {

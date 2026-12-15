@@ -29,6 +29,7 @@ import {
   MAX_PINNED_CONVERSATIONS,
   MAX_PINNED_PATHS,
   VALID_BROWSER_VIEW_MODES,
+  VALID_EDITOR_APPS,
   VALID_SORT_BY,
   VALID_TERMINAL_APPS,
   clampPreviewPaneWidth,
@@ -267,6 +268,7 @@ const PREF_VALIDATORS = {
   sortDir: (v) => v === 'asc' || v === 'desc',
   terminalApp: (v) => VALID_TERMINAL_APPS.has(v),
   wtMode: (v) => v === 'new_tab' || v === 'new_window',
+  editorApp: (v) => VALID_EDITOR_APPS.has(v),
   diffWrap: (v) => typeof v === 'boolean',
   groupByDir: (v) => typeof v === 'boolean',
   browserViewMode: (v) => VALID_BROWSER_VIEW_MODES.has(v),
@@ -400,6 +402,242 @@ async function handleCreateDirectory(args, { shell, remoteTimeoutMs = REMOTE_ACT
   return {
     content: [{ type: 'text', text: `已新建文件夹：${nameCheck.name}` }],
     structuredContent: { ok: true, path: targetPath, name: nameCheck.name },
+  };
+}
+
+async function handleCreateFile(args, { shell, remoteTimeoutMs = REMOTE_ACTION_TIMEOUT_MS }) {
+  const initialDrives = await resolveDrivesForPaths([args.parentDir], shell);
+  const check = await requireExistingPath(args.parentDir, '父目录不存在', {
+    shell,
+    knownDrives: initialDrives,
+    remoteTimeoutMs,
+    literalOnly: true,
+  });
+  if (!check.ok) return check.error;
+  if (!check.isDirectory) {
+    return errorResult('目标父路径不是文件夹');
+  }
+  const nameCheck = validateWindowsEntryName(args.name);
+  if (!nameCheck.ok) return errorResult(nameCheck.error);
+  const targetPath = normalizePathValue(path.join(check.targetPath, nameCheck.name));
+  const ioTimeoutMs = getRemoteProbeTimeoutMs(targetPath, initialDrives, remoteTimeoutMs);
+  const writeError = await writeNewEntryWithTimeout({
+    checkPath: targetPath,
+    ioPath: targetPath,
+    ioTimeoutMs,
+    write: () => fs.promises.writeFile(targetPath, '', { flag: 'wx' }),
+    timeoutText: `新建文件超时（网络路径暂不可达）：${nameCheck.name}`,
+    existsText: `同名文件或文件夹已存在：${nameCheck.name}`,
+    failPrefix: '新建文件失败',
+  });
+  if (writeError) return writeError;
+  return {
+    content: [{ type: 'text', text: `已新建文件：${nameCheck.name}` }],
+    structuredContent: { ok: true, path: targetPath, name: nameCheck.name },
+  };
+}
+
+const MAX_TRANSFER_BATCH = 100;
+let pasteSerialQueue = Promise.resolve();
+
+function enqueuePasteOp(fn) {
+  const run = pasteSerialQueue.then(fn, fn);
+  pasteSerialQueue = run.catch(() => {});
+  return run;
+}
+
+function samePathListIgnoringCase(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  const setA = new Set(a.map((p) => normalizePathValue(p).toLowerCase()));
+  if (setA.size !== b.length) return false;
+  for (const p of b) {
+    if (!setA.has(normalizePathValue(p).toLowerCase())) return false;
+  }
+  return true;
+}
+
+async function handlePasteEntries(args, ctx) {
+  return enqueuePasteOp(() => handlePasteEntriesInner(args, ctx));
+}
+
+async function handlePasteEntriesInner(args, { shell, remoteTimeoutMs = REMOTE_ACTION_TIMEOUT_MS }) {
+  const destDrives = await resolveDrivesForPaths([args.destDir], shell);
+  const destCheck = await requireExistingPath(args.destDir, '目标目录不存在', {
+    shell,
+    knownDrives: destDrives,
+    remoteTimeoutMs,
+    literalOnly: true,
+  });
+  if (!destCheck.ok) return destCheck.error;
+  if (!destCheck.isDirectory) {
+    return errorResult('粘贴目标路径不是文件夹');
+  }
+
+  let rawSources = collectRawInputPaths(args);
+  let mode = args.mode === 'move' ? 'move' : args.mode === 'copy' ? 'copy' : null;
+  let fromClipboard = false;
+  if (rawSources.length === 0) {
+    fromClipboard = true;
+    if (typeof shell.readFilesFromSystemClipboard !== 'function') {
+      return errorResult('当前环境不支持读取剪贴板文件');
+    }
+    const clip = await shell.readFilesFromSystemClipboard('', { preferText: false });
+    if (!clip || clip.kind !== 'files' || !Array.isArray(clip.paths) || clip.paths.length === 0) {
+      return errorResult('剪贴板中没有可粘贴的文件或文件夹');
+    }
+    rawSources = clip.paths;
+    if (!mode) {
+      mode = clip.dropEffect === 'move' ? 'move' : 'copy';
+    }
+  }
+  if (!mode) mode = 'copy';
+
+  if (rawSources.length > MAX_TRANSFER_BATCH) {
+    return errorResult(`单次最多粘贴 ${MAX_TRANSFER_BATCH} 项（当前 ${rawSources.length} 项）`);
+  }
+
+  const check = await resolveBatchExistingPaths(
+    { paths: rawSources },
+    { shell, literalOnly: true, skipBrokenLinks: true }
+  );
+  if (!check.ok) return check.error;
+
+  const destDir = destCheck.targetPath;
+  const meta = await shell.transferFiles(check.paths, destDir, {
+    mode,
+    renameOnCollision: args.renameOnCollision !== false,
+  });
+
+  if (mode === 'move' && fromClipboard && typeof shell.copyTextToSystemClipboard === 'function') {
+    try {
+      let shouldClear = true;
+      if (typeof shell.readFilesFromSystemClipboard === 'function') {
+        const curClip = await shell.readFilesFromSystemClipboard('', { preferText: false });
+        if (
+          !curClip ||
+          curClip.kind !== 'files' ||
+          curClip.dropEffect !== 'move' ||
+          !samePathListIgnoringCase(curClip.paths, rawSources)
+        ) {
+          shouldClear = false;
+        }
+      }
+      if (shouldClear) {
+        await shell.copyTextToSystemClipboard('');
+      }
+    } catch {
+      // Non-fatal clipboard cleanup failure.
+    }
+  }
+
+  const verb = mode === 'move' ? '移动' : '复制';
+  const createdPaths = Array.isArray(meta.createdPaths) ? meta.createdPaths : [];
+  const count = typeof meta.count === 'number' ? meta.count : check.paths.length;
+  const skipped = check.skipped + (meta.skipped || 0);
+  const msg = mode === 'move' && count === 0 && skipped === 0
+    ? '文件已在当前目录，无需移动'
+    : skipped
+      ? `已${verb} ${count} 项到 ${path.basename(destDir) || destDir}（跳过 ${skipped} 项）`
+      : `已${verb} ${count} 项到 ${path.basename(destDir) || destDir}`;
+  return {
+    content: [{ type: 'text', text: msg }],
+    structuredContent: {
+      ok: true,
+      mode,
+      destDir,
+      count,
+      skipped,
+      createdPaths,
+      highlightPath: createdPaths[0] || null,
+    },
+  };
+}
+
+async function resolveUniqueZipDest(destDir, rawArchiveName, firstSourcePath, sourceCount, knownDrives, remoteTimeoutMs) {
+  let baseStem = '';
+  if (typeof rawArchiveName === 'string' && rawArchiveName.trim()) {
+    const cleaned = rawArchiveName.trim().replace(/\.zip$/i, '').trim();
+    if (!cleaned) return { ok: false, error: errorResult('压缩包名称不能为空') };
+    const check = validateWindowsEntryName(`${cleaned}.zip`);
+    if (!check.ok) return { ok: false, error: errorResult(check.error) };
+    baseStem = check.name.replace(/\.zip$/i, '');
+  } else if (sourceCount === 1 && firstSourcePath) {
+    const base = path.basename(firstSourcePath.replace(/[\\/]+$/, ''));
+    const ext = path.extname(base);
+    baseStem = (ext && base.length > ext.length ? base.slice(0, -ext.length) : base) || 'archive';
+  } else {
+    const dirBase = path.basename(destDir.replace(/[\\/]+$/, ''));
+    baseStem = dirBase && !/^[a-zA-Z]:$/.test(dirBase) ? dirBase : 'archive';
+  }
+
+  const nameCheck = validateWindowsEntryName(`${baseStem}.zip`);
+  if (!nameCheck.ok) baseStem = 'archive';
+
+  const ioTimeoutMs = getRemoteProbeTimeoutMs(destDir, knownDrives, remoteTimeoutMs);
+  for (let idx = 1; idx <= 50; idx += 1) {
+    const candidateName = idx === 1 ? `${baseStem}.zip` : `${baseStem} (${idx}).zip`;
+    const candidatePath = normalizePathValue(path.join(destDir, candidateName));
+    const existsRes = await runRemoteIo(candidatePath, ioTimeoutMs, () => pathExistsAsync(candidatePath));
+    if (existsRes === TIMEOUT_SENTINEL) {
+      return { ok: false, error: errorResult(`检查目标压缩包超时：${candidateName}`) };
+    }
+    if (!existsRes) {
+      return { ok: true, zipPath: candidatePath, zipName: candidateName };
+    }
+  }
+  return { ok: false, error: errorResult('目标目录存在过多同名压缩包，请指定新名称') };
+}
+
+async function handleCompressToZip(args, { shell, remoteTimeoutMs = REMOTE_ACTION_TIMEOUT_MS }) {
+  const rawSources = collectRawInputPaths(args);
+  if (rawSources.length === 0) {
+    return errorResult('缺少要打包的文件或文件夹路径');
+  }
+  if (rawSources.length > MAX_TRANSFER_BATCH) {
+    return errorResult(`单次最多打包 ${MAX_TRANSFER_BATCH} 项`);
+  }
+  const check = await resolveBatchExistingPaths(
+    { paths: rawSources },
+    { shell, literalOnly: true, skipBrokenLinks: true }
+  );
+  if (!check.ok) return check.error;
+
+  const rawDestDir = typeof args.destDir === 'string' && args.destDir.trim()
+    ? args.destDir.trim()
+    : path.dirname(check.paths[0]);
+  const destDrives = await resolveDrivesForPaths([rawDestDir], shell);
+  const destCheck = await requireExistingPath(rawDestDir, '目标目录不存在', {
+    shell,
+    knownDrives: destDrives,
+    remoteTimeoutMs,
+    literalOnly: true,
+  });
+  if (!destCheck.ok) return destCheck.error;
+  if (!destCheck.isDirectory) {
+    return errorResult('压缩包输出目录不是文件夹');
+  }
+
+  const dest = await resolveUniqueZipDest(
+    destCheck.targetPath,
+    args.archiveName,
+    check.paths[0],
+    check.paths.length,
+    destDrives,
+    remoteTimeoutMs
+  );
+  if (!dest.ok) return dest.error;
+
+  const meta = await shell.createZipArchive(check.paths, dest.zipPath);
+  return {
+    content: [{ type: 'text', text: `已打包生成 ${dest.zipName}（共 ${meta.entryCount || check.paths.length} 项）` }],
+    structuredContent: {
+      ok: true,
+      path: meta.path || dest.zipPath,
+      name: dest.zipName,
+      entryCount: meta.entryCount || check.paths.length,
+      bytes: meta.bytes || 0,
+      skipped: check.skipped,
+    },
   };
 }
 
@@ -835,6 +1073,7 @@ export const BROWSER_TOOLS = [
           sortDir: { type: 'string', enum: ['asc', 'desc'] },
           terminalApp: { type: 'string', enum: ['auto', 'wt', 'pwsh', 'gitbash', 'powershell'] },
           wtMode: { type: 'string', enum: ['new_tab', 'new_window'] },
+          editorApp: { type: 'string', enum: ['auto', 'vscode', 'cursor', 'notepadpp', 'default'] },
           diffWrap: { type: 'boolean' },
           groupByDir: { type: 'boolean' },
           browserViewMode: { type: 'string', enum: ['list', 'grid'] },
@@ -864,6 +1103,60 @@ export const BROWSER_TOOLS = [
       _meta: { ui: { visibility: ['app'] } },
     },
     handler: handleCreateDirectory,
+  },
+  {
+    schema: {
+      name: 'create_file',
+      title: '新建空白文件',
+      description: '在指定父目录下新建一个空白文件（同名不覆盖）。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          parentDir: { type: 'string' },
+          name: { type: 'string' },
+        },
+        required: ['parentDir', 'name'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleCreateFile,
+  },
+  {
+    schema: {
+      name: 'paste_entries',
+      title: '粘贴文件或文件夹',
+      description: '从系统 CF_HDROP 剪贴板或指定路径列表，使用 Windows 原生 IFileOperation 复制或移动项目到目标目录。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          destDir: { type: 'string' },
+          paths: { type: 'array', items: { type: 'string' } },
+          mode: { type: 'string', enum: ['copy', 'move'] },
+          renameOnCollision: { type: 'boolean' },
+        },
+        required: ['destDir'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handlePasteEntries,
+  },
+  {
+    schema: {
+      name: 'compress_to_zip',
+      title: '打包为 ZIP 压缩包',
+      description: '将选中的一个或多个文件/文件夹原子打包为目标目录下的 ZIP 压缩包。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          paths: { type: 'array', items: { type: 'string' } },
+          destDir: { type: 'string' },
+          archiveName: { type: 'string' },
+        },
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    handler: handleCompressToZip,
   },
   {
     schema: {

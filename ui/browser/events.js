@@ -77,6 +77,53 @@ async function submitActionDialog() {
     setActionDialogBusy(false);
     closeModalDialog(el.actionDialog);
   };
+  if (pending.type === 'new_file') {
+    const name = el.actionDialogInput.value.trim();
+    if (!name) {
+      setActionDialogError('文件名称不能为空');
+      triggerShake(el.actionDialogInput);
+      el.actionDialogInput.focus();
+      return;
+    }
+    setActionDialogError('');
+    setActionDialogBusy(true);
+    el.btnActionConfirm.textContent = '创建中…';
+    try {
+      const res = await rpc.callServerTool('create_file', {
+        parentDir: pending.parentDir,
+        name,
+      });
+      if (isCurrentRequest()) {
+        el.btnActionConfirm.textContent = '创建';
+        closeAfterSubmit();
+        focusIfAvailable(el.listContainer);
+      }
+      showToast(`已新建文件：${name}`);
+      if (isStillInDirectoryView(pending.parentDir)) {
+        await loadDirectory(state.currentPath, {
+          recordHistory: false,
+          preserveQuery: true,
+          highlightPath: res?.structuredContent?.path || null,
+        });
+      }
+    } catch (err) {
+      if (isCurrentRequest()) {
+        setActionDialogBusy(false);
+        setActionDialogError(err?.message || '新建文件失败');
+        triggerShake(el.actionDialogInput);
+        el.actionDialogInput.focus();
+      } else {
+        showToast(`新建文件失败：${err?.message || '未知错误'}`, true);
+      }
+    } finally {
+      if (isCurrentRequest()) {
+        setActionDialogBusy(false);
+        el.btnActionConfirm.textContent = '创建';
+      }
+    }
+    return;
+  }
+
   if (pending.type === 'new_folder') {
     const name = el.actionDialogInput.value.trim();
     if (!name) {
@@ -212,7 +259,9 @@ function bindToolbarEvents() {
   bindTabArrow(el.tabDir, el.tabArtifacts);
   bindTabArrow(el.tabArtifacts, el.tabDir);
 
+  if (el.btnNewFile) el.btnNewFile.addEventListener('click', openNewFileDialog);
   el.btnNewFolder.addEventListener('click', openNewFolderDialog);
+  if (el.btnPaste) el.btnPaste.addEventListener('click', () => pasteIntoCurrentDir());
 
   el.btnOpenCurrent.addEventListener('click', () => {
     if (state.currentPath) {
@@ -481,6 +530,15 @@ function bindToolbarEvents() {
     });
   });
 
+  if (el.selEditorApp) {
+    el.selEditorApp.addEventListener('change', () => {
+      persistBrowserPref('editorApp', el.selEditorApp.value, {
+        syncControl: syncTerminalPrefControls,
+        successToast: '外部编辑器偏好已保存',
+      });
+    });
+  }
+
   el.chkInternal.addEventListener('change', () => {
     state.includeInternal = el.chkInternal.checked;
     loadArtifacts({ preserveQuery: true });
@@ -620,8 +678,27 @@ function bindToolbarEvents() {
     const paths = getSelectedItems()
       .filter((it) => it.exists !== false && !it.isBrokenLink)
       .map((it) => it.path);
+    clearCutVisualState();
     if (await actions.copyFiles(paths)) flashButtonCopied(el.btnBatchCopyFiles);
   });
+  if (el.btnBatchCut) {
+    el.btnBatchCut.addEventListener('click', () => {
+      const selected = getSelectedItems();
+      if (selected.length) cutBrowserItems(selected);
+    });
+  }
+  if (el.btnBatchZip) {
+    el.btnBatchZip.addEventListener('click', () => {
+      const selected = getSelectedItems();
+      if (selected.length) compressBrowserItemsToZip(selected);
+    });
+  }
+  if (el.btnBatchCompare) {
+    el.btnBatchCompare.addEventListener('click', () => {
+      const files = getSelectedItems().filter((it) => !it.isDirectory && it.exists !== false && !it.isBrokenLink);
+      if (files.length === 2) actions.compareFiles(files[0], files[1]);
+    });
+  }
   el.btnBatchCopyPaths.addEventListener('click', async () => {
     const selected = getSelectedItems();
     if (!selected.length) return;
@@ -650,6 +727,11 @@ function bindToolbarEvents() {
   el.btnQlReveal.addEventListener('click', () => {
     if (state.quickLookItem) actions.reveal(state.quickLookItem.path);
   });
+  if (el.btnQlEditor) {
+    el.btnQlEditor.addEventListener('click', () => {
+      if (state.quickLookItem) actions.openInEditor(state.quickLookItem);
+    });
+  }
   el.btnQlOpen.addEventListener('click', () => {
     if (state.quickLookItem) actions.openDefault(state.quickLookItem.path);
   });
@@ -838,7 +920,31 @@ function bindListEvents() {
 
   el.listContainer.addEventListener('contextmenu', (e) => {
     const row = resolveRow(e);
-    if (!row || isRenamingRow(row)) return;
+    if (!row) {
+      if (state.mode === 'directory' && state.currentPath) {
+        e.preventDefault();
+        e.stopPropagation();
+        const dirPath = state.currentPath;
+        ctxMenu.open(
+          e.clientX,
+          e.clientY,
+          compactMenuSeparators([
+            { label: '新建文件', icon: 'file', action: () => openNewFileDialog() },
+            { label: '新建文件夹', icon: 'plus', action: () => openNewFolderDialog() },
+            { type: 'sep' },
+            { label: '粘贴', icon: 'clip', hint: 'Ctrl+V', action: () => pasteIntoCurrentDir() },
+            { type: 'sep' },
+            { label: '在资源管理器中打开', icon: 'external', action: () => actions.openFolder(dirPath) },
+            { label: '在此处打开终端', icon: 'terminal', action: () => actions.openTerminal(dirPath) },
+            { label: '刷新', icon: 'refresh', hint: 'F5', action: () => reloadIntendedView({ forceRefresh: true }) },
+            { type: 'sep' },
+            { label: '当前目录属性', icon: 'settings', action: () => actions.showProperties(dirPath) },
+          ])
+        );
+      }
+      return;
+    }
+    if (isRenamingRow(row)) return;
     const item = getBrowserItemByRow(row);
     if (!item) return;
     e.preventDefault();
@@ -1070,6 +1176,12 @@ function handleGlobalKeydown(e) {
     }
   }
 
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'v' && state.mode === 'directory') {
+    e.preventDefault();
+    pasteIntoCurrentDir();
+    return;
+  }
+
   const items = getCurrentItems();
   if (!items.length) return;
 
@@ -1151,6 +1263,10 @@ function handleGlobalKeydown(e) {
     if (onInteractiveControl) return;
     e.preventDefault();
     if (touchesSubmittingRename([selectedItem])) return;
+    if (e.altKey && !e.ctrlKey && !e.metaKey) {
+      actions.showProperties(selectedItem, selectedRow);
+      return;
+    }
     openBrowserItemDefault(selectedItem, selectedRow);
     return;
   }
@@ -1179,6 +1295,18 @@ function handleGlobalKeydown(e) {
     return;
   }
 
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'x' && state.mode === 'directory') {
+    const selText = window.getSelection ? window.getSelection().toString() : '';
+    if (!selText) {
+      e.preventDefault();
+      const selected = getSelectedItems();
+      const targets = selected.length > 1 ? selected : [selectedItem];
+      if (touchesSubmittingRename(targets)) return;
+      cutBrowserItems(targets);
+    }
+    return;
+  }
+
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c') {
     const selText = window.getSelection ? window.getSelection().toString() : '';
     if (!selText) {
@@ -1186,7 +1314,19 @@ function handleGlobalKeydown(e) {
       const selected = getSelectedItems();
       const targets = selected.length > 1 ? selected : [selectedItem];
       if (touchesSubmittingRename(targets)) return;
-      if (selected.length > 1) {
+      if (e.shiftKey) {
+        const existingItems = targets.filter((it) => it.exists !== false && !it.isBrokenLink);
+        if (!existingItems.length) {
+          showToast('没有可复制的现存文件', true);
+          return;
+        }
+        const copyPromise = existingItems.length === 1
+          ? actions.copyFile(existingItems[0], getBrowserRowByPath(existingItems[0].path) || selectedRow)
+          : actions.copyFiles(existingItems.map((it) => it.path));
+        Promise.resolve(copyPromise).then((ok) => {
+          if (ok) clearCutVisualState();
+        });
+      } else if (selected.length > 1) {
         actions.copyText(selected.map((it) => it.path).join('\n'), `已复制 ${selected.length} 条完整路径`);
       } else {
         actions.copyText(selectedItem.path, '已复制完整路径');

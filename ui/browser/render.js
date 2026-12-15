@@ -19,9 +19,33 @@ function openBrowserItemMenu(item, rowEl, clientX, clientY, options) {
       entries.push({
         label: `复制已选 ${existing.length} 个文件`,
         icon: 'copy',
-        hint: '可 Ctrl+V 粘贴',
-        action: () => actions.copyFiles(existing.map((it) => it.path)),
+        hint: 'Ctrl+Shift+C',
+        action: () => {
+          clearCutVisualState();
+          actions.copyFiles(existing.map((it) => it.path));
+        },
       });
+      if (isDirMode) {
+        entries.push({
+          label: `剪切已选 ${existing.length} 项`,
+          icon: 'cut',
+          hint: 'Ctrl+X',
+          action: () => cutBrowserItems(existing),
+        });
+      }
+      entries.push({
+        label: `打包已选 ${existing.length} 项为 ZIP`,
+        icon: 'archive',
+        action: () => compressBrowserItemsToZip(existing),
+      });
+      const compareTargets = existing.filter((it) => !it.isDirectory);
+      if (selected.length === 2 && compareTargets.length === 2) {
+        entries.push({
+          label: '对比这两个文件',
+          icon: 'code',
+          action: () => actions.compareFiles(compareTargets[0], compareTargets[1]),
+        });
+      }
     }
     entries.push({
       label: `复制已选 ${selected.length} 条完整路径`,
@@ -61,6 +85,13 @@ function openBrowserItemMenu(item, rowEl, clientX, clientY, options) {
     onQuickLook: (targetItem) => openQuickLook(targetItem),
     onRename: isDirMode ? (targetItem) => startInlineRename(targetItem) : null,
     onTrash: isDirMode ? (targetItem) => openTrashConfirmDialog([targetItem]) : null,
+    onCut: isDirMode ? (targetItem) => cutBrowserItems([targetItem]) : null,
+    onZip: (targetItem) => compressBrowserItemsToZip([targetItem]),
+    onCopyFile: (targetItem, rEl) => {
+      Promise.resolve(actions.copyFile(targetItem, rEl)).then((ok) => {
+        if (ok) clearCutVisualState();
+      });
+    },
   });
 }
 
@@ -228,7 +259,9 @@ function renderTabsAndToolbar() {
   el.btnRecursive.style.display = isDirMode ? 'inline-flex' : 'none';
   el.btnRecursive.setAttribute('aria-pressed', String(state.recursiveSearch));
   syncViewModeButton();
+  if (el.btnNewFile) el.btnNewFile.style.display = isDirMode ? 'inline-flex' : 'none';
   el.btnNewFolder.style.display = isDirMode ? 'inline-flex' : 'none';
+  if (el.btnPaste) el.btnPaste.style.display = isDirMode ? 'inline-flex' : 'none';
   el.btnOpenCurrent.style.display = isDirMode ? 'inline-flex' : 'none';
   el.wrapInternal.style.display = isDirMode ? 'none' : 'inline-flex';
   syncArtifactsBar();
@@ -455,6 +488,9 @@ function getAllBatchButtons() {
     el.btnBatchAttach,
     el.btnBatchChat,
     el.btnBatchCopyFiles,
+    el.btnBatchCut,
+    el.btnBatchZip,
+    el.btnBatchCompare,
     el.btnBatchCopyPaths,
     el.btnBatchTrash,
     el.btnBatchSelectAll,
@@ -532,17 +568,27 @@ function renderBatchBar() {
   const nextAttach = Boolean(caps && caps.updateModelContext) ? 'inline-flex' : 'none';
   const nextChat = Boolean(caps && caps.message) ? 'inline-flex' : 'none';
   const nextCopyFiles = existing.length > 0 ? 'inline-flex' : 'none';
+  const nextCut = state.mode === 'directory' && existing.length > 0 ? 'inline-flex' : 'none';
+  const nextZip = existing.length > 0 ? 'inline-flex' : 'none';
+  const compareFiles = existing.filter((it) => !it.isDirectory);
+  const nextCompare = selected.length === 2 && compareFiles.length === 2 ? 'inline-flex' : 'none';
   const nextTrash = state.mode === 'directory' ? 'inline-flex' : 'none';
   const layoutChanged =
     !wasVisible ||
     el.btnBatchAttach.style.display !== nextAttach ||
     (el.btnBatchChat && el.btnBatchChat.style.display !== nextChat) ||
     el.btnBatchCopyFiles.style.display !== nextCopyFiles ||
+    (el.btnBatchCut && el.btnBatchCut.style.display !== nextCut) ||
+    (el.btnBatchZip && el.btnBatchZip.style.display !== nextZip) ||
+    (el.btnBatchCompare && el.btnBatchCompare.style.display !== nextCompare) ||
     el.btnBatchTrash.style.display !== nextTrash;
   const trashBlocked = state.mode === 'directory' ? getTrashBlockReason(selected.map((it) => it.path)) : null;
   el.btnBatchAttach.style.display = nextAttach;
   if (el.btnBatchChat) el.btnBatchChat.style.display = nextChat;
   el.btnBatchCopyFiles.style.display = nextCopyFiles;
+  if (el.btnBatchCut) el.btnBatchCut.style.display = nextCut;
+  if (el.btnBatchZip) el.btnBatchZip.style.display = nextZip;
+  if (el.btnBatchCompare) el.btnBatchCompare.style.display = nextCompare;
   el.btnBatchTrash.style.display = nextTrash;
   el.btnBatchTrash.disabled = Boolean(trashBlocked);
   el.btnBatchTrash.title = trashBlocked || '将已选项目移入 Windows 回收站 (Delete)';
@@ -1267,7 +1313,9 @@ function openBrowserItemDefault(item, rowEl) {
 }
 
 function createBrowserRow(item, isDirMode, { eagerActions = true, isGridView = false, pendingThumbs = null } = {}) {
-  const isSelected = state.selectedPaths.has(normalizeUiPath(item.path));
+  const normItemPath = normalizeUiPath(item.path);
+  const isSelected = state.selectedPaths.has(normItemPath);
+  const isCut = state.cutPaths.has(normItemPath);
   const isCurrent = Boolean(state.selectedPath && samePath(state.selectedPath, item.path));
   const isRenaming = isDirMode && Boolean(state.renamingPath && samePath(state.renamingPath, item.path));
   const row = document.createElement('div');
@@ -1275,6 +1323,7 @@ function createBrowserRow(item, isDirMode, { eagerActions = true, isGridView = f
     'file-row' +
     (item.isDirectory ? ' is-dir' : '') +
     (isSelected ? ' selected' : '') +
+    (isCut ? ' is-cut' : '') +
     (isGridView ? ' is-grid-tile' : '');
   if (isCurrent) row.setAttribute('aria-current', 'true');
   row.dataset.path = item.path;
@@ -1403,6 +1452,9 @@ function createBrowserRow(item, isDirMode, { eagerActions = true, isGridView = f
   if (!item.isDirectory && !item.isBrokenLink) {
     const sizeDiv = document.createElement('div');
     sizeDiv.textContent = formatSize(item.size);
+    if (typeof item.size === 'number' && Number.isFinite(item.size) && item.size >= 0) {
+      sizeDiv.title = `${item.size.toLocaleString()} 字节`;
+    }
     meta.appendChild(sizeDiv);
   }
   row.appendChild(meta);

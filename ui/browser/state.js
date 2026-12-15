@@ -68,6 +68,7 @@ const state = {
     sortDir: 'asc',
     terminalApp: 'auto',
     wtMode: 'new_tab',
+    editorApp: 'auto',
     browserViewMode: 'list',
     previewPaneOpen: true,
     previewPaneWidth: 380,
@@ -80,6 +81,9 @@ const state = {
   selectedPath: null,
   selectedPaths: new Set(),
   selectionAnchorPath: null,
+  cutPaths: new Set(),
+  pasteBusy: false,
+  zipBusy: false,
   renamingPath: null,
   renamingSubmitting: false,
   editingPath: false,
@@ -322,7 +326,9 @@ const el = {
   tabDir: document.getElementById('tab-dir'),
   tabArtifacts: document.getElementById('tab-artifacts'),
   loadingBar: document.getElementById('loading-bar'),
+  btnNewFile: document.getElementById('btn-new-file'),
   btnNewFolder: document.getElementById('btn-new-folder'),
+  btnPaste: document.getElementById('btn-paste'),
   btnOpenCurrent: document.getElementById('btn-open-current'),
   btnTogglePreviewPane: document.getElementById('btn-toggle-preview-pane'),
   btnRefresh: document.getElementById('btn-refresh'),
@@ -335,6 +341,7 @@ const el = {
   selTerminalApp: document.getElementById('sel-terminal-app'),
   wrapWtMode: document.getElementById('wrap-wt-mode'),
   selWtMode: document.getElementById('sel-wt-mode'),
+  selEditorApp: document.getElementById('sel-editor-app'),
   wrapInternal: document.getElementById('wrap-internal'),
   chkInternal: document.getElementById('chk-internal'),
   rootsBar: document.getElementById('roots-bar'),
@@ -368,6 +375,9 @@ const el = {
   btnBatchAttach: document.getElementById('btn-batch-attach'),
   btnBatchChat: document.getElementById('btn-batch-chat'),
   btnBatchCopyFiles: document.getElementById('btn-batch-copy-files'),
+  btnBatchCut: document.getElementById('btn-batch-cut'),
+  btnBatchZip: document.getElementById('btn-batch-zip'),
+  btnBatchCompare: document.getElementById('btn-batch-compare'),
   btnBatchCopyPaths: document.getElementById('btn-batch-copy-paths'),
   btnBatchTrash: document.getElementById('btn-batch-trash'),
   btnBatchSelectAll: document.getElementById('btn-batch-select-all'),
@@ -385,6 +395,7 @@ const el = {
   qlMeta: document.getElementById('ql-meta'),
   btnQlAux: document.getElementById('btn-ql-aux'),
   btnQlReveal: document.getElementById('btn-ql-reveal'),
+  btnQlEditor: document.getElementById('btn-ql-editor'),
   btnQlOpen: document.getElementById('btn-ql-open'),
   btnQlCopy: document.getElementById('btn-ql-copy'),
   actionDialog: document.getElementById('action-dialog'),
@@ -1238,6 +1249,7 @@ function syncTerminalPrefControls() {
   const term = state.prefs.terminalApp || 'auto';
   el.selTerminalApp.value = term;
   el.selWtMode.value = state.prefs.wtMode || 'new_tab';
+  if (el.selEditorApp) el.selEditorApp.value = state.prefs.editorApp || 'auto';
   const showWtMode = term === 'auto' || term === 'wt';
   const nextDisplay = showWtMode ? 'inline-flex' : 'none';
   const changed = el.wrapWtMode.style.display !== nextDisplay;
@@ -1989,6 +2001,9 @@ function openQuickLook(item, triggerEl = null, { keepFocus = false, dir = null, 
   el.qlBody.appendChild(loading);
   el.qlMeta.textContent = item.path;
   el.btnQlAux.style.display = !item.isDirectory && item.fileUri && rpc.canPreview() ? 'inline-flex' : 'none';
+  if (el.btnQlEditor) {
+    el.btnQlEditor.style.display = !item.isDirectory && !item.isBrokenLink && item.exists !== false ? 'inline-flex' : 'none';
+  }
 
   if (useSplitPane) {
     if (wasOpen) {
@@ -2106,6 +2121,151 @@ function suggestNewFolderName() {
   return base;
 }
 
+function suggestNewFileName() {
+  const existing = new Set(state.entries.map((e) => (e.name || '').toLowerCase()));
+  const base = '新建文件';
+  const ext = '.txt';
+  if (!existing.has(`${base}${ext}`.toLowerCase())) return `${base}${ext}`;
+  for (let i = 2; i <= 99; i += 1) {
+    const candidate = `${base} (${i})${ext}`;
+    if (!existing.has(candidate.toLowerCase())) return candidate;
+  }
+  return `${base}${ext}`;
+}
+
+function openNewFileDialog() {
+  if (state.mode !== 'directory' || !state.currentPath) return;
+  ctxMenu.close();
+  actionDialogReqSeq += 1;
+  state.actionDialogBusy = false;
+  state.pendingDialogAction = { type: 'new_file', parentDir: state.currentPath };
+  el.actionDialogTitle.textContent = '新建文件';
+  el.actionDialogDesc.textContent = `在当前目录创建空白文件：${state.currentPath}`;
+  el.actionDialogInput.style.display = 'block';
+  el.actionDialogInput.disabled = false;
+  el.actionDialogInput.setAttribute('aria-label', '文件名称');
+  const suggested = suggestNewFileName();
+  el.actionDialogInput.value = suggested;
+  setActionDialogError('');
+  el.actionDialogList.style.display = 'none';
+  el.actionDialogList.replaceChildren();
+  el.actionDialog.setAttribute('closedby', 'any');
+  el.actionDialog.setAttribute('aria-busy', 'false');
+  el.btnActionCancel.disabled = false;
+  el.btnActionConfirm.disabled = false;
+  el.btnActionConfirm.textContent = '创建';
+  el.btnActionConfirm.className = 'pill-btn solid-primary';
+  openModalDialog(el.actionDialog, el.btnNewFile || el.btnNewFolder);
+  el.actionDialogInput.focus();
+  const dotIdx = suggested.lastIndexOf('.');
+  if (dotIdx > 0 && typeof el.actionDialogInput.setSelectionRange === 'function') {
+    el.actionDialogInput.setSelectionRange(0, dotIdx);
+  } else {
+    el.actionDialogInput.select();
+  }
+}
+
+function syncCutRowClasses() {
+  if (!el.listContainer || typeof el.listContainer.querySelectorAll !== 'function') return;
+  for (const row of el.listContainer.querySelectorAll('.file-row')) {
+    const key = normalizeUiPath(row.dataset?.path || '');
+    row.classList.toggle('is-cut', Boolean(key && state.cutPaths.has(key)));
+  }
+}
+
+function clearCutVisualState() {
+  if (state.cutPaths.size === 0) return;
+  state.cutPaths.clear();
+  syncCutRowClasses();
+}
+
+async function cutBrowserItems(items) {
+  const targets = (Array.isArray(items) ? items : [items])
+    .filter((it) => it && it.path && it.exists !== false && !it.isBrokenLink);
+  if (!targets.length) {
+    showToast('没有可剪切的现存文件', true);
+    return false;
+  }
+  const ok = targets.length === 1
+    ? await actions.copyFile(targets[0], getBrowserRowByPath(targets[0].path), { cut: true })
+    : await actions.copyFiles(targets.map((it) => it.path), null, { cut: true });
+  if (ok) {
+    state.cutPaths = new Set(targets.map((it) => normalizeUiPath(it.path)).filter(Boolean));
+    syncCutRowClasses();
+  }
+  return ok;
+}
+
+async function pasteIntoCurrentDir() {
+  if (state.mode !== 'directory' || !state.currentPath || state.pasteBusy) return false;
+  const destDir = state.currentPath;
+  state.pasteBusy = true;
+  if (el.btnPaste) el.btnPaste.disabled = true;
+  try {
+    const res = await rpc.callServerTool('paste_entries', { destDir }, { timeoutMs: 50000 });
+    const sc = res?.structuredContent || {};
+    clearCutVisualState();
+    const verb = sc.mode === 'move' ? '移动' : '复制';
+    const count = typeof sc.count === 'number' ? sc.count : 0;
+    const skipped = typeof sc.skipped === 'number' ? sc.skipped : 0;
+    const skipNote = skipped > 0 ? `（跳过 ${skipped} 项）` : '';
+    if (sc.mode === 'move' && count === 0 && skipped === 0) {
+      showToast('文件已在当前目录，无需移动');
+    } else {
+      showToast(`已${verb} ${count} 项到当前目录${skipNote}`);
+    }
+    if (isStillInDirectoryView(destDir)) {
+      await loadDirectory(state.currentPath, {
+        recordHistory: false,
+        preserveQuery: true,
+        highlightPath: sc.highlightPath || null,
+      });
+    }
+    return true;
+  } catch (err) {
+    showToast(`粘贴失败：${err.message}`, true);
+    return false;
+  } finally {
+    state.pasteBusy = false;
+    if (el.btnPaste) el.btnPaste.disabled = false;
+  }
+}
+
+async function compressBrowserItemsToZip(items) {
+  if (state.zipBusy) return false;
+  const targets = (Array.isArray(items) ? items : [items])
+    .filter((it) => it && it.path && it.exists !== false && !it.isBrokenLink);
+  if (!targets.length) {
+    showToast('没有可打包的现存文件或文件夹', true);
+    return false;
+  }
+  const destDir = state.mode === 'directory' && state.currentPath ? state.currentPath : null;
+  state.zipBusy = true;
+  if (el.btnBatchZip) el.btnBatchZip.disabled = true;
+  showToast(`正在打包 ${targets.length} 项为 ZIP…`);
+  try {
+    const args = { paths: targets.map((it) => it.path) };
+    if (destDir) args.destDir = destDir;
+    const res = await rpc.callServerTool('compress_to_zip', args, { timeoutMs: 65000 });
+    const sc = res?.structuredContent || {};
+    showToast(`已打包生成 ${sc.name || 'archive.zip'}（共 ${sc.entryCount || targets.length} 项）`);
+    if (destDir && isStillInDirectoryView(destDir)) {
+      await loadDirectory(state.currentPath, {
+        recordHistory: false,
+        preserveQuery: true,
+        highlightPath: sc.path || null,
+      });
+    }
+    return true;
+  } catch (err) {
+    showToast(`打包 ZIP 失败：${err.message}`, true);
+    return false;
+  } finally {
+    state.zipBusy = false;
+    if (el.btnBatchZip) el.btnBatchZip.disabled = false;
+  }
+}
+
 function openNewFolderDialog() {
   if (state.mode !== 'directory' || !state.currentPath) return;
   ctxMenu.close();
@@ -2116,6 +2276,7 @@ function openNewFolderDialog() {
   el.actionDialogDesc.textContent = `在当前目录创建子文件夹：${state.currentPath}`;
   el.actionDialogInput.style.display = 'block';
   el.actionDialogInput.disabled = false;
+  el.actionDialogInput.setAttribute('aria-label', '文件夹名称');
   el.actionDialogInput.value = suggestNewFolderName();
   setActionDialogError('');
   el.actionDialogList.style.display = 'none';

@@ -549,14 +549,17 @@ async function sendClipboardAction(action, payload) {
   }
 }
 
-export async function copyFilesToSystemClipboard(paths) {
+export async function copyFilesToSystemClipboard(paths, { cut = false } = {}) {
   assertWindows();
   const list = requirePathList(paths, '缺少可复制的文件路径');
-  const res = await sendClipboardAction('copy_file', { paths: list });
-  return formatBatchPathResult('win_cf_hdrop', res, {
-    fallbackPaths: list,
-    fallbackCount: list.length,
-  });
+  const res = await sendClipboardAction('copy_file', { paths: list, ...(cut ? { cut: true } : {}) });
+  return {
+    ...formatBatchPathResult('win_cf_hdrop', res, {
+      fallbackPaths: list,
+      fallbackCount: list.length,
+    }),
+    effect: res.effect === 'move' || cut ? 'move' : 'copy',
+  };
 }
 
 export async function copyTextToSystemClipboard(text) {
@@ -576,6 +579,7 @@ export async function readFilesFromSystemClipboard(imageDir = '', { preferText =
     paths: filterNonEmptyStrings(res.paths),
     text: typeof res.text === 'string' ? res.text : '',
     truncated: Boolean(res.truncated),
+    dropEffect: res.dropEffect === 'move' ? 'move' : 'copy',
   };
 }
 
@@ -602,6 +606,258 @@ export async function moveToRecycleBin(paths) {
   const list = requirePathList(paths, '缺少要移入回收站的路径');
   const res = await winShell.send('recycle_items', { paths: list }, 20000);
   return formatBatchPathResult('win_recycle_bin', res);
+}
+
+export async function transferFiles(
+  paths,
+  destDir,
+  { mode = 'copy', renameOnCollision = true, timeoutMs = 45000 } = {}
+) {
+  assertWindows();
+  const list = requirePathList(paths, '缺少要复制或移动的路径');
+  if (typeof destDir !== 'string' || !destDir.trim()) {
+    throw new Error('缺少目标目录路径');
+  }
+  const normalizedMode = mode === 'move' ? 'move' : 'copy';
+  const res = await winShell.send(
+    'transfer_items',
+    {
+      paths: list,
+      destDir,
+      mode: normalizedMode,
+      renameOnCollision: renameOnCollision !== false,
+    },
+    timeoutMs
+  );
+  return {
+    engine: 'win_file_op',
+    mode: res.mode === 'move' ? 'move' : normalizedMode,
+    count: typeof res.count === 'number' ? res.count : list.length,
+    createdPaths: filterNonEmptyStrings(res.createdPaths),
+    skipped: res.skipped || 0,
+  };
+}
+
+export async function showFileProperties(targetPath) {
+  assertWindows();
+  if (typeof targetPath !== 'string' || !targetPath.trim()) {
+    throw new Error('缺少目标路径');
+  }
+  const res = await winShell.send('show_properties', { path: targetPath }, 10000);
+  return { engine: 'win_shell_properties', path: res.path || targetPath };
+}
+
+export async function createZipArchive(paths, destZip, { timeoutMs = 60000 } = {}) {
+  assertWindows();
+  const list = requirePathList(paths, '缺少要打包的文件路径');
+  if (typeof destZip !== 'string' || !destZip.trim()) {
+    throw new Error('缺少目标 ZIP 路径');
+  }
+  const res = await winShell.send('create_zip', { paths: list, destZip }, timeoutMs);
+  return {
+    engine: 'dotnet_zip',
+    path: res.path || destZip,
+    entryCount: Number(res.entryCount) || 0,
+    bytes: Number(res.bytes) || 0,
+  };
+}
+
+function firstExistingExecutable(candidates) {
+  for (const cand of candidates) {
+    if (!cand) continue;
+    try {
+      if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
+        return cand;
+      }
+    } catch {
+      // Ignore unreadable candidate paths.
+    }
+  }
+  return null;
+}
+
+function findInPathSync(exeNames) {
+  const pathEnv = process.env.PATH || process.env.Path || '';
+  const dirs = pathEnv.split(';').map((d) => d.trim().replace(/^"|"$/g, '')).filter(Boolean);
+  for (const name of exeNames) {
+    for (const dir of dirs) {
+      const full = path.join(dir, name);
+      try {
+        if (fs.existsSync(full) && fs.statSync(full).isFile()) return full;
+      } catch {
+        // Ignore unreadable PATH directory.
+      }
+    }
+  }
+  return null;
+}
+
+let cachedExternalTools = null;
+let cachedExternalToolsAt = 0;
+
+export function detectExternalTools({ forceRefresh = false } = {}) {
+  const now = Date.now();
+  if (!forceRefresh && cachedExternalTools && now - cachedExternalToolsAt < 60_000) {
+    return cachedExternalTools;
+  }
+  const localApp = process.env.LOCALAPPDATA || '';
+  const progFiles = process.env.ProgramFiles || 'C:\\Program Files';
+  const progFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+
+  const vscode =
+    firstExistingExecutable([
+      localApp && path.join(localApp, 'Programs', 'Microsoft VS Code', 'Code.exe'),
+      path.join(progFiles, 'Microsoft VS Code', 'Code.exe'),
+      path.join(progFilesX86, 'Microsoft VS Code', 'Code.exe'),
+    ]) || findInPathSync(['Code.exe']);
+
+  const cursor =
+    firstExistingExecutable([
+      localApp && path.join(localApp, 'Programs', 'cursor', 'Cursor.exe'),
+      path.join(progFiles, 'cursor', 'Cursor.exe'),
+    ]) || findInPathSync(['Cursor.exe']);
+
+  const notepadpp =
+    firstExistingExecutable([
+      path.join(progFiles, 'Notepad++', 'notepad++.exe'),
+      path.join(progFilesX86, 'Notepad++', 'notepad++.exe'),
+    ]) || findInPathSync(['notepad++.exe']);
+
+  const winmerge =
+    firstExistingExecutable([
+      path.join(progFiles, 'WinMerge', 'WinMergeU.exe'),
+      path.join(progFilesX86, 'WinMerge', 'WinMergeU.exe'),
+      localApp && path.join(localApp, 'Programs', 'WinMerge', 'WinMergeU.exe'),
+    ]) || findInPathSync(['WinMergeU.exe']);
+
+  const bcompare =
+    firstExistingExecutable([
+      path.join(progFiles, 'Beyond Compare 5', 'BCompare.exe'),
+      path.join(progFiles, 'Beyond Compare 4', 'BCompare.exe'),
+      path.join(progFilesX86, 'Beyond Compare 4', 'BCompare.exe'),
+    ]) || findInPathSync(['BCompare.exe']);
+
+  cachedExternalTools = { vscode, cursor, notepadpp, winmerge, bcompare };
+  cachedExternalToolsAt = now;
+  return cachedExternalTools;
+}
+
+function spawnDetachedExe(exePath, args, spawnImpl = spawn) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let child;
+    try {
+      child = spawnImpl(exePath, args, {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false,
+      });
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    child.once('error', (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+    child.once('spawn', () => {
+      if (settled) return;
+      settled = true;
+      try {
+        child.unref();
+      } catch {
+        // Ignore unref failures on mocked child processes.
+      }
+      resolve();
+    });
+  });
+}
+
+export async function openInExternalEditor(
+  targetPath,
+  { editorApp = 'auto', line = null, isDirectory = false, spawnImpl = spawn } = {}
+) {
+  assertWindows();
+  if (typeof targetPath !== 'string' || !targetPath.trim()) {
+    throw new Error('缺少目标路径');
+  }
+  const pref = typeof editorApp === 'string' ? editorApp : 'auto';
+  if (pref === 'default') {
+    const res = await openWithDefaultApp(targetPath);
+    return { engine: res.engine || 'win_shell', editor: 'default', label: '系统默认程序' };
+  }
+  const tools = detectExternalTools();
+  const order = pref === 'vscode'
+    ? ['vscode', 'cursor', 'notepadpp']
+    : pref === 'cursor'
+      ? ['cursor', 'vscode', 'notepadpp']
+      : pref === 'notepadpp'
+        ? ['notepadpp', 'vscode', 'cursor']
+        : ['vscode', 'cursor', 'notepadpp'];
+  const labels = { vscode: 'VS Code', cursor: 'Cursor', notepadpp: 'Notepad++' };
+  for (const key of order) {
+    const exe = tools[key];
+    if (!exe) continue;
+    if (key === 'notepadpp' && isDirectory) continue;
+    let args;
+    if (key === 'vscode' || key === 'cursor') {
+      if (!isDirectory && Number.isInteger(line) && line > 0) {
+        args = ['-g', `${targetPath}:${line}`];
+      } else {
+        args = [targetPath];
+      }
+    } else {
+      args = Number.isInteger(line) && line > 0 ? [`-n${line}`, targetPath] : [targetPath];
+    }
+    try {
+      await spawnDetachedExe(exe, args, spawnImpl);
+      return { engine: 'external_editor', editor: key, label: labels[key] || key };
+    } catch {
+      cachedExternalTools = null;
+      cachedExternalToolsAt = 0;
+    }
+  }
+  const fallback = await openWithDefaultApp(targetPath);
+  return { engine: fallback.engine || 'win_shell', editor: 'default', label: '系统默认程序' };
+}
+
+export async function compareTwoFiles(
+  leftPath,
+  rightPath,
+  { editorApp = 'auto', spawnImpl = spawn } = {}
+) {
+  assertWindows();
+  if (typeof leftPath !== 'string' || !leftPath.trim() || typeof rightPath !== 'string' || !rightPath.trim()) {
+    throw new Error('需要提供两个有效的文件路径进行对比');
+  }
+  const tools = detectExternalTools();
+  const order = editorApp === 'cursor'
+    ? ['cursor', 'vscode', 'winmerge', 'bcompare']
+    : ['vscode', 'cursor', 'winmerge', 'bcompare'];
+  const labels = {
+    vscode: 'VS Code',
+    cursor: 'Cursor',
+    winmerge: 'WinMerge',
+    bcompare: 'Beyond Compare',
+  };
+  let lastErr = null;
+  for (const key of order) {
+    const exe = tools[key];
+    if (!exe) continue;
+    const args = key === 'vscode' || key === 'cursor'
+      ? ['--diff', leftPath, rightPath]
+      : [leftPath, rightPath];
+    try {
+      await spawnDetachedExe(exe, args, spawnImpl);
+      return { engine: 'external_diff', tool: key, label: labels[key] || key };
+    } catch (err) {
+      lastErr = err;
+      cachedExternalTools = null;
+      cachedExternalToolsAt = 0;
+    }
+  }
+  throw lastErr || new Error('未检测到可用的外部对比工具（支持 VS Code / Cursor / WinMerge / Beyond Compare）');
 }
 
 const activePickerProcesses = new Set();

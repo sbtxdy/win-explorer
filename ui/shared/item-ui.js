@@ -28,6 +28,9 @@ function buildItemContextMenu({
   onQuickLook = null,
   onRename = null,
   onTrash = null,
+  onCut = null,
+  onZip = null,
+  onCopyFile = null,
   onDiff = null,
   diffOpen = false,
   onStage = null,
@@ -155,12 +158,34 @@ function buildItemContextMenu({
     action: () => actions.copyText(formatMarkdownLink(item), '已复制 Markdown 链接'),
   });
   if (exists && !broken) {
+    if (actions && typeof actions.openInEditor === 'function') {
+      entries.push({
+        label: '用外部编辑器打开',
+        icon: 'code',
+        action: () => actions.openInEditor(item, rowEl),
+      });
+    }
     entries.push({
       label: item.isDirectory ? '复制文件夹' : '复制文件',
       icon: 'copy',
       hint: '可 Ctrl+V 发送',
-      action: () => actions.copyFile(item, rowEl),
+      action: () => (typeof onCopyFile === 'function' ? onCopyFile(item, rowEl) : actions.copyFile(item, rowEl)),
     });
+    if (typeof onCut === 'function') {
+      entries.push({
+        label: '剪切',
+        icon: 'cut',
+        hint: 'Ctrl+X',
+        action: () => onCut(item, rowEl),
+      });
+    }
+    if (typeof onZip === 'function') {
+      entries.push({
+        label: '打包为 ZIP',
+        icon: 'archive',
+        action: () => onZip(item, rowEl),
+      });
+    }
   }
 
   if (exists && (typeof onRename === 'function' || typeof onTrash === 'function')) {
@@ -214,6 +239,16 @@ function buildItemContextMenu({
         action: () => actions.startNewConversation(item, rowEl, sourceLabel),
       });
     }
+  }
+
+  if (exists && actions && typeof actions.showProperties === 'function') {
+    entries.push({ type: 'sep' });
+    entries.push({
+      label: '属性',
+      icon: 'settings',
+      hint: mode === 'browser' ? 'Alt+Enter' : null,
+      action: () => actions.showProperties(item, rowEl),
+    });
   }
 
   return compactMenuSeparators(entries);

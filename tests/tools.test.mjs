@@ -45,6 +45,9 @@ const TOOL_PATH_POLICY = {
   // Strictly literalOnly tools: never strip #L1 / #L1-L5 / :10 / :10:5 onto sibling files or directories
   update_browser_prefs: { pathMode: 'literal-only', remoteMode: 'direct' },
   create_directory: { pathMode: 'literal-only', remoteMode: 'direct' },
+  create_file: { pathMode: 'literal-only', remoteMode: 'direct' },
+  paste_entries: { pathMode: 'literal-only', remoteMode: 'direct' },
+  compress_to_zip: { pathMode: 'literal-only', remoteMode: 'direct' },
   rename_entry: { pathMode: 'literal-only', remoteMode: 'direct' },
   trash_entries: { pathMode: 'literal-only', remoteMode: 'direct' },
   preview_file_content: { pathMode: 'literal-only', remoteMode: 'direct' },
@@ -58,6 +61,9 @@ const TOOL_PATH_POLICY = {
   open_in_system: { pathMode: 'literal-only', remoteMode: 'direct' },
   open_terminal: { pathMode: 'literal-only', remoteMode: 'direct' },
   copy_file_to_clipboard: { pathMode: 'literal-only', remoteMode: 'direct' },
+  show_properties: { pathMode: 'literal-only', remoteMode: 'direct' },
+  open_in_editor: { pathMode: 'literal-only', remoteMode: 'direct' },
+  compare_files: { pathMode: 'literal-only', remoteMode: 'direct' },
   submit_question_answer: { pathMode: 'literal-only', remoteMode: 'direct' },
   save_question_draft: { pathMode: 'literal-only', remoteMode: 'direct' },
   get_image_preview: { pathMode: 'literal-only', remoteMode: 'direct' },
@@ -996,6 +1002,48 @@ test('CF_HDROP clipboard files and all TOOLS path-probing tools stay async and b
     {
       tool: 'list_git_commits',
       run: () => h.handle('list_git_commits', { path: 'Z:\\offline\\repo' }),
+      check: (res) => {
+        assert.equal(res.isError, true);
+      },
+    },
+    {
+      tool: 'create_file',
+      run: () => h.handle('create_file', { parentDir: 'Z:\\offline', name: 'x.txt' }),
+      check: (res) => {
+        assert.equal(res.isError, true);
+      },
+    },
+    {
+      tool: 'paste_entries',
+      run: () => h.handle('paste_entries', { destDir: 'Z:\\offline', paths: ['Z:\\offline\\a.txt'] }),
+      check: (res) => {
+        assert.equal(res.isError, true);
+      },
+    },
+    {
+      tool: 'compress_to_zip',
+      run: () => h.handle('compress_to_zip', { paths: ['Z:\\offline\\a.txt'], destDir: 'Z:\\offline' }),
+      check: (res) => {
+        assert.equal(res.isError, true);
+      },
+    },
+    {
+      tool: 'show_properties',
+      run: () => h.handle('show_properties', { path: 'Z:\\offline\\a.txt' }),
+      check: (res) => {
+        assert.equal(res.isError, true);
+      },
+    },
+    {
+      tool: 'open_in_editor',
+      run: () => h.handle('open_in_editor', { path: 'Z:\\offline\\a.txt' }),
+      check: (res) => {
+        assert.equal(res.isError, true);
+      },
+    },
+    {
+      tool: 'compare_files',
+      run: () => h.handle('compare_files', { leftPath: 'Z:\\offline\\a.txt', rightPath: 'Z:\\offline\\b.txt' }),
       check: (res) => {
         assert.equal(res.isError, true);
       },
@@ -2034,6 +2082,12 @@ test('all TOOLS enforce their classified literalOnly vs suffix-stripping path co
     ['set_browser_target', (s) => ({ path: `${siblingFile}${s}` })],
     ['git_stage_file', (s) => ({ paths: [`${siblingFile}${s}`], action: 'stage' })],
     ['list_git_commits', (s) => ({ path: `${siblingDir}${s}` })],
+    ['create_file', (s) => ({ parentDir: `${siblingDir}${s}`, name: 'new.txt' })],
+    ['paste_entries', (s) => ({ destDir: `${siblingDir}${s}`, paths: [siblingFile] })],
+    ['compress_to_zip', (s) => ({ paths: [`${siblingFile}${s}`] })],
+    ['show_properties', (s) => ({ path: `${siblingFile}${s}` })],
+    ['open_in_editor', (s) => ({ path: `${siblingFile}${s}` })],
+    ['compare_files', (s) => ({ leftPath: `${siblingFile}${s}`, rightPath: siblingFile })],
   ];
 
   let prevDeliveryId = null;
@@ -2780,4 +2834,65 @@ test('Batch 3B tools: browser target handoff, pinned conversations, dynamic reso
     const inlineUnstaged = await h.handle('show_files_inline', { git: repoDir });
     assert.equal(inlineUnstaged.structuredContent.items[0].git.stage, 'unstaged');
   }
+});
+
+test('Batch 3C tools: create_file, cut/paste_entries, compress_to_zip, show_properties, open_in_editor, compare_files', async (t) => {
+  const tmpDir = useTempDir(t);
+  const h = createToolHarness(tmpDir, { drives: SAMPLE_DRIVES });
+  const subDir = path.join(tmpDir, 'dest');
+  fs.mkdirSync(subDir);
+
+  // 1) create_file creates empty file and rejects duplicate
+  const cf1 = await h.handle('create_file', { parentDir: tmpDir, name: 'draft.md' });
+  assert.equal(cf1.isError, undefined);
+  assert.equal(fs.existsSync(cf1.structuredContent.path), true);
+  const cfDup = await h.handle('create_file', { parentDir: tmpDir, name: 'draft.md' });
+  assert.equal(cfDup.isError, true);
+
+  // 2) copy_file_to_clipboard with cut=true and paste_entries from clipboard (move clears clipboard)
+  const fileA = cf1.structuredContent.path;
+  const fileB = path.join(tmpDir, 'second.md');
+  fs.writeFileSync(fileB, 'hello', 'utf8');
+  const cutRes = await h.handle('copy_file_to_clipboard', { paths: [fileA], cut: true });
+  assert.equal(cutRes.isError, undefined);
+  assert.equal(cutRes.structuredContent.effect, 'move');
+
+  h.setClipboardMock({ kind: 'files', paths: [fileA], text: '', truncated: false, dropEffect: 'move' });
+  const pasteRes = await h.handle('paste_entries', { destDir: subDir });
+  assert.equal(pasteRes.isError, undefined);
+  assert.equal(pasteRes.structuredContent.mode, 'move');
+  assert.equal(pasteRes.structuredContent.count, 1);
+  assert.equal(fs.existsSync(path.join(subDir, 'draft.md')), true);
+  assert.equal(fs.existsSync(fileA), false);
+  assert.ok(h.calls.some((c) => c[0] === 'copy_text' && c[1] === ''), 'move paste must clear clipboard');
+
+  // 3) compress_to_zip creates unique archive name and increments on collision
+  const movedA = path.join(subDir, 'draft.md');
+  const zip1 = await h.handle('compress_to_zip', { paths: [movedA], destDir: subDir });
+  assert.equal(zip1.isError, undefined);
+  assert.equal(zip1.structuredContent.name, 'draft.zip');
+  assert.equal(fs.existsSync(zip1.structuredContent.path), true);
+  const zip2 = await h.handle('compress_to_zip', { paths: [movedA], destDir: subDir });
+  assert.equal(zip2.isError, undefined);
+  assert.equal(zip2.structuredContent.name, 'draft (2).zip');
+  const zipEmptyName = await h.handle('compress_to_zip', { paths: [movedA], destDir: subDir, archiveName: ' .zip ' });
+  assert.equal(zipEmptyName.isError, true);
+
+  // 4) show_properties, open_in_editor (with location + editorApp pref), compare_files
+  const prefRes = await h.handle('update_browser_prefs', { editorApp: 'cursor' });
+  assert.equal(prefRes.structuredContent.prefs.editorApp, 'cursor');
+
+  const propRes = await h.handle('show_properties', { path: movedA });
+  assert.equal(propRes.isError, undefined);
+  assert.ok(h.calls.some((c) => c[0] === 'show_properties'));
+
+  const edRes = await h.handle('open_in_editor', { path: movedA, location: 'L42' });
+  assert.equal(edRes.isError, undefined);
+  const edCall = h.calls.findLast((c) => c[0] === 'open_in_editor');
+  assert.equal(edCall[2].editorApp, 'cursor');
+  assert.equal(edCall[2].line, 42);
+
+  const cmpRes = await h.handle('compare_files', { leftPath: movedA, rightPath: fileB });
+  assert.equal(cmpRes.isError, undefined);
+  assert.ok(h.calls.some((c) => c[0] === 'compare_files'));
 });

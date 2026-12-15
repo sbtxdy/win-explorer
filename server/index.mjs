@@ -15,8 +15,10 @@ import {
 import { createStateStore } from './state.mjs';
 import { PASTED_IMAGE_RECENT_GRACE_MS, createQuestionStore, prunePastedImages } from './questions.mjs';
 import {
+  compareTwoFiles,
   copyFilesToSystemClipboard,
   copyTextToSystemClipboard,
+  createZipArchive,
   disposeActivePickers,
   getCachedWindowsDrives,
   getWindowsDrivesFast,
@@ -24,11 +26,14 @@ import {
   makeImageThumb,
   moveToRecycleBin,
   openFolderInSystemExplorer,
+  openInExternalEditor,
   openTerminalInDir,
   openWithDefaultApp,
   pickLocalFiles,
   readFilesFromSystemClipboard,
   revealInSystemExplorer,
+  showFileProperties,
+  transferFiles,
   winShell,
 } from './shell.mjs';
 import { createBrowserService } from './fs-browse.mjs';
@@ -84,6 +89,11 @@ const shellApi = {
   makeImageThumb,
   isCloudPlaceholder,
   moveToRecycleBin,
+  transferFiles,
+  showFileProperties,
+  createZipArchive,
+  openInExternalEditor,
+  compareTwoFiles,
   getDrives: getWindowsDrivesFast,
   getCachedDrives: getCachedWindowsDrives,
 };

@@ -917,23 +917,27 @@ function createActions({ rpc, notify }) {
     });
   }
 
-  function copyFile(item, rowEl) {
+  function copyFile(item, rowEl, { cut = false } = {}) {
     if (!item || !item.path) return Promise.resolve(false);
-    const key = `copyFile:${normalizeUiPath(item.path).toLowerCase()}`;
-    return runTrackedAction(key, '正在复制文件到剪贴板…', async (emit) => {
+    const key = `${cut ? 'cutFile' : 'copyFile'}:${normalizeUiPath(item.path).toLowerCase()}`;
+    return runTrackedAction(key, cut ? '正在剪切文件到剪贴板…' : '正在复制文件到剪贴板…', async (emit) => {
       try {
-        await rpc.callServerTool('copy_file_to_clipboard', { path: item.path });
-        emit(`已复制文件（可直接 Ctrl+V 粘贴）：${item.name}`);
+        await rpc.callServerTool('copy_file_to_clipboard', { path: item.path, ...(cut ? { cut: true } : {}) });
+        emit(
+          cut
+            ? `已剪切文件（Ctrl+V 粘贴移动）：${item.name}`
+            : `已复制文件（可直接 Ctrl+V 粘贴）：${item.name}`
+        );
         flashRow(rowEl);
         return true;
       } catch (err) {
-        emit(`复制文件失败：${err.message}`, true);
+        emit(`${cut ? '剪切' : '复制'}文件失败：${err.message}`, true);
         return false;
       }
     }, false);
   }
 
-  function copyFiles(paths, okLabel) {
+  function copyFiles(paths, okLabel, { cut = false } = {}) {
     const valid = [];
     const seen = new Set();
     if (Array.isArray(paths)) {
@@ -946,18 +950,85 @@ function createActions({ rpc, notify }) {
       }
     }
     if (!valid.length) {
-      notify('没有可复制的现存文件', true);
+      notify(cut ? '没有可剪切的现存文件' : '没有可复制的现存文件', true);
       return Promise.resolve(false);
     }
-    return runTrackedAction('copyFiles', '正在复制文件到剪贴板…', async (emit) => {
+    return runTrackedAction(cut ? 'cutFiles' : 'copyFiles', cut ? '正在剪切文件到剪贴板…' : '正在复制文件到剪贴板…', async (emit) => {
       try {
-        const res = await rpc.callServerTool('copy_file_to_clipboard', { paths: valid });
+        const res = await rpc.callServerTool('copy_file_to_clipboard', {
+          paths: valid,
+          ...(cut ? { cut: true } : {}),
+        });
         const count = (res && res.structuredContent && res.structuredContent.count) || valid.length;
         const skipped = res?.structuredContent?.skipped || 0;
-        emit(skipped ? `已复制 ${count} 个文件，跳过 ${skipped} 个失效路径` : (okLabel || `已复制 ${count} 个文件（可直接 Ctrl+V 粘贴）`));
+        const verb = cut ? '剪切' : '复制';
+        emit(
+          skipped
+            ? `已${verb} ${count} 个文件，跳过 ${skipped} 个失效路径`
+            : (okLabel || (cut ? `已剪切 ${count} 个文件（Ctrl+V 粘贴移动）` : `已复制 ${count} 个文件（可直接 Ctrl+V 粘贴）`))
+        );
         return true;
       } catch (err) {
-        emit(`批量复制文件失败：${err.message}`, true);
+        emit(`批量${cut ? '剪切' : '复制'}文件失败：${err.message}`, true);
+        return false;
+      }
+    }, false);
+  }
+
+  function showProperties(itemOrPath, rowEl) {
+    const targetPath = typeof itemOrPath === 'string' ? itemOrPath : itemOrPath?.path;
+    if (!targetPath) return Promise.resolve(false);
+    const key = `props:${normalizeUiPath(targetPath).toLowerCase()}`;
+    return runTrackedAction(key, '正在打开系统属性窗口…', async (emit) => {
+      try {
+        await rpc.callServerTool('show_properties', { path: targetPath });
+        emit(`已弹出属性窗口：${getBaseName(targetPath) || targetPath}`);
+        flashRow(rowEl);
+        return true;
+      } catch (err) {
+        emit(`打开属性失败：${err.message}`, true);
+        return false;
+      }
+    }, false);
+  }
+
+  function openInEditor(item, rowEl) {
+    const targetPath = typeof item === 'string' ? item : item?.path;
+    if (!targetPath) return Promise.resolve(false);
+    const key = `editor:${normalizeUiPath(targetPath).toLowerCase()}`;
+    return runTrackedAction(key, '正在用外部编辑器打开…', async (emit) => {
+      try {
+        const args = { path: targetPath };
+        if (item && typeof item === 'object' && item.location) {
+          args.location = item.location;
+        }
+        const res = await rpc.callServerTool('open_in_editor', args);
+        const label = res?.structuredContent?.label || '外部编辑器';
+        emit(`已用 ${label} 打开：${getBaseName(targetPath) || targetPath}`);
+        flashRow(rowEl);
+        return true;
+      } catch (err) {
+        emit(`外部编辑器打开失败：${err.message}`, true);
+        return false;
+      }
+    }, false);
+  }
+
+  function compareFiles(itemA, itemB) {
+    const leftPath = typeof itemA === 'string' ? itemA : itemA?.path;
+    const rightPath = typeof itemB === 'string' ? itemB : itemB?.path;
+    if (!leftPath || !rightPath) {
+      notify('请选择两个有效的文件进行对比', true);
+      return Promise.resolve(false);
+    }
+    return runTrackedAction('compareFiles', '正在启动外部对比工具…', async (emit) => {
+      try {
+        const res = await rpc.callServerTool('compare_files', { leftPath, rightPath });
+        const label = res?.structuredContent?.label || '外部对比工具';
+        emit(`已用 ${label} 对比：${getBaseName(leftPath)} ↔ ${getBaseName(rightPath)}`);
+        return true;
+      } catch (err) {
+        emit(`对比文件失败：${err.message}`, true);
         return false;
       }
     }, false);
@@ -1141,6 +1212,9 @@ function createActions({ rpc, notify }) {
     copyFile,
     copyFiles,
     copyText,
+    showProperties,
+    openInEditor,
+    compareFiles,
     attachToContext,
     attachManyToContext,
     attachDiffToContext,

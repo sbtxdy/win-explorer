@@ -5758,3 +5758,147 @@ test('Batch 3B browser: binary forced encoding decode, pinned & active artifact 
   await flush();
   assert.ok(el('ql-body').textContent.includes('Decoded UTF16'));
 });
+
+test('Batch 3C browser: new file, cut/paste, compress ZIP, compare 2 files, Alt+Enter properties, editor pref, blank context menu', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} }, { theme: 'dark' });
+  await flush();
+
+  const fileA = { name: 'a.js', path: 'D:\\work\\a.js', isDirectory: false, size: 1200, mtimeMs: 1000, ext: '.js' };
+  const fileB = { name: 'b.js', path: 'D:\\work\\b.js', isDirectory: false, size: 2400, mtimeMs: 2000, ext: '.js' };
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\work',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'work', path: 'D:\\work' }],
+      entries: [fileA, fileB],
+      totalCount: 2,
+      truncated: false,
+    },
+    roots: [{ label: 'D:', path: 'D:\\', category: 'drive', badge: '磁盘' }],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [], editorApp: 'auto' },
+  });
+  await flush();
+
+  // 1) New file button opens action dialog and submits create_file
+  el('btn-new-file').click();
+  assert.equal(el('action-dialog').open, true);
+  el('action-dialog-input').value = 'notes.md';
+  el('btn-action-confirm').click();
+  const createReq = env.posted.findLast((m) => m.params?.name === 'create_file');
+  assert.equal(createReq.params.arguments.name, 'notes.md');
+  reply(env, createReq.id, { structuredContent: { ok: true, path: 'D:\\work\\notes.md', name: 'notes.md' } });
+  await flush();
+  const reloadAfterCreate = env.posted.findLast((m) => m.params?.name === 'list_directory');
+  reply(env, reloadAfterCreate.id, {
+    structuredContent: {
+      mode: 'directory',
+      listing: {
+        currentPath: 'D:\\work',
+        parentPath: 'D:\\',
+        breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'work', path: 'D:\\work' }],
+        entries: [fileA, fileB],
+        totalCount: 2,
+        truncated: false,
+      },
+    },
+  });
+  await flush();
+
+  // 2) Select first row -> Ctrl+X cuts (sets cut:true and .is-cut), Alt+Enter opens properties, Ctrl+V pastes
+  const rows = el('list-container').querySelectorAll('.file-row');
+  rows[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: 'x', ctrlKey: true, target: el('list-container'), preventDefault() {} });
+  const cutReq = env.posted.findLast((m) => m.params?.name === 'copy_file_to_clipboard');
+  assert.equal(cutReq.params.arguments.cut, true);
+  reply(env, cutReq.id, { structuredContent: { ok: true, count: 1, effect: 'move' } });
+  await flush();
+  assert.equal(el('list-container').querySelectorAll('.file-row')[0].classList.contains('is-cut'), true);
+
+  env.emitWindowEvent('keydown', { key: 'Enter', altKey: true, target: el('list-container'), preventDefault() {} });
+  const propReq = env.posted.findLast((m) => m.params?.name === 'show_properties');
+  assert.equal(propReq.params.arguments.path, 'D:\\work\\a.js');
+  reply(env, propReq.id, { structuredContent: { ok: true } });
+  await flush();
+
+  env.emitWindowEvent('keydown', { key: 'v', ctrlKey: true, target: el('list-container'), preventDefault() {} });
+  const pasteReq = env.posted.findLast((m) => m.params?.name === 'paste_entries');
+  assert.equal(pasteReq.params.arguments.destDir, 'D:\\work');
+  reply(env, pasteReq.id, { structuredContent: { ok: true, mode: 'move', count: 1, highlightPath: 'D:\\work\\a.js' } });
+  await flush();
+  const reloadAfterPaste = env.posted.findLast((m) => m.params?.name === 'list_directory');
+  reply(env, reloadAfterPaste.id, {
+    structuredContent: {
+      mode: 'directory',
+      listing: {
+        currentPath: 'D:\\work',
+        parentPath: 'D:\\',
+        breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'work', path: 'D:\\work' }],
+        entries: [fileA, fileB],
+        totalCount: 2,
+        truncated: false,
+      },
+    },
+  });
+  await flush();
+  assert.equal(el('list-container').querySelectorAll('.file-row')[0].classList.contains('is-cut'), false);
+
+  // 3) Select 2 files -> batch bar shows Compare & ZIP buttons and triggers compare_files / compress_to_zip
+  const rows2 = el('list-container').querySelectorAll('.file-row');
+  rows2[0].dispatch('click');
+  rows2[1].dispatch('click', { ctrlKey: true });
+  assert.equal(el('btn-batch-compare').style.display, 'inline-flex');
+  assert.equal(el('btn-batch-zip').style.display, 'inline-flex');
+
+  el('btn-batch-compare').click();
+  const cmpReq = env.posted.findLast((m) => m.params?.name === 'compare_files');
+  assert.equal(cmpReq.params.arguments.leftPath, 'D:\\work\\a.js');
+  assert.equal(cmpReq.params.arguments.rightPath, 'D:\\work\\b.js');
+  reply(env, cmpReq.id, { structuredContent: { ok: true, label: 'VS Code' } });
+  await flush();
+
+  el('btn-batch-zip').click();
+  const zipReq = env.posted.findLast((m) => m.params?.name === 'compress_to_zip');
+  assert.equal(zipReq.params.arguments.destDir, 'D:\\work');
+  reply(env, zipReq.id, { structuredContent: { ok: true, name: 'work.zip', path: 'D:\\work\\work.zip', entryCount: 2 } });
+  await flush();
+
+  // 4) Editor preference dropdown persists editorApp
+  el('sel-editor-app').value = 'vscode';
+  el('sel-editor-app').dispatch('change');
+  const prefReq = env.posted.findLast((m) => m.params?.name === 'update_browser_prefs');
+  assert.equal(prefReq.params.arguments.editorApp, 'vscode');
+  reply(env, prefReq.id, { structuredContent: { prefs: { editorApp: 'vscode' } } });
+  await flush();
+
+  // 5) Blank list context menu opens folder actions
+  el('list-container').dispatch('contextmenu', { target: el('list-container'), clientX: 20, clientY: 20, preventDefault() {}, stopPropagation() {} });
+  assert.equal(el('ctx-menu').classList.contains('open'), true);
+  assert.ok(el('ctx-menu').textContent.includes('新建文件'));
+  assert.ok(el('ctx-menu').textContent.includes('粘贴'));
+
+  // 6) Ctrl+V also triggers paste_entries in an empty directory
+  env.elements.get('ctx-menu').classList.remove('open');
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\empty-dir',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:', path: 'D:\\' }, { name: 'empty-dir', path: 'D:\\empty-dir' }],
+      entries: [],
+      totalCount: 0,
+      truncated: false,
+    },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [], sortBy: 'name', sortDir: 'asc', editorApp: 'vscode' },
+  });
+  await flush();
+  const beforeEmptyPaste = env.posted.filter((m) => m.params?.name === 'paste_entries').length;
+  env.emitWindowEvent('keydown', { key: 'v', ctrlKey: true, target: el('list-container'), preventDefault() {} });
+  await flush();
+  const afterEmptyPaste = env.posted.filter((m) => m.params?.name === 'paste_entries');
+  assert.equal(afterEmptyPaste.length, beforeEmptyPaste + 1, 'Ctrl+V in empty dir must trigger paste_entries');
+  assert.equal(afterEmptyPaste.at(-1).params.arguments.destDir, 'D:\\empty-dir');
+});

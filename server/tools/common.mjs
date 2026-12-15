@@ -58,6 +58,7 @@ export function serializePrefs(appState) {
     sortDir: appState.sortDir || 'asc',
     terminalApp: appState.terminalApp || 'auto',
     wtMode: appState.wtMode || 'new_tab',
+    editorApp: appState.editorApp || 'auto',
     diffWrap: appState.diffWrap !== false,
     groupByDir: Boolean(appState.groupByDir),
     browserViewMode: VALID_BROWSER_VIEW_MODES.has(appState.browserViewMode) ? appState.browserViewMode : 'list',

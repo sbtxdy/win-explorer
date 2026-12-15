@@ -118,6 +118,74 @@ public sealed class RecycleOnlyProgressSink : IFileOperationProgressSink {
     public int ResumeTimer() { return 0; }
 }
 
+public sealed class TransferProgressSink : IFileOperationProgressSink {
+    private const uint SIGDN_FILESYSPATH = 0x80058000u;
+    public List<string> CreatedPaths { get; private set; }
+    public string FirstFailedPath { get; private set; }
+    public int FirstErrorHr { get; private set; }
+
+    public TransferProgressSink() {
+        CreatedPaths = new List<string>();
+    }
+
+    private static string TryGetShellItemPath(IntPtr psiItem) {
+        if (psiItem == IntPtr.Zero) return null;
+        object comObj = null;
+        try {
+            comObj = Marshal.GetObjectForIUnknown(psiItem);
+            IShellItem shellItem = comObj as IShellItem;
+            if (shellItem == null) return null;
+            string name;
+            int hr = shellItem.GetDisplayName(SIGDN_FILESYSPATH, out name);
+            if (hr >= 0 && !string.IsNullOrWhiteSpace(name)) {
+                return name;
+            }
+            return null;
+        } catch {
+            return null;
+        } finally {
+            if (comObj != null && Marshal.IsComObject(comObj)) {
+                try { Marshal.ReleaseComObject(comObj); } catch {}
+            }
+        }
+    }
+
+    private void RecordItemResult(IntPtr psiItem, int hr, IntPtr psiNewlyCreated) {
+        if (hr < 0) {
+            if (FirstErrorHr == 0) FirstErrorHr = hr;
+            if (FirstFailedPath == null) FirstFailedPath = TryGetShellItemPath(psiItem);
+        } else {
+            string created = TryGetShellItemPath(psiNewlyCreated);
+            if (!string.IsNullOrWhiteSpace(created)) {
+                CreatedPaths.Add(created);
+            }
+        }
+    }
+
+    public int StartOperations() { return 0; }
+    public int FinishOperations(int hrResult) { return 0; }
+    public int PreRenameItem(uint dwFlags, IntPtr psiItem, IntPtr pszNewName) { return 0; }
+    public int PostRenameItem(uint dwFlags, IntPtr psiItem, IntPtr pszNewName, int hrRename, IntPtr psiNewlyCreated) { return 0; }
+    public int PreMoveItem(uint dwFlags, IntPtr psiItem, IntPtr psiDestinationFolder, IntPtr pszNewName) { return 0; }
+    public int PostMoveItem(uint dwFlags, IntPtr psiItem, IntPtr psiDestinationFolder, IntPtr pszNewName, int hrMove, IntPtr psiNewlyCreated) {
+        RecordItemResult(psiItem, hrMove, psiNewlyCreated);
+        return 0;
+    }
+    public int PreCopyItem(uint dwFlags, IntPtr psiItem, IntPtr psiDestinationFolder, IntPtr pszNewName) { return 0; }
+    public int PostCopyItem(uint dwFlags, IntPtr psiItem, IntPtr psiDestinationFolder, IntPtr pszNewName, int hrCopy, IntPtr psiNewlyCreated) {
+        RecordItemResult(psiItem, hrCopy, psiNewlyCreated);
+        return 0;
+    }
+    public int PreDeleteItem(uint dwFlags, IntPtr psiItem) { return 0; }
+    public int PostDeleteItem(uint dwFlags, IntPtr psiItem, int hrDelete, IntPtr psiNewlyCreated) { return 0; }
+    public int PreNewItem(uint dwFlags, IntPtr psiDestinationFolder, IntPtr pszNewName) { return 0; }
+    public int PostNewItem(uint dwFlags, IntPtr psiDestinationFolder, IntPtr pszNewName, IntPtr pszTemplateName, uint dwFileAttributes, int hrNew, IntPtr psiNewItem) { return 0; }
+    public int UpdateProgress(uint iWorkTotal, uint iWorkSoFar) { return 0; }
+    public int ResetTimer() { return 0; }
+    public int PauseTimer() { return 0; }
+    public int ResumeTimer() { return 0; }
+}
+
 [ComImport]
 [Guid("947aab5f-0a5c-4c13-b4d6-4bf7836fc9f8")]
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -209,6 +277,14 @@ public static class WinExplorerNative {
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     public static extern int SHOpenWithDialog(IntPtr hwndParent, ref OPENASINFO oai);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    public static extern bool SHObjectProperties(
+        IntPtr hwnd,
+        uint shopObjectType,
+        [MarshalAs(UnmanagedType.LPWStr)] string pszObjectName,
+        [MarshalAs(UnmanagedType.LPWStr)] string pszPropertyPage
+    );
 
     [DllImport("kernel32.dll")]
     public static extern uint GetLogicalDrives();
@@ -348,6 +424,9 @@ public static class WinExplorerNative {
     private const uint GMEM_MOVEABLE = 0x0002;
     private const uint GMEM_ZEROINIT = 0x0040;
     private const uint DROPEFFECT_COPY = 1;
+    private const uint DROPEFFECT_MOVE = 2;
+    private const uint SHOP_FILEPATH = 0x00000002;
+    public const uint FOF_RENAMEONCOLLISION = 0x0008;
     private const uint KF_FLAG_DEFAULT = 0;
 
     private static readonly IntPtr HWND_MESSAGE = new IntPtr(-3);
@@ -619,6 +698,11 @@ public static class WinExplorerNative {
         return IsCloudPlaceholderAttributes(GetAttributesSafe(path));
     }
 
+    public static bool IsReparsePoint(string path) {
+        uint attr = GetAttributesSafe(path);
+        return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    }
+
     public static FileStream OpenFileRead(string path) {
         if (IsCloudPlaceholder(path)) {
             throw new IOException("CLOUD_PLACEHOLDER: \u8be5\u6587\u4ef6\u4e3a OneDrive \u4ec5\u8054\u673a\u5360\u4f4d\u6587\u4ef6\uff0c\u672a\u4e0b\u8f7d\u5230\u672c\u5730");
@@ -706,6 +790,10 @@ public static class WinExplorerNative {
     }
 
     public static void WriteClipboardDropFiles(string[] paths) {
+        WriteClipboardDropFiles(paths, false);
+    }
+
+    public static void WriteClipboardDropFiles(string[] paths, bool cut) {
         if (paths == null || paths.Length == 0) {
             throw new ArgumentException("No paths provided.");
         }
@@ -759,7 +847,7 @@ public static class WinExplorerNative {
                     IntPtr effectPtr = GlobalLock(hEffect);
                     if (effectPtr != IntPtr.Zero) {
                         try {
-                            Marshal.WriteInt32(effectPtr, (int)DROPEFFECT_COPY);
+                            Marshal.WriteInt32(effectPtr, (int)(cut ? DROPEFFECT_MOVE : DROPEFFECT_COPY));
                         } finally {
                             GlobalUnlock(hEffect);
                         }
@@ -799,6 +887,12 @@ public static class WinExplorerNative {
     }
 
     public static string[] ReadClipboardDropFiles() {
+        string effect;
+        return ReadClipboardDropFilesWithEffect(out effect);
+    }
+
+    public static string[] ReadClipboardDropFilesWithEffect(out string effect) {
+        effect = "copy";
         OpenClipboardWithRetry(6, 55);
         try {
             IntPtr hDrop = GetClipboardData(CF_HDROP);
@@ -811,6 +905,25 @@ public static class WinExplorerNative {
                 StringBuilder sb = new StringBuilder((int)len + 1);
                 if (DragQueryFileW(hDrop, i, sb, len + 1) > 0) {
                     list.Add(sb.ToString());
+                }
+            }
+            if (_cfPreferredDropEffect == 0) {
+                _cfPreferredDropEffect = RegisterClipboardFormatW("Preferred DropEffect");
+            }
+            if (_cfPreferredDropEffect != 0) {
+                IntPtr hEff = GetClipboardData(_cfPreferredDropEffect);
+                if (hEff != IntPtr.Zero) {
+                    IntPtr pEff = GlobalLock(hEff);
+                    if (pEff != IntPtr.Zero) {
+                        try {
+                            uint effVal = unchecked((uint)Marshal.ReadInt32(pEff));
+                            if ((effVal & DROPEFFECT_MOVE) != 0 && (effVal & DROPEFFECT_COPY) == 0) {
+                                effect = "move";
+                            }
+                        } finally {
+                            GlobalUnlock(hEff);
+                        }
+                    }
                 }
             }
             return list.ToArray();
@@ -1186,6 +1299,161 @@ public static class WinExplorerNative {
         }
     }
 
+    public static void ShowProperties(string path) {
+        string shellPath = ToShellPath(path);
+        AllowSetForegroundWindow(ASFW_ANY);
+        string targetPath = shellPath;
+        Thread propThread = new Thread(() => {
+            try {
+                AllowSetForegroundWindow(ASFW_ANY);
+                SHObjectProperties(IntPtr.Zero, SHOP_FILEPATH, targetPath, null);
+            } catch {
+                // Non-fatal: dialog cancelled or closed.
+            }
+        });
+        propThread.SetApartmentState(ApartmentState.STA);
+        propThread.IsBackground = true;
+        propThread.Start();
+    }
+
+    private static string NormalizeTrimmedDir(string p) {
+        string norm = ToShellPath(p);
+        if (string.IsNullOrEmpty(norm)) return "";
+        if (norm.Length > 3) norm = norm.TrimEnd('\\', '/');
+        return norm;
+    }
+
+    public static int TransferItems(
+        string[] sources,
+        string destDir,
+        bool isMove,
+        bool renameOnCollision,
+        out string[] createdPaths,
+        out int transferredCount,
+        out string failedPath,
+        out bool aborted
+    ) {
+        createdPaths = new string[0];
+        transferredCount = 0;
+        failedPath = null;
+        aborted = false;
+        if (sources == null || sources.Length == 0) {
+            return 0;
+        }
+        string destShell = NormalizeTrimmedDir(destDir);
+        if (string.IsNullOrWhiteSpace(destShell) || !DirectoryExists(destShell)) {
+            failedPath = destDir;
+            return unchecked((int)0x80070003);
+        }
+        List<string> validSources = new List<string>(sources.Length);
+        string destPrefix = destShell.EndsWith("\\", StringComparison.Ordinal) ? destShell : (destShell + "\\");
+        for (int i = 0; i < sources.Length; i++) {
+            string srcShell = NormalizeTrimmedDir(sources[i]);
+            if (string.IsNullOrWhiteSpace(srcShell) || !PathExists(srcShell)) {
+                failedPath = sources[i];
+                return unchecked((int)0x80070002);
+            }
+            if (DirectoryExists(srcShell)) {
+                string srcPrefix = srcShell.EndsWith("\\", StringComparison.Ordinal) ? srcShell : (srcShell + "\\");
+                if (string.Equals(srcShell, destShell, StringComparison.OrdinalIgnoreCase) ||
+                    destPrefix.StartsWith(srcPrefix, StringComparison.OrdinalIgnoreCase)) {
+                    failedPath = srcShell;
+                    return unchecked((int)0x80070057);
+                }
+            }
+            if (isMove) {
+                string srcParent = GetDirectoryNameSafe(srcShell);
+                if (!string.IsNullOrEmpty(srcParent) &&
+                    string.Equals(NormalizeTrimmedDir(srcParent), destShell, StringComparison.OrdinalIgnoreCase)) {
+                    continue;
+                }
+            }
+            validSources.Add(srcShell);
+        }
+        transferredCount = validSources.Count;
+        if (validSources.Count == 0) {
+            return 0;
+        }
+
+        Type fileOpType = Type.GetTypeFromCLSID(CLSID_FileOperation, true);
+        IFileOperation fileOp = null;
+        IShellItem destItem = null;
+        List<IShellItem> srcItems = new List<IShellItem>(validSources.Count);
+        TransferProgressSink sink = new TransferProgressSink();
+        uint adviseCookie = 0;
+        bool advised = false;
+        try {
+            fileOp = (IFileOperation)Activator.CreateInstance(fileOpType);
+            uint flags = FOF_SILENT | FOF_NOCONFIRMATION | FOF_ALLOWUNDO | FOF_NOERRORUI | FOFX_EARLYFAILURE;
+            if (renameOnCollision) {
+                flags |= FOF_RENAMEONCOLLISION;
+            }
+            int hr = fileOp.SetOperationFlags(flags);
+            if (hr < 0) {
+                failedPath = validSources[0];
+                return hr;
+            }
+            hr = fileOp.Advise(sink, out adviseCookie);
+            if (hr < 0) {
+                failedPath = validSources[0];
+                return hr;
+            }
+            advised = true;
+            Guid iid = IID_IShellItem;
+            hr = SHCreateItemFromParsingName(destShell, IntPtr.Zero, ref iid, out destItem);
+            if (hr < 0 || destItem == null) {
+                failedPath = destShell;
+                return hr < 0 ? hr : unchecked((int)0x80070003);
+            }
+            for (int i = 0; i < validSources.Count; i++) {
+                string srcShell = validSources[i];
+                IShellItem srcItem = null;
+                hr = SHCreateItemFromParsingName(srcShell, IntPtr.Zero, ref iid, out srcItem);
+                if (hr < 0 || srcItem == null) {
+                    if (srcItem != null && Marshal.IsComObject(srcItem)) {
+                        try { Marshal.FinalReleaseComObject(srcItem); } catch {}
+                    }
+                    failedPath = srcShell;
+                    return hr < 0 ? hr : unchecked((int)0x80070002);
+                }
+                srcItems.Add(srcItem);
+                hr = isMove
+                    ? fileOp.MoveItem(srcItem, destItem, null, IntPtr.Zero)
+                    : fileOp.CopyItem(srcItem, destItem, null, IntPtr.Zero);
+                if (hr < 0) {
+                    failedPath = srcShell;
+                    return hr;
+                }
+            }
+            hr = fileOp.PerformOperations();
+            bool anyAborted = false;
+            fileOp.GetAnyOperationsAborted(out anyAborted);
+            aborted = anyAborted;
+            createdPaths = sink.CreatedPaths.ToArray();
+            if (hr >= 0 && sink.FirstErrorHr < 0) {
+                hr = sink.FirstErrorHr;
+            }
+            failedPath = sink.FirstFailedPath ?? (hr < 0 || aborted ? validSources[0] : null);
+            return hr;
+        } finally {
+            if (advised && fileOp != null) {
+                try { fileOp.Unadvise(adviseCookie); } catch {}
+            }
+            for (int i = 0; i < srcItems.Count; i++) {
+                IShellItem it = srcItems[i];
+                if (it != null && Marshal.IsComObject(it)) {
+                    try { Marshal.FinalReleaseComObject(it); } catch {}
+                }
+            }
+            if (destItem != null && Marshal.IsComObject(destItem)) {
+                try { Marshal.FinalReleaseComObject(destItem); } catch {}
+            }
+            if (fileOp != null && Marshal.IsComObject(fileOp)) {
+                try { Marshal.FinalReleaseComObject(fileOp); } catch {}
+            }
+        }
+    }
+
     public static void FocusWindow(IntPtr hWnd) {
         if (hWnd == IntPtr.Zero) return;
         if (IsIconic(hWnd)) {
@@ -1455,16 +1723,18 @@ function Read-ClipboardSnapshot([string]$imageDir, [bool]$preferText = $false) {
     if ($null -eq $dataObj) { return @{ kind = 'empty' } }
     if ($dataObj.GetDataPresent([System.Windows.Forms.DataFormats]::FileDrop, $true)) {
         $dropPaths = $null
+        $dropEffect = 'copy'
         try {
-            $dropPaths = [WinExplorerNative]::ReadClipboardDropFiles()
+            $dropPaths = [WinExplorerNative]::ReadClipboardDropFilesWithEffect([ref]$dropEffect)
         } catch {
             $dropPaths = $null
+            $dropEffect = 'copy'
         }
         if ($null -eq $dropPaths) {
             $dropPaths = $dataObj.GetData([System.Windows.Forms.DataFormats]::FileDrop, $true)
         }
         if ($null -ne $dropPaths) {
-            return @{ kind = 'files'; paths = $dropPaths }
+            return @{ kind = 'files'; paths = $dropPaths; dropEffect = $dropEffect }
         }
     }
     if ($preferText -and $dataObj.GetDataPresent([System.Windows.Forms.DataFormats]::UnicodeText, $true)) {
@@ -2072,6 +2342,7 @@ while ($true) {
 
         if ($action -eq 'copy_file') {
             $rawList = Get-ReqPathList $req $target 'copy_file'
+            $isCut = [bool]$req.cut
             $paths = New-Object 'System.Collections.Generic.List[string]'
             $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
             $skipped = 0
@@ -2088,8 +2359,175 @@ while ($true) {
             }
             if ($paths.Count -eq 0) { throw ("Path does not exist: " + $rawList[0]) }
             $pathArr = $paths.ToArray()
-            [WinExplorerNative]::WriteClipboardDropFiles($pathArr)
-            Write-B64Response @{ id = $reqId; ok = $true; action = 'copy_file'; count = $pathArr.Length; skipped = $skipped; paths = @($pathArr) }
+            [WinExplorerNative]::WriteClipboardDropFiles($pathArr, $isCut)
+            $effLabel = if ($isCut) { 'move' } else { 'copy' }
+            Write-B64Response @{ id = $reqId; ok = $true; action = 'copy_file'; count = $pathArr.Length; skipped = $skipped; paths = @($pathArr); effect = $effLabel }
+            continue
+        }
+
+        if ($action -eq 'transfer_items') {
+            $rawList = Get-ReqPathList $req $target 'transfer_items'
+            $destDirRaw = if ($null -ne $req.destDir) { [string]$req.destDir } else { '' }
+            if ([string]::IsNullOrWhiteSpace($destDirRaw)) { throw 'Missing destDir for transfer_items' }
+            $destDir = Convert-ToShellPath $destDirRaw
+            if (-not [WinExplorerNative]::DirectoryExists($destDir)) { throw ('Destination directory does not exist: ' + $destDir) }
+            $modeStr = if ($null -ne $req.mode -and [string]$req.mode -eq 'move') { 'move' } else { 'copy' }
+            $isMove = ($modeStr -eq 'move')
+            $renameOnCollision = if ($null -ne $req.renameOnCollision) { [bool]$req.renameOnCollision } else { $true }
+            $sources = New-Object 'System.Collections.Generic.List[string]'
+            $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            $skipped = 0
+            foreach ($itemPath in $rawList) {
+                try { $full = Convert-ToShellPath $itemPath }
+                catch { $skipped++; continue }
+                if ([string]::IsNullOrWhiteSpace($full)) { $skipped++; continue }
+                if (-not $seen.Add($full)) { continue }
+                if (-not [WinExplorerNative]::PathExists($full)) {
+                    $skipped++
+                    continue
+                }
+                $sources.Add($full)
+            }
+            if ($sources.Count -eq 0) { throw ('Path does not exist: ' + $rawList[0]) }
+            $createdArr = $null
+            $transferredCount = 0
+            $failedPath = $null
+            $aborted = $false
+            $hr = [WinExplorerNative]::TransferItems($sources.ToArray(), $destDir, $isMove, $renameOnCollision, [ref]$createdArr, [ref]$transferredCount, [ref]$failedPath, [ref]$aborted)
+            if ($hr -lt 0 -or $aborted) {
+                $hexHr = ('0x{0:X8}' -f ($hr -band 0xFFFFFFFF))
+                $detail = if ($failedPath) { (' (' + $failedPath + ')') } else { '' }
+                if ($hr -eq -2147024809) {
+                    throw ('Cannot copy or move a folder into itself' + $detail)
+                }
+                throw ('IFileOperation transfer failed with HRESULT ' + $hexHr + $detail)
+            }
+            $createdList = if ($null -ne $createdArr) { @($createdArr) } else { @() }
+            Write-B64Response @{
+                id = $reqId
+                ok = $true
+                action = 'transfer_items'
+                mode = $modeStr
+                count = $transferredCount
+                createdPaths = $createdList
+                skipped = $skipped
+            }
+            continue
+        }
+
+        if ($action -eq 'show_properties') {
+            if ([string]::IsNullOrWhiteSpace($target)) { throw 'Missing path for show_properties' }
+            $full = Convert-ToShellPath $target
+            if (-not [WinExplorerNative]::PathExists($full)) { throw ('Path does not exist: ' + $full) }
+            [WinExplorerNative]::ShowProperties($full)
+            Write-B64Response @{ id = $reqId; ok = $true; action = 'show_properties'; path = $full }
+            continue
+        }
+
+        if ($action -eq 'create_zip') {
+            $rawList = Get-ReqPathList $req $target 'create_zip'
+            $destZipRaw = if ($null -ne $req.destZip) { [string]$req.destZip } else { '' }
+            if ([string]::IsNullOrWhiteSpace($destZipRaw)) { throw 'Missing destZip for create_zip' }
+            $destZip = Convert-ToShellPath $destZipRaw
+            $destParent = [System.IO.Path]::GetDirectoryName($destZip)
+            if ([string]::IsNullOrWhiteSpace($destParent) -or -not [WinExplorerNative]::DirectoryExists($destParent)) {
+                throw ('Destination directory does not exist: ' + $destParent)
+            }
+            if ([WinExplorerNative]::PathExists($destZip)) {
+                throw ('Destination archive already exists: ' + $destZip)
+            }
+            Add-Type -AssemblyName System.IO.Compression
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $tmpZip = [System.IO.Path]::Combine($destParent, ('.win-explorer-' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + '.zip.tmp'))
+            $maxZipEntries = 5000
+            $maxZipBytes = [int64](500 * 1024 * 1024)
+            $entryCount = 0
+            $totalInputBytes = [int64]0
+            $usedNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+            $archive = $null
+            try {
+                $archive = [System.IO.Compression.ZipFile]::Open($tmpZip, [System.IO.Compression.ZipArchiveMode]::Create)
+                foreach ($itemPath in $rawList) {
+                    $full = Convert-ToShellPath $itemPath
+                    if ([string]::IsNullOrWhiteSpace($full) -or -not [WinExplorerNative]::PathExists($full)) { continue }
+                    if ([string]::Equals($full, $destZip, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+                    if ([WinExplorerNative]::IsReparsePoint($full)) { continue }
+                    $baseName = [System.IO.Path]::GetFileName($full.TrimEnd('\', '/'))
+                    if ([string]::IsNullOrWhiteSpace($baseName)) { continue }
+                    if ([WinExplorerNative]::DirectoryExists($full)) {
+                        $stack = New-Object 'System.Collections.Generic.Stack[object]'
+                        $stack.Push(@{ dir = $full; rel = $baseName })
+                        while ($stack.Count -gt 0) {
+                            $frame = $stack.Pop()
+                            $curDir = [string]$frame.dir
+                            $curRel = [string]$frame.rel
+                            $dirInfo = New-Object System.IO.DirectoryInfo($curDir)
+                            $children = @($dirInfo.GetFileSystemInfos())
+                            $addedAnyChild = $false
+                            foreach ($child in $children) {
+                                $isReparse = (($child.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+                                if ($isReparse) { continue }
+                                $childFull = $child.FullName
+                                if ([string]::Equals($childFull, $destZip, [System.StringComparison]::OrdinalIgnoreCase) -or [string]::Equals($childFull, $tmpZip, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
+                                $addedAnyChild = $true
+                                $childRel = $curRel + '/' + $child.Name
+                                if ($child -is [System.IO.DirectoryInfo]) {
+                                    $stack.Push(@{ dir = $childFull; rel = $childRel })
+                                } else {
+                                    $normEntry = $childRel.Replace('\', '/')
+                                    if ($usedNames.Add($normEntry)) {
+                                        $entryCount++
+                                        if ($entryCount -gt $maxZipEntries) { throw 'Archive exceeds maximum entry count (5000)' }
+                                        $totalInputBytes += [int64]$child.Length
+                                        if ($totalInputBytes -gt $maxZipBytes) { throw 'Archive input exceeds 500 MB safety limit' }
+                                        [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $childFull, $normEntry, [System.IO.Compression.CompressionLevel]::Optimal)
+                                    }
+                                }
+                            }
+                            if (-not $addedAnyChild) {
+                                $dirEntryName = ($curRel.Replace('\', '/').TrimEnd('/') + '/')
+                                if ($usedNames.Add($dirEntryName)) {
+                                    $entryCount++
+                                    if ($entryCount -gt $maxZipEntries) { throw 'Archive exceeds maximum entry count (5000)' }
+                                    [void]$archive.CreateEntry($dirEntryName)
+                                }
+                            }
+                        }
+                    } else {
+                        $fi = New-Object System.IO.FileInfo($full)
+                        $entryCount++
+                        if ($entryCount -gt $maxZipEntries) { throw 'Archive exceeds maximum entry count (5000)' }
+                        $totalInputBytes += [int64]$fi.Length
+                        if ($totalInputBytes -gt $maxZipBytes) { throw 'Archive input exceeds 500 MB safety limit' }
+                        $normEntry = $baseName
+                        $dupIdx = 2
+                        while (-not $usedNames.Add($normEntry)) {
+                            $stem = [System.IO.Path]::GetFileNameWithoutExtension($baseName)
+                            $extPart = [System.IO.Path]::GetExtension($baseName)
+                            $normEntry = $stem + ' (' + $dupIdx + ')' + $extPart
+                            $dupIdx++
+                        }
+                        [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $full, $normEntry, [System.IO.Compression.CompressionLevel]::Optimal)
+                    }
+                }
+                if ($entryCount -eq 0) { throw 'No files found to archive' }
+                $archive.Dispose()
+                $archive = $null
+                [System.IO.File]::Move($tmpZip, $destZip)
+                $outInfo = New-Object System.IO.FileInfo($destZip)
+                Write-B64Response @{
+                    id = $reqId
+                    ok = $true
+                    action = 'create_zip'
+                    path = $destZip
+                    entryCount = $entryCount
+                    bytes = [int64]$outInfo.Length
+                }
+            } catch {
+                if ($null -ne $archive) { try { $archive.Dispose() } catch {} }
+                if ([System.IO.File]::Exists($tmpZip)) { try { [System.IO.File]::Delete($tmpZip) } catch {} }
+                throw
+            }
             continue
         }
 
@@ -2142,6 +2580,7 @@ while ($true) {
                 $result.kind = 'files'
                 $result.paths = $out.ToArray()
                 $result.truncated = $truncated
+                $result.dropEffect = if ($snapshot.dropEffect -eq 'move') { 'move' } else { 'copy' }
             } elseif ($snapshot.kind -eq 'png_bytes' -and $null -ne $snapshot.bytes) {
                 $pngBytes = [byte[]]$snapshot.bytes
                 if ($pngBytes.Length -gt $MaxClipboardImageBytes) { throw 'Clipboard image exceeds 32 MB limit' }
