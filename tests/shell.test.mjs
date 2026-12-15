@@ -1181,11 +1181,19 @@ test('Batch 4B: encodeAsciiJsonLine, MTA winThumbWorker routing for makeImageThu
   const idleFlagIdx = winThumbWorker.args.indexOf('-IdleTimeoutMs');
   assert.ok(idleFlagIdx >= 0 && winThumbWorker.args[idleFlagIdx + 1] === '65000');
 
-  // 3) makeImageThumb and listDirectoryFast route to winThumbWorker without blocking on main STA winShell.
+  // 3) makeImageThumb and listDirectoryFast route to winThumbWorker without blocking on main STA winShell;
+  //    listDirectoryFast prewarms asynchronously and returns null when winThumbWorker is cold, busy, or disposed.
+  const prevThumbReady = winThumbWorker.isReady;
+  const prevThumbActive = winThumbWorker.activeSendCount;
+  const prevThumbDisposed = winThumbWorker.disposed;
   let staCalls = 0;
   t.mock.method(winShell, 'send', async () => {
     staCalls += 1;
     return new Promise(() => {});
+  });
+  let thumbWarmUps = 0;
+  t.mock.method(winThumbWorker, 'warmUp', () => {
+    thumbWarmUps += 1;
   });
   const thumbCalls = [];
   t.mock.method(winThumbWorker, 'send', async (action, payload, timeoutMs) => {
@@ -1202,23 +1210,62 @@ test('Batch 4B: encodeAsciiJsonLine, MTA winThumbWorker routing for makeImageThu
     return { ok: true };
   });
 
-  const thumb = await makeImageThumb('D:\\测试\\a.png', { maxDim: 128 });
-  assert.deepEqual(thumb, {
-    dataUrl: 'data:image/png;base64,AAAA',
-    width: 64,
-    height: 32,
-    origWidth: 128,
-    origHeight: 64,
-  });
+  try {
+    const thumb = await makeImageThumb('D:\\测试\\a.png', { maxDim: 128 });
+    assert.deepEqual(thumb, {
+      dataUrl: 'data:image/png;base64,AAAA',
+      width: 64,
+      height: 32,
+      origWidth: 128,
+      origHeight: 64,
+    });
 
-  const fastList = await listDirectoryFast('D:\\测试', { includeHidden: true, maxEntries: 500, timeoutMs: 2500 });
-  assert.equal(fastList.length, 1);
-  assert.equal(fastList[0].name, 'a.txt');
-  assert.equal(staCalls, 0, 'makeImageThumb and listDirectoryFast must NOT touch main STA winShell');
-  assert.deepEqual(thumbCalls, [
-    ['make_image_thumb', { path: 'D:\\测试\\a.png', maxDim: 128 }, 10000],
-    ['list_dir_fast', { path: 'D:\\测试', includeHidden: true, maxEntries: 500 }, 2500],
-  ]);
+    // Cold worker: listDirectoryFast must NOT block on cold-start; triggers async warmUp and returns null immediately.
+    winThumbWorker.isReady = false;
+    winThumbWorker.activeSendCount = 0;
+    winThumbWorker.disposed = false;
+    const coldList = await listDirectoryFast('D:\\测试', { includeHidden: false });
+    assert.equal(coldList, null, 'cold winThumbWorker must return null so fs-browse falls back to Node readdir');
+    assert.equal(thumbWarmUps, 1, 'cold listDirectoryFast must trigger async winThumbWorker.warmUp()');
+    assert.equal(thumbCalls.length, 1, 'cold listDirectoryFast must not call winThumbWorker.send()');
+
+    // Warm & idle worker: routes list_dir_fast to winThumbWorker.
+    winThumbWorker.isReady = true;
+    const fastList = await listDirectoryFast('D:\\测试', { includeHidden: true, maxEntries: 500, timeoutMs: 2500 });
+    assert.equal(fastList.length, 1);
+    assert.equal(fastList[0].name, 'a.txt');
+    assert.equal(staCalls, 0, 'makeImageThumb and listDirectoryFast must NOT touch main STA winShell');
+    assert.deepEqual(thumbCalls, [
+      ['make_image_thumb', { path: 'D:\\测试\\a.png', maxDim: 128 }, 10000],
+      ['list_dir_fast', { path: 'D:\\测试', includeHidden: true, maxEntries: 500 }, 2500],
+    ]);
+
+    // Warm but busy worker (e.g. OCR/thumbnail in flight): falls back immediately without queuing or re-warming.
+    winThumbWorker.activeSendCount = 1;
+    const busyList = await listDirectoryFast('D:\\测试', { includeHidden: false });
+    assert.equal(busyList, null, 'busy winThumbWorker must return null to avoid head-of-line blocking');
+    assert.equal(thumbWarmUps, 1);
+    assert.equal(thumbCalls.length, 2);
+
+    // Idle recycle drops isReady back to false -> next call again triggers async warmUp + immediate null fallback.
+    winThumbWorker.activeSendCount = 0;
+    winThumbWorker.isReady = false;
+    const postIdleList = await listDirectoryFast('D:\\测试', { includeHidden: false });
+    assert.equal(postIdleList, null);
+    assert.equal(thumbWarmUps, 2);
+    assert.equal(thumbCalls.length, 2);
+
+    // Disposed worker returns null without warming up or sending.
+    winThumbWorker.disposed = true;
+    const disposedList = await listDirectoryFast('D:\\测试', { includeHidden: false });
+    assert.equal(disposedList, null);
+    assert.equal(thumbWarmUps, 2);
+    assert.equal(thumbCalls.length, 2);
+  } finally {
+    winThumbWorker.isReady = prevThumbReady;
+    winThumbWorker.activeSendCount = prevThumbActive;
+    winThumbWorker.disposed = prevThumbDisposed;
+  }
 
   // 4) Windows-only cleanup verified in server/shell.mjs and server/git.mjs.
   const shellSrc = fs.readFileSync(path.join(PLUGIN_ROOT, 'server', 'shell.mjs'), 'utf8');
@@ -1243,20 +1290,10 @@ test('Batch 4C: formatLockingProcessesHint, findLockingProcesses, resolveLnkTarg
     '占用进程：notepad.exe (PID 1234)、code.exe (PID 5678)'
   );
 
-  // 2) findLockingProcesses normalizes, dedups, and degrades to [] on error or empty input
+  // 2) findLockingProcesses routes via MTA winThumbWorker (not shared STA winShell), normalizes, dedups, and degrades to []
   const staSent = [];
   t.mock.method(winShell, 'send', async (action, payload, timeoutMs) => {
     staSent.push([action, payload, timeoutMs]);
-    if (action === 'find_locking_processes') {
-      return {
-        ok: true,
-        processes: [
-          { pid: 1234, name: 'notepad.exe', appType: 'main_window' },
-          { pid: 1234, name: 'notepad.exe', appType: 'main_window' },
-          { pid: 0, name: 'invalid' },
-        ],
-      };
-    }
     if (action === 'resolve_lnk') {
       return {
         ok: true,
@@ -1284,6 +1321,16 @@ test('Batch 4C: formatLockingProcessesHint, findLockingProcesses, resolveLnkTarg
   const mtaSent = [];
   t.mock.method(winThumbWorker, 'send', async (action, payload, timeoutMs) => {
     mtaSent.push([action, payload, timeoutMs]);
+    if (action === 'find_locking_processes') {
+      return {
+        ok: true,
+        processes: [
+          { pid: 1234, name: 'notepad.exe', appType: 'main_window' },
+          { pid: 1234, name: 'notepad.exe', appType: 'main_window' },
+          { pid: 0, name: 'invalid' },
+        ],
+      };
+    }
     if (action === 'ocr_image') {
       return { ok: true, text: 'line1\nline2', language: 'en-US', lineCount: 2 };
     }
@@ -1292,6 +1339,7 @@ test('Batch 4C: formatLockingProcessesHint, findLockingProcesses, resolveLnkTarg
 
   assert.deepEqual(await findLockingProcesses([]), []);
   assert.equal(staSent.length, 0);
+  assert.equal(mtaSent.length, 0);
 
   const procs = await findLockingProcesses(['C:\\locked.txt'], { timeoutMs: 1500 });
   assert.deepEqual(procs, [{ pid: 1234, name: 'notepad.exe', appType: 'main_window' }]);
@@ -1322,18 +1370,33 @@ test('Batch 4C: formatLockingProcessesHint, findLockingProcesses, resolveLnkTarg
   });
 
   assert.deepEqual(staSent, [
-    ['find_locking_processes', { paths: ['C:\\locked.txt'] }, 1500],
     ['resolve_lnk', { path: 'C:\\demo.lnk' }, 2500],
     ['make_shell_thumb', { path: 'C:\\video.mp4', maxEdge: 192 }, 3500],
     ['get_clipboard_history', { limit: 8, saveDir: 'C:\\tmp', materializeId: 'h1' }, 3200],
   ]);
-  assert.deepEqual(mtaSent, [['ocr_image', { path: 'C:\\shot.png' }, 9000]]);
+  assert.deepEqual(mtaSent, [
+    ['find_locking_processes', { paths: ['C:\\locked.txt'] }, 1500],
+    ['ocr_image', { path: 'C:\\shot.png' }, 9000],
+  ]);
 
-  // Error path for findLockingProcesses must degrade cleanly to []
+  // Error/timeout path for findLockingProcesses must degrade cleanly to [] without touching or recycling STA winShell.
+  let staTouchedOnLockTimeout = 0;
   t.mock.method(winShell, 'send', async () => {
-    throw new Error('helper crashed');
+    staTouchedOnLockTimeout += 1;
+    throw new Error('STA winShell must not be touched by findLockingProcesses');
   });
-  assert.deepEqual(await findLockingProcesses(['C:\\locked.txt']), []);
+  let staRecycled = 0;
+  t.mock.method(winShell, 'recycle', () => {
+    staRecycled += 1;
+  });
+  t.mock.method(winThumbWorker, 'send', async () => {
+    const err = new Error('Win32 Shell helper request timed out (find_locking_processes)');
+    err.timedOut = true;
+    throw err;
+  });
+  assert.deepEqual(await findLockingProcesses(['C:\\locked.txt'], { timeoutMs: 1500 }), []);
+  assert.equal(staTouchedOnLockTimeout, 0, 'findLockingProcesses must never touch STA winShell');
+  assert.equal(staRecycled, 0, 'findLockingProcesses timeout must never recycle STA winShell');
 });
 
 test('Batch 4C: captureScreenClip polls clipboard sequence number, handles cancellation and timeout', async (t) => {
@@ -1374,34 +1437,116 @@ test('Batch 4C: captureScreenClip polls clipboard sequence number, handles cance
     { imageDir: 'C:\\snips', imageNameStyle: 'timestamp' },
   ]);
 
-  // 2) Timeout when clipboard sequence never changes
+  // 2) Timeout when clipboard sequence never changes returns timedOut: true
   t.mock.method(winShell, 'send', async (action) => {
     if (action === 'get_clipboard_seq') return { ok: true, seq: 100 };
     return { ok: true };
   });
   const timedOut = await captureScreenClip('C:\\snips', { timeoutMs: 60, pollMs: 15 });
-  assert.deepEqual(timedOut, { ok: false, cancelled: true });
+  assert.deepEqual(timedOut, { ok: false, cancelled: true, timedOut: true });
 
-  // 3) AbortSignal cancels mid-poll cleanly
+  // 3) AbortSignal cancels mid-poll cleanly without timedOut
   const ac = new AbortController();
   setTimeout(() => ac.abort(), 25);
   const aborted = await captureScreenClip('C:\\snips', { timeoutMs: 5000, pollMs: 200, signal: ac.signal });
   assert.deepEqual(aborted, { ok: false, cancelled: true });
 
-  // 4) Non-image clipboard change resolves cancelled
-  let seq2 = 0;
+  // 4) Transient non-image clipboard updates advance lastSeq (no redundant reads) and keep polling until image arrives
+  const seqSteps = [200, 201, 201, 202, 203];
+  let seqIdx = 0;
+  let clipReadCalls = 0;
   t.mock.method(winShell, 'send', async (action) => {
     if (action === 'get_clipboard_seq') {
-      seq2 += 1;
-      return { ok: true, seq: seq2 >= 2 ? 201 : 200 };
+      const seq = seqSteps[Math.min(seqIdx, seqSteps.length - 1)];
+      seqIdx += 1;
+      return { ok: true, seq };
     }
     if (action === 'get_clipboard_files') {
-      return { ok: true, kind: 'text', paths: [], text: 'copied text', truncated: false };
+      clipReadCalls += 1;
+      if (clipReadCalls === 1) return { ok: true, kind: 'empty', paths: [], text: '', truncated: false };
+      if (clipReadCalls === 2) return { ok: true, kind: 'text', paths: [], text: 'copied text', truncated: false };
+      return {
+        ok: true,
+        kind: 'image',
+        paths: ['C:\\snips\\pasted-after-text.png'],
+        text: '',
+        truncated: false,
+      };
     }
     return { ok: true };
   });
-  const nonImg = await captureScreenClip('C:\\snips', { timeoutMs: 1000, pollMs: 15 });
-  assert.deepEqual(nonImg, { ok: false, cancelled: true });
+  const afterNonImg = await captureScreenClip('C:\\snips', { timeoutMs: 1000, pollMs: 10 });
+  assert.equal(afterNonImg.ok, true);
+  assert.equal(afterNonImg.kind, 'image');
+  assert.equal(afterNonImg.path, 'C:\\snips\\pasted-after-text.png');
+  assert.equal(clipReadCalls, 3, 'duplicate seq 201 must not trigger redundant clipboard read');
+
+  // 5) Non-image clipboard change with no subsequent image reads clipboard once and times out with timedOut: true
+  let nonImgSeqReads = 0;
+  let nonImgClipReads = 0;
+  t.mock.method(winShell, 'send', async (action) => {
+    if (action === 'get_clipboard_seq') {
+      nonImgSeqReads += 1;
+      return { ok: true, seq: nonImgSeqReads >= 2 ? 251 : 250 };
+    }
+    if (action === 'get_clipboard_files') {
+      nonImgClipReads += 1;
+      return { ok: true, kind: 'text', paths: [], text: 'only text', truncated: false };
+    }
+    return { ok: true };
+  });
+  const nonImgTimedOut = await captureScreenClip('C:\\snips', { timeoutMs: 70, pollMs: 10 });
+  assert.deepEqual(nonImgTimedOut, { ok: false, cancelled: true, timedOut: true });
+  assert.equal(nonImgClipReads, 1, 'same non-image seq must only be inspected once');
+
+  // 6) Transient Clipboard is busy does NOT cancel and does NOT advance lastSeq, retrying the same seq until unlocked
+  let busySeqCalls = 0;
+  let busyClipCalls = 0;
+  t.mock.method(winShell, 'send', async (action) => {
+    if (action === 'get_clipboard_seq') {
+      busySeqCalls += 1;
+      return { ok: true, seq: busySeqCalls >= 2 ? 301 : 300 };
+    }
+    if (action === 'get_clipboard_files') {
+      busyClipCalls += 1;
+      if (busyClipCalls === 1) {
+        throw new Error('Clipboard is busy (locked by another application): Access is denied');
+      }
+      if (busyClipCalls === 2) {
+        throw new Error('Requested Clipboard operation did not succeed.');
+      }
+      return {
+        ok: true,
+        kind: 'image',
+        paths: ['C:\\snips\\pasted-after-busy.png'],
+        text: '',
+        truncated: false,
+      };
+    }
+    return { ok: true };
+  });
+  const afterBusy = await captureScreenClip('C:\\snips', { timeoutMs: 1000, pollMs: 10 });
+  assert.equal(afterBusy.ok, true);
+  assert.equal(afterBusy.kind, 'image');
+  assert.equal(afterBusy.path, 'C:\\snips\\pasted-after-busy.png');
+  assert.equal(busyClipCalls, 3, 'must retry reading same seq after transient Clipboard is busy errors');
+
+  // 7) Non-busy fatal clipboard errors (e.g. >32 MB image) still propagate immediately
+  let fatalSeqCalls = 0;
+  t.mock.method(winShell, 'send', async (action) => {
+    if (action === 'get_clipboard_seq') {
+      fatalSeqCalls += 1;
+      return { ok: true, seq: fatalSeqCalls >= 2 ? 401 : 400 };
+    }
+    if (action === 'get_clipboard_files') {
+      throw new Error('Clipboard image exceeds 32 MB limit');
+    }
+    return { ok: true };
+  });
+  await assert.rejects(
+    () => captureScreenClip('C:\\snips', { timeoutMs: 2000, pollMs: 10 }),
+    /32 MB 上限/
+  );
 });
 
 test('Batch 4C: detectFastSearchTools and runFastFileSearch (es->rg fallback, glob escaping, and real rg.exe)', async () => {

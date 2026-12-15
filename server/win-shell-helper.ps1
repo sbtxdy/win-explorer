@@ -2612,6 +2612,25 @@ function Open-ExplorerFolder([string]$folderPath) {
 $MaxClipboardImageBytes = 33554432
 $MaxClipboardImagePixels = [int64]67108864
 $MaxCopyImageFileBytes = 26214400
+$MaxClipboardTextChars = 65536
+
+function Limit-ClipboardText($text, [int]$maxChars = $MaxClipboardTextChars) {
+    if ($null -eq $text) {
+        return @{ text = ''; truncated = $false }
+    }
+    $s = [string]$text
+    if ($maxChars -le 0 -or $s.Length -le $maxChars) {
+        return @{ text = $s; truncated = $false }
+    }
+    $cut = $maxChars
+    if ($cut -gt 0 -and [char]::IsHighSurrogate($s[$cut - 1])) {
+        $cut--
+    }
+    return @{
+        text = $s.Substring(0, $cut)
+        truncated = $true
+    }
+}
 
 function Read-ClipboardPngBytes($dataObj) {
     if ($null -eq $dataObj) { return $null }
@@ -3284,9 +3303,7 @@ function Save-WinRtClipboardBitmap($content, [string]$saveDir) {
     }
 }
 
-function Get-WinRtClipboardHistory([int]$limit, [string]$saveDir, [string]$materializeId) {
-    if ($limit -le 0) { $limit = 12 }
-    if ($limit -gt 50) { $limit = 50 }
+function Get-WinRtClipboardHistorySource {
     try {
         Initialize-WinRtRuntime
         [void][Windows.ApplicationModel.DataTransfer.Clipboard, Windows.ApplicationModel.DataTransfer, ContentType=WindowsRuntime]
@@ -3296,39 +3313,64 @@ function Get-WinRtClipboardHistory([int]$limit, [string]$saveDir, [string]$mater
         [void][Windows.Storage.Streams.RandomAccessStreamReference, Windows.Storage.Streams, ContentType=WindowsRuntime]
         [void][Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType=WindowsRuntime]
     } catch {
-        return @{ enabled = $false; items = @(); materialized = $null }
+        return @{ enabled = $false; status = 'Unavailable'; items = $null; textFmt = ''; bmpFmt = '' }
     }
 
     $isEnabled = $false
     try {
         $isEnabled = [bool][Windows.ApplicationModel.DataTransfer.Clipboard]::IsHistoryEnabled()
     } catch {
-        return @{ enabled = $false; items = @(); materialized = $null }
+        return @{ enabled = $false; status = 'Unavailable'; items = $null; textFmt = ''; bmpFmt = '' }
     }
     if (-not $isEnabled) {
-        return @{ enabled = $false; items = @(); materialized = $null }
+        return @{ enabled = $false; status = 'ClipboardHistoryDisabled'; items = $null; textFmt = ''; bmpFmt = '' }
     }
 
     $histRes = Invoke-WinRtAsync ([Windows.ApplicationModel.DataTransfer.Clipboard]::GetHistoryItemsAsync()) ([Windows.ApplicationModel.DataTransfer.ClipboardHistoryItemsResult])
     if ($null -eq $histRes) {
-        return @{ enabled = $true; items = @(); materialized = $null }
+        return @{ enabled = $true; status = 'Empty'; items = $null; textFmt = ''; bmpFmt = '' }
     }
     $statusStr = [string]$histRes.Status
     if ($statusStr -ne 'Success') {
         return @{
             enabled = ($statusStr -ne 'ClipboardHistoryDisabled')
-            items = @()
-            materialized = $null
+            status = $statusStr
+            items = $null
+            textFmt = ''
+            bmpFmt = ''
         }
+    }
+    return @{
+        enabled = $true
+        status = 'Success'
+        items = $histRes.Items
+        textFmt = [Windows.ApplicationModel.DataTransfer.StandardDataFormats]::Text
+        bmpFmt = [Windows.ApplicationModel.DataTransfer.StandardDataFormats]::Bitmap
+    }
+}
+
+function Read-WinRtClipboardItemText($content) {
+    return (Invoke-WinRtAsync ($content.GetTextAsync()) ([string]))
+}
+
+function Get-WinRtClipboardHistory([int]$limit, [string]$saveDir, [string]$materializeId) {
+    if ($limit -le 0) { $limit = 12 }
+    if ($limit -gt 50) { $limit = 50 }
+    $source = Get-WinRtClipboardHistorySource
+    if ($null -eq $source -or -not [bool]$source.enabled) {
+        return @{ enabled = $false; items = @(); materialized = $null }
+    }
+    if ([string]$source.status -ne 'Success') {
+        return @{ enabled = $true; items = @(); materialized = $null }
     }
 
     $itemsOut = New-Object 'System.Collections.Generic.List[object]'
     $materialized = $null
     $wantMaterialize = -not [string]::IsNullOrWhiteSpace($materializeId)
-    $textFmt = [Windows.ApplicationModel.DataTransfer.StandardDataFormats]::Text
-    $bmpFmt = [Windows.ApplicationModel.DataTransfer.StandardDataFormats]::Bitmap
+    $textFmt = $source.textFmt
+    $bmpFmt = $source.bmpFmt
 
-    $allItems = $histRes.Items
+    $allItems = $source.items
     if ($null -ne $allItems) {
         foreach ($entry in $allItems) {
             if ($itemsOut.Count -ge $limit -and (-not $wantMaterialize -or $null -ne $materialized)) {
@@ -3345,20 +3387,33 @@ function Get-WinRtClipboardHistory([int]$limit, [string]$saveDir, [string]$mater
             $kind = 'other'
             $preview = ''
             $fullText = $null
+            $textTruncated = $false
             $hasText = $false
             $hasBmp = $false
             if ($null -ne $content) {
                 try { $hasText = [bool]$content.Contains($textFmt) } catch {}
                 try { $hasBmp = [bool]$content.Contains($bmpFmt) } catch {}
                 if ($hasText) {
+                    $rawText = $null
                     try {
-                        $fullText = Invoke-WinRtAsync ($content.GetTextAsync()) ([string])
+                        $rawText = Read-WinRtClipboardItemText $content
                     } catch {
-                        $fullText = $null
+                        $rawText = $null
                     }
-                    if ($null -ne $fullText -and (-not $hasBmp -or -not [string]::IsNullOrWhiteSpace($fullText))) {
-                        $kind = 'text'
-                        $preview = if ($fullText.Length -gt 240) { $fullText.Substring(0, 240) } else { $fullText }
+                    if ($null -ne $rawText) {
+                        if (-not $hasBmp -or -not [string]::IsNullOrWhiteSpace($rawText)) {
+                            $kind = 'text'
+                            $preview = (Limit-ClipboardText $rawText 240).text
+                        } elseif ($hasBmp) {
+                            $kind = 'image'
+                            $preview = '[Image]'
+                        }
+                        if ($isTarget) {
+                            $limited = Limit-ClipboardText $rawText $MaxClipboardTextChars
+                            $fullText = $limited.text
+                            $textTruncated = [bool]$limited.truncated
+                        }
+                        $rawText = $null
                     } elseif ($hasBmp) {
                         $kind = 'image'
                         $preview = '[Image]'
@@ -3380,12 +3435,12 @@ function Get-WinRtClipboardHistory([int]$limit, [string]$saveDir, [string]$mater
 
             if ($isTarget -and $null -eq $materialized) {
                 if ($kind -eq 'text' -and $null -ne $fullText) {
-                    $materialized = @{ id = $itemId; kind = 'text'; text = $fullText }
+                    $materialized = @{ id = $itemId; kind = 'text'; text = $fullText; truncated = $textTruncated }
                 } elseif ($hasBmp -and $null -ne $content) {
                     $savedPath = Save-WinRtClipboardBitmap $content $saveDir
                     $materialized = @{ id = $itemId; kind = 'image'; path = $savedPath }
                 } elseif ($hasText -and $null -ne $fullText) {
-                    $materialized = @{ id = $itemId; kind = 'text'; text = $fullText }
+                    $materialized = @{ id = $itemId; kind = 'text'; text = $fullText; truncated = $textTruncated }
                 }
             }
         }
@@ -4238,10 +4293,10 @@ while ($true) {
                     $img.Dispose()
                 }
             } elseif ($snapshot.kind -eq 'text') {
-                $maxTextLen = 65536
+                $limitedText = Limit-ClipboardText $snapshot.text $MaxClipboardTextChars
                 $result.kind = 'text'
-                $result.truncated = $snapshot.text.Length -gt $maxTextLen
-                $result.text = if ($result.truncated) { $snapshot.text.Substring(0, $maxTextLen) } else { $snapshot.text }
+                $result.truncated = [bool]$limitedText.truncated
+                $result.text = $limitedText.text
             }
             Write-JsonResponse $result
             continue

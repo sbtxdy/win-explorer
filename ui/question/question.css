@@ -1736,9 +1736,15 @@
 }
 
 .file-ql-meta {
+  min-width: 0;
+  flex: 0 1 auto;
+  font-family: var(--font-mono-ui);
   font-size: var(--fs-micro);
+  font-variant-numeric: tabular-nums;
   color: var(--text-tertiary);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .file-ql-head-tools {
@@ -1764,7 +1770,7 @@
 .file-ql-code {
   margin: 0;
   padding: var(--space-2) 0;
-  font-family: var(--font-mono);
+  font-family: var(--font-mono-ui);
   font-size: var(--fs-caption);
   line-height: 1.5;
   color: var(--text-primary);
@@ -1835,12 +1841,51 @@
 }
 
 .file-ql-foot {
-  justify-content: flex-end;
+  justify-content: space-between;
+}
+
+.file-ql-status {
+  flex: 1 1 180px;
+  min-width: 0;
+  font-size: var(--fs-caption);
+  letter-spacing: var(--ls-caption);
+  line-height: var(--lh-caption);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-info);
+  overflow-wrap: anywhere;
+  opacity: 1;
+  transition:
+    color var(--motion-dur-micro) var(--motion-ease-out),
+    opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
+}
+
+@starting-style {
+  .file-ql-status:not(:empty) {
+    opacity: 0;
+  }
+}
+
+.file-ql-status:empty {
+  flex: 0 0 0;
+  height: 0;
+  overflow: hidden;
+}
+
+.file-ql-status.is-error {
+  color: var(--text-danger);
 }
 
 .file-ql-actions {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
   gap: var(--space-1-5);
   flex-wrap: wrap;
+  max-width: 100%;
+  flex-shrink: 0;
+  margin-inline-start: auto;
+}
+
+.file-ql-actions .hdr-btn {
+  --icon-style-size: 13px;
 }

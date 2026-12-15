@@ -478,7 +478,7 @@ function bindToolbarEvents() {
       prefBaseline.delete(key);
       if (returned && typeof returned === 'object') {
         for (const [k, v] of Object.entries(returned)) {
-          if (k !== 'pinnedPaths' && (k === key || !prefBaseline.has(k))) {
+          if (k !== 'pinnedPaths' && k !== 'pinnedConversationIds' && (k === key || !prefBaseline.has(k))) {
             state.prefs[k] = v;
           }
         }
@@ -1442,7 +1442,9 @@ const handleBrowserVisibilityCheck = () => {
 rpc.onTeardown(() => {
   browserDisposed = true;
   browserConnectSeq += 1;
+  if (typeof cancelActiveSplitDrag === 'function') cancelActiveSplitDrag();
   clearQuickLookSyntaxHighlights();
+  window.removeEventListener('keydown', handleGlobalKeydown);
   window.removeEventListener('focus', handleBrowserFocusCheck);
   document.removeEventListener('visibilitychange', handleBrowserVisibilityCheck);
 });

@@ -63,6 +63,7 @@ let lightboxReqSeq = 0;
 let lightboxCloseSeq = 0;
 let lightboxClosing = false;
 let lightboxStatusTimer = null;
+let fileQlStatusTimer = null;
 let lightboxZoomPan = null;
 let fileQlReqSeq = 0;
 let textareaPasteFallbackTimer = null;
@@ -156,6 +157,7 @@ const elBtnFileQlTabContent = document.getElementById('btn-file-ql-tab-content')
 const elBtnFileQlTabDiff = document.getElementById('btn-file-ql-tab-diff');
 const elBtnFileQlClose = document.getElementById('btn-file-ql-close');
 const elFileQlBody = document.getElementById('file-ql-body');
+const elFileQlStatus = document.getElementById('file-ql-status');
 const elBtnFileQlPreview = document.getElementById('btn-file-ql-preview');
 const elBtnFileQlBrowser = document.getElementById('btn-file-ql-browser');
 const elBtnFileQlReveal = document.getElementById('btn-file-ql-reveal');
@@ -191,19 +193,45 @@ function showLightboxStatus(text, isError = false) {
   lightboxStatusTimer = setTimeout(clearLightboxStatus, 3200);
 }
 
+function clearFileQlStatus() {
+  clearTimeout(fileQlStatusTimer);
+  fileQlStatusTimer = null;
+  if (!elFileQlStatus) return;
+  elFileQlStatus.textContent = '';
+  elFileQlStatus.title = '';
+  elFileQlStatus.className = 'file-ql-status';
+}
+
+function showFileQlStatus(text, isError = false, options = undefined) {
+  if (!elFileQlStatus) {
+    showStatus(text, isError, options);
+    return;
+  }
+  const hasAriaNotify = typeof document.ariaNotify === 'function';
+  elFileQlStatus.setAttribute('aria-live', hasAriaNotify ? 'off' : 'polite');
+  elFileQlStatus.textContent = text;
+  elFileQlStatus.title = text;
+  elFileQlStatus.className = isError ? 'file-ql-status is-error' : 'file-ql-status';
+  if (hasAriaNotify) announceAria(text, isError);
+  clearTimeout(fileQlStatusTimer);
+  const duration = Number.isFinite(options?.duration) && options.duration > 0
+    ? options.duration
+    : (isError ? 4500 : 3200);
+  fileQlStatusTimer = options?.persist ? null : setTimeout(clearFileQlStatus, duration);
+}
+
 function notifyActionStatus(text, isError = false, options = undefined) {
   if (elLightbox.open) {
     showLightboxStatus(text, isError);
-  } else if (elFileQuickLook && elFileQuickLook.open && elFileQlMeta) {
-    elFileQlMeta.textContent = text;
-    elFileQlMeta.title = text;
-    announceAria(text, isError);
+  } else if (elFileQuickLook && elFileQuickLook.open) {
+    showFileQlStatus(text, isError, options);
   } else {
     showStatus(text, isError, options);
   }
 }
 notifyActionStatus.clear = () => {
   if (elLightbox.open) clearLightboxStatus();
+  else if (elFileQuickLook && elFileQuickLook.open) clearFileQlStatus();
   else if (typeof showStatus.clear === 'function') showStatus.clear();
 };
 
@@ -331,6 +359,7 @@ rpc.onTeardown(() => {
   cancelDraftSave();
   showStatus.clear();
   clearLightboxStatus();
+  clearFileQlStatus();
   clearTextareaPasteFallbackTimer();
   clearGlobalPasteFallbackTimer();
   if (lightboxZoomPan) {
@@ -1137,6 +1166,7 @@ function hydratePersistedState(cardId) {
 function applyPayload(sc, { skipHydrate = false } = {}) {
   if (!sc || typeof sc !== 'object' || !sc.card) return;
   cancelDraftSave();
+  clearFileQlStatus();
   state.unsavedReceipt = null;
   state.hasUserEdited = false;
   state.invalidQuestionIds.clear();
@@ -1228,7 +1258,7 @@ function looksLikeLocalPathText(rawText) {
   if (typeof rawText !== 'string' || !rawText.trim()) return false;
   const lines = rawText.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   if (lines.length === 0 || lines.length > 15) return false;
-  const re = /^(?:["']?)(?:[a-zA-Z]:[\\/]|file:\/\/|\/[a-zA-Z](?:\/|$)|~[\\/])/i;
+  const re = /^(?:["']?)(?:[a-zA-Z]:[\\/]|file:\/\/|\/[a-zA-Z](?:\/|$)|\/mnt\/[a-zA-Z](?:\/|$)|~[\\/]|(?:\\\\|\/\/)wsl(?:\.localhost|\$)[\\/])/i;
   return lines.every((line) => re.test(line));
 }
 

@@ -1529,3 +1529,92 @@ test('Batch 3 UX tail: ZIP+copy, clipboard image paste, same-dir revealMany, and
   assert.equal(envNoLink.elements.get('toast').querySelector('.toast-action'), null);
   assert.match(envNoLink.elements.get('toast').textContent, /新开后台对话/);
 });
+
+test('browser blocks trashing files on optical drives (光驱 / cdrom) while allowing fixed drives (P2-15)', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  const roots = [
+    { label: 'D:', path: 'D:\\', category: 'drive', badge: '磁盘', driveType: 'fixed' },
+    { label: 'E: Win11_ISO', path: 'E:\\', category: 'drive', badge: '光驱' },
+    { label: 'F: DVD', path: 'F:\\', category: 'drive', driveType: 'cdrom' },
+  ];
+
+  // 1) Optical drive identified by Chinese badge '光驱' must block recycle on batch bar & Delete shortcut.
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'E:\\sources',
+      parentPath: 'E:\\',
+      breadcrumbs: [{ name: 'E:\\', path: 'E:\\' }, { name: 'sources', path: 'E:\\sources' }],
+      entries: [
+        { name: 'boot.wim', path: 'E:\\sources\\boot.wim', isDirectory: false, size: 1024, mtimeMs: 100, ext: '.wim' },
+        { name: 'install.esd', path: 'E:\\sources\\install.esd', isDirectory: false, size: 2048, mtimeMs: 101, ext: '.esd' },
+      ],
+      totalCount: 2,
+      truncated: false,
+    },
+    roots,
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  await flush();
+
+  const opticalRows = el('list-container').querySelectorAll('.file-row');
+  opticalRows[0].dispatch('click');
+  opticalRows[1].dispatch('click', { shiftKey: true });
+  assert.equal(el('batch-bar').style.display, 'flex');
+  assert.equal(el('btn-batch-trash').disabled, true, '光驱 drive must disable batch trash button');
+  assert.match(el('btn-batch-trash').title, /非本地固定磁盘不支持安全移入回收站/);
+
+  const trashBefore = env.posted.filter((m) => m.params?.name === 'trash_entries').length;
+  env.emitWindowEvent('keydown', { key: 'Delete', target: el('list-container'), preventDefault() {} });
+  assert.equal(el('action-dialog').open, false, 'optical drive must never open recycle confirmation dialog');
+  assert.match(el('toast').textContent, /非本地固定磁盘不支持安全移入回收站/);
+  assert.equal(env.posted.filter((m) => m.params?.name === 'trash_entries').length, trashBefore);
+
+  // 2) Optical drive identified by driveType: 'cdrom' (without Chinese badge) is also blocked.
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'F:\\disc',
+      parentPath: 'F:\\',
+      breadcrumbs: [{ name: 'F:\\', path: 'F:\\' }, { name: 'disc', path: 'F:\\disc' }],
+      entries: [
+        { name: 'track01.wav', path: 'F:\\disc\\track01.wav', isDirectory: false, size: 512, mtimeMs: 100, ext: '.wav' },
+      ],
+      totalCount: 1,
+      truncated: false,
+    },
+    roots,
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  await flush();
+  el('list-container').querySelectorAll('.file-row')[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: 'Delete', target: el('list-container'), preventDefault() {} });
+  assert.equal(el('action-dialog').open, false, 'cdrom driveType must never open recycle confirmation dialog');
+  assert.match(el('toast').textContent, /非本地固定磁盘不支持安全移入回收站/);
+
+  // 3) Fixed drive D:\ continues to allow opening the recycle confirmation dialog.
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\work',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'work', path: 'D:\\work' }],
+      entries: [
+        { name: 'draft.txt', path: 'D:\\work\\draft.txt', isDirectory: false, size: 128, mtimeMs: 100, ext: '.txt' },
+      ],
+      totalCount: 1,
+      truncated: false,
+    },
+    roots,
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  await flush();
+  el('list-container').querySelectorAll('.file-row')[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: 'Delete', target: el('list-container'), preventDefault() {} });
+  assert.equal(el('action-dialog').open, true, 'fixed drive must still allow opening recycle confirmation dialog');
+  el('btn-action-cancel').click();
+});

@@ -608,6 +608,8 @@ export function formatAnswerMessage(
   return lines.join('\n');
 }
 
+const PASTED_IMAGE_FILENAME_RE = /^(?:clipboard|pasted)-.*\.png$/i;
+
 function scanPastedImages(imageDir, keepPaths = [], { minAgeMs = 0, nowMs = Date.now() } = {}) {
   if (!imageDir) return [];
   const keepKeys = new Set();
@@ -622,7 +624,7 @@ function scanPastedImages(imageDir, keepPaths = [], { minAgeMs = 0, nowMs = Date
   }
   const files = [];
   for (const ent of entries) {
-    if (!ent.isFile() || !/^clipboard-.*\.png$/i.test(ent.name)) continue;
+    if (!ent.isFile() || !PASTED_IMAGE_FILENAME_RE.test(ent.name)) continue;
     const full = path.join(imageDir, ent.name);
     try {
       const st = fs.statSync(full);

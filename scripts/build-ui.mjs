@@ -249,8 +249,32 @@ function isCssIdentChar(ch) {
   return Boolean(ch) && /[A-Za-z0-9_-]/.test(ch);
 }
 
-const CSS_COMMENT_LEFT_RE = /[A-Za-z0-9_%)'"-]/;
-const CSS_COMMENT_RIGHT_RE = /[A-Za-z0-9_#"'-]/;
+const CSS_COMMENT_LEFT_RE = /[A-Za-z0-9_%)'"+-]|[^\x00-\x7f]/;
+const CSS_COMMENT_RIGHT_RE = /[A-Za-z0-9_#"'-]|[^\x00-\x7f]/;
+
+function isCssAsciiDigit(ch) {
+  return ch >= '0' && ch <= '9';
+}
+
+function needsCssCommentSpace(prevChar, src, nextIdx) {
+  const nextChar = nextIdx < src.length ? src[nextIdx] : '';
+  if (!prevChar || !nextChar) return false;
+  if (prevChar === '/' && nextChar === '*') return true;
+  if (prevChar === '.' && isCssAsciiDigit(nextChar)) return true;
+  if (!CSS_COMMENT_LEFT_RE.test(prevChar)) return false;
+  if (CSS_COMMENT_RIGHT_RE.test(nextChar)) return true;
+  // Leading-dot number/dimension (e.g. `0/*c*/.5rem`), without turning `div/*c*/.cls` into a descendant selector.
+  if (nextChar === '.' && isCssAsciiDigit(src[nextIdx + 1] || '')) return true;
+  // Leading-plus number/dimension (e.g. `0/*c*/+1px`, `1e/*c*/+.5`), without adding space in `div/*c*/+p`.
+  if (
+    nextChar === '+' &&
+    (isCssAsciiDigit(src[nextIdx + 1] || '') ||
+      (src[nextIdx + 1] === '.' && isCssAsciiDigit(src[nextIdx + 2] || '')))
+  ) {
+    return true;
+  }
+  return false;
+}
 
 export function minifyCss(css) {
   const src = String(css).replace(/\r\n/g, '\n');
@@ -270,8 +294,7 @@ export function minifyCss(css) {
         const prevChar = prevTok.value[prevTok.value.length - 1];
         let nextIdx = i;
         while (nextIdx < len && /\s/.test(src[nextIdx])) nextIdx += 1;
-        const nextChar = nextIdx < len ? src[nextIdx] : '';
-        if (CSS_COMMENT_LEFT_RE.test(prevChar) && CSS_COMMENT_RIGHT_RE.test(nextChar)) {
+        if (needsCssCommentSpace(prevChar, src, nextIdx)) {
           tokens.push({ type: 'ws', value: ' ' });
         }
       }
@@ -1101,6 +1124,9 @@ const REQUIRED_BLOCK_PLACEHOLDERS = [
 ];
 const KNOWN_BLOCK_PLACEHOLDERS = new Set(REQUIRED_BLOCK_PLACEHOLDERS);
 
+const CLOSING_STYLE_TAG_RE = /<\/style(?=[\s/>]|$)/i;
+const CLOSING_SCRIPT_TAG_RE = /<\/script(?=[\s/>]|$)/i;
+
 export function assembleHtml({
   template,
   sharedCss,
@@ -1129,12 +1155,12 @@ export function assembleHtml({
   validateSharedExports(sharedEntries, pageEntries, template);
 
   for (const { relPath: cssRel, css: cssText } of [...sharedCssEntries, ...pageCssEntries]) {
-    if (/<\/style(?=[\s/>])/i.test(cssText)) {
+    if (CLOSING_STYLE_TAG_RE.test(cssText)) {
       throw new Error(`${cssRel}: CSS asset must not contain closing </style> tag`);
     }
   }
   for (const { relPath, code } of allEntries) {
-    if (/<\/script(?=[\s/>])/i.test(code)) {
+    if (CLOSING_SCRIPT_TAG_RE.test(code)) {
       throw new Error(`${relPath}: JS asset must not contain closing </script> tag`);
     }
   }
@@ -1145,27 +1171,62 @@ export function assembleHtml({
     }
   }
 
-  const sharedCssText = minify
-    ? sharedCssEntries.map((e) => minifyCss(e.css)).filter(Boolean).join('\n')
-    : sharedCssEntries.map((e) => e.css).filter(Boolean).join('\n\n');
-  const pageCssText = minify
-    ? pageCssEntries.map((e) => minifyCss(e.css)).filter(Boolean).join('\n')
-    : pageCssEntries.map((e) => e.css).filter(Boolean).join('\n\n');
+  const processedSharedCss = sharedCssEntries.map((e) => {
+    const out = minify ? minifyCss(e.css) : e.css;
+    if (minify && CLOSING_STYLE_TAG_RE.test(out)) {
+      throw new Error(`${e.relPath}: minified CSS asset must not contain closing </style> tag`);
+    }
+    return out;
+  });
+  const processedPageCss = pageCssEntries.map((e) => {
+    const out = minify ? minifyCss(e.css) : e.css;
+    if (minify && CLOSING_STYLE_TAG_RE.test(out)) {
+      throw new Error(`${e.relPath}: minified CSS asset must not contain closing </style> tag`);
+    }
+    return out;
+  });
+  const processedSharedJs = sharedEntries.map(({ relPath, code }) => {
+    const out = minify ? minifyJs(code) : code;
+    if (minify && CLOSING_SCRIPT_TAG_RE.test(out)) {
+      throw new Error(`${relPath}: minified JS asset must not contain closing </script> tag`);
+    }
+    return { relPath, code: out };
+  });
+  const processedPageJs = pageEntries.map(({ relPath, code }) => {
+    const out = minify ? minifyJs(code) : code;
+    if (minify && CLOSING_SCRIPT_TAG_RE.test(out)) {
+      throw new Error(`${relPath}: minified JS asset must not contain closing </script> tag`);
+    }
+    return { relPath, code: out };
+  });
+
+  const sharedCssText = processedSharedCss.filter(Boolean).join(minify ? '\n' : '\n\n');
+  const pageCssText = processedPageCss.filter(Boolean).join(minify ? '\n' : '\n\n');
   const sharedJsText = minify
-    ? sharedEntries.map(({ code }) => `(function () {\n${minifyJs(code)}\n})();`).join('\n')
-    : sharedEntries.map(({ relPath, code }) => wrapIife(relPath, code)).join('\n\n');
+    ? processedSharedJs.map(({ code }) => `(function () {\n${code}\n})();`).join('\n')
+    : processedSharedJs.map(({ relPath, code }) => wrapIife(relPath, code)).join('\n\n');
   const pageJsJoined = minify
-    ? pageEntries.map(({ code }) => minifyJs(code)).filter(Boolean).join('\n')
-    : pageEntries.map(({ relPath, code }) => `// --- ${relPath} ---\n${code}`).join('\n\n');
+    ? processedPageJs.map(({ code }) => code).filter(Boolean).join('\n')
+    : processedPageJs.map(({ relPath, code }) => `// --- ${relPath} ---\n${code}`).join('\n\n');
   const pageJsText = `(function () {\n${pageJsJoined}\n})();`;
   const templateHtml = minify ? minifyHtmlTemplate(rawTemplateHtml) : rawTemplateHtml;
 
   const replaceVersion = (text) => text.replace(/__APP_VERSION__/g, () => version);
+  const inlinedSharedCss = replaceVersion(sharedCssText);
+  const inlinedPageCss = replaceVersion(pageCssText);
+  const inlinedSharedJs = replaceVersion(sharedJsText);
+  const inlinedPageJs = replaceVersion(pageJsText);
+  if (CLOSING_STYLE_TAG_RE.test(inlinedSharedCss) || CLOSING_STYLE_TAG_RE.test(inlinedPageCss)) {
+    throw new Error(`${template}: inlined CSS must not contain closing </style> tag`);
+  }
+  if (CLOSING_SCRIPT_TAG_RE.test(inlinedSharedJs) || CLOSING_SCRIPT_TAG_RE.test(inlinedPageJs)) {
+    throw new Error(`${template}: inlined JS must not contain closing </script> tag`);
+  }
   const placeholderValues = {
-    '/*__SHARED_CSS__*/': replaceVersion(sharedCssText),
-    '/*__PAGE_CSS__*/': replaceVersion(pageCssText),
-    '/*__SHARED_JS__*/': replaceVersion(sharedJsText),
-    '/*__PAGE_JS__*/': replaceVersion(pageJsText),
+    '/*__SHARED_CSS__*/': inlinedSharedCss,
+    '/*__PAGE_CSS__*/': inlinedPageCss,
+    '/*__SHARED_JS__*/': inlinedSharedJs,
+    '/*__PAGE_JS__*/': inlinedPageJs,
     '__APP_VERSION__': version,
   };
   const seen = new Set();

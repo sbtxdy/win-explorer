@@ -11,6 +11,7 @@ import {
   createSessionPastedImagesTracker,
   formatAnswerMessage,
   getSessionPastedImages,
+  inspectPastedImagesCache,
   normalizeQuestionCardInput,
   prunePastedImages,
   resolveFileList,
@@ -1299,4 +1300,106 @@ test('createQuestionStore loads legacy question-answers.json with editReferenceP
   const draftTool = QUESTION_TOOLS.find((tool) => tool.schema.name === 'save_question_draft');
   assert.ok(draftTool);
   assert.equal('editOnly' in draftTool.schema.inputSchema.properties, false);
+});
+
+test('inspectPastedImagesCache and prunePastedImages include pasted-*.png alongside clipboard-*.png while protecting referenced/recent files (P2-2)', (t) => {
+  const dir = useTempDir(t, 'win-explorer-pasted-cache-');
+  const imgDir = path.join(dir, 'pasted-images');
+  fs.mkdirSync(imgDir);
+
+  const nowMs = Date.now();
+  const oldTime = new Date(nowMs - 30 * 24 * 3600 * 1000);
+  const recentTime = new Date(nowMs - 2 * 60 * 1000); // within 10m grace
+
+  const clipKept = path.join(imgDir, 'clipboard-abcdef012345.png');
+  const clipExpired = path.join(imgDir, 'clipboard-111111222222.png');
+  const pastedKept = path.join(imgDir, 'pasted-20260101-120000.png');
+  const pastedExpired = path.join(imgDir, 'pasted-20260101-120001-2.png');
+  const pastedUpperExpired = path.join(imgDir, 'PASTED-20260101-120002.PNG');
+  const pastedRecent = path.join(imgDir, 'pasted-20261215-160000.png');
+
+  // Unrelated files & temp files must never be counted or deleted.
+  const unrelatedTxt = path.join(imgDir, 'notes.txt');
+  const unrelatedPng = path.join(imgDir, 'other.png');
+  const noHyphenPng = path.join(imgDir, 'pasted.png');
+  const tempFile = path.join(imgDir, '.win-explorer-12345678.png.tmp');
+
+  fs.writeFileSync(clipKept, 'a'.repeat(100), 'utf8');
+  fs.writeFileSync(clipExpired, 'b'.repeat(200), 'utf8');
+  fs.writeFileSync(pastedKept, 'c'.repeat(300), 'utf8');
+  fs.writeFileSync(pastedExpired, 'd'.repeat(400), 'utf8');
+  fs.writeFileSync(pastedUpperExpired, 'e'.repeat(500), 'utf8');
+  fs.writeFileSync(pastedRecent, 'f'.repeat(600), 'utf8');
+  fs.writeFileSync(unrelatedTxt, 'txt', 'utf8');
+  fs.writeFileSync(unrelatedPng, 'png', 'utf8');
+  fs.writeFileSync(noHyphenPng, 'no-hyphen', 'utf8');
+  fs.writeFileSync(tempFile, 'tmp', 'utf8');
+
+  for (const p of [clipKept, clipExpired, pastedKept, pastedExpired, pastedUpperExpired]) {
+    fs.utimesSync(p, oldTime, oldTime);
+  }
+  fs.utimesSync(pastedRecent, recentTime, recentTime);
+
+  const keepPaths = [clipKept, pastedKept];
+  const minAgeMs = 10 * 60 * 1000;
+
+  // 1) inspectPastedImagesCache counts both clipboard-*.png and pasted-*.png accurately.
+  const statsBefore = inspectPastedImagesCache(imgDir, { keepPaths, minAgeMs, nowMs });
+  assert.equal(statsBefore.totalCount, 6);
+  assert.equal(statsBefore.totalBytes, 100 + 200 + 300 + 400 + 500 + 600);
+  assert.equal(statsBefore.unreferencedCount, 3);
+  assert.equal(statsBefore.unreferencedBytes, 200 + 400 + 500);
+
+  // 2) prunePastedImages deletes unreferenced expired clipboard-*.png & pasted-*.png, keeps referenced, recent, and unrelated files.
+  const pruneRes = prunePastedImages(imgDir, {
+    maxFiles: 10,
+    maxAgeMs: 14 * 24 * 3600 * 1000,
+    minAgeMs,
+    keepPaths,
+    nowMs,
+  });
+  assert.equal(pruneRes.removed, 3);
+  assert.equal(pruneRes.kept, 3);
+  assert.equal(pruneRes.freedBytes, 200 + 400 + 500);
+
+  assert.equal(fs.existsSync(clipKept), true);
+  assert.equal(fs.existsSync(pastedKept), true);
+  assert.equal(fs.existsSync(pastedRecent), true);
+  assert.equal(fs.existsSync(clipExpired), false);
+  assert.equal(fs.existsSync(pastedExpired), false);
+  assert.equal(fs.existsSync(pastedUpperExpired), false);
+
+  assert.equal(fs.existsSync(unrelatedTxt), true);
+  assert.equal(fs.existsSync(unrelatedPng), true);
+  assert.equal(fs.existsSync(noHyphenPng), true);
+  assert.equal(fs.existsSync(tempFile), true);
+
+  // 3) Over-cap eviction (maxFiles: 1, maxAgeMs: 0) prunes unreferenced pasted-*.png even when not expired by age.
+  const extraPasted1 = path.join(imgDir, 'pasted-20261215-150000.png');
+  const extraPasted2 = path.join(imgDir, 'pasted-20261215-150001.png');
+  fs.writeFileSync(extraPasted1, 'x'.repeat(50), 'utf8');
+  fs.writeFileSync(extraPasted2, 'y'.repeat(60), 'utf8');
+  const olderOk = new Date(nowMs - 20 * 60 * 1000);
+  const newerOk = new Date(nowMs - 15 * 60 * 1000);
+  fs.utimesSync(extraPasted1, olderOk, olderOk);
+  fs.utimesSync(extraPasted2, newerOk, newerOk);
+
+  const capRes = prunePastedImages(imgDir, {
+    maxFiles: 0,
+    maxAgeMs: 0,
+    minAgeMs,
+    keepPaths,
+    nowMs,
+  });
+  assert.equal(capRes.removed, 2);
+  assert.equal(capRes.freedBytes, 110);
+  assert.equal(fs.existsSync(extraPasted1), false);
+  assert.equal(fs.existsSync(extraPasted2), false);
+  assert.equal(fs.existsSync(pastedKept), true);
+  assert.equal(fs.existsSync(pastedRecent), true);
+
+  const statsAfter = inspectPastedImagesCache(imgDir, { keepPaths, minAgeMs, nowMs });
+  assert.equal(statsAfter.totalCount, 3);
+  assert.equal(statsAfter.unreferencedCount, 0);
+  assert.equal(statsAfter.unreferencedBytes, 0);
 });

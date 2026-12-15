@@ -1390,3 +1390,107 @@ test('inline lightbox renders .svg via svgDataUrl, hides copy-image on .svg/.web
   assert.equal(lbCopyImgBtn.style.display, '', '.png inline lightbox must show copy-image button');
   el('btn-inline-lb-close').click();
 });
+
+test('inline image lightbox routes success and error feedback to #inline-lb-status instead of occluded #status-bar and clears on timer/close (P2-20)', async () => {
+  const { env, timers } = createTimedPageSandbox('inline');
+  const el = (id) => env.elements.get(id);
+  const ariaNotes = [];
+  env.sandbox.document.ariaNotify = (text, opts) => ariaNotes.push({ text, priority: opts?.priority });
+
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  const items = [
+    {
+      name: 'diagram.png',
+      path: 'D:\\repo\\diagram.png',
+      exists: true,
+      isDirectory: false,
+      size: 4096,
+      ext: '.png',
+      fileUri: 'file:///D:/repo/diagram.png',
+    },
+  ];
+  emitToolResult(env, { title: '灯箱反馈测试', sourceDir: 'D:\\repo', maxVisible: 5, items });
+
+  const statusBar = el('status-bar');
+  const lbStatus = el('inline-lb-status');
+  assert.ok(lbStatus, 'inline lightbox must expose #inline-lb-status');
+  assert.equal(lbStatus.getAttribute('role'), 'status');
+  assert.equal(lbStatus.textContent, '');
+
+  // Open lightbox.
+  el('list').querySelector('.row-thumb-btn').click();
+  assert.equal(el('inline-img-lightbox').open, true);
+  const previewReq = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  if (previewReq) {
+    reply(env, previewReq.id, {
+      structuredContent: { preview: { kind: 'image', dataUrl: 'data:image/png;base64,AA==', width: 640, height: 480 } },
+    });
+    await flush();
+  }
+
+  // 1) Success action inside lightbox renders into #inline-lb-status, NOT occluded #status-bar.
+  el('btn-inline-lb-reveal').click();
+  const revealReq = env.posted.findLast((m) => m.params?.name === 'reveal_in_explorer');
+  assert.ok(revealReq);
+  reply(env, revealReq.id, { structuredContent: { ok: true } });
+  await flush();
+
+  assert.match(lbStatus.textContent, /已在资源管理器中定位：diagram\.png/);
+  assert.equal(lbStatus.classList.contains('is-error'), false);
+  assert.equal(lbStatus.getAttribute('aria-live'), 'off');
+  assert.equal(ariaNotes.at(-1)?.priority, 'normal');
+  assert.equal(statusBar.classList.contains('show'), false, 'lightbox action must not write into occluded #status-bar');
+  assert.equal(statusBar.textContent, '');
+
+  const okTimer = timers.findLast((t) => t.ms === 3200 && !t.cleared);
+  assert.ok(okTimer, 'normal lightbox status must schedule 3200ms auto-clear timer');
+  okTimer.fn();
+  assert.equal(lbStatus.textContent, '');
+  assert.equal(lbStatus.title, '');
+
+  // 2) Error action inside lightbox renders into #inline-lb-status with .is-error and 4500ms auto-clear.
+  el('btn-inline-lb-open').click();
+  const openReq = env.posted.findLast((m) => m.params?.name === 'open_in_system');
+  assert.ok(openReq);
+  reply(env, openReq.id, { isError: true, content: [{ type: 'text', text: '找不到关联程序' }] });
+  await flush();
+
+  assert.match(lbStatus.textContent, /找不到关联程序/);
+  assert.equal(lbStatus.classList.contains('is-error'), true);
+  assert.equal(ariaNotes.at(-1)?.priority, 'high');
+  assert.equal(statusBar.classList.contains('show'), false);
+
+  const errTimer = timers.findLast((t) => t.ms === 4500 && !t.cleared);
+  assert.ok(errTimer, 'error lightbox status must schedule 4500ms auto-clear timer');
+  errTimer.fn();
+  assert.equal(lbStatus.textContent, '');
+  assert.equal(lbStatus.classList.contains('is-error'), false);
+
+  // 3) Copy path inside lightbox shows feedback in #inline-lb-status, and closing lightbox clears it immediately.
+  el('btn-inline-lb-copy').click();
+  const copyReq = env.posted.findLast((m) => m.params?.name === 'copy_text_to_clipboard');
+  if (copyReq) {
+    reply(env, copyReq.id, { structuredContent: { ok: true } });
+  }
+  await flush();
+  assert.match(lbStatus.textContent, /已复制完整路径/);
+  assert.equal(statusBar.classList.contains('show'), false);
+
+  el('btn-inline-lb-close').click();
+  assert.equal(el('inline-img-lightbox').open, false);
+  assert.equal(lbStatus.textContent, '', 'closing inline lightbox must clear #inline-lb-status');
+  assert.equal(lbStatus.classList.contains('is-error'), false);
+
+  // 4) After closing lightbox, main list actions still route back to #status-bar.
+  el('btn-copy-all').click();
+  const copyAllReq = env.posted.findLast((m) => m.params?.name === 'copy_text_to_clipboard');
+  if (copyAllReq) {
+    reply(env, copyAllReq.id, { structuredContent: { ok: true } });
+  }
+  await flush();
+  assert.equal(statusBar.classList.contains('show'), true);
+  assert.match(statusBar.textContent, /已复制 1 条完整路径/);
+  assert.equal(lbStatus.textContent, '');
+});

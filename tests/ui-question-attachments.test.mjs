@@ -1659,3 +1659,386 @@ test('question #file-quicklook blocks digit/Ctrl+Enter/paste shortcuts and light
 
   el('btn-lightbox-close').click();
 });
+
+test('question clipboard history image insert preserves singular materialized.item metadata such as fileUri and size (P2-17)', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { message: {}, updateModelContext: {}, openFile: {} });
+  await flush();
+
+  emitToolResult(env, {
+    card: {
+      cardId: 'qcard_cliphist_item_meta_01',
+      title: '剪贴板历史单数 item 元数据回归',
+      files: [],
+      questions: [{ id: 'q1', prompt: '补充截图', type: 'text' }],
+    },
+    submission: null,
+  });
+  const initReq = env.posted.findLast((m) => m.params?.name === 'get_question_state');
+  if (initReq) {
+    reply(env, initReq.id, { structuredContent: { submission: null } });
+    await flush();
+  }
+
+  const qBody = el('q-body');
+  const clipHistBtn = qBody.querySelector('.q-cliphist-btn');
+  clipHistBtn.click();
+  const listReq = env.posted.findLast((m) => m.params?.name === 'get_clipboard_history');
+  reply(env, listReq.id, {
+    structuredContent: {
+      ok: true,
+      enabled: true,
+      items: [{ id: 'clip-img-singular', timestampMs: Date.now() - 5000, kind: 'image', preview: '截图 1024×768' }],
+      materialized: null,
+    },
+  });
+  await flush();
+
+  qBody.querySelector('.q-cliphist-item').click();
+  const matReq = env.posted.findLast((m) => m.params?.name === 'get_clipboard_history');
+  assert.equal(matReq?.params?.arguments?.materializeId, 'clip-img-singular');
+  const expectedUri = 'file:///C:/Users/demo/AppData/Local/Temp/pasted-20260416.png';
+  reply(env, matReq.id, {
+    structuredContent: {
+      ok: true,
+      enabled: true,
+      items: [],
+      materialized: {
+        kind: 'image',
+        path: 'C:\\Users\\demo\\AppData\\Local\\Temp\\pasted-20260416.png',
+        thumbDataUrl: 'data:image/png;base64,OUTER_THUMB==',
+        item: {
+          name: 'pasted-20260416.png',
+          path: 'C:\\Users\\demo\\AppData\\Local\\Temp\\pasted-20260416.png',
+          parentDir: 'C:\\Users\\demo\\AppData\\Local\\Temp',
+          parentExists: true,
+          ext: '.png',
+          size: 12390,
+          mtimeMs: 1713250000000,
+          exists: true,
+          isDirectory: false,
+          fileUri: expectedUri,
+        },
+      },
+    },
+  });
+  await flush();
+
+  const chips = el('q-questions').querySelectorAll('.file-chip');
+  assert.equal(chips.length, 1);
+  assert.ok(chips[0].textContent.includes('pasted-20260416.png'));
+
+  // Opening lightbox on the inserted image must expose 侧栏预览 (requires fileUri) and show file size (12.1 KB) immediately.
+  chips[0].querySelector('.file-chip-thumb-btn').click();
+  assert.equal(el('img-lightbox').open, true);
+  assert.equal(el('btn-lightbox-preview').style.display, 'inline-flex', 'singular materialized.item.fileUri must enable 侧栏预览');
+  assert.equal(el('img-lightbox-meta').textContent, '12.1 KB', 'singular materialized.item.size must be preserved');
+  assert.equal(el('img-lightbox-img').src, 'data:image/png;base64,OUTER_THUMB==', 'outer thumbDataUrl must still seed preview when item omits thumbDataUrl');
+
+  el('btn-lightbox-preview').click();
+  const auxPreviewReq = env.posted.findLast((m) => m.method === 'com.google.antigravity/toggle-aux-pane');
+  assert.ok(auxPreviewReq, 'clicking 侧栏预览 must send com.google.antigravity/toggle-aux-pane');
+  assert.equal(auxPreviewReq.params.tabType, 'fileView');
+  assert.equal(auxPreviewReq.params.uri, expectedUri);
+  reply(env, auxPreviewReq.id, {});
+  await flush();
+
+  el('btn-lightbox-close').click();
+
+  // Plural materialized.items shape must also preserve fileUri and size metadata.
+  clipHistBtn.click();
+  const listReq2 = env.posted.findLast((m) => m.params?.name === 'get_clipboard_history');
+  reply(env, listReq2.id, {
+    structuredContent: {
+      ok: true,
+      enabled: true,
+      items: [{ id: 'clip-img-plural', timestampMs: Date.now() - 2000, kind: 'image', preview: '截图 640×480' }],
+      materialized: null,
+    },
+  });
+  await flush();
+
+  qBody.querySelector('.q-cliphist-item').click();
+  const matReq2 = env.posted.findLast((m) => m.params?.name === 'get_clipboard_history');
+  const pluralUri = 'file:///C:/Users/demo/AppData/Local/Temp/pasted-plural.png';
+  reply(env, matReq2.id, {
+    structuredContent: {
+      ok: true,
+      enabled: true,
+      items: [],
+      materialized: {
+        kind: 'image',
+        items: [
+          {
+            name: 'pasted-plural.png',
+            path: 'C:\\Users\\demo\\AppData\\Local\\Temp\\pasted-plural.png',
+            ext: '.png',
+            size: 2048,
+            exists: true,
+            isDirectory: false,
+            fileUri: pluralUri,
+            thumbDataUrl: 'data:image/png;base64,PLURAL_THUMB==',
+          },
+        ],
+      },
+    },
+  });
+  await flush();
+
+  const chips2 = el('q-questions').querySelectorAll('.file-chip');
+  assert.equal(chips2.length, 2);
+  chips2[1].querySelector('.file-chip-thumb-btn').click();
+  assert.equal(el('img-lightbox').open, true);
+  assert.equal(el('btn-lightbox-preview').style.display, 'inline-flex');
+  assert.equal(el('img-lightbox-meta').textContent, '2.0 KB');
+  el('btn-lightbox-close').click();
+});
+
+test('question paste path detection recognizes WSL2 paths without false-positiving prose or non-WSL UNC (P2-18)', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { message: {}, updateModelContext: {} });
+  await flush();
+
+  emitToolResult(env, {
+    card: {
+      cardId: 'qcard_wsl2_paste_01',
+      title: 'WSL2 粘贴路径识别',
+      files: [],
+      questions: [{ id: 'q1', prompt: '补充路径', type: 'text' }],
+    },
+    submission: null,
+  });
+  const initReq = env.posted.findLast((m) => m.params?.name === 'get_question_state');
+  if (initReq) {
+    reply(env, initReq.id, { structuredContent: { submission: null } });
+    await flush();
+  }
+
+  const ta = el('q-body').querySelector('.q-textarea');
+  const countClipCalls = () => env.posted.filter((m) => m.params?.name === 'read_clipboard_files').length;
+
+  const wslPositiveCases = [
+    { label: '/mnt/c file', target: 'textarea', text: '/mnt/c/Users/demo/notes.md' },
+    { label: 'quoted /mnt/d file', target: 'textarea', text: '"/mnt/d/my dir/spec.md"' },
+    { label: 'bare /mnt/d', target: 'document', text: '/mnt/d' },
+    { label: '\\\\wsl.localhost UNC', target: 'document', text: '\\\\wsl.localhost\\Ubuntu\\home\\user\\app.js' },
+    { label: 'quoted \\\\wsl$ UNC', target: 'textarea', text: '"\\\\wsl$\\Ubuntu-22.04\\home\\user\\my log.txt"' },
+    { label: '//wsl.localhost forward UNC', target: 'textarea', text: '//wsl.localhost/Ubuntu/home/user/index.ts' },
+    { label: '//wsl$ forward UNC', target: 'document', text: '//wsl$/Debian/etc/hosts' },
+    {
+      label: 'multiline mixed Windows + WSL2',
+      target: 'document',
+      text: 'D:\\repo\\a.ts\n/mnt/c/Users/demo/b.ts\n\\\\wsl.localhost\\Ubuntu\\home\\user\\c.ts',
+    },
+  ];
+
+  for (const tc of wslPositiveCases) {
+    const before = countClipCalls();
+    let prevented = false;
+    const payload = {
+      target: tc.target === 'textarea' ? ta : env.sandbox.document.body,
+      clipboardData: {
+        files: [],
+        types: ['text/plain'],
+        getData: (t) => (t === 'text/plain' ? tc.text : ''),
+      },
+      preventDefault() {
+        prevented = true;
+      },
+    };
+    if (tc.target === 'textarea') {
+      ta.dispatch('paste', payload);
+    } else {
+      env.emitDocumentEvent('paste', payload);
+    }
+    assert.equal(prevented, true, `${tc.label} must be intercepted for path resolution`);
+    assert.equal(countClipCalls(), before + 1, `${tc.label} must dispatch read_clipboard_files`);
+    const req = env.posted.findLast((m) => m.params?.name === 'read_clipboard_files');
+    assert.equal(req.params.arguments.parseTextPaths, true);
+    reply(env, req.id, { structuredContent: { kind: 'empty', items: [] } });
+    await flush();
+  }
+
+  // Negative cases: normal prose, /mnt/cdrom, /usr/..., non-WSL SMB UNC, and mixed prose+path must NOT be intercepted.
+  const negativeCases = [
+    '请查看 /mnt/c/Users/demo/notes.md 的变更',
+    '/mnt/cdrom/image.iso',
+    '/mnt/data/file.txt',
+    '/usr/local/bin/node',
+    '\\\\fileserver\\share\\doc.pdf',
+    '//fileserver/share/doc.pdf',
+    '\\\\wsl.localhost',
+    'wsl.localhost\\Ubuntu\\home\\user\\app.js',
+    '/mnt/c/Users/demo/notes.md\n这是一段普通说明文字',
+  ];
+
+  const beforeNeg = countClipCalls();
+  for (const text of negativeCases) {
+    let preventedTa = false;
+    ta.dispatch('paste', {
+      target: ta,
+      clipboardData: { files: [], types: ['text/plain'], getData: (t) => (t === 'text/plain' ? text : '') },
+      preventDefault() {
+        preventedTa = true;
+      },
+    });
+    assert.equal(preventedTa, false, `textarea must not intercept non-WSL/prose text: ${text}`);
+
+    let preventedDoc = false;
+    env.emitDocumentEvent('paste', {
+      target: env.sandbox.document.body,
+      clipboardData: { files: [], types: ['text/plain'], getData: (t) => (t === 'text/plain' ? text : '') },
+      preventDefault() {
+        preventedDoc = true;
+      },
+    });
+    assert.equal(preventedDoc, false, `document must not intercept non-WSL/prose text: ${text}`);
+  }
+  assert.equal(countClipCalls(), beforeNeg, 'negative paste cases must not trigger read_clipboard_files');
+});
+
+test('question #file-quicklook routes footer feedback to #file-ql-status with error styling without clobbering #file-ql-meta (P2-21)', async () => {
+  const target = getTarget('question');
+  const env = createPageSandbox(target, { loadScripts: false });
+  const { timers } = installManualTimers(env);
+  for (const rel of target.sharedScripts) env.loadScript(rel);
+  env.loadScriptsTogether(target.pageScripts);
+
+  const el = (id) => env.elements.get(id);
+  const ariaNotes = [];
+  env.sandbox.document.ariaNotify = (text, opts) => ariaNotes.push({ text, priority: opts?.priority });
+
+  answerInitialize(env, { message: {}, updateModelContext: {}, openFile: {} });
+  await flush();
+
+  const refFile = {
+    name: 'server.mjs',
+    path: 'D:\\repo\\server\\server.mjs',
+    relativePath: 'server/server.mjs',
+    exists: true,
+    isDirectory: false,
+    ext: '.mjs',
+    size: 2048,
+    location: 'L10-L20',
+    gitBase: 'HEAD~1',
+    fileUri: 'file:///D:/repo/server/server.mjs',
+  };
+  emitToolResult(env, {
+    card: {
+      cardId: 'qcard_fql_status_01',
+      title: '文件快览状态栏隔离测试',
+      files: [refFile],
+      questions: [{ id: 'q1', prompt: '确认代码', type: 'text' }],
+    },
+    submission: null,
+  });
+  const initReq = env.posted.findLast((m) => m.params?.name === 'get_question_state');
+  if (initReq) {
+    reply(env, initReq.id, { structuredContent: { submission: null } });
+    await flush();
+  }
+
+  const fql = el('file-quicklook');
+  const metaEl = el('file-ql-meta');
+  const fqlStatus = el('file-ql-status');
+  const statusBar = el('status-bar');
+  assert.ok(fqlStatus, '#file-quicklook must expose dedicated #file-ql-status slot');
+  assert.equal(fqlStatus.getAttribute('role'), 'status');
+
+  el('ref-files-list').querySelector('.file-chip-btn.quicklook').click();
+  await flush();
+  assert.equal(fql.open, true);
+  const expectedMeta = '#L10-L20 · 对比 HEAD~1 · 2.0 KB';
+  assert.equal(metaEl.textContent, expectedMeta);
+  assert.equal(metaEl.title, expectedMeta);
+  assert.equal(fqlStatus.textContent, '');
+
+  // 1) Long success feedback from footer action goes to #file-ql-status, leaving #file-ql-meta intact and #status-bar untouched.
+  el('btn-file-ql-browser').click();
+  const browserReq = env.posted.findLast((m) => m.params?.name === 'set_browser_target');
+  assert.ok(browserReq);
+  reply(env, browserReq.id, { structuredContent: { ok: true } });
+  await flush();
+  const auxReq = env.posted.findLast((m) => m.method === 'com.google.antigravity/toggle-aux-pane');
+  if (auxReq) {
+    reply(env, auxReq.id, { isError: true });
+    await flush();
+  }
+
+  assert.equal(metaEl.textContent, expectedMeta, 'footer action feedback must NOT overwrite #file-ql-meta');
+  assert.match(fqlStatus.textContent, /已设文件浏览器定位目标：server\.mjs/);
+  assert.equal(fqlStatus.classList.contains('is-error'), false);
+  assert.equal(fqlStatus.getAttribute('aria-live'), 'off');
+  assert.equal(ariaNotes.at(-1)?.priority, 'normal');
+  assert.equal(statusBar.classList.contains('show'), false);
+
+  const okTimer = timers.findLast((t) => t.ms === 3200 && !t.cleared);
+  assert.ok(okTimer, 'normal #file-ql-status must auto-clear after 3200ms');
+  okTimer.fn();
+  assert.equal(fqlStatus.textContent, '');
+  assert.equal(metaEl.textContent, expectedMeta);
+
+  // 2) Error feedback applies .is-error styling without clobbering #file-ql-meta, and auto-clears after 4500ms.
+  el('btn-file-ql-open').click();
+  const openReq = env.posted.findLast((m) => m.params?.name === 'open_in_system');
+  assert.ok(openReq);
+  reply(env, openReq.id, { isError: true, content: [{ type: 'text', text: '文件被其他进程独占锁定无法打开' }] });
+  await flush();
+
+  assert.equal(metaEl.textContent, expectedMeta, 'error feedback must NOT overwrite #file-ql-meta');
+  assert.match(fqlStatus.textContent, /文件被其他进程独占锁定无法打开/);
+  assert.equal(fqlStatus.classList.contains('is-error'), true);
+  assert.equal(ariaNotes.at(-1)?.priority, 'high');
+  assert.equal(statusBar.classList.contains('show'), false);
+
+  const errTimer = timers.findLast((t) => t.ms === 4500 && !t.cleared);
+  assert.ok(errTimer, 'error #file-ql-status must auto-clear after 4500ms');
+  errTimer.fn();
+  assert.equal(fqlStatus.textContent, '');
+  assert.equal(fqlStatus.classList.contains('is-error'), false);
+
+  // 3) Closing #file-quicklook clears any active footer status immediately, and reopening starts clean.
+  el('btn-file-ql-copy').click();
+  const copyReq = env.posted.findLast((m) => m.params?.name === 'copy_text_to_clipboard');
+  if (copyReq) {
+    reply(env, copyReq.id, { structuredContent: { ok: true } });
+  }
+  await flush();
+  assert.match(fqlStatus.textContent, /已复制完整路径/);
+
+  el('btn-file-ql-close').click();
+  assert.equal(fql.open, false);
+  assert.equal(fqlStatus.textContent, '', 'closing #file-quicklook must clear #file-ql-status');
+  assert.equal(fqlStatus.classList.contains('is-error'), false);
+
+  el('ref-files-list').querySelector('.file-chip-btn.quicklook').click();
+  await flush();
+  assert.equal(fql.open, true);
+  assert.equal(fqlStatus.textContent, '');
+  assert.equal(metaEl.textContent, expectedMeta);
+
+  // 4) Switching to a new card via applyPayload clears any active #file-ql-status.
+  el('btn-file-ql-copy').click();
+  const copyReq2 = env.posted.findLast((m) => m.params?.name === 'copy_text_to_clipboard');
+  if (copyReq2) {
+    reply(env, copyReq2.id, { structuredContent: { ok: true } });
+  }
+  await flush();
+  assert.match(fqlStatus.textContent, /已复制完整路径/);
+
+  emitToolResult(env, {
+    card: {
+      cardId: 'qcard_fql_status_02',
+      title: '切换卡片清空状态',
+      files: [],
+      questions: [{ id: 'q1', prompt: '新问题', type: 'text' }],
+    },
+    submission: null,
+  });
+  assert.equal(fqlStatus.textContent, '', 'switching cards via applyPayload must clear #file-ql-status');
+  assert.equal(fqlStatus.classList.contains('is-error'), false);
+
+  el('btn-file-ql-close').click();
+});

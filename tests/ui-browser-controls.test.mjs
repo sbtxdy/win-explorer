@@ -975,3 +975,67 @@ test('browser prevents ghost selection when highlightPath is excluded by active 
   });
   assert.equal(el('list-container').querySelector('.file-row.selected')?.dataset.path, 'D:\\repo\\bar');
 });
+
+test('browser unbinds global window keydown listener on ui/resource-teardown (P2-14)', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  const fileA = { name: 'notes.txt', path: 'D:\\repo\\notes.txt', isDirectory: false, ext: '.txt', size: 64, exists: true };
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: [fileA],
+      totalCount: 1,
+      truncated: false,
+    },
+    roots: [{ label: 'D:', path: 'D:\\', category: 'drive', badge: '磁盘' }],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  await flush();
+
+  // Select row and verify global window keydown works BEFORE teardown (Ctrl+F focuses search-input).
+  const listEl = el('list-container');
+  listEl.querySelectorAll('.file-row')[0].dispatch('click');
+  listEl.focus();
+  let ctrlFBeforePrevented = false;
+  env.emitWindowEvent('keydown', {
+    key: 'f',
+    ctrlKey: true,
+    target: listEl,
+    preventDefault() { ctrlFBeforePrevented = true; },
+  });
+  assert.equal(ctrlFBeforePrevented, true, 'Ctrl+F should be handled before teardown');
+  assert.strictEqual(env.sandbox.document.activeElement, el('search-input'));
+
+  // Emit host ui/resource-teardown and verify ack.
+  listEl.focus();
+  const postedBeforeTeardown = env.posted.length;
+  env.emitWindowMessage({ jsonrpc: '2.0', id: 888, method: 'ui/resource-teardown', params: {} });
+  await flush();
+  const ack = env.posted.slice(postedBeforeTeardown).find((m) => m.id === 888);
+  assert.ok(ack, 'browser must acknowledge ui/resource-teardown');
+
+  // After teardown, global window keydown must be unbound: Ctrl+F, F5, Space, and Delete must all be no-ops.
+  const postedAfterAck = env.posted.length;
+  let preventedAfter = false;
+  const markPrevented = () => { preventedAfter = true; };
+
+  env.emitWindowEvent('keydown', { key: 'f', ctrlKey: true, target: listEl, preventDefault: markPrevented });
+  assert.equal(preventedAfter, false, 'Ctrl+F must not be handled after teardown');
+  assert.strictEqual(env.sandbox.document.activeElement, listEl, 'focus must not jump to search-input after teardown');
+
+  env.emitWindowEvent('keydown', { key: 'F5', target: listEl, preventDefault: markPrevented });
+  env.emitWindowEvent('keydown', { key: ' ', target: listEl, preventDefault: markPrevented });
+  env.emitWindowEvent('keydown', { key: 'Delete', target: listEl, preventDefault: markPrevented });
+  await flush();
+
+  assert.equal(preventedAfter, false, 'F5/Space/Delete must not call preventDefault after teardown');
+  assert.equal(el('quick-look-dialog').open, false, 'Space must not open Quick Look after teardown');
+  assert.equal(el('action-dialog').open, false, 'Delete must not open trash dialog after teardown');
+  assert.equal(env.posted.length, postedAfterAck, 'no new RPC calls may be triggered by keydown after teardown');
+});

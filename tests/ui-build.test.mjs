@@ -1102,3 +1102,129 @@ test('minifyJs disambiguates regex vs division for for-await, labeled break/cont
     assert.equal(new Function(exprBody)(), tc.expected, `${tc.name}: runtime result must match`);
   }
 });
+
+test('minifyCss preserves token separation across comments for leading-dot/signed numbers without breaking selectors, and assembleHtml guards closing tags post-minification', (t) => {
+  const cssWithCommentBoundaries = [
+    'div/*c*/.cls { color: red; }',
+    '.col-1/*c*/.active { color: blue; }',
+    'div/*c*/+p { margin: 0; }',
+    '.box {',
+    '  margin: 0/*c*/.5rem;',
+    '  padding: 0/*a*//*b*/.5rem 4px/*c*/.25rem;',
+    '  gap: var(--g)/*c*/.5rem;',
+    '  background-position: 50%/*c*/.5rem;',
+    '  inset: 0/*c*/+1px/*c*/+.5rem;',
+    '  width: calc(10px +/*c*/8px);',
+    '  height: calc(10px +/*c*/.5rem);',
+    '  --dot-split: 0./*c*/5;',
+    '  --slash-star: a//*c*/*b;',
+    '}',
+  ].join('\n');
+  const minCss = minifyCss(cssWithCommentBoundaries);
+  assert.ok(minCss.includes('div.cls{color:red}'), 'div/*c*/.cls must remain compound selector');
+  assert.ok(minCss.includes('.col-1.active{color:blue}'), '.col-1/*c*/.active must remain compound selector');
+  assert.ok(minCss.includes('div+p{margin:0}'), 'div/*c*/+p must not gain space before combinator');
+  assert.ok(minCss.includes('margin:0 .5rem;'), '0/*c*/.5rem must not collapse into 0.5rem');
+  assert.equal(minCss.includes('margin:0.5rem'), false);
+  assert.ok(minCss.includes('padding:0 .5rem 4px .25rem;'), 'adjacent comments before leading-dot dimension must keep separator space');
+  assert.ok(minCss.includes('gap:var(--g) .5rem;'), 'function call followed by comment and leading-dot dimension must keep separator space');
+  assert.ok(minCss.includes('background-position:50% .5rem;'), 'percentage followed by comment and leading-dot dimension must keep separator space');
+  assert.ok(minCss.includes('inset:0 +1px +.5rem;'), 'signed-plus numbers across comments must keep separator space');
+  assert.ok(minCss.includes('width:calc(10px + 8px);'), 'calc() plus operator across comment must keep space');
+  assert.ok(minCss.includes('height:calc(10px + .5rem);'), 'calc() plus operator before .5rem across comment must keep space');
+  assert.ok(minCss.includes('--dot-split:0. 5;'), 'trailing dot and digit across comment must not fuse');
+  assert.ok(minCss.includes('--slash-star:a/ *b}'), 'slash and star across comment must not form /*');
+
+  // Post-minification and post-version-substitution closing-tag checks in assembleHtml.
+  const tmpRoot = useTempDir(t, 'win-explorer-postmin-tag-');
+  fs.mkdirSync(path.join(tmpRoot, 'ui', 'shared'), { recursive: true });
+  fs.mkdirSync(path.join(tmpRoot, 'ui', 'demo'), { recursive: true });
+  const tplRel = 'ui/demo/template.html';
+  const sharedCssRel = 'ui/shared/base.css';
+  const pageCssRel = 'ui/demo/page.css';
+  const sharedJsRel = 'ui/shared/shared.js';
+  const pageJsRel = 'ui/demo/page.js';
+
+  const resetFiles = () => {
+    fs.writeFileSync(
+      path.join(tmpRoot, tplRel),
+      '<!DOCTYPE html>\n<html><head><style>\n/*__SHARED_CSS__*/\n/*__PAGE_CSS__*/\n</style></head><body><div id="root"></div><script>\n/*__SHARED_JS__*/\n/*__PAGE_JS__*/\n</script></body></html>\n',
+      'utf8'
+    );
+    fs.writeFileSync(path.join(tmpRoot, sharedCssRel), '.base { margin: 0; }\n', 'utf8');
+    fs.writeFileSync(path.join(tmpRoot, pageCssRel), '.page { padding: 0; }\n', 'utf8');
+    fs.writeFileSync(path.join(tmpRoot, sharedJsRel), 'window.WinExplorerPostTag = { ok: true };\n', 'utf8');
+    fs.writeFileSync(path.join(tmpRoot, pageJsRel), "const el = document.getElementById('root'); void el;\n", 'utf8');
+  };
+  const target = {
+    name: 'demo',
+    outPath: 'dist/demo.html',
+    template: tplRel,
+    sharedCss: [sharedCssRel],
+    pageCss: pageCssRel,
+    sharedScripts: [sharedJsRel],
+    pageScripts: [pageJsRel],
+  };
+
+  // 1) Comment stripping in JS synthesizing </script/ or </script>.
+  resetFiles();
+  fs.writeFileSync(path.join(tmpRoot, pageJsRel), "const el = document.getElementById('root'); const x = el</*c*//script/g;\n", 'utf8');
+  assert.throws(
+    () => assembleHtml({ ...target, version: '1.0.0', rootDir: tmpRoot, minify: true }),
+    /page\.js: minified JS asset must not contain closing <\/script> tag/
+  );
+
+  // 2) Comment stripping in shared JS synthesizing </script>.
+  resetFiles();
+  fs.writeFileSync(path.join(tmpRoot, sharedJsRel), 'window.WinExplorerPostTag = { ok: 1</*c*//script/g };\n', 'utf8');
+  assert.throws(
+    () => assembleHtml({ ...target, version: '1.0.0', rootDir: tmpRoot, minify: true }),
+    /shared\.js: minified JS asset must not contain closing <\/script> tag/
+  );
+
+  // 3) Comment stripping in CSS synthesizing </style>.
+  resetFiles();
+  fs.writeFileSync(path.join(tmpRoot, pageCssRel), '.bad { --x: </*c*//style>; }\n', 'utf8');
+  assert.throws(
+    () => assembleHtml({ ...target, version: '1.0.0', rootDir: tmpRoot, minify: true }),
+    /page\.css: minified CSS asset must not contain closing <\/style> tag/
+  );
+
+  // 4) Comment stripping in shared CSS synthesizing </style>.
+  resetFiles();
+  fs.writeFileSync(path.join(tmpRoot, sharedCssRel), '.bad { --x: </*c*//style>; }\n', 'utf8');
+  assert.throws(
+    () => assembleHtml({ ...target, version: '1.0.0', rootDir: tmpRoot, minify: true }),
+    /base\.css: minified CSS asset must not contain closing <\/style> tag/
+  );
+
+  // 5) Version placeholder substitution synthesizing </style> or </script>.
+  resetFiles();
+  fs.writeFileSync(path.join(tmpRoot, pageCssRel), '.v { content: "</__APP_VERSION__>"; }\n', 'utf8');
+  assert.throws(
+    () => assembleHtml({ ...target, version: 'style', rootDir: tmpRoot, minify: true }),
+    /inlined CSS must not contain closing <\/style> tag/
+  );
+
+  resetFiles();
+  fs.writeFileSync(path.join(tmpRoot, pageJsRel), "const el = document.getElementById('root'); const s = '</__APP_VERSION__>';\n", 'utf8');
+  assert.throws(
+    () => assembleHtml({ ...target, version: 'script', rootDir: tmpRoot, minify: true }),
+    /inlined JS must not contain closing <\/script> tag/
+  );
+
+  // 6) Trailing </style or </script at EOF (which template newline turns into a valid closing tag).
+  resetFiles();
+  fs.writeFileSync(path.join(tmpRoot, pageCssRel), '.eof { color: red; } /* </style', 'utf8');
+  assert.throws(
+    () => assembleHtml({ ...target, version: '1.0.0', rootDir: tmpRoot, minify: false }),
+    /closing <\/style> tag/
+  );
+
+  resetFiles();
+  fs.writeFileSync(path.join(tmpRoot, pageJsRel), "const el = document.getElementById('root'); // </script", 'utf8');
+  assert.throws(
+    () => assembleHtml({ ...target, version: '1.0.0', rootDir: tmpRoot, minify: false }),
+    /closing <\/script> tag/
+  );
+});

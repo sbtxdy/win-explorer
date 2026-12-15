@@ -264,13 +264,24 @@ test('MCP stdio server guards outbound payloads under 1 MiB and honors notificat
     fs.writeFileSync(demoFile, 'alpha\nbeta\ngamma\n', 'utf8');
     const rlCall = await srv.request('tools/call', {
       name: 'create_context_resource_links',
-      arguments: { items: [{ kind: 'file', path: demoFile, location: 'L2' }] },
+      arguments: {
+        items: [
+          { kind: 'file', path: demoFile, location: 'L2' },
+          { kind: 'file', path: demoFile, location: 'L2:3' },
+        ],
+      },
     });
     const issuedLink = rlCall.result?.structuredContent?.links?.[0];
+    const issuedColLink = rlCall.result?.structuredContent?.links?.[1];
     assert.ok(issuedLink && issuedLink.type === 'resource_link');
+    assert.ok(issuedColLink && issuedColLink.type === 'resource_link');
     const dynRead = await srv.request('resources/read', { uri: issuedLink.uri });
     assert.equal(dynRead.error, undefined);
     assert.match(dynRead.result?.contents?.[0]?.text || '', /> 2: beta/);
+    const dynColRead = await srv.request('resources/read', { uri: issuedColLink.uri });
+    assert.equal(dynColRead.error, undefined);
+    assert.match(dynColRead.result?.contents?.[0]?.text || '', /--- 定位片段 L2:3 /);
+    assert.match(dynColRead.result?.contents?.[0]?.text || '', /> 2: beta/);
     const missingDyn = await srv.request('resources/read', { uri: 'win-explorer://file/nonexistent-token-xyz' });
     assert.ok(missingDyn.error && missingDyn.error.code === -32602);
   } finally {

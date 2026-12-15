@@ -44,6 +44,8 @@ function attachZoomPanSurface(viewportEl, contentEl, opts = {}) {
   let dragging = false, dragMoved = false, dragPointerId = null, pointerCaptured = false;
   let dragStartX = 0, dragStartY = 0, dragOriginTx = 0, dragOriginTy = 0;
   let suppressClick = false, suppressClickTimer = null, lastDblClickEvent = null, destroyed = false;
+  let lastContentClickAt = 0, lastContentClickX = NaN, lastContentClickY = NaN, lastMultiClickAt = 0;
+  const DBLCLICK_GUARD_MS = 800;
 
   viewportEl.classList.add('zoom-pan-viewport');
   contentEl.classList.add('zoom-pan-content');
@@ -234,12 +236,40 @@ function attachZoomPanSurface(viewportEl, contentEl, opts = {}) {
       return;
     }
     if (!allowClickToggle || isButtonTarget(e)) return;
+    // Ignore the 2nd+ click of a browser double/triple-click so it doesn't compete with click #1 + dblclick.
+    if (e && typeof e.detail === 'number' && e.detail > 1) {
+      lastMultiClickAt = Date.now();
+      return;
+    }
+    if (e && e.detail === 1) {
+      lastContentClickAt = Date.now();
+      lastContentClickX = Number.isFinite(e.clientX) ? e.clientX : NaN;
+      lastContentClickY = Number.isFinite(e.clientY) ? e.clientY : NaN;
+      lastMultiClickAt = 0;
+    }
     toggleZoom(e ? { clientX: e.clientX, clientY: e.clientY } : null);
   };
 
   const onDblClick = (e) => {
     if (destroyed || (e && e === lastDblClickEvent) || isButtonTarget(e)) return;
     lastDblClickEvent = e || null;
+    if (allowClickToggle) {
+      const now = Date.now();
+      const isMultiDetail = Boolean(e && typeof e.detail === 'number' && e.detail >= 2);
+      if (lastMultiClickAt > 0 && now - lastMultiClickAt <= DBLCLICK_GUARD_MS) {
+        lastMultiClickAt = 0;
+        return;
+      }
+      if (isMultiDetail && lastContentClickAt > 0 && now - lastContentClickAt <= DBLCLICK_GUARD_MS) {
+        const isNearLastClick =
+          !Number.isFinite(e?.clientX) ||
+          !Number.isFinite(e?.clientY) ||
+          !Number.isFinite(lastContentClickX) ||
+          !Number.isFinite(lastContentClickY) ||
+          Math.hypot(e.clientX - lastContentClickX, e.clientY - lastContentClickY) <= 12;
+        if (isNearLastClick) return;
+      }
+    }
     toggleZoom(e ? { clientX: e.clientX, clientY: e.clientY } : null);
   };
 
@@ -270,6 +300,10 @@ function attachZoomPanSurface(viewportEl, contentEl, opts = {}) {
       suppressClick = false;
       clearDragState();
       lastDblClickEvent = null;
+      lastContentClickAt = 0;
+      lastContentClickX = NaN;
+      lastContentClickY = NaN;
+      lastMultiClickAt = 0;
       if (typeof viewportEl.removeEventListener === 'function') {
         for (const [type, fn] of vpListeners) viewportEl.removeEventListener(type, fn);
       }

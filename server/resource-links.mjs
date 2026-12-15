@@ -55,14 +55,34 @@ function guessTextMimeType(ext) {
   return 'text/plain';
 }
 
-function parseLocationLineRange(location) {
+const LOCATION_LINE_RANGE_RE =
+  /^(?:#?L(\d+)(?:(?::|C)(\d+))?(?:-L?(\d+)(?:(?::|C)(\d+))?)?|(\d+)(?::(\d+))?(?:-L?(\d+)(?::(\d+))?)?)$/i;
+
+export function parseLocationLineRange(location) {
   if (typeof location !== 'string' || !location.trim()) return null;
-  const m = /^#?L(\d+)(?:-L?(\d+))?$/i.exec(location.trim());
+  const m = LOCATION_LINE_RANGE_RE.exec(location.trim());
   if (!m) return null;
-  const start = Number(m[1]);
-  const end = m[2] ? Number(m[2]) : start;
+  const rawStart = m[1] ?? m[5];
+  const rawStartCol = m[2] ?? m[6];
+  const rawEnd = m[3] ?? m[7];
+  const rawEndCol = m[4] ?? m[8];
+  const start = Number(rawStart);
   if (!Number.isSafeInteger(start) || start < 1) return null;
-  return { start, end: Number.isSafeInteger(end) && end >= start ? end : start };
+  if (rawStartCol !== undefined) {
+    const startCol = Number(rawStartCol);
+    if (!Number.isSafeInteger(startCol) || startCol < 0) return null;
+  }
+  let end = start;
+  if (rawEnd !== undefined) {
+    const parsedEnd = Number(rawEnd);
+    if (!Number.isSafeInteger(parsedEnd) || parsedEnd < 1) return null;
+    if (rawEndCol !== undefined) {
+      const endCol = Number(rawEndCol);
+      if (!Number.isSafeInteger(endCol) || endCol < 0) return null;
+    }
+    end = parsedEnd >= start ? parsedEnd : start;
+  }
+  return { start, end };
 }
 
 function formatDiffResourceText(diff) {
@@ -352,30 +372,47 @@ export function createResourceLinkStore({
       };
     }
 
-    let body = preview.text || '';
+    const body = preview.text || '';
     const range = parseLocationLineRange(entry.location);
-    let rangeNote = '';
+    const prefix = entry.location
+      ? `# File: ${entry.path}#${entry.location}\n`
+      : `# File: ${entry.path}\n`;
+    let fullText = '';
     if (range) {
       const lines = body.replace(/\r\n?/g, '\n').split('\n');
-      const ctxStart = Math.max(1, range.start - 5);
-      const ctxEnd = Math.min(lines.length, range.end + 15);
-      if (ctxStart <= lines.length) {
+      if (lines.length > 1 && lines[lines.length - 1] === '') {
+        lines.pop();
+      }
+      const totalLines = lines.length;
+      if (range.start <= totalLines) {
+        const ctxStart = Math.max(1, range.start - 5);
+        const ctxEnd = Math.min(totalLines, range.end + 15);
         const numbered = [];
         for (let ln = ctxStart; ln <= ctxEnd; ln += 1) {
           const mark = ln >= range.start && ln <= range.end ? '>' : ' ';
           numbered.push(`${mark} ${ln}: ${lines[ln - 1]}`);
         }
-        rangeNote = `\n--- 定位片段 ${entry.location} (含上下文 L${ctxStart}-L${ctxEnd}) ---\n${numbered.join('\n')}\n`;
+        let truncHint = '';
+        if (preview.truncated) {
+          if (range.end > totalLines) {
+            truncHint = `\n--- 提示：目标范围 ${entry.location} 超出前 128 KiB 预览范围（仅已读 ${totalLines} 行），L${totalLines + 1}-L${range.end} 及后续内容已截断 ---\n`;
+          } else if (ctxEnd >= totalLines) {
+            truncHint = `\n--- 提示：文件超出前 128 KiB 预览范围（仅已读 ${totalLines} 行），末尾上下文或最后一行可能已截断 ---\n`;
+          }
+        }
+        fullText = `${prefix}\n--- 定位片段 ${entry.location} (含上下文 L${ctxStart}-L${ctxEnd}) ---\n${numbered.join('\n')}\n${truncHint}`;
       } else if (preview.truncated) {
-        rangeNote = `\n--- 提示：目标行 ${entry.location} 超出前 128 KiB 预览范围（已读 ${lines.length} 行），以下返回文件开头片段 ---\n`;
+        const truncNote = `\n--- 提示：目标行 ${entry.location} 超出前 128 KiB 预览范围（已读 ${totalLines} 行，已截断），以下返回文件开头片段 ---\n`;
+        fullText = `${prefix}${truncNote}\n${body}`;
+      } else {
+        const oobNote = `\n--- 提示：目标行 ${entry.location} 超出文件总行数（共 ${totalLines} 行），以下返回完整文件 ---\n`;
+        fullText = `${prefix}${oobNote}\n${body}`;
       }
+    } else if (preview.truncated) {
+      fullText = `${prefix}\n${body}\n…（文件超出前 128 KiB 预览范围，已截断）`;
+    } else {
+      fullText = `${prefix}\n${body}`;
     }
-    const prefix = entry.location
-      ? `# File: ${entry.path}#${entry.location}\n`
-      : `# File: ${entry.path}\n`;
-    const fullText = rangeNote
-      ? (range && Math.max(1, range.start - 5) > body.replace(/\r\n?/g, '\n').split('\n').length ? `${prefix}${rangeNote}\n${body}` : `${prefix}${rangeNote}`)
-      : `${prefix}\n${body}`;
     return {
       ok: true,
       contents: [

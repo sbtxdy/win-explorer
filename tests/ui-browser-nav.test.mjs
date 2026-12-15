@@ -1381,3 +1381,119 @@ test('Batch 3 UX tail: breadcrumb right-click context menu and address-bar datal
   assert.equal(ctxMenu.classList.contains('open'), true);
   assert.ok(ctxMenu.textContent.includes('打开文件夹'));
 });
+
+test('browser guards pinnedConversationIds against in-flight pref saves, concurrent artifact refreshes, and stale responses (P2-9)', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} }, { theme: 'light' });
+  await flush();
+
+  const makeArtifactsPayload = (pinnedConversationIds = [], extraPrefs = {}) => ({
+    mode: 'artifacts',
+    prefs: {
+      showHidden: false,
+      folderDoubleClick: 'enter',
+      pinnedPaths: [],
+      pinnedConversationIds,
+      ...extraPrefs,
+    },
+    artifacts: {
+      brainDir: 'C:\\brain',
+      activeConversationId: 'conv-active',
+      conversations: [
+        { id: 'conv-active', title: '活跃会话', latestMtimeMs: 9000 },
+        { id: 'conv-older', title: '历史会话', latestMtimeMs: 5000 },
+        { id: 'conv-oldest', title: '更早会话', latestMtimeMs: 1000 },
+      ],
+      items: [
+        { name: 'a.md', path: 'C:\\brain\\conv-active\\a.md', conversationId: 'conv-active', conversationTitle: '活跃会话', ext: '.md', size: 10, mtimeMs: 9000 },
+        { name: 'b.md', path: 'C:\\brain\\conv-older\\b.md', conversationId: 'conv-older', conversationTitle: '历史会话', ext: '.md', size: 10, mtimeMs: 5000 },
+        { name: 'c.md', path: 'C:\\brain\\conv-oldest\\c.md', conversationId: 'conv-oldest', conversationTitle: '更早会话', ext: '.md', size: 10, mtimeMs: 1000 },
+      ],
+    },
+    roots: [],
+  });
+
+  emitToolResult(env, makeArtifactsPayload([]));
+  await flush();
+
+  const getHeaderOrder = () =>
+    el('list-container').querySelectorAll('.artifact-group-header').map((h) => h.dataset.convId);
+  assert.deepEqual(getHeaderOrder(), ['conv-active', 'conv-older', 'conv-oldest']);
+
+  // 1) Start a slow artifacts refresh AND a concurrent showHidden pref save BEFORE pinning conv-older.
+  el('btn-refresh').click();
+  const slowArtifactsReq = env.posted.findLast((m) => m.params?.name === 'get_recent_artifacts');
+  assert.ok(slowArtifactsReq);
+
+  const chkHidden = el('chk-hidden');
+  chkHidden.checked = true;
+  chkHidden.dispatch('change');
+  const prefReq = env.posted.findLast((m) => m.params?.name === 'update_browser_prefs');
+  assert.equal(prefReq?.params?.arguments?.showHidden, true);
+
+  // Pin conv-older -> optimistic update moves conv-older to top while pin RPC is in-flight.
+  const pinBtnOlder = el('list-container').querySelectorAll('.artifact-group-pin')[1];
+  pinBtnOlder.click();
+  assert.deepEqual(getHeaderOrder(), ['conv-older', 'conv-active', 'conv-oldest']);
+  const pinReq1 = env.posted.findLast((m) => m.params?.name === 'update_browser_prefs');
+  assert.equal(pinReq1?.params?.arguments?.pinConversationId, 'conv-older');
+
+  // 2) An external tool-result / refresh arriving WHILE pinReq1 is in-flight must NOT clobber pinnedConversationIds.
+  emitToolResult(env, makeArtifactsPayload([]));
+  await flush();
+  assert.deepEqual(
+    getHeaderOrder(),
+    ['conv-older', 'conv-active', 'conv-oldest'],
+    'payload arriving while conversation pin is in-flight must preserve pinnedConversationIds'
+  );
+
+  // Queue a second pin (conv-oldest) while pinReq1 is still in-flight -> waits in queue.
+  const prefCountBeforeQueue = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').length;
+  el('list-container').querySelectorAll('.artifact-group-pin')[2].click();
+  assert.equal(
+    env.posted.filter((m) => m.params?.name === 'update_browser_prefs').length,
+    prefCountBeforeQueue,
+    'second conversation pin must wait in enqueuePinMutation queue'
+  );
+
+  // Finish pinReq1 -> dispatches queued pinReq2.
+  reply(env, pinReq1.id, { structuredContent: { prefs: { pinnedConversationIds: ['conv-older'] } } });
+  await flush();
+  const pinReq2 = env.posted.findLast((m) => m.params?.name === 'update_browser_prefs');
+  assert.equal(pinReq2?.params?.arguments?.pinConversationId, 'conv-oldest');
+  reply(env, pinReq2.id, { structuredContent: { prefs: { pinnedConversationIds: ['conv-oldest', 'conv-older'] } } });
+  await flush();
+  assert.deepEqual(getHeaderOrder(), ['conv-oldest', 'conv-older', 'conv-active']);
+
+  // 3) Stale showHidden pref response arrives AFTER pin mutations finished with old pinnedConversationIds: []
+  //    -> must NOT overwrite pinnedConversationIds.
+  reply(env, prefReq.id, {
+    structuredContent: { prefs: { showHidden: true, pinnedConversationIds: [] } },
+  });
+  await flush();
+  assert.equal(chkHidden.checked, true);
+  assert.deepEqual(
+    getHeaderOrder(),
+    ['conv-oldest', 'conv-older', 'conv-active'],
+    'stale persistBrowserPref response must not clobber pinnedConversationIds'
+  );
+
+  // 4) Slow get_recent_artifacts started BEFORE pin mutations arrives AFTER pin mutations finished
+  //    with stale pinnedConversationIds: [] -> must NOT revert pinnedConversationIds.
+  reply(env, slowArtifactsReq.id, { structuredContent: makeArtifactsPayload([]) });
+  await flush();
+  assert.deepEqual(
+    getHeaderOrder(),
+    ['conv-oldest', 'conv-older', 'conv-active'],
+    'stale get_recent_artifacts response started before pin mutation must not revert pinnedConversationIds'
+  );
+
+  // Clicking pin on conv-oldest now must recognize it is still pinned and send unpinConversationId.
+  el('list-container').querySelectorAll('.artifact-group-pin')[0].click();
+  const unpinReq = env.posted.findLast((m) => m.params?.name === 'update_browser_prefs');
+  assert.equal(unpinReq?.params?.arguments?.unpinConversationId, 'conv-oldest');
+  reply(env, unpinReq.id, { structuredContent: { prefs: { pinnedConversationIds: ['conv-older'] } } });
+  await flush();
+  assert.deepEqual(getHeaderOrder(), ['conv-older', 'conv-active', 'conv-oldest']);
+});

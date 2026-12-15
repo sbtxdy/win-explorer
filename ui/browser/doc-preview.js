@@ -320,11 +320,17 @@ function hydrateMarkdownLocalImages(mdCtx) {
 }
 
 function handleMarkdownLinkClick(href) {
-  const caps = rpc.getHostCapabilities();
-  if ((href.startsWith('http://') || href.startsWith('https://')) && caps && caps.openLinks) {
-    rpc.sendRequest('ui/open-link', { url: href }).catch(() => {
-      actions.copyText(href, '已复制链接地址');
-    });
+  const caps = rpc && typeof rpc.getHostCapabilities === 'function' ? rpc.getHostCapabilities() : null;
+  if (/^https?:\/\//i.test(href) && caps && (caps.openLink || caps.openLinks)) {
+    Promise.resolve(rpc.sendRequest('ui/open-link', { url: href }))
+      .then((res) => {
+        if (res && res.isError) {
+          actions.copyText(href, '已复制链接地址');
+        }
+      })
+      .catch(() => {
+        actions.copyText(href, '已复制链接地址');
+      });
     return;
   }
   actions.copyText(href, '已复制链接地址');
@@ -1579,12 +1585,6 @@ function buildJsonTreeNode(key, value, depth, ctx) {
         childrenWrap.appendChild(child);
       }
     }
-    if (ctx.truncated) {
-      const limitNote = document.createElement('div');
-      limitNote.className = 'ql-json-limit';
-      limitNote.textContent = `… 已达 ${MAX_STRUCT_JSON_NODES.toLocaleString()} 节点展示上限`;
-      childrenWrap.appendChild(limitNote);
-    }
     details.appendChild(childrenWrap);
     return details;
   }
@@ -1703,6 +1703,12 @@ function renderJsonQuickLook(container, preview, item, seq, sessionSeq) {
   } else {
     const rootNode = buildJsonTreeNode(null, parsedRoot, 0, ctx);
     if (rootNode) treeWrap.appendChild(rootNode);
+  }
+  if (ctx.truncated) {
+    const limitNote = document.createElement('div');
+    limitNote.className = 'ql-json-limit';
+    limitNote.textContent = `… 已达 ${MAX_STRUCT_JSON_NODES.toLocaleString()} 节点展示上限`;
+    treeWrap.appendChild(limitNote);
   }
 
   const stage = document.createElement('div');

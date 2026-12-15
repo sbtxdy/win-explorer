@@ -1382,14 +1382,49 @@ button.diffstat.is-clickable[aria-expanded="true"] {
 }
 
 .inline-lb-foot {
-  justify-content: flex-end;
+  justify-content: space-between;
+}
+
+.inline-lb-status {
+  flex: 1 1 180px;
+  min-width: 0;
+  font-size: var(--fs-caption);
+  letter-spacing: var(--ls-caption);
+  line-height: var(--lh-caption);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-info);
+  overflow-wrap: anywhere;
+  opacity: 1;
+  transition:
+    color var(--motion-dur-micro) var(--motion-ease-out),
+    opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
+}
+
+@starting-style {
+  .inline-lb-status:not(:empty) {
+    opacity: 0;
+  }
+}
+
+.inline-lb-status:empty {
+  flex: 0 0 0;
+  height: 0;
+  overflow: hidden;
+}
+
+.inline-lb-status.is-error {
+  color: var(--text-danger);
 }
 
 .inline-lb-actions {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
   gap: var(--space-1-5);
   flex-wrap: wrap;
+  max-width: 100%;
+  flex-shrink: 0;
+  margin-inline-start: auto;
 }
 
 .inline-lb-actions .hdr-btn {

@@ -157,89 +157,485 @@ function walkFilesByExt(dir, exts, out = []) {
   return out;
 }
 
-function findDynamicImportSpecs(content) {
+const SCAN_CONTROL_HEADER_KEYWORDS = new Set(['if', 'while', 'with', 'switch', 'catch']);
+const SCAN_BLOCK_STATEMENT_KEYWORDS = new Set(['else', 'do', 'try', 'finally']);
+const SCAN_LABELABLE_STATEMENT_KEYWORDS = new Set(['break', 'continue']);
+const SCAN_STATEMENT_END_KEYWORDS = new Set(['debugger']);
+const SCAN_ASI_EXPR_KEYWORDS = new Set(['return', 'yield']);
+const SCAN_EXPR_EXPECTING_KEYWORDS = new Set([
+  'case',
+  'throw',
+  'delete',
+  'void',
+  'typeof',
+  'await',
+  'in',
+  'instanceof',
+  'new',
+  'extends',
+  'default',
+]);
+
+function isScanIdentStart(ch) {
+  if (!ch) return false;
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95 ||
+    code === 36 ||
+    code >= 128
+  );
+}
+
+function isScanIdentPart(ch) {
+  if (!ch) return false;
+  const code = ch.charCodeAt(0);
+  return (code >= 48 && code <= 57) || isScanIdentStart(ch);
+}
+
+function canStartScanRegex(prevType) {
+  return (
+    prevType === 'stmt-start' ||
+    prevType === 'expr-op' ||
+    prevType === 'expr-kw' ||
+    prevType === 'asi-expr-kw' ||
+    prevType === 'export-default' ||
+    prevType === 'control-kw' ||
+    prevType === 'for'
+  );
+}
+
+function canStartScanObjectBrace(prevType) {
+  return (
+    prevType === 'expr-op' ||
+    prevType === 'expr-kw' ||
+    prevType === 'asi-expr-kw' ||
+    prevType === 'export-default'
+  );
+}
+
+function isScanAsiNewlineReset(prevType) {
+  return (
+    prevType === 'stmt-kw' ||
+    prevType === 'labelable-stmt-kw' ||
+    prevType === 'stmt-kw-label' ||
+    prevType === 'asi-expr-kw'
+  );
+}
+
+function skipJsWsAndComments(src, startIdx) {
+  const len = src.length;
+  let j = startIdx;
+  while (j < len) {
+    if (/\s/.test(src[j])) {
+      j += 1;
+      continue;
+    }
+    if (src[j] === '/' && src[j + 1] === '/') {
+      j += 2;
+      while (j < len && src[j] !== '\n') j += 1;
+      continue;
+    }
+    if (src[j] === '/' && src[j + 1] === '*') {
+      const end = src.indexOf('*/', j + 2);
+      j = end === -1 ? len : end + 2;
+      continue;
+    }
+    break;
+  }
+  return j;
+}
+
+function peekCallLiteralSpec(src, afterKwIdx, allowSecondArg) {
+  const len = src.length;
+  let j = skipJsWsAndComments(src, afterKwIdx);
+  if (src[j] !== '(') return null;
+  j = skipJsWsAndComments(src, j + 1);
+  const q = src[j];
+  if (q !== "'" && q !== '"' && q !== '`') return null;
+
+  let k = j + 1;
+  let spec = '';
+  while (k < len && src[k] !== q) {
+    if (q !== '`' && src[k] === '\n') return null;
+    if (q === '`' && src[k] === '$' && src[k + 1] === '{') return null;
+    if (src[k] === '\\') {
+      if (k + 1 >= len) return null;
+      if (src[k + 1] !== '\n') spec += src[k + 1];
+      k += 2;
+      continue;
+    }
+    spec += src[k];
+    k += 1;
+  }
+  if (src[k] !== q) return null;
+
+  const afterLit = skipJsWsAndComments(src, k + 1);
+  if (src[afterLit] === ')' || (allowSecondArg && src[afterLit] === ',')) {
+    return spec;
+  }
+  return null;
+}
+
+export function findDynamicImportSpecs(content) {
+  const src = String(content).replace(/\r\n/g, '\n');
+  const len = src.length;
   const specs = [];
   let i = 0;
-  const len = content.length;
-  let state = 'code';
-  let quote = '';
-  const isIdentChar = (ch) => /[A-Za-z0-9_$.]/.test(ch);
+  let mode = 'code'; // 'code' | 'template'
+  const delimStack = [{ kind: 'root', ternaryDepth: 0, pendingClassExpr: false }];
+  let prevType = 'stmt-start';
+
+  // Skip optional ES2023 hashbang line (`#!/usr/bin/env node`).
+  if (src.startsWith('#!')) {
+    const nl = src.indexOf('\n');
+    i = nl === -1 ? len : nl + 1;
+  }
 
   while (i < len) {
-    const ch = content[i];
-    const next = content[i + 1];
-    if (state === 'line_comment') {
-      if (ch === '\n') state = 'code';
+    if (mode === 'template') {
+      const ch = src[i];
+      if (ch === '\\' && i + 1 < len) {
+        i += 2;
+        continue;
+      }
+      if (ch === '`') {
+        i += 1;
+        prevType = 'ident';
+        mode = 'code';
+        continue;
+      }
+      if (ch === '$' && src[i + 1] === '{') {
+        i += 2;
+        delimStack.push({ kind: 'template-expr', ternaryDepth: 0, pendingClassExpr: false });
+        prevType = 'expr-op';
+        mode = 'code';
+        continue;
+      }
       i += 1;
       continue;
     }
-    if (state === 'block_comment') {
-      if (ch === '*' && next === '/') {
-        state = 'code';
-        i += 2;
-      } else {
+
+    const ch = src[i];
+
+    if (ch === '\n') {
+      if (isScanAsiNewlineReset(prevType)) {
+        prevType = 'stmt-start';
+      } else if (prevType === 'async-expr') {
+        prevType = 'ident';
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === ' ' || ch === '\t' || ch === '\f' || ch === '\v' || ch === '\r') {
+      i += 1;
+      continue;
+    }
+
+    if (ch === '/' && src[i + 1] === '/') {
+      i += 2;
+      while (i < len && src[i] !== '\n') i += 1;
+      continue;
+    }
+
+    if (ch === '/' && src[i + 1] === '*') {
+      const end = src.indexOf('*/', i + 2);
+      const body = end === -1 ? src.slice(i + 2) : src.slice(i + 2, end);
+      i = end === -1 ? len : end + 2;
+      if (body.includes('\n')) {
+        if (isScanAsiNewlineReset(prevType)) {
+          prevType = 'stmt-start';
+        } else if (prevType === 'async-expr') {
+          prevType = 'ident';
+        }
+      }
+      continue;
+    }
+
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      i += 1;
+      while (i < len) {
+        if (src[i] === '\\' && i + 1 < len) {
+          i += 2;
+          continue;
+        }
+        if (src[i] === quote || src[i] === '\n') {
+          if (src[i] === quote) i += 1;
+          break;
+        }
         i += 1;
       }
+      prevType = 'ident';
       continue;
     }
-    if (state === 'string') {
-      if (ch === '\\') {
-        i += 2;
-        continue;
-      }
-      if (ch === quote) state = 'code';
+
+    if (ch === '`') {
       i += 1;
+      mode = 'template';
       continue;
     }
-    if (ch === '/' && next === '/') {
-      state = 'line_comment';
-      i += 2;
-      continue;
-    }
-    if (ch === '/' && next === '*') {
-      state = 'block_comment';
-      i += 2;
-      continue;
-    }
-    if (ch === "'" || ch === '"' || ch === '`') {
-      state = 'string';
-      quote = ch;
-      i += 1;
-      continue;
-    }
-    if ((ch === 'i' || ch === 'r') && (i === 0 || !isIdentChar(content[i - 1]))) {
-      const kw = content.startsWith('import', i) ? 'import' : content.startsWith('require', i) ? 'require' : '';
-      if (kw && !isIdentChar(content[i + kw.length] || '')) {
-        let j = i + kw.length;
-        while (j < len && /\s/.test(content[j])) j += 1;
-        if (content[j] === '(') {
-          j += 1;
-          while (j < len && /\s/.test(content[j])) j += 1;
-          const q = content[j];
-          if (q === "'" || q === '"') {
-            let k = j + 1;
-            let spec = '';
-            while (k < len && content[k] !== q && content[k] !== '\n') {
-              if (content[k] === '\\') {
-                k += 2;
-                continue;
-              }
-              spec += content[k];
-              k += 1;
-            }
-            if (content[k] === q) {
-              let m = k + 1;
-              while (m < len && /\s/.test(content[m])) m += 1;
-              if (content[m] === ')') specs.push(spec);
-            }
+
+    if (ch === '/') {
+      if (canStartScanRegex(prevType)) {
+        i += 1;
+        let inCharClass = false;
+        while (i < len) {
+          const rc = src[i];
+          if (rc === '\\' && i + 1 < len) {
+            i += 2;
+            continue;
           }
+          if (rc === '\n') break;
+          if (rc === '[') {
+            inCharClass = true;
+          } else if (rc === ']' && inCharClass) {
+            inCharClass = false;
+          } else if (rc === '/' && !inCharClass) {
+            i += 1;
+            while (i < len && /[a-zA-Z]/.test(src[i])) i += 1;
+            break;
+          }
+          i += 1;
         }
-        i += kw.length;
-        continue;
+        prevType = 'ident';
+      } else {
+        i += 1;
+        prevType = 'expr-op';
       }
+      continue;
     }
+
+    if (
+      (ch >= '0' && ch <= '9') ||
+      (ch === '.' && i + 1 < len && src[i + 1] >= '0' && src[i + 1] <= '9')
+    ) {
+      if (ch === '0' && i + 1 < len && /[xXbBoO]/.test(src[i + 1])) {
+        i += 2;
+        while (i < len && /[0-9a-fA-F_]/.test(src[i])) i += 1;
+      } else {
+        while (i < len && /[0-9_]/.test(src[i])) i += 1;
+        if (i < len && src[i] === '.') {
+          i += 1;
+          while (i < len && /[0-9_]/.test(src[i])) i += 1;
+        }
+        if (i < len && (src[i] === 'e' || src[i] === 'E')) {
+          i += 1;
+          if (i < len && (src[i] === '+' || src[i] === '-')) i += 1;
+          while (i < len && /[0-9_]/.test(src[i])) i += 1;
+        }
+      }
+      if (i < len && src[i] === 'n') i += 1;
+      prevType = 'ident';
+      continue;
+    }
+
+    if (isScanIdentStart(ch) || (ch === '#' && isScanIdentStart(src[i + 1]))) {
+      const start = i;
+      i += 1;
+      while (i < len && isScanIdentPart(src[i])) i += 1;
+      const word = src.slice(start, i);
+
+      if (prevType !== 'dot' && (word === 'import' || word === 'require')) {
+        const spec = peekCallLiteralSpec(src, i, word === 'import');
+        if (spec !== null) specs.push(spec);
+      }
+
+      const top = delimStack[delimStack.length - 1];
+      const isExprPos = canStartScanObjectBrace(prevType) && prevType !== 'export-default';
+      if (prevType === 'dot') {
+        prevType = 'ident';
+      } else if (prevType === 'labelable-stmt-kw') {
+        prevType = 'stmt-kw-label';
+      } else if (prevType === 'fn-expr') {
+        prevType = 'fn-expr';
+      } else if (word === 'for') {
+        prevType = 'for';
+      } else if (word === 'await' && prevType === 'for') {
+        prevType = 'for';
+      } else if (word === 'of' && top.kind === 'paren-for') {
+        prevType = 'expr-kw';
+      } else if (word === 'export') {
+        prevType = 'export';
+      } else if (word === 'default' && prevType === 'export') {
+        prevType = 'export-default';
+      } else if (word === 'async') {
+        prevType = isExprPos ? 'async-expr' : 'ident';
+      } else if (word === 'function') {
+        prevType = isExprPos || prevType === 'async-expr' ? 'fn-expr' : 'ident';
+      } else if (word === 'class') {
+        if (isExprPos) {
+          top.pendingClassExpr = true;
+          prevType = 'class-kw';
+        } else {
+          prevType = 'ident';
+        }
+      } else if (SCAN_CONTROL_HEADER_KEYWORDS.has(word)) {
+        prevType = 'control-kw';
+      } else if (SCAN_BLOCK_STATEMENT_KEYWORDS.has(word)) {
+        prevType = 'stmt-start';
+      } else if (SCAN_LABELABLE_STATEMENT_KEYWORDS.has(word)) {
+        prevType = 'labelable-stmt-kw';
+      } else if (SCAN_STATEMENT_END_KEYWORDS.has(word)) {
+        prevType = 'stmt-kw';
+      } else if (SCAN_ASI_EXPR_KEYWORDS.has(word)) {
+        prevType = 'asi-expr-kw';
+      } else if (SCAN_EXPR_EXPECTING_KEYWORDS.has(word)) {
+        prevType = 'expr-kw';
+      } else {
+        prevType = 'ident';
+      }
+      continue;
+    }
+
+    if (ch === '.' && src[i + 1] === '.' && src[i + 2] === '.') {
+      i += 3;
+      prevType = 'expr-op';
+      continue;
+    }
+    if (ch === '?' && src[i + 1] === '.' && !(src[i + 2] >= '0' && src[i + 2] <= '9')) {
+      i += 2;
+      prevType = 'dot';
+      continue;
+    }
+    if (ch === '?' && src[i + 1] === '?') {
+      i += 2;
+      prevType = 'expr-op';
+      continue;
+    }
+    if (ch === '=' && src[i + 1] === '>') {
+      i += 2;
+      prevType = 'stmt-start';
+      continue;
+    }
+    if ((ch === '+' && src[i + 1] === '+') || (ch === '-' && src[i + 1] === '-')) {
+      i += 2;
+      prevType = 'ident';
+      continue;
+    }
+
+    if (ch === '(') {
+      const top = delimStack[delimStack.length - 1];
+      if (prevType === 'class-kw') top.pendingClassExpr = false;
+      const parenKind =
+        prevType === 'for'
+          ? 'paren-for'
+          : prevType === 'control-kw'
+            ? 'paren-ctrl'
+            : prevType === 'fn-expr'
+              ? 'paren-fn-expr'
+              : 'paren-other';
+      delimStack.push({ kind: parenKind, ternaryDepth: 0, pendingClassExpr: false });
+      i += 1;
+      prevType = 'expr-op';
+      continue;
+    }
+    if (ch === ')') {
+      const top = delimStack[delimStack.length - 1];
+      const parenKind = top.kind.startsWith('paren-') ? delimStack.pop().kind : 'paren-other';
+      i += 1;
+      prevType =
+        parenKind === 'paren-for' || parenKind === 'paren-ctrl'
+          ? 'stmt-start'
+          : parenKind === 'paren-fn-expr'
+            ? 'fn-expr-body'
+            : 'ident';
+      continue;
+    }
+    if (ch === '[') {
+      delimStack.push({ kind: 'bracket', ternaryDepth: 0, pendingClassExpr: false });
+      i += 1;
+      prevType = 'expr-op';
+      continue;
+    }
+    if (ch === ']') {
+      const top = delimStack[delimStack.length - 1];
+      if (top.kind === 'bracket') delimStack.pop();
+      i += 1;
+      prevType = 'ident';
+      continue;
+    }
+    if (ch === '{') {
+      const top = delimStack[delimStack.length - 1];
+      let braceKind = 'block';
+      if (prevType === 'fn-expr-body') {
+        braceKind = 'expr-block';
+      } else if (canStartScanObjectBrace(prevType)) {
+        braceKind = 'obj-brace';
+      } else if (top.pendingClassExpr) {
+        top.pendingClassExpr = false;
+        braceKind = 'expr-block';
+      }
+      delimStack.push({ kind: braceKind, ternaryDepth: 0, pendingClassExpr: false });
+      i += 1;
+      prevType = braceKind === 'obj-brace' ? 'expr-op' : 'stmt-start';
+      continue;
+    }
+    if (ch === '}') {
+      const top = delimStack[delimStack.length - 1];
+      if (top.kind === 'template-expr') {
+        delimStack.pop();
+        i += 1;
+        mode = 'template';
+      } else {
+        const braceKind =
+          top.kind === 'obj-brace' || top.kind === 'expr-block' || top.kind === 'block'
+            ? delimStack.pop().kind
+            : 'block';
+        i += 1;
+        prevType = braceKind === 'obj-brace' || braceKind === 'expr-block' ? 'ident' : 'stmt-start';
+      }
+      continue;
+    }
+    if (ch === '.') {
+      i += 1;
+      prevType = 'dot';
+      continue;
+    }
+    if (ch === ';') {
+      delimStack[delimStack.length - 1].pendingClassExpr = false;
+      i += 1;
+      prevType = 'stmt-start';
+      continue;
+    }
+    if (ch === ',') {
+      delimStack[delimStack.length - 1].pendingClassExpr = false;
+      i += 1;
+      prevType = 'expr-op';
+      continue;
+    }
+    if (ch === '?') {
+      delimStack[delimStack.length - 1].ternaryDepth += 1;
+      i += 1;
+      prevType = 'expr-op';
+      continue;
+    }
+    if (ch === ':') {
+      const top = delimStack[delimStack.length - 1];
+      top.pendingClassExpr = false;
+      i += 1;
+      if (top.ternaryDepth > 0) {
+        top.ternaryDepth -= 1;
+        prevType = 'expr-op';
+      } else if (top.kind === 'obj-brace') {
+        prevType = 'expr-op';
+      } else {
+        prevType = 'stmt-start';
+      }
+      continue;
+    }
+    if (ch === '*' && src[i + 1] !== '*' && prevType === 'fn-expr') {
+      i += 1;
+      prevType = 'fn-expr';
+      continue;
+    }
+
     i += 1;
+    prevType = 'expr-op';
   }
+
   return specs;
 }
 

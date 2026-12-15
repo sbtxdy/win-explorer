@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -556,7 +556,7 @@ export function buildMockPayloads({ theme = 'dark', nowMs = Date.now() } = {}) {
             {
               header: '@@ -0,0 +1,5 @@',
               lines: [
-                { t: '+', o: null, n: 1, s: "import { spawn } from 'node:child_process';" },
+                { t: '+', o: null, n: 1, s: "import { execFile, spawn } from 'node:child_process';" },
                 { t: '+', o: null, n: 2, s: "import http from 'node:http';" },
                 { t: '+', o: null, n: 3, s: 'export async function runSmokeSuite(options = {}) {' },
                 { t: '+', o: null, n: 4, s: '  return { ok: true, results: [] };' },
@@ -723,7 +723,7 @@ export function buildMockPayloads({ theme = 'dark', nowMs = Date.now() } = {}) {
   ].join('\n');
 
   const mockSmokeCode = [
-    "import { spawn } from 'node:child_process';",
+    "import { execFile, spawn } from 'node:child_process';",
     "import http from 'node:http';",
     '',
     '// Zero-dependency Chromium CDP smoke runner',
@@ -1415,100 +1415,140 @@ async function removeDirWithRetry(dirPath, attempts = 12) {
   }
 }
 
-async function launchChromiumCdp(browserBinary, { launchTimeoutMs = 15000 } = {}) {
-  if (typeof globalThis.WebSocket !== 'function') {
-    throw new Error('Node native WebSocket is required (Node >= 22)');
+function waitForChildExit(child, timeoutMs = 1500) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve(true);
   }
-  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-smoke-'));
-  const args = [
-    '--headless=new',
-    '--disable-gpu',
-    '--remote-debugging-port=0',
-    `--user-data-dir=${userDataDir}`,
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--window-size=1280,900',
-    'about:blank',
-  ];
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (exited) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.off('exit', onExit);
+      resolve(exited);
+    };
+    const onExit = () => finish(true);
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+    child.once('exit', onExit);
+  });
+}
 
-  let child = null;
-  let ws = null;
-  let wsUrl = null;
-  try {
-    child = spawn(browserBinary, args, {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    });
+function defaultRunTaskkill(pid, timeoutMs = 5000) {
+  return new Promise((resolve) => {
+    execFile(
+      'taskkill.exe',
+      ['/T', '/F', '/PID', String(pid)],
+      { windowsHide: true, timeout: timeoutMs },
+      (err) => resolve(!err)
+    );
+  });
+}
 
-    let stderrBuf = '';
-    wsUrl = await new Promise((resolve, reject) => {
-      let settled = false;
-      const finish = (fn, val) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        fn(val);
-      };
-      const timer = setTimeout(() => {
-        finish(reject, new Error(`Timed out waiting for DevTools WebSocket URL. stderr:\n${stderrBuf}`));
-      }, launchTimeoutMs);
-
-      const onData = (chunk) => {
-        stderrBuf += chunk.toString('utf8');
-        const m = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderrBuf);
-        if (m) finish(resolve, m[1].trim());
-      };
-      child.stderr.on('data', onData);
-      child.on('error', (err) => finish(reject, err));
-      child.on('exit', (code, signal) => {
-        finish(reject, new Error(`Browser exited before DevTools ready (code=${code}, signal=${signal}). stderr:\n${stderrBuf}`));
-      });
-    });
-
-    ws = new globalThis.WebSocket(wsUrl);
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`Timed out connecting to ${wsUrl}`)), 10000);
-      ws.addEventListener('open', () => {
-        clearTimeout(timer);
-        resolve();
-      }, { once: true });
-      ws.addEventListener('error', (err) => {
-        clearTimeout(timer);
-        reject(new Error(`CDP WebSocket error: ${err?.message || 'connection failed'}`));
-      }, { once: true });
-    });
-  } catch (err) {
-    if (ws) {
-      try {
-        ws.close();
-      } catch {
-        // Ignore close errors.
-      }
-    }
-    if (child && child.exitCode === null && !child.killed) {
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        try {
-          child.kill();
-        } catch {
-          // Ignore kill errors.
-        }
-      }
-      await new Promise((resolve) => {
-        child.once('exit', () => resolve());
-        setTimeout(resolve, 1500);
-      });
-    }
-    await removeDirWithRetry(userDataDir);
-    throw err;
+export async function terminateProcessTree(
+  child,
+  { platform = process.platform, waitExitMs = 1500, runTaskkill = defaultRunTaskkill } = {}
+) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) {
+    return true;
   }
 
+  if (platform === 'win32' && Number.isInteger(child.pid) && child.pid > 0) {
+    let taskkillOk = false;
+    try {
+      taskkillOk = Boolean(await runTaskkill(child.pid));
+    } catch {
+      taskkillOk = false;
+    }
+    if (child.exitCode !== null || child.signalCode !== null) {
+      return true;
+    }
+    if (taskkillOk && (await waitForChildExit(child, waitExitMs))) {
+      return true;
+    }
+  }
+
+  if (child.exitCode === null && child.signalCode === null) {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      try {
+        child.kill();
+      } catch {
+        // Ignore kill errors.
+      }
+    }
+  }
+  return waitForChildExit(child, waitExitMs);
+}
+
+export function waitForDevToolsUrl(child, { launchTimeoutMs = 15000, maxStderrBytes = 65536 } = {}) {
+  if (!child || !child.stderr) {
+    return Promise.reject(new Error('Browser process is missing stderr stream'));
+  }
+  let stderrBuf = '';
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.stderr?.off('data', onData);
+      child.off('error', onError);
+      child.off('exit', onExit);
+      // Keep stderr flowing into the void after unbinding so Chromium never blocks on a full pipe buffer.
+      child.stderr?.resume();
+      fn(val);
+    };
+    const timer = setTimeout(() => {
+      finish(reject, new Error(`Timed out waiting for DevTools WebSocket URL. stderr:\n${stderrBuf}`));
+    }, launchTimeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+
+    const onData = (chunk) => {
+      stderrBuf += chunk.toString('utf8');
+      if (stderrBuf.length > maxStderrBytes) {
+        stderrBuf = stderrBuf.slice(stderrBuf.length - maxStderrBytes);
+      }
+      const m = /DevTools listening on (ws:\/\/[^\s]+)/.exec(stderrBuf);
+      if (m) finish(resolve, m[1].trim());
+    };
+    const onError = (err) => finish(reject, err);
+    const onExit = (code, signal) => {
+      finish(
+        reject,
+        new Error(`Browser exited before DevTools ready (code=${code}, signal=${signal}). stderr:\n${stderrBuf}`)
+      );
+    };
+
+    child.stderr.on('data', onData);
+    child.on('error', onError);
+    child.on('exit', onExit);
+  });
+}
+
+export function createCdpClient(ws) {
+  const openState = typeof ws.OPEN === 'number' ? ws.OPEN : (globalThis.WebSocket?.OPEN ?? 1);
   let nextId = 1;
   const pending = new Map();
   const listeners = new Map();
+  let closedError = null;
+  let disposed = false;
 
-  ws.addEventListener('message', (event) => {
+  const failPending = (reason) => {
+    const err = reason instanceof Error ? reason : new Error(String(reason || 'CDP WebSocket disconnected'));
+    if (!closedError) closedError = err;
+    if (pending.size === 0) return;
+    const entries = [...pending.values()];
+    pending.clear();
+    for (const entry of entries) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error(`CDP ${entry.method} failed: ${err.message}`));
+    }
+  };
+
+  const onMessage = (event) => {
     let msg;
     try {
       msg = JSON.parse(typeof event.data === 'string' ? event.data : Buffer.from(event.data).toString('utf8'));
@@ -1540,12 +1580,28 @@ async function launchChromiumCdp(browserBinary, { launchTimeoutMs = 15000 } = {}
         }
       }
     }
-  });
+  };
+
+  const onClose = (event) => {
+    const code = event?.code ?? 'unknown';
+    const reason = event?.reason ? `, reason=${event.reason}` : '';
+    failPending(new Error(`CDP WebSocket closed (code=${code}${reason})`));
+  };
+
+  const onError = (event) => {
+    const msg = event?.message || event?.error?.message || 'connection error';
+    failPending(new Error(`CDP WebSocket error: ${msg}`));
+  };
+
+  ws.addEventListener('message', onMessage);
+  ws.addEventListener('close', onClose);
+  ws.addEventListener('error', onError);
 
   function send(method, params = {}, sessionId = undefined, timeoutMs = 15000) {
     return new Promise((resolve, reject) => {
-      if (ws.readyState !== globalThis.WebSocket.OPEN) {
-        reject(new Error(`CDP WebSocket not open for ${method}`));
+      if (disposed || closedError || ws.readyState !== openState) {
+        const suffix = closedError ? ` (${closedError.message})` : '';
+        reject(new Error(`CDP WebSocket not open for ${method}${suffix}`));
         return;
       }
       const id = nextId++;
@@ -1555,7 +1611,13 @@ async function launchChromiumCdp(browserBinary, { launchTimeoutMs = 15000 } = {}
       }, timeoutMs);
       pending.set(id, { method, resolve, reject, timer });
       const payload = sessionId ? { id, method, params, sessionId } : { id, method, params };
-      ws.send(JSON.stringify(payload));
+      try {
+        ws.send(JSON.stringify(payload));
+      } catch (err) {
+        pending.delete(id);
+        clearTimeout(timer);
+        reject(new Error(`CDP ${method} send failed: ${err instanceof Error ? err.message : String(err)}`));
+      }
     });
   }
 
@@ -1569,51 +1631,124 @@ async function launchChromiumCdp(browserBinary, { launchTimeoutMs = 15000 } = {}
     return () => set.delete(fn);
   }
 
+  function dispose(reason = 'CDP client closed') {
+    if (disposed) return;
+    disposed = true;
+    ws.removeEventListener('message', onMessage);
+    ws.removeEventListener('close', onClose);
+    ws.removeEventListener('error', onError);
+    failPending(new Error(reason));
+    listeners.clear();
+  }
+
+  return { send, on, failPending, dispose };
+}
+
+async function launchChromiumCdp(browserBinary, { launchTimeoutMs = 15000 } = {}) {
+  if (typeof globalThis.WebSocket !== 'function') {
+    throw new Error('Node native WebSocket is required (Node >= 22)');
+  }
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-smoke-'));
+  const args = [
+    '--headless=new',
+    '--disable-gpu',
+    '--remote-debugging-port=0',
+    `--user-data-dir=${userDataDir}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--window-size=1280,900',
+    'about:blank',
+  ];
+
+  let child = null;
+  let ws = null;
+  let wsUrl = null;
+  try {
+    child = spawn(browserBinary, args, {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      windowsHide: true,
+    });
+
+    wsUrl = await waitForDevToolsUrl(child, { launchTimeoutMs });
+
+    ws = new globalThis.WebSocket(wsUrl);
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (fn, val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        ws.removeEventListener('open', onOpen);
+        ws.removeEventListener('error', onError);
+        ws.removeEventListener('close', onClose);
+        fn(val);
+      };
+      const onOpen = () => finish(resolve);
+      const onError = (err) => finish(reject, new Error(`CDP WebSocket error: ${err?.message || 'connection failed'}`));
+      const onClose = (event) =>
+        finish(reject, new Error(`CDP WebSocket closed before open (code=${event?.code ?? 'unknown'})`));
+      const timer = setTimeout(() => finish(reject, new Error(`Timed out connecting to ${wsUrl}`)), 10000);
+      ws.addEventListener('open', onOpen);
+      ws.addEventListener('error', onError);
+      ws.addEventListener('close', onClose);
+    });
+  } catch (err) {
+    if (ws) {
+      try {
+        ws.close();
+      } catch {
+        // Ignore close errors.
+      }
+    }
+    if (child) {
+      await terminateProcessTree(child, { waitExitMs: 1500 });
+      try {
+        child.stderr?.destroy();
+      } catch {
+        // Ignore stream cleanup errors.
+      }
+    }
+    await removeDirWithRetry(userDataDir);
+    throw err;
+  }
+
+  const client = createCdpClient(ws);
+  const onUnexpectedChildExit = (code, signal) => {
+    client.failPending(new Error(`Browser process exited unexpectedly (code=${code}, signal=${signal})`));
+  };
+  child.once('exit', onUnexpectedChildExit);
+
   async function close() {
+    child.off('exit', onUnexpectedChildExit);
     try {
       if (ws.readyState === globalThis.WebSocket.OPEN) {
-        await send('Browser.close', {}, undefined, 3000).catch(() => {});
+        await client.send('Browser.close', {}, undefined, 3000).catch(() => {});
       }
     } catch {
       // Ignore close errors.
     }
-    for (const entry of pending.values()) {
-      clearTimeout(entry.timer);
-      entry.reject(new Error('CDP client closed'));
-    }
-    pending.clear();
+    client.dispose('CDP client closed');
     try {
       ws.close();
     } catch {
       // Ignore close errors.
     }
 
-    if (child.exitCode === null && !child.killed) {
-      const exited = new Promise((resolve) => {
-        child.once('exit', () => resolve(true));
-        setTimeout(() => resolve(false), 2500);
-      });
-      const cleanExit = await exited;
-      if (!cleanExit && child.exitCode === null) {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          try {
-            child.kill();
-          } catch {
-            // Ignore kill errors.
-          }
-        }
-        await new Promise((resolve) => {
-          child.once('exit', () => resolve());
-          setTimeout(resolve, 1500);
-        });
+    if (child.exitCode === null && child.signalCode === null) {
+      const cleanExit = await waitForChildExit(child, 2500);
+      if (!cleanExit) {
+        await terminateProcessTree(child, { waitExitMs: 1500 });
       }
+    }
+    try {
+      child.stderr?.destroy();
+    } catch {
+      // Ignore stream cleanup errors.
     }
     await removeDirWithRetry(userDataDir);
   }
 
-  return { send, on, close, wsUrl, userDataDir };
+  return { send: client.send, on: client.on, close, wsUrl, userDataDir };
 }
 
 function formatRemoteArg(arg) {

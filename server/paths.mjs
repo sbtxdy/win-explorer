@@ -116,8 +116,8 @@ function stripExtendedPathPrefix(input) {
 
 export function normalizePathValue(p) {
   if (!p) return '';
-  let input = String(p);
-  if (isRejectedWindowsPath(input)) return '';
+  let input = String(p).trim();
+  if (!input || isRejectedWindowsPath(input)) return '';
   const { stripped, value } = stripExtendedPathPrefix(input);
   if (stripped) {
     const resolvedCandidate = path.win32.resolve(value);
@@ -218,8 +218,10 @@ export function dedupePaths(list, maxLen = 50) {
   const seen = new Set();
   const out = [];
   for (const item of list) {
-    if (typeof item !== 'string' || !item.trim()) continue;
-    const norm = normalizePathValue(item);
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const norm = normalizePathValue(trimmed);
     if (!norm) continue;
     const key = pathKey(norm);
     if (!seen.has(key)) {
@@ -673,19 +675,20 @@ export function withTimeout(promise, timeoutMs, fallbackValue) {
   });
 }
 
-function probeWithIoTimeout(targetPath, timeoutMs, bypassRemoteCache) {
+function probeWithIoTimeout(targetPath, timeoutMs, bypassRemoteCache, isRemote = undefined) {
   return probeEntryMetadata(targetPath, null, {
     symlinkTimeoutMs: timeoutMs > 0
       ? Math.min(timeoutMs, SYMLINK_TARGET_TIMEOUT_MS)
       : SYMLINK_TARGET_TIMEOUT_MS,
     ioTimeoutMs: timeoutMs,
+    ...(typeof isRemote === 'boolean' ? { isRemote } : {}),
     bypassRemoteCache,
   });
 }
 
-async function probePathAsync(targetPath, timeoutMs = 0, { bypassRemoteCache = false } = {}) {
+async function probePathAsync(targetPath, timeoutMs = 0, { bypassRemoteCache = false, isRemote = undefined } = {}) {
   if (!targetPath) return { exists: false, isDirectory: false, timedOut: false, metadata: null };
-  const probed = await probeWithIoTimeout(targetPath, timeoutMs, bypassRemoteCache);
+  const probed = await probeWithIoTimeout(targetPath, timeoutMs, bypassRemoteCache, isRemote);
   if (probed.timedOut && !probed.metadata.exists) {
     return { exists: false, isDirectory: false, timedOut: true, metadata: null };
   }
@@ -715,6 +718,7 @@ export async function resolveParsedPathAsync(
     includeMeta = false,
     literalOnly = false,
     bypassRemoteCache = false,
+    isRemote = undefined,
   } = {}
 ) {
   if (!parsed.literal) {
@@ -729,10 +733,10 @@ export async function resolveParsedPathAsync(
     ...(includeMeta && probe.exists ? { meta: buildResolvedMeta(resolvedPath, probe.metadata) } : {}),
   });
   if (literalOnly || !parsed.stripped) {
-    return resolvedAs(parsed.literal, null, await probePathAsync(parsed.literal, timeoutMs, { bypassRemoteCache }));
+    return resolvedAs(parsed.literal, null, await probePathAsync(parsed.literal, timeoutMs, { bypassRemoteCache, isRemote }));
   }
   if (!parsed.uriFragment && !hasNonDriveColon(parsed.literal)) {
-    const literalProbe = await probePathAsync(parsed.literal, timeoutMs, { bypassRemoteCache });
+    const literalProbe = await probePathAsync(parsed.literal, timeoutMs, { bypassRemoteCache, isRemote });
     if (literalProbe.exists) {
       return resolvedAs(parsed.literal, null, literalProbe);
     }
@@ -742,7 +746,7 @@ export async function resolveParsedPathAsync(
         : resolvedAs(parsed.literal, null, literalProbe);
     }
   }
-  const strippedProbe = await probePathAsync(parsed.stripped, timeoutMs, { bypassRemoteCache });
+  const strippedProbe = await probePathAsync(parsed.stripped, timeoutMs, { bypassRemoteCache, isRemote });
   if (strippedProbe.exists || allowMissing || parsed.uriFragment) {
     return resolvedAs(parsed.stripped, parsed.location, strippedProbe);
   }
@@ -883,7 +887,7 @@ function formatFileMeta(resolved, metadata, parentDir, parentExists) {
 
 export async function inspectFilePathAsync(
   resolvedPath,
-  { timeoutMs = 0, timedOut: presetTimedOut = false, bypassRemoteCache = false } = {}
+  { timeoutMs = 0, timedOut: presetTimedOut = false, bypassRemoteCache = false, isRemote = undefined } = {}
 ) {
   const resolved = normalizePathValue(resolvedPath);
   if (!resolved) {
@@ -893,14 +897,14 @@ export async function inspectFilePathAsync(
   if (presetTimedOut) {
     return formatFileMeta(resolved, pathMetadata(null, null), parentDir, false);
   }
-  const probed = await probeWithIoTimeout(resolved, timeoutMs, bypassRemoteCache);
+  const probed = await probeWithIoTimeout(resolved, timeoutMs, bypassRemoteCache, isRemote);
   const timedOut = probed.timedOut && !probed.metadata.exists;
   const metadata = timedOut ? pathMetadata(null, null) : probed.metadata;
   let parentExists = false;
   if (metadata.exists) {
     parentExists = true;
   } else if (!timedOut && parentDir) {
-    const parentProbe = await probeWithIoTimeout(parentDir, timeoutMs, bypassRemoteCache);
+    const parentProbe = await probeWithIoTimeout(parentDir, timeoutMs, bypassRemoteCache, isRemote);
     parentExists = !parentProbe.timedOut && Boolean(parentProbe.metadata.exists && parentProbe.metadata.isDirectory);
   }
   return formatFileMeta(resolved, metadata, parentDir, parentExists);

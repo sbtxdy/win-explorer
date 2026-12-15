@@ -73,6 +73,7 @@ if (elInlineLightbox) {
   elInlineLightbox.addEventListener('close', () => {
     inlineLbReqSeq += 1;
     cleanupInlineLightboxZoomPan();
+    clearInlineLightboxStatus();
     state.lightboxItem = null;
     sizeReporter.resetMenuHeight();
   });
@@ -104,7 +105,7 @@ if (inlineLbCopyImgBtn) {
         flashButtonCopied(inlineLbCopyImgBtn);
       }
     } catch (err) {
-      showStatus(`复制图片失败：${err?.message || '未知错误'}`, true);
+      notifyActionStatus(`复制图片失败：${err?.message || '未知错误'}`, true);
     }
   });
 }
@@ -500,6 +501,7 @@ rpc.onTeardown(() => {
   keydownController?.abort();
   window.removeEventListener('keydown', handleWindowKeydown);
   showStatus.clear();
+  clearInlineLightboxStatus();
   refreshSpinner.stop();
 });
 

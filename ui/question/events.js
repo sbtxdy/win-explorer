@@ -16,21 +16,32 @@ function formatClipHistoryRelativeTime(timestampMs) {
 }
 
 function normalizeCapturedImageItems(sc) {
-  const rawList = Array.isArray(sc?.items) && sc.items.length > 0 ? sc.items : [];
+  const rawList = [];
+  if (Array.isArray(sc?.items) && sc.items.length > 0) {
+    rawList.push(...sc.items);
+  }
+  if (rawList.length === 0 && sc?.item && typeof sc.item === 'object') {
+    rawList.push(sc.item);
+  }
   const items = [];
   for (const raw of rawList) {
-    if (!raw || typeof raw.path !== 'string' || !raw.path) continue;
-    const baseName = raw.name || raw.path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'screenshot.png';
+    if (!raw || typeof raw !== 'object') continue;
+    const itemPath = typeof raw.path === 'string' && raw.path
+      ? raw.path
+      : (raw === sc?.item && typeof sc?.path === 'string' && sc.path ? sc.path : '');
+    if (!itemPath) continue;
+    const baseName = raw.name || itemPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'screenshot.png';
     const dotIdx = baseName.lastIndexOf('.');
     const ext = raw.ext || (dotIdx > 0 ? baseName.slice(dotIdx).toLowerCase() : '.png');
     items.push({
       ...raw,
       name: baseName,
-      path: raw.path,
+      path: itemPath,
       isImage: raw.isImage !== false,
       exists: raw.exists !== false,
       isDirectory: Boolean(raw.isDirectory),
       ext,
+      ...(!raw.thumbDataUrl && sc?.thumbDataUrl && rawList.length === 1 ? { thumbDataUrl: sc.thumbDataUrl } : {}),
     });
   }
   if (items.length === 0 && typeof sc?.path === 'string' && sc.path) {
@@ -44,6 +55,11 @@ function normalizeCapturedImageItems(sc) {
       exists: true,
       isDirectory: false,
       ext,
+      ...(sc.fileUri ? { fileUri: sc.fileUri } : {}),
+      ...(sc.size != null ? { size: sc.size } : {}),
+      ...(sc.mtimeMs != null ? { mtimeMs: sc.mtimeMs } : {}),
+      ...(sc.parentDir ? { parentDir: sc.parentDir } : {}),
+      ...(sc.parentExists !== undefined ? { parentExists: sc.parentExists } : {}),
       ...(sc.thumbDataUrl ? { thumbDataUrl: sc.thumbDataUrl } : {}),
     });
   }
@@ -141,7 +157,11 @@ async function materializeClipboardHistoryItem({ item, questionId, textareaEl, b
     const isImgEntry =
       item.kind === 'image' ||
       mat?.kind === 'image' ||
-      (mat && typeof mat === 'object' && (typeof mat.path === 'string' || Array.isArray(mat.items)));
+      (mat && typeof mat === 'object' && (
+        typeof mat.path === 'string' ||
+        Array.isArray(mat.items) ||
+        Boolean(mat.item && typeof mat.item === 'object')
+      ));
 
     if (isImgEntry) {
       const items = normalizeCapturedImageItems(mat && typeof mat === 'object' ? mat : sc);
@@ -387,6 +407,7 @@ function parseQuestionLocationRange(location) {
 
 function closeFileQuickLook() {
   fileQlReqSeq += 1;
+  clearFileQlStatus();
   state.fileQuickLookItem = null;
   if (elFileQuickLook && elFileQuickLook.open) {
     closeModalDialog(elFileQuickLook);
@@ -542,6 +563,8 @@ async function loadFileQuickLookBody(mode) {
 
 function openFileQuickLook(item, triggerEl = null, { initialMode = 'content' } = {}) {
   if (!item || !item.path || !elFileQuickLook) return;
+  ctxMenu.close();
+  clearFileQlStatus();
   state.fileQuickLookItem = item;
   if (elFileQlTitle) {
     elFileQlTitle.textContent = item.relativePath || item.name || item.path;
@@ -551,7 +574,9 @@ function openFileQuickLook(item, triggerEl = null, { initialMode = 'content' } =
     if (item.location) parts.push(`#${item.location}`);
     if (item.gitBase) parts.push(`对比 ${item.gitBase}`);
     if (item.size != null) parts.push(formatSize(item.size));
-    elFileQlMeta.textContent = parts.join(' · ');
+    const metaText = parts.join(' · ');
+    elFileQlMeta.textContent = metaText;
+    elFileQlMeta.title = metaText;
   }
   if (elFileQlTabs) {
     elFileQlTabs.style.display = 'inline-flex';
@@ -915,6 +940,7 @@ elBtnAttach.addEventListener('click', () => handleSubmit('attach', false, { rout
 if (elFileQuickLook) {
   elFileQuickLook.addEventListener('close', () => {
     fileQlReqSeq += 1;
+    clearFileQlStatus();
     state.fileQuickLookItem = null;
     if (!elLightbox.open && !lightboxClosing) sizeReporter.resetMenuHeight();
   });

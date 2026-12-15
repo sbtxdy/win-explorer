@@ -3122,9 +3122,25 @@ test('Batch 4C: ocr_image, capture_screen_clip, get_clipboard_history, and lock-
   assert.equal(capCancel.isError, undefined);
   assert.equal(capCancel.structuredContent.ok, false);
   assert.equal(capCancel.structuredContent.cancelled, true);
+  assert.equal(capCancel.structuredContent.timedOut, undefined);
   assert.match(capCancel.content[0].text, /已取消或超时未捕获截图/);
 
-  // 3) get_clipboard_history (list + materializeId tracks sessionPastedImages & attaches thumbDataUrl)
+  h.shell.captureScreenClip = async () => ({ ok: false, cancelled: true, timedOut: true });
+  const capTimeout = await h.handle('capture_screen_clip', { timeoutMs: 500 });
+  assert.equal(capTimeout.isError, undefined);
+  assert.equal(capTimeout.structuredContent.ok, false);
+  assert.equal(capTimeout.structuredContent.cancelled, true);
+  assert.equal(capTimeout.structuredContent.timedOut, true);
+  assert.match(capTimeout.content[0].text, /超时/);
+
+  const abortedCtrl = new AbortController();
+  abortedCtrl.abort();
+  const capAborted = await h.handle('capture_screen_clip', { timeoutMs: 500 }, { signal: abortedCtrl.signal });
+  assert.equal(capAborted.isError, undefined);
+  assert.equal(capAborted.structuredContent.cancelled, true);
+  assert.equal(capAborted.structuredContent.timedOut, undefined);
+
+  // 3) get_clipboard_history (list + materializeId tracks sessionPastedImages, attaches thumbDataUrl, and preserves truncated text flag)
   const histPng = path.join(h.pastedImagesDir, 'hist-img.png');
   fs.writeFileSync(histPng, ONE_PX_PNG);
   const histCalls = [];
@@ -3136,6 +3152,14 @@ test('Batch 4C: ocr_image, capture_screen_clip, get_clipboard_history, and lock-
         enabled: true,
         items: [],
         materialized: { id: 'img-1', kind: 'image', path: histPng },
+      };
+    }
+    if (opts.materializeId === 'txt-big') {
+      return {
+        ok: true,
+        enabled: true,
+        items: [],
+        materialized: { id: 'txt-big', kind: 'text', text: 'x'.repeat(65536), truncated: true },
       };
     }
     return {
@@ -3167,6 +3191,12 @@ test('Batch 4C: ocr_image, capture_screen_clip, get_clipboard_history, and lock-
     getSessionPastedImages().some((p) => samePath(p, histPng)),
     'get_clipboard_history materializeId image must track path in sessionPastedImages'
   );
+
+  const histTruncText = await h.handle('get_clipboard_history', { materializeId: 'txt-big' });
+  assert.equal(histTruncText.isError, undefined);
+  assert.equal(histTruncText.structuredContent.materialized.kind, 'text');
+  assert.equal(histTruncText.structuredContent.materialized.text.length, 65536);
+  assert.equal(histTruncText.structuredContent.materialized.truncated, true);
 
   // 4) Lock-file rstrtmgr.dll culprit enrichment on rename_entry, trash_entries, and paste_entries
   const lockedFile = path.join(tmpDir, 'locked.docx');

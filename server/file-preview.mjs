@@ -10,6 +10,7 @@ import {
   SYMLINK_TARGET_TIMEOUT_MS,
   TIMEOUT_SENTINEL,
   inspectFilePathAsync,
+  isWslPath,
   mapWithConcurrency,
   normalizePathValue,
   runRemoteIo,
@@ -732,14 +733,23 @@ export async function readQuickLookPreview(
         const resolvedTarget = typeof info.targetPath === 'string' ? info.targetPath.trim() : '';
         let targetExists = false;
         let targetIsDirectory = false;
+        let targetProbeSkipped = false;
         if (resolvedTarget) {
-          const targetRemote = isRemoteOrNetworkPath(resolvedTarget, knownDrives);
-          const targetTimeoutMs = targetRemote
-            ? Math.min(remoteTimeoutMs || REMOTE_ACTION_TIMEOUT_MS, 1000)
-            : SYMLINK_TARGET_TIMEOUT_MS;
-          const targetMeta = await inspectFilePathAsync(resolvedTarget, { timeoutMs: targetTimeoutMs });
-          targetExists = Boolean(targetMeta?.exists && !targetMeta?.isBrokenLink);
-          targetIsDirectory = Boolean(targetExists && targetMeta?.isDirectory);
+          // Skip auto-probing non-WSL UNC / mapped network targets to prevent silent SMB/NTLMv2 leaks.
+          if (isRemoteOrNetworkPath(resolvedTarget, knownDrives, { allowWsl: true })) {
+            targetProbeSkipped = true;
+          } else {
+            const targetIsWsl = isWslPath(resolvedTarget);
+            const targetTimeoutMs = targetIsWsl
+              ? Math.min(remoteTimeoutMs || REMOTE_ACTION_TIMEOUT_MS, 1000)
+              : SYMLINK_TARGET_TIMEOUT_MS;
+            const targetMeta = await inspectFilePathAsync(resolvedTarget, {
+              timeoutMs: targetTimeoutMs,
+              isRemote: targetIsWsl,
+            });
+            targetExists = Boolean(targetMeta?.exists && !targetMeta?.isBrokenLink);
+            targetIsDirectory = Boolean(targetExists && targetMeta?.isDirectory);
+          }
         }
         return {
           ok: true,
@@ -754,6 +764,7 @@ export async function readQuickLookPreview(
             targetPath: resolvedTarget,
             targetExists,
             targetIsDirectory,
+            ...(targetProbeSkipped ? { targetProbeSkipped: true } : {}),
             arguments: typeof info.arguments === 'string' ? info.arguments : '',
             workingDirectory: typeof info.workingDirectory === 'string' ? info.workingDirectory : '',
             description: typeof info.description === 'string' ? info.description : '',

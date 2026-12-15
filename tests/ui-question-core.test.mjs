@@ -1140,9 +1140,22 @@ test('WP-2B-3: single scroll surface keeps sub-chrome in #q-body, #extra-files-b
 
   // CSS guard: .q-subtitle and .ref-files-bar must not declare nested overflow-y scroll caps.
   const cssText = fs.readFileSync(path.join(PLUGIN_ROOT, 'ui', 'question', 'question.css'), 'utf8');
+  const inlineCssText = fs.readFileSync(path.join(PLUGIN_ROOT, 'ui', 'inline', 'inline.css'), 'utf8');
   assert.doesNotMatch(cssText, /\.q-subtitle\s*\{[^}]*overflow-y:\s*auto/s);
   assert.doesNotMatch(cssText, /\.qcard\[data-height-constrained\]\s*\.q-subtitle\s*\{/);
   assert.doesNotMatch(cssText, /\.qcard\[data-height-constrained\]\s*\.ref-files-bar/);
+  // P2-19: .file-ql-code must use defined --font-mono-ui and neither card CSS may reference bare var(--font-mono).
+  assert.match(cssText, /\.file-ql-code\s*\{[^}]*font-family:\s*var\(--font-mono-ui\)/s);
+  assert.doesNotMatch(cssText, /var\(--font-mono\)/);
+  assert.doesNotMatch(inlineCssText, /var\(--font-mono\)/);
+  // P2-20 / P2-21: modal status slots wrap safely and style error state via theme tokens; .file-ql-meta truncates cleanly; footer action clusters cap width to wrap on narrow viewports.
+  assert.match(cssText, /\.file-ql-meta\s*\{[^}]*text-overflow:\s*ellipsis/s);
+  assert.match(cssText, /\.file-ql-status\s*\{[^}]*overflow-wrap:\s*anywhere/s);
+  assert.match(cssText, /\.file-ql-status\.is-error\s*\{[^}]*color:\s*var\(--text-danger\)/s);
+  assert.match(cssText, /\.file-ql-actions\s*\{[^}]*max-width:\s*100%/s);
+  assert.match(inlineCssText, /\.inline-lb-status\s*\{[^}]*overflow-wrap:\s*anywhere/s);
+  assert.match(inlineCssText, /\.inline-lb-status\.is-error\s*\{[^}]*color:\s*var\(--text-danger\)/s);
+  assert.match(inlineCssText, /\.inline-lb-actions\s*\{[^}]*max-width:\s*100%/s);
 });
 
 test('WP-2B-3: full-recommended submit label, #btn-reset-recommended with undo, #q-nav-bar pills, and 1-9 quick-select guards', async () => {

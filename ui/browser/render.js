@@ -768,6 +768,7 @@ function renderBatchBar() {
 
 const MAX_QL_FIND_MARKS = 1000;
 const MAX_QL_LINENUM_LINES = 5000;
+const QL_TEXT_LINE_SPLIT_RE = /\r\n|\r|\n/;
 
 function formatEncodingLabel(enc) {
   switch (enc) {
@@ -820,10 +821,10 @@ function tokenizeLineRanges(text, lang, commentStyle) {
   const hashComment = commentStyle === 'hash';
   const sqlComment = commentStyle === 'sql';
   const re = hashComment
-    ? /(#[^\n]*)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(\b0x[0-9a-fA-F]+\b|\b\d+(?:\.\d+)?\b)|(\b[A-Za-z_][A-Za-z0-9_-]*\b)(?=\s*:)|(\b[A-Za-z_][A-Za-z0-9_]*\b)/g
+    ? /(#[^\r\n]*)|("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')|(\b0x[0-9a-fA-F]+\b|\b\d+(?:\.\d+)?\b)|(\b[A-Za-z_][A-Za-z0-9_-]*\b)(?=\s*:)|(\b[A-Za-z_][A-Za-z0-9_]*\b)/g
     : sqlComment
-      ? /(--[^\n]*|\/\*[\s\S]*?\*\/)|('(?:''|[^'\n])*'|"(?:\\.|[^"\\\n])*")|(\b\d+(?:\.\d+)?\b)|(\b[A-Za-z_][A-Za-z0-9_]*\b)/g
-      : /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\\n])*`)|(\b0x[0-9a-fA-F]+\b|\b\d+(?:\.\d+)?\b)|("(?:\\.|[^"\\\n])*"|\b[A-Za-z_$][A-Za-z0-9_$-]*\b)(?=\s*:)|(\b[A-Za-z_$][A-Za-z0-9_$]*\b)/g;
+      ? /(--[^\r\n]*|\/\*[\s\S]*?\*\/)|('(?:''|[^'\r\n])*'|"(?:\\.|[^"\\\r\n])*")|(\b\d+(?:\.\d+)?\b)|(\b[A-Za-z_][A-Za-z0-9_]*\b)/g
+      : /(\/\/[^\r\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|`(?:\\.|[^`\\\r\n])*`)|(\b0x[0-9a-fA-F]+\b|\b\d+(?:\.\d+)?\b)|("(?:\\.|[^"\\\r\n])*"|\b[A-Za-z_$][A-Za-z0-9_$-]*\b)(?=\s*:)|(\b[A-Za-z_$][A-Za-z0-9_$]*\b)/g;
 
   let m;
   let tokenCount = 0;
@@ -1111,7 +1112,7 @@ function renderQuickLookText(
     const re = findQuery && rawText ? buildFindRegex(findQuery) : null;
     const useLineNums = Boolean(state.qlShowLineNumbers) && Boolean(rawText);
     if (useLineNums) {
-      const lines = rawText.split('\n');
+      const lines = rawText.split(QL_TEXT_LINE_SPLIT_RE);
       if (lines.length <= MAX_QL_LINENUM_LINES) {
         pre.classList.add('has-line-numbers');
         const lnPrefix = isTailMode && preview.truncatedStart ? '~' : '';
@@ -1168,7 +1169,7 @@ function renderQuickLookText(
     state.qlShowLineNumbers = !state.qlShowLineNumbers;
     lineNumBtn.classList.toggle('active', state.qlShowLineNumbers);
     lineNumBtn.setAttribute('aria-pressed', String(state.qlShowLineNumbers));
-    if (state.qlShowLineNumbers && rawText && rawText.split('\n').length > MAX_QL_LINENUM_LINES) {
+    if (state.qlShowLineNumbers && rawText && rawText.split(QL_TEXT_LINE_SPLIT_RE).length > MAX_QL_LINENUM_LINES) {
       showToast(`当前已加载超过 ${MAX_QL_LINENUM_LINES} 行，已自动关闭行号以保持流畅`);
     }
     renderCodeContent({ keepIndex: true, scroll: false });
@@ -1526,18 +1527,44 @@ function renderDirectoryTopChildren(container, preview) {
 
     row.addEventListener('click', () => {
       if (!child.path) return;
+      if (child.isDirectory) {
+        if (el.quickLookDialog && el.quickLookDialog.open) {
+          closeModalDialog(el.quickLookDialog);
+        }
+        loadDirectory(child.path, { recordHistory: true });
+        return;
+      }
+      const parentDir = getParentDirPath(child.path) || preview.meta?.path || state.currentPath;
+      const inSameDir = state.mode === 'directory' && Boolean(parentDir) && samePath(parentDir, state.currentPath);
+      const existingRow = inSameDir ? getBrowserRowByPath(child.path) : null;
+      if (existingRow && existingRow.isConnected !== false) {
+        if (el.quickLookDialog && el.quickLookDialog.open) {
+          closeModalDialog(el.quickLookDialog);
+        }
+        selectItemByPath(child.path, true);
+        return;
+      }
+      if (inSameDir && !state.query) {
+        openQuickLook(
+          {
+            name: child.name,
+            path: child.path,
+            isDirectory: false,
+            size: child.size,
+            ext: child.ext || getQuickLookItemExt(child),
+          },
+          null,
+          { keepFocus: isSplitPreviewActive(), inSplitPane: isSplitPreviewActive() }
+        );
+        return;
+      }
       if (el.quickLookDialog && el.quickLookDialog.open) {
         closeModalDialog(el.quickLookDialog);
       }
-      if (child.isDirectory) {
-        loadDirectory(child.path, { recordHistory: true });
-      } else {
-        const parentDir = getParentDirPath(child.path) || preview.meta?.path || state.currentPath;
-        if (parentDir && samePath(parentDir, state.currentPath)) {
-          selectItemByPath(child.path, true);
-        } else if (parentDir) {
-          loadDirectory(parentDir, { highlightPath: child.path, recordHistory: true });
-        }
+      if (inSameDir && state.query) {
+        loadDirectory(parentDir, { highlightPath: child.path, recordHistory: false, clearSearch: true });
+      } else if (parentDir) {
+        loadDirectory(parentDir, { highlightPath: child.path, recordHistory: true });
       }
     });
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { answerInitialize, createPageSandbox, emitHostContext, emitToolResult, flush, getTarget, reply } from './helpers/ui-browser-harness.mjs';
+import { answerInitialize, createPageSandbox, emitHostContext, emitToolResult, flush, getTarget, installManualTimers, reply } from './helpers/ui-browser-harness.mjs';
 
 test('browser Quick Look continues large TXT in place: forwards path+cursor, dedupes clicks, recovers from errors, stops at EOF', async () => {
   const env = createPageSandbox(getTarget('browser'));
@@ -1764,5 +1764,507 @@ test('browser hides copy-image-pixels on .svg and .webp and avoids loading flash
   await flush();
   assert.equal(el('btn-ql-copy-image').style.display, 'inline-flex');
   assert.equal(el('btn-ql-ocr').style.display, 'inline-flex');
+  el('btn-ql-close').click();
+});
+
+test('attachZoomPanSurface prevents 3 competing zooms on double-click with allowClickToggle: true (P2-10)', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} }, { theme: 'dark' });
+  await flush();
+
+  // 1) Direct WinExplorerZoomPan unit verification: real browser double-click fires click(1) -> click(2) -> dblclick(2).
+  const doc = env.sandbox.document;
+  const vp = doc.createElement('div');
+  vp.clientWidth = 400;
+  vp.clientHeight = 300;
+  vp.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 300 });
+  const img = doc.createElement('img');
+  img.offsetWidth = 300;
+  img.offsetHeight = 200;
+  vp.appendChild(img);
+
+  const changes = [];
+  const ctrl = env.sandbox.window.WinExplorerZoomPan.attachZoomPanSurface(vp, img, {
+    minScale: 1,
+    maxScale: 4,
+    toggleScale: 2.2,
+    allowClickToggle: true,
+    showHud: true,
+    onChange: (s) => changes.push(s.scale),
+  });
+
+  // Double-click sequence on contentEl (img.dispatch bubbles dblclick to viewportEl automatically).
+  img.dispatch('click', { clientX: 200, clientY: 150, detail: 1 });
+  img.dispatch('click', { clientX: 200, clientY: 150, detail: 2 });
+  img.dispatch('dblclick', { clientX: 200, clientY: 150, detail: 2 });
+  assert.deepEqual(changes, [2.2], 'double-click on contentEl must trigger exactly 1 zoom transition');
+  assert.equal(ctrl.getState().scale, 2.2);
+  assert.equal(ctrl.getState().zoomed, true);
+
+  // Triple-click trailing click(detail: 3) must also be ignored.
+  img.dispatch('click', { clientX: 200, clientY: 150, detail: 3 });
+  assert.deepEqual(changes, [2.2], 'triple-click trailing click(detail: 3) must not toggle zoom');
+
+  // Shrink-from-edge double-click: click(1) on img zooms back to 1x, and subsequent dblclick(2) landing on vp at same spot must NOT bounce back to 2.2x.
+  img.dispatch('click', { clientX: 350, clientY: 150, detail: 1 });
+  vp.dispatch('dblclick', { clientX: 352, clientY: 151, detail: 2, target: vp });
+  assert.deepEqual(changes, [2.2, 1], 'shrink-from-edge double-click landing on viewport must not bounce back');
+  assert.equal(ctrl.getState().scale, 1);
+
+  // Backdrop double-click far from previous content click still toggles zoom cleanly.
+  vp.dispatch('dblclick', { clientX: 20, clientY: 20, detail: 2, target: vp });
+  assert.deepEqual(changes, [2.2, 1, 2.2], 'explicit viewport backdrop dblclick must still toggle zoom');
+  ctrl.destroy();
+
+  // 2) allowClickToggle: false continues to ignore clicks and zoom once on dblclick.
+  const changesNoClick = [];
+  const ctrlNoClick = env.sandbox.window.WinExplorerZoomPan.attachZoomPanSurface(vp, img, {
+    minScale: 1,
+    maxScale: 4,
+    toggleScale: 2,
+    allowClickToggle: false,
+    onChange: (s) => changesNoClick.push(s.scale),
+  });
+  img.dispatch('click', { clientX: 200, clientY: 150, detail: 1 });
+  img.dispatch('click', { clientX: 200, clientY: 150, detail: 2 });
+  assert.deepEqual(changesNoClick, []);
+  img.dispatch('dblclick', { clientX: 200, clientY: 150, detail: 2 });
+  assert.deepEqual(changesNoClick, [2]);
+  ctrlNoClick.destroy();
+
+  // 3) Integration in Browser Quick Look image preview (mountZoomableImage).
+  const imgItem = { name: 'hero.png', path: 'D:\\repo\\hero.png', isDirectory: false, ext: '.png', size: 1200, exists: true };
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: { currentPath: 'D:\\repo', breadcrumbs: [], entries: [imgItem], totalCount: 1 },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  await flush();
+  el('list-container').querySelectorAll('.file-row')[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ', target: el('list-container'), preventDefault() {} });
+  const imgReq = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  reply(env, imgReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: { kind: 'image', meta: imgItem, dataUrl: 'data:image/png;base64,AAAA', width: 800, height: 600 },
+    },
+  });
+  await flush();
+  const qlWrap = el('ql-body').querySelector('.ql-img-wrap');
+  const qlImg = el('ql-body').querySelector('.ql-img');
+  assert.ok(qlWrap && qlImg);
+  qlImg.dispatch('click', { clientX: 150, clientY: 120, detail: 1 });
+  qlImg.dispatch('click', { clientX: 150, clientY: 120, detail: 2 });
+  qlImg.dispatch('dblclick', { clientX: 150, clientY: 120, detail: 2 });
+  assert.equal(qlWrap.classList.contains('is-zoomed'), true, 'Quick Look image double-click must settle zoomed once');
+  el('btn-ql-close').click();
+});
+
+test('browser Top-8 directory child click avoids ghost selection across Artifacts mode, filtered search, and >800 pagination (P2-11)', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const { timers } = installManualTimers(env);
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} }, { theme: 'light' });
+  await flush();
+
+  const visibleFile = { name: 'visible.txt', path: 'D:\\big\\visible.txt', isDirectory: false, ext: '.txt', size: 100, mtimeMs: 1000 };
+  const dirEntry = { name: 'self-dir', path: 'D:\\big\\self-dir', isDirectory: true, ext: '', size: 0, mtimeMs: 1000 };
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\big',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'big', path: 'D:\\big' }],
+      entries: [dirEntry, visibleFile],
+      totalCount: 950,
+      truncated: true,
+      hasMore: true,
+    },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  await flush();
+
+  const openDirTopChildren = (topChildren) => {
+    const rows = el('list-container').querySelectorAll('.file-row');
+    rows[0].dispatch('click');
+    env.emitWindowEvent('keydown', { key: ' ', target: el('list-container'), preventDefault() {} });
+    const req = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+    reply(env, req.id, {
+      structuredContent: {
+        ok: true,
+        preview: { kind: 'directory', meta: { name: 'big', path: 'D:\\big', isDirectory: true }, childCount: 950, topChildren },
+      },
+    });
+  };
+
+  // 1) Row exists in current directory -> closes modal and selects the real row.
+  openDirTopChildren([
+    { name: 'visible.txt', path: 'D:\\big\\visible.txt', isDirectory: false, size: 100, ext: '.txt', partial: false },
+  ]);
+  await flush();
+  el('ql-body').querySelector('.ql-dir-top-row').click();
+  assert.equal(el('quick-look-dialog').open, false);
+  assert.equal(el('list-container').querySelector('.file-row.selected')?.dataset.path, 'D:\\big\\visible.txt');
+
+  // 2) Row NOT in rendered page (e.g. beyond 800-item pagination, no search query):
+  //    must NOT create a ghost selection — opens Quick Look directly for that child file.
+  openDirTopChildren([
+    { name: 'item-850.log', path: 'D:\\big\\item-850.log', isDirectory: false, size: 999999, ext: '.log', partial: false },
+  ]);
+  await flush();
+  const listCallsBefore = env.posted.filter((m) => m.params?.name === 'list_directory').length;
+  el('ql-body').querySelector('.ql-dir-top-row').click();
+  assert.equal(
+    el('list-container').querySelector('.file-row.selected')?.dataset.path,
+    'D:\\big\\self-dir',
+    'unrendered paginated child must not create a ghost selection'
+  );
+  assert.equal(env.posted.filter((m) => m.params?.name === 'list_directory').length, listCallsBefore);
+  const directPreviewReq = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  assert.equal(directPreviewReq?.params?.arguments?.path, 'D:\\big\\item-850.log');
+  assert.equal(el('quick-look-dialog').open, true, 'paginated child opens directly in Quick Look');
+  el('btn-ql-close').click();
+
+  // 3) Active search filter hides the Top-8 child -> clears filter and reloads directory with highlightPath.
+  const searchInput = el('search-input');
+  searchInput.value = 'self';
+  searchInput.dispatch('input');
+  const searchTimer = timers.findLast((t) => t.ms === 160 && !t.cleared);
+  assert.ok(searchTimer, 'search input must schedule 160ms debounce timer');
+  searchTimer.fn();
+  const filterReq = env.posted.findLast((m) => m.params?.name === 'list_directory');
+  reply(env, filterReq.id, {
+    structuredContent: {
+      mode: 'directory',
+      listing: {
+        currentPath: 'D:\\big',
+        parentPath: 'D:\\',
+        breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'big', path: 'D:\\big' }],
+        entries: [dirEntry],
+        totalCount: 1,
+        truncated: false,
+      },
+    },
+  });
+  await flush();
+
+  openDirTopChildren([
+    { name: 'visible.txt', path: 'D:\\big\\visible.txt', isDirectory: false, size: 100, ext: '.txt', partial: false },
+  ]);
+  await flush();
+  el('ql-body').querySelector('.ql-dir-top-row').click();
+  const clearReloadReq = env.posted.findLast((m) => m.params?.name === 'list_directory');
+  assert.equal(clearReloadReq?.params?.arguments?.path, 'D:\\big');
+  assert.equal(clearReloadReq?.params?.arguments?.query, '', 'clicking hidden filtered child must clear query on reload');
+  reply(env, clearReloadReq.id, {
+    structuredContent: {
+      mode: 'directory',
+      listing: {
+        currentPath: 'D:\\big',
+        parentPath: 'D:\\',
+        breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'big', path: 'D:\\big' }],
+        entries: [dirEntry, visibleFile],
+        totalCount: 2,
+        truncated: false,
+      },
+    },
+  });
+  await flush();
+  assert.equal(searchInput.value, '', 'search input must be cleared after unfiltered reload');
+  assert.equal(el('list-container').querySelector('.file-row.selected')?.dataset.path, 'D:\\big\\visible.txt');
+
+  // 4) Artifacts mode where state.currentPath still happens to equal D:\big:
+  //    clicking Top-8 child must switch to directory mode via list_directory instead of ghost-selecting in Artifacts mode.
+  emitToolResult(env, {
+    mode: 'artifacts',
+    artifacts: {
+      brainDir: 'C:\\brain',
+      conversations: [{ id: 'c1', title: 'S1', latestMtimeMs: 1000 }],
+      items: [{ name: 'folder-art', path: 'D:\\big', isDirectory: true, conversationId: 'c1', ext: '', size: 0, mtimeMs: 1000 }],
+    },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  await flush();
+
+  openDirTopChildren([
+    { name: 'visible.txt', path: 'D:\\big\\visible.txt', isDirectory: false, size: 100, ext: '.txt', partial: false },
+  ]);
+  await flush();
+  const listBeforeArt = env.posted.filter((m) => m.params?.name === 'list_directory').length;
+  el('ql-body').querySelector('.ql-dir-top-row').click();
+  assert.equal(el('quick-look-dialog').open, false);
+  const artNavReq = env.posted.findLast((m) => m.params?.name === 'list_directory');
+  assert.equal(env.posted.filter((m) => m.params?.name === 'list_directory').length, listBeforeArt + 1);
+  assert.equal(artNavReq?.params?.arguments?.path, 'D:\\big');
+  assert.equal(
+    el('list-container').querySelector('.file-row.selected')?.dataset.path,
+    'D:\\big',
+    'Artifacts mode must not ghost-select a directory child before list_directory switches mode'
+  );
+});
+
+test('browser Markdown links honor singular caps.openLink and fall back to copy on { isError: true } resolve (P2-12)', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const el = (id) => env.elements.get(id);
+  // Advertise ONLY singular caps.openLink (not openLinks).
+  answerInitialize(env, { updateModelContext: {}, openLink: {} }, { theme: 'light' });
+  await flush();
+
+  const copiedTexts = [];
+  env.sandbox.navigator.clipboard = {
+    writeText: async (text) => {
+      copiedTexts.push(text);
+    },
+  };
+
+  const mdItem = { name: 'links.md', path: 'D:\\repo\\links.md', isDirectory: false, ext: '.md', size: 120, exists: true };
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: { currentPath: 'D:\\repo', breadcrumbs: [], entries: [mdItem], totalCount: 1 },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  await flush();
+
+  el('list-container').querySelectorAll('.file-row')[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ', target: el('list-container'), preventDefault() {} });
+  const mdReq = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  reply(env, mdReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'text',
+        meta: mdItem,
+        text: '[Good](https://ok.example/path) and [Denied](https://denied.example/path)',
+        lineCount: 1,
+        truncated: false,
+      },
+    },
+  });
+  await flush();
+
+  const links = el('ql-body').querySelectorAll('a.ql-md-link');
+  assert.equal(links.length, 2);
+
+  // 1) Singular caps.openLink invokes ui/open-link; clean resolve does NOT copy fallback.
+  links[0].dispatch('click', { preventDefault() {}, stopPropagation() {} });
+  const openReq1 = env.posted.findLast((m) => m.method === 'ui/open-link');
+  assert.equal(openReq1?.params?.url, 'https://ok.example/path');
+  reply(env, openReq1.id, {});
+  await flush();
+  assert.deepEqual(copiedTexts, [], 'successful ui/open-link must not trigger fallback clipboard copy');
+
+  // 2) Normal resolve with { isError: true } falls back to copying link address.
+  links[1].dispatch('click', { preventDefault() {}, stopPropagation() {} });
+  const openReq2 = env.posted.findLast((m) => m.method === 'ui/open-link');
+  assert.equal(openReq2?.params?.url, 'https://denied.example/path');
+  reply(env, openReq2.id, { isError: true });
+  await flush();
+  assert.deepEqual(copiedTexts, ['https://denied.example/path'], '{ isError: true } resolve must fall back to copyText');
+  assert.match(el('toast').textContent, /已复制链接地址/);
+  el('btn-ql-close').click();
+});
+
+test('browser JSON and JSONL trees exceeding 1,500 nodes render .ql-json-limit exactly once (P2-13)', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} }, { theme: 'dark' });
+  await flush();
+
+  const jsonItem = { name: 'deep.json', path: 'D:\\repo\\deep.json', isDirectory: false, ext: '.json', size: 32000, exists: true };
+  const jsonlItem = { name: 'many.jsonl', path: 'D:\\repo\\many.jsonl', isDirectory: false, ext: '.jsonl', size: 64000, exists: true };
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: { currentPath: 'D:\\repo', breadcrumbs: [], entries: [jsonItem, jsonlItem], totalCount: 2 },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  await flush();
+
+  // 1) 4-level nested JSON exceeding 1,500 nodes -> previously rendered 5 duplicate .ql-json-limit elements.
+  const deepPayload = {
+    level1: {
+      level2: {
+        level3: {
+          items: Array.from({ length: 1600 }, (_, i) => i),
+        },
+      },
+    },
+  };
+  el('list-container').querySelectorAll('.file-row')[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ', target: el('list-container'), preventDefault() {} });
+  const jsonReq = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  reply(env, jsonReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'text',
+        meta: jsonItem,
+        text: JSON.stringify(deepPayload),
+        structuredFormat: 'json',
+        lineCount: 1,
+        truncated: false,
+      },
+    },
+  });
+  await flush();
+
+  const jsonLimits = el('ql-body').querySelectorAll('.ql-json-limit');
+  assert.equal(jsonLimits.length, 1, 'deeply nested JSON exceeding 1,500 nodes must render .ql-json-limit only once');
+  assert.match(jsonLimits[0].textContent, /1,500/);
+  assert.equal(el('ql-body').querySelectorAll('.ql-struct-notice').length, 1);
+  assert.match(el('ql-body').querySelector('.ql-text-status')?.textContent || '', /1500\+/);
+
+  // 2) JSONL exceeding 1,500 nodes across records (within 100-line sample) also renders .ql-json-limit exactly once.
+  const jsonlText = Array.from({ length: 100 }, (_, i) =>
+    JSON.stringify({ id: i, nested: { values: Array.from({ length: 20 }, (__, j) => j) } })
+  ).join('\n');
+  el('btn-ql-next').click();
+  const jsonlReq = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  reply(env, jsonlReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'text',
+        meta: jsonlItem,
+        text: jsonlText,
+        structuredFormat: 'jsonl',
+        lineCount: 200,
+        truncated: false,
+      },
+    },
+  });
+  await flush();
+
+  const jsonlLimits = el('ql-body').querySelectorAll('.ql-json-limit');
+  assert.equal(jsonlLimits.length, 1, 'JSONL exceeding 1,500 nodes must render .ql-json-limit only once');
+  el('btn-ql-close').click();
+});
+
+test('browser Quick Look line-number mode splits CRLF and bare CR cleanly, preserves split-chunk CRLF continuity and verbatim copy (P2-16)', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} }, { theme: 'light' });
+  await flush();
+
+  const crlfItem = { name: 'win.log', path: 'D:\\repo\\win.log', isDirectory: false, ext: '.log', size: 2048, exists: true };
+  const crItem = { name: 'mac.txt', path: 'D:\\repo\\mac.txt', isDirectory: false, ext: '.txt', size: 64, exists: true };
+  const hugeCrItem = { name: 'huge-cr.txt', path: 'D:\\repo\\huge-cr.txt', isDirectory: false, ext: '.txt', size: 12000, exists: true };
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: { currentPath: 'D:\\repo', breadcrumbs: [], entries: [crlfItem, crItem, hugeCrItem], totalCount: 3 },
+    roots: [],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  await flush();
+
+  // 1) Windows CRLF file with trailing split \r at chunk boundary.
+  el('list-container').querySelectorAll('.file-row')[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ', target: el('list-container'), preventDefault() {} });
+  const req1 = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  reply(env, req1.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'text',
+        meta: crlfItem,
+        text: 'alpha\r\nbeta target\r',
+        encoding: 'utf-8',
+        truncated: true,
+        lineCount: 2,
+        bytesRead: 19,
+        nextCursor: '19:utf-8:tok1',
+      },
+    },
+  });
+  await flush();
+
+  const lineBtn = el('ql-body').querySelector('.ql-linenum-btn');
+  lineBtn.click();
+  let codeLines = el('ql-body').querySelectorAll('.ql-code-line');
+  assert.deepEqual(codeLines.map((n) => n.textContent), ['alpha', 'beta target', '']);
+  assert.equal(codeLines.some((n) => n.textContent.includes('\r')), false, 'CRLF lines must not retain trailing \\r');
+
+  // Append next chunk starting with \n (completing \r\n across chunk boundary) -> continuous 3 lines, no blank line.
+  el('ql-body').querySelector('.ql-text-next').click();
+  const nextReq = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  reply(env, nextReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'text',
+        meta: crlfItem,
+        text: '\ngamma',
+        encoding: 'utf-8',
+        truncated: false,
+        bytesRead: 25,
+        nextCursor: null,
+      },
+    },
+  });
+  await flush();
+
+  codeLines = el('ql-body').querySelectorAll('.ql-code-line');
+  assert.deepEqual(codeLines.map((n) => n.dataset.ln), ['1', '2', '3']);
+  assert.deepEqual(codeLines.map((n) => n.textContent), ['alpha', 'beta target', 'gamma']);
+  assert.equal(codeLines.some((n) => n.textContent.includes('\r')), false);
+
+  // Copy button still copies verbatim raw CRLF text.
+  let copied = '';
+  env.sandbox.navigator.clipboard = { writeText: async (text) => { copied = text; } };
+  el('ql-body').querySelector('.ql-text-copy').click();
+  await flush();
+  assert.equal(copied, 'alpha\r\nbeta target\r\ngamma', 'copy button must preserve verbatim raw CRLF text');
+
+  // 2) Bare \r file splits cleanly into separate numbered lines.
+  el('btn-ql-next').click();
+  const req2 = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  reply(env, req2.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'text',
+        meta: crItem,
+        text: 'one\rtwo\rthree',
+        encoding: 'utf-8',
+        truncated: false,
+        lineCount: 3,
+      },
+    },
+  });
+  await flush();
+
+  const crLines = el('ql-body').querySelectorAll('.ql-code-line');
+  assert.deepEqual(crLines.map((n) => n.dataset.ln), ['1', '2', '3']);
+  assert.deepEqual(crLines.map((n) => n.textContent), ['one', 'two', 'three']);
+
+  // 3) >5,000 bare-\r lines auto-disable line numbers AND show limit toast when toggling on.
+  el('btn-ql-next').click();
+  const req3 = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  reply(env, req3.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'text',
+        meta: hugeCrItem,
+        text: Array(5005).fill('x').join('\r'),
+        encoding: 'utf-8',
+        truncated: false,
+        lineCount: 5005,
+      },
+    },
+  });
+  await flush();
+
+  assert.equal(el('ql-body').querySelector('pre.ql-code').classList.contains('has-line-numbers'), false);
+  const hugeLineBtn = el('ql-body').querySelector('.ql-linenum-btn');
+  hugeLineBtn.click(); // off
+  hugeLineBtn.click(); // on -> triggers >5000 toast using the same /\r\n|\r|\n/ split
+  assert.match(el('toast').textContent, /超过 5000 行/);
+  assert.equal(el('ql-body').querySelector('pre.ql-code').classList.contains('has-line-numbers'), false);
   el('btn-ql-close').click();
 });

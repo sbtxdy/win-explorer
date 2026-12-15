@@ -1002,3 +1002,80 @@ test('isWslPath, WSL /mnt/<drive> mapping, #L..C.. and compiler (line,col) ancho
     assert.equal(lex.location, null, `must not parse location from ${noStrip}`);
   }
 });
+
+test('normalizePathValue and dedupePaths trim outer whitespace while preserving internal spaces and rejecting blanks (P2-7)', () => {
+  // Leading/trailing whitespace must not turn absolute paths into cwd-relative paths.
+  assert.equal(normalizePathValue('  C:\\Windows  '), 'C:\\Windows');
+  assert.equal(normalizePathValue('\t c:\\windows\\ \r\n'), 'C:\\windows');
+  assert.equal(normalizePathValue('  d:\\  '), 'D:\\');
+  assert.equal(normalizePathValue('  \\\\?\\c:\\work\\demo\\  '), 'C:\\work\\demo');
+  assert.equal(normalizePathValue('  \\\\?\\UNC\\fileserver\\share\\docs\\  '), '\\\\fileserver\\share\\docs');
+  assert.equal(normalizePathValue('  \\\\?\\Volume{1234-5678}  '), '\\\\?\\Volume{1234-5678}\\');
+
+  // Empty and whitespace-only strings return empty string (and null URI).
+  for (const blank of ['', '   ', '\t\r\n', null, undefined]) {
+    assert.equal(normalizePathValue(blank), '');
+    assert.equal(pathKey(blank), '');
+    assert.equal(toSafeFileUri(blank), null);
+  }
+  assert.equal(samePath('   ', '   '), false);
+
+  // Rejected paths with outer whitespace remain rejected.
+  for (const bad of ['  \\\\.\\pipe\\demo  ', '  \\\\?\\PIPE\\foo  ', '  D:foo  ']) {
+    assert.equal(normalizePathValue(bad), '');
+  }
+
+  // Legitimate paths with internal spaces and directory-internal leading spaces stay intact.
+  assert.equal(normalizePathValue('C:\\Program Files\\My App\\hello world.txt'), 'C:\\Program Files\\My App\\hello world.txt');
+  assert.equal(normalizePathValue('  C:\\Program Files\\My App\\  '), 'C:\\Program Files\\My App');
+  assert.equal(normalizePathValue('C:\\dir\\ leading space.txt'), 'C:\\dir\\ leading space.txt');
+  assert.equal(samePath('  d:\\Demo\\My File.txt  ', 'D:\\demo\\my file.txt'), true);
+
+  // dedupePaths trims and deduplicates without cwd-prefix corruption.
+  assert.deepEqual(dedupePaths(['  C:\\Windows  ']), ['C:\\Windows']);
+  assert.deepEqual(
+    dedupePaths(['  C:\\Windows  ', 'c:\\windows\\', '   ', '\t', '  C:\\Program Files\\App\\  ', '  \\\\.\\pipe\\x  ']),
+    ['C:\\Windows', 'C:\\Program Files\\App']
+  );
+});
+
+test('inspectFilePathAsync with isRemote:false bounds timeout without touching remoteNegativeCache (P2-1)', async (t) => {
+  t.after(() => resetRemoteProbeState());
+  resetRemoteProbeState();
+
+  const tmpDir = useTempDir(t, 'win-explorer-local-timeout-');
+  const slowLocal = path.join(tmpDir, 'slow.txt');
+  const fastLocal = path.join(tmpDir, 'fast.txt');
+  fs.writeFileSync(slowLocal, 'slow', 'utf8');
+  fs.writeFileSync(fastLocal, 'fast', 'utf8');
+
+  const origLstat = fs.promises.lstat;
+  let fastLstatCalls = 0;
+  t.mock.method(fs.promises, 'lstat', (target, ...rest) => {
+    const s = String(target);
+    if (samePath(s, slowLocal)) {
+      return new Promise(() => {});
+    }
+    if (samePath(s, fastLocal)) {
+      fastLstatCalls += 1;
+    }
+    return origLstat.call(fs.promises, target, ...rest);
+  });
+
+  const timedOut = await inspectFilePathAsync(slowLocal, { timeoutMs: 35, isRemote: false });
+  assert.equal(timedOut.exists, false);
+  assert.equal(timedOut.parentExists, false);
+
+  // Because isRemote:false bypassed runRemoteIo, the drive root must NOT be poisoned in remoteNegativeCache.
+  let probeRan = false;
+  const probeVal = await runRemoteIo(fastLocal, 200, () => {
+    probeRan = true;
+    return Promise.resolve('ok');
+  });
+  assert.equal(probeVal, 'ok');
+  assert.equal(probeRan, true);
+
+  const fastMeta = await inspectFilePathAsync(fastLocal, { timeoutMs: 200, isRemote: false });
+  assert.equal(fastMeta.exists, true);
+  assert.equal(fastLstatCalls, 1);
+});

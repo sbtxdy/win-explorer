@@ -133,6 +133,7 @@ let gridThumbObserver = null;
 let gridThumbTargetMap = null;
 let gridThumbGen = 0;
 const enqueuePinMutation = createAsyncQueue();
+let pinConvMutationEpoch = 0;
 const prefBaseline = new Map();
 let inlineRenameNeedsRefreshDir = null;
 let viewIntent = { mode: 'directory', path: '', historyIdx: null, recordHistory: false, clearSearch: false };
@@ -733,20 +734,21 @@ function togglePinConversation(convId) {
     const isPinned = current.includes(convId);
     const next = isPinned ? current.filter((id) => id !== convId) : [convId, ...current].slice(0, 20);
     state.prefs.pinnedConversationIds = next;
-    renderList();
+    if (state.mode === 'artifacts') renderList();
     try {
       const res = await rpc.callServerTool(
         'update_browser_prefs',
         isPinned ? { unpinConversationId: convId } : { pinConversationId: convId }
       );
+      pinConvMutationEpoch += 1;
       if (Array.isArray(res?.structuredContent?.prefs?.pinnedConversationIds)) {
         state.prefs.pinnedConversationIds = res.structuredContent.prefs.pinnedConversationIds;
-        renderList();
+        if (state.mode === 'artifacts') renderList();
       }
       showToast(isPinned ? '已取消置顶该会话' : '已置顶该会话');
     } catch (err) {
       state.prefs.pinnedConversationIds = current;
-      renderList();
+      if (state.mode === 'artifacts') renderList();
       showToast(`更新置顶失败：${err.message}`, true);
     }
   });
@@ -1382,7 +1384,7 @@ function pruneSelectionToCurrentItems() {
 
 function handleStructuredPayload(
   sc,
-  { recordHistory = false, clearSearch = false, resetSort = false, mode = null } = {}
+  { recordHistory = false, clearSearch = false, resetSort = false, mode = null, startPinConvEpoch = null } = {}
 ) {
   if (!sc || typeof sc !== 'object') return;
   const activeEl = document.activeElement;
@@ -1405,8 +1407,12 @@ function handleStructuredPayload(
   if (nextMode) state.mode = nextMode;
   if (Array.isArray(sc.roots) && !enqueuePinMutation.isBusy()) state.roots = sc.roots;
   if (sc.prefs) {
+    const ignorePinnedConv =
+      enqueuePinMutation.isBusy() ||
+      (typeof startPinConvEpoch === 'number' && startPinConvEpoch !== pinConvMutationEpoch);
     for (const [k, v] of Object.entries(sc.prefs)) {
       if (k === 'pinnedPaths' && enqueuePinMutation.isBusy()) continue;
+      if (k === 'pinnedConversationIds' && ignorePinnedConv) continue;
       if (prefBaseline.has(k)) continue;
       state.prefs[k] = v;
     }
@@ -1548,6 +1554,7 @@ async function loadDirectory(targetPath, options = {}) {
   const {
     recordHistory = true,
     preserveQuery = false,
+    clearSearch = false,
     forceRefresh = false,
     targetHistoryIdx = null,
     highlightPath = null,
@@ -1559,8 +1566,9 @@ async function loadDirectory(targetPath, options = {}) {
 
   const nextPath = targetPath || state.currentPath;
   const shouldClearSearch =
-    !preserveQuery &&
-    (state.mode !== 'directory' || (Boolean(targetPath) && !samePath(targetPath, state.currentPath)));
+    Boolean(clearSearch) ||
+    (!preserveQuery &&
+      (state.mode !== 'directory' || (Boolean(targetPath) && !samePath(targetPath, state.currentPath))));
   const requestQuery = shouldClearSearch ? '' : state.query;
 
   if (navDirection) {
@@ -1583,6 +1591,7 @@ async function loadDirectory(targetPath, options = {}) {
     clearSearch: shouldClearSearch,
   };
   const seq = ++listReqSeq;
+  const startPinConvEpoch = pinConvMutationEpoch;
   listPageGen += 1;
   state.loadingMore = false;
   beginListLoading({ spinRefresh: forceRefresh });
@@ -1610,6 +1619,7 @@ async function loadDirectory(targetPath, options = {}) {
       recordHistory,
       clearSearch: shouldClearSearch,
       mode: 'directory',
+      startPinConvEpoch,
     });
   } catch (err) {
     if (seq !== listReqSeq) return;
@@ -1719,6 +1729,7 @@ async function loadArtifacts({ forceRefresh = false, preserveQuery = false } = {
     clearSearch: shouldClearSearch,
   };
   const seq = ++listReqSeq;
+  const startPinConvEpoch = pinConvMutationEpoch;
   listPageGen += 1;
   state.loadingMore = false;
   beginListLoading({ spinRefresh: forceRefresh });
@@ -1733,6 +1744,7 @@ async function loadArtifacts({ forceRefresh = false, preserveQuery = false } = {
     handleStructuredPayload(res.structuredContent, {
       clearSearch: shouldClearSearch,
       mode: 'artifacts',
+      startPinConvEpoch,
     });
   } catch (err) {
     if (seq !== listReqSeq) return;
@@ -2496,10 +2508,15 @@ function getTrashBlockReason(paths) {
           r.path.toLowerCase().startsWith(prefix)
       );
       if (driveRoot) {
-        if (driveRoot.category === 'drive-network' || driveRoot.badge === '网络') {
+        const driveType = typeof driveRoot.driveType === 'string' ? driveRoot.driveType.toLowerCase() : '';
+        if (driveRoot.category === 'drive-network' || driveRoot.badge === '网络' || driveType === 'network') {
           return '网络驱动器不支持安全移入回收站（为防止永久删除已拦截）';
         }
-        if (driveRoot.badge === '移动') {
+        if (
+          driveRoot.badge === '移动' ||
+          driveRoot.badge === '光驱' ||
+          (driveType && driveType !== 'fixed')
+        ) {
           return '非本地固定磁盘不支持安全移入回收站（为防止永久删除已拦截）';
         }
       }

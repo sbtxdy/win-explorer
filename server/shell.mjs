@@ -610,7 +610,9 @@ export async function openTerminalInDir(
 function formatClipboardHelperError(err) {
   const msg = err?.message || '';
   if (/Clipboard is busy|Requested Clipboard operation did not succeed/i.test(msg)) {
-    return new Error('剪贴板正被其他程序占用，请稍后重试');
+    const busyErr = new Error('剪贴板正被其他程序占用，请稍后重试');
+    busyErr.code = 'CLIPBOARD_BUSY';
+    return busyErr;
   }
   if (/Clipboard image exceeds 32 MB limit/i.test(msg)) {
     return new Error('剪贴板图片体积超过 32 MB 上限');
@@ -628,6 +630,13 @@ function formatClipboardHelperError(err) {
     return new Error(msg.replace(/^CLOUD_PLACEHOLDER:\s*/i, '').trim() || '该文件为 OneDrive 仅联机占位文件，未下载到本地');
   }
   return err;
+}
+
+function isTransientClipboardBusyError(err) {
+  if (!err) return false;
+  if (err.code === 'CLIPBOARD_BUSY') return true;
+  const msg = err.message || '';
+  return /Clipboard is busy|Requested Clipboard operation did not succeed|剪贴板正被其他程序占用/i.test(msg);
 }
 
 async function sendClipboardAction(action, payload) {
@@ -702,6 +711,16 @@ export async function makeImageThumb(targetPath, { maxDim = 256 } = {}) {
 }
 
 export async function listDirectoryFast(dirPath, { includeHidden = false, maxEntries = 0, timeoutMs = 4000 } = {}) {
+  if (winThumbWorker.disposed) return null;
+  // Avoid blocking directory browsing on ~1.2s PowerShell cold-start or a busy MTA worker;
+  // prewarm asynchronously and let callers fall back immediately to Node fs.promises.readdir.
+  if (!winThumbWorker.isReady) {
+    winThumbWorker.warmUp();
+    return null;
+  }
+  if (winThumbWorker.isBusy) {
+    return null;
+  }
   const payload = { path: dirPath, includeHidden: Boolean(includeHidden) };
   if (Number.isInteger(maxEntries) && maxEntries > 0) {
     payload.maxEntries = maxEntries;
@@ -780,7 +799,7 @@ export async function findLockingProcesses(paths, { timeoutMs = 2000 } = {}) {
       : [];
   if (list.length === 0) return [];
   try {
-    const res = await winShell.send('find_locking_processes', { paths: list }, timeoutMs);
+    const res = await winThumbWorker.send('find_locking_processes', { paths: list }, timeoutMs);
     if (!Array.isArray(res?.processes)) return [];
     const seen = new Set();
     const out = [];
@@ -888,7 +907,7 @@ export async function captureScreenClip(
     return { ok: false, cancelled: true };
   }
   const initRes = await winShell.send('get_clipboard_seq', {}, 3000);
-  const initialSeq = Number(initRes?.seq) || 0;
+  let lastSeq = Number(initRes?.seq) || 0;
   if (signal?.aborted) {
     return { ok: false, cancelled: true };
   }
@@ -901,7 +920,7 @@ export async function captureScreenClip(
   while (!signal?.aborted) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
-      return { ok: false, cancelled: true };
+      return { ok: false, cancelled: true, timedOut: true };
     }
     await sleepAbortable(Math.min(stepMs, remaining), signal);
     if (signal?.aborted) {
@@ -911,18 +930,39 @@ export async function captureScreenClip(
     try {
       seqRes = await winShell.send('get_clipboard_seq', {}, 3000);
     } catch {
+      if (winShell.disposed) {
+        return { ok: false, cancelled: true };
+      }
       continue;
     }
+    if (signal?.aborted) {
+      return { ok: false, cancelled: true };
+    }
     const nextSeq = Number(seqRes?.seq) || 0;
-    if (nextSeq !== initialSeq) {
-      const clip = await readFilesFromSystemClipboard(imageDir, {
-        preferText: false,
-        imageNameStyle: 'timestamp',
-      });
-      if (clip.kind === 'image') {
+    if (nextSeq !== lastSeq) {
+      let clip;
+      try {
+        clip = await readFilesFromSystemClipboard(imageDir, {
+          preferText: false,
+          imageNameStyle: 'timestamp',
+        });
+      } catch (err) {
+        if (signal?.aborted) {
+          return { ok: false, cancelled: true };
+        }
+        // Keep lastSeq unchanged on transient busy locks so the next poll retries this seq once unlocked.
+        if (isTransientClipboardBusyError(err)) {
+          continue;
+        }
+        throw err;
+      }
+      if (signal?.aborted) {
+        return { ok: false, cancelled: true };
+      }
+      if (clip.kind === 'image' && clip.path) {
         return { ok: true, ...clip };
       }
-      return { ok: false, cancelled: true };
+      lastSeq = nextSeq;
     }
   }
   return { ok: false, cancelled: true };

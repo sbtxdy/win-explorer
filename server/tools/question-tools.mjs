@@ -521,12 +521,13 @@ async function handleCaptureScreenClip(args, { shell, questionStore, pastedImage
     return errorResult(err instanceof Error ? err.message : String(err || '截图捕获失败'));
   }
   if (signal?.aborted || !res || !res.ok || res.cancelled || res.timedOut || !res.path) {
+    const timedOut = !signal?.aborted && Boolean(res?.timedOut);
     return {
-      content: [{ type: 'text', text: '已取消或超时未捕获截图' }],
+      content: [{ type: 'text', text: timedOut ? '等待截图超时，未捕获到新截图' : '已取消或超时未捕获截图' }],
       structuredContent: {
         ok: false,
         cancelled: true,
-        ...(res?.timedOut ? { timedOut: true } : {}),
+        ...(timedOut ? { timedOut: true } : {}),
         items: [],
       },
     };

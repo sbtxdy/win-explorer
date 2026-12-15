@@ -110,6 +110,7 @@ const elInlineLbMeta = document.getElementById('inline-lb-meta');
 const elInlineLbBody = document.getElementById('inline-lb-body');
 const elInlineLbImg = document.getElementById('inline-lb-img');
 const elInlineLbLoading = document.getElementById('inline-lb-loading');
+const elInlineLbStatus = document.getElementById('inline-lb-status');
 const elBtnInlineLbClose = document.getElementById('btn-inline-lb-close');
 const elBtnInlineLbReveal = document.getElementById('btn-inline-lb-reveal');
 const elBtnInlineLbOpen = document.getElementById('btn-inline-lb-open');
@@ -120,6 +121,7 @@ const inlineThumbInFlight = new Map();
 let inlineThumbObserver = null;
 let inlineThumbGen = 0;
 let inlineLbReqSeq = 0;
+let inlineLbStatusTimer = null;
 
 const SAFE_SVG_DATA_URL_RE = /^data:image\/svg\+xml;base64,[a-z0-9+/=\s]+$/i;
 let refreshGeneration = 0;
@@ -236,9 +238,48 @@ const reportSize = sizeReporter.report;
 
 const showStatus = createStatusNotifier(elStatus, { durationMs: 2800, onToggle: reportSize });
 
+function clearInlineLightboxStatus() {
+  clearTimeout(inlineLbStatusTimer);
+  inlineLbStatusTimer = null;
+  if (!elInlineLbStatus) return;
+  elInlineLbStatus.textContent = '';
+  elInlineLbStatus.title = '';
+  elInlineLbStatus.className = 'inline-lb-status';
+}
+
+function showInlineLightboxStatus(text, isError = false, options = undefined) {
+  if (!elInlineLbStatus) {
+    showStatus(text, isError, options);
+    return;
+  }
+  const hasAriaNotify = typeof document.ariaNotify === 'function';
+  elInlineLbStatus.setAttribute('aria-live', hasAriaNotify ? 'off' : 'polite');
+  elInlineLbStatus.textContent = text;
+  elInlineLbStatus.title = text;
+  elInlineLbStatus.className = isError ? 'inline-lb-status is-error' : 'inline-lb-status';
+  if (hasAriaNotify) announceAria(text, isError);
+  clearTimeout(inlineLbStatusTimer);
+  const duration = Number.isFinite(options?.duration) && options.duration > 0
+    ? options.duration
+    : (isError ? 4500 : 3200);
+  inlineLbStatusTimer = options?.persist ? null : setTimeout(clearInlineLightboxStatus, duration);
+}
+
+function notifyActionStatus(text, isError = false, options = undefined) {
+  if (elInlineLightbox && elInlineLightbox.open) {
+    showInlineLightboxStatus(text, isError, options);
+  } else {
+    showStatus(text, isError, options);
+  }
+}
+notifyActionStatus.clear = () => {
+  if (elInlineLightbox && elInlineLightbox.open) clearInlineLightboxStatus();
+  else if (typeof showStatus.clear === 'function') showStatus.clear();
+};
+
 const actions = window.WinExplorerActions.createActions({
   rpc,
-  notify: showStatus,
+  notify: notifyActionStatus,
 });
 
 const ctxMenu = window.WinExplorerMenu.createContextMenu({
@@ -291,6 +332,7 @@ function applyPayload(sc, signature = getInlinePayloadSignature(sc)) {
   state.hasPayload = true;
   state.initialPayloadSignature = signature;
   showStatus.clear();
+  clearInlineLightboxStatus();
   refreshGeneration += 1;
   gitBaseSwitchSeq += 1;
   pendingGitBaseRollback = null;
@@ -962,6 +1004,7 @@ function cleanupInlineLightboxZoomPan() {}
 function closeInlineLightbox() {
   inlineLbReqSeq += 1;
   cleanupInlineLightboxZoomPan();
+  clearInlineLightboxStatus();
   state.lightboxItem = null;
   if (elInlineLightbox && elInlineLightbox.open) {
     closeModalDialog(elInlineLightbox);
@@ -974,6 +1017,7 @@ async function openInlineImageLightbox(item) {
   const reqSeq = ++inlineLbReqSeq;
   state.lightboxItem = item;
   cleanupInlineLightboxZoomPan();
+  clearInlineLightboxStatus();
   ctxMenu.close();
   const copyImgBtn = typeof ensureInlineLbCopyImageBtn === 'function' ? ensureInlineLbCopyImageBtn() : null;
   if (copyImgBtn) {

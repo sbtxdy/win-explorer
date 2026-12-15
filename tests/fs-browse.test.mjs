@@ -1765,15 +1765,30 @@ test('Batch 4B: readDirectoryEntries uses listDirectoryFast with zero lstat call
   assert.equal(lstatCalls, 0);
   assert.equal(svcListing.totalCount, 4);
 
-  // 4) Graceful fallback to Node readdir + lstat when listDirectoryFast rejects.
+  // 4) Graceful fallback to Node readdir + lstat when listDirectoryFast returns null (cold/warming/busy) or rejects.
+  let nullFallbackCalls = 0;
+  const coldFallback = await readDirectoryEntries(dir, {
+    showHidden: false,
+    listDirectoryFast: async () => {
+      nullFallbackCalls += 1;
+      return null;
+    },
+  });
+  assert.equal(nullFallbackCalls, 1);
+  assert.equal(readdirCalls, 1, 'null return from cold listDirectoryFast must immediately fall back to fs.promises.readdir');
+  assert.ok(lstatCalls >= 1, 'null fallback must stat entries via Node fs.promises.lstat');
+  assert.ok(coldFallback.entries.some((e) => e.name === 'fallback-only.txt'));
+
+  const readdirBeforeThrow = readdirCalls;
+  const lstatBeforeThrow = lstatCalls;
   const fallback = await readDirectoryEntries(dir, {
     showHidden: false,
     listDirectoryFast: async () => {
       throw new Error('Win32 fast list timeout');
     },
   });
-  assert.ok(readdirCalls >= 1, 'fallback must invoke fs.promises.readdir');
-  assert.ok(lstatCalls >= 1, 'fallback must invoke fs.promises.lstat');
+  assert.ok(readdirCalls > readdirBeforeThrow, 'fallback must invoke fs.promises.readdir');
+  assert.ok(lstatCalls > lstatBeforeThrow, 'fallback must invoke fs.promises.lstat');
   assert.ok(fallback.entries.some((e) => e.name === 'fallback-only.txt'));
 
   // 5) Remote paths and recursive searches bypass listDirectoryFast.

@@ -1376,6 +1376,155 @@ test('readQuickLookPreview resolves .lnk shortcuts to kind:shortcut and falls ba
   assert.equal(noShellRes.preview.kind, 'binary');
 });
 
+test('readQuickLookPreview .lnk skips non-WSL remote UNC/network probing, probes WSL safely, and avoids local remote-negative-cache pollution (P2-1)', async (t) => {
+  t.after(() => resetRemoteProbeState());
+  resetRemoteProbeState();
+
+  const tmpDir = useTempDir(t, 'win-explorer-lnk-p2-');
+  const lnkFile = path.join(tmpDir, 'remote-or-local.lnk');
+  const localTarget = path.join(tmpDir, 'local-app.exe');
+  fs.writeFileSync(lnkFile, Buffer.from([0x4c, 0x00, 0x00, 0x00, 0x01, 0x14, 0x02, 0x00]));
+  fs.writeFileSync(localTarget, 'MZ', 'utf8');
+
+  const origLstat = fs.promises.lstat;
+  const origStat = fs.promises.stat;
+  const probedLstat = [];
+  const probedStat = [];
+  const wslFile = '\\\\wsl.localhost\\Ubuntu\\home\\dev\\run.sh';
+  const wslDir = '\\\\wsl$\\Ubuntu\\home\\dev\\proj';
+  const wslSlow = '\\\\wsl.localhost\\SlowDistro\\home\\dev\\hang.sh';
+
+  t.mock.method(fs.promises, 'lstat', (target, ...rest) => {
+    const s = String(target);
+    probedLstat.push(s);
+    if (s.toLowerCase() === wslFile.toLowerCase()) {
+      return Promise.resolve({ isSymbolicLink: () => false, isDirectory: () => false, size: 12, mtimeMs: 100 });
+    }
+    if (s.toLowerCase() === wslDir.toLowerCase()) {
+      return Promise.resolve({ isSymbolicLink: () => false, isDirectory: () => true, size: 0, mtimeMs: 100 });
+    }
+    if (s.toLowerCase() === wslSlow.toLowerCase()) {
+      return new Promise(() => {});
+    }
+    return origLstat.call(fs.promises, target, ...rest);
+  });
+  t.mock.method(fs.promises, 'stat', (target, ...rest) => {
+    probedStat.push(String(target));
+    return origStat.call(fs.promises, target, ...rest);
+  });
+
+  // 1) Non-WSL remote UNC (standard, forward-slash, extended \\?\UNC\) and mapped network drives MUST NEVER be lstat/stat probed.
+  const remoteTargets = [
+    '\\\\evil.attacker.test\\share\\payload.exe',
+    '//evil.attacker.test/share/payload.exe',
+    '\\\\?\\UNC\\evil.attacker.test\\share\\payload.exe',
+    'Z:\\mapped-share\\tool.exe',
+  ];
+  for (const remoteTarget of remoteTargets) {
+    probedLstat.length = 0;
+    probedStat.length = 0;
+    const res = await readQuickLookPreview(lnkFile, {
+      knownDrives: SAMPLE_DRIVES,
+      shell: {
+        resolveLnkTarget: async () => ({
+          targetPath: remoteTarget,
+          arguments: '--flag',
+          workingDirectory: '\\\\evil.attacker.test\\share',
+          description: 'Remote shortcut',
+        }),
+      },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.preview.kind, 'shortcut');
+    assert.equal(res.preview.targetPath, remoteTarget);
+    assert.equal(res.preview.targetExists, false);
+    assert.equal(res.preview.targetIsDirectory, false);
+    assert.equal(res.preview.targetProbeSkipped, true);
+    assert.equal(res.preview.arguments, '--flag');
+    assert.equal(
+      probedLstat.some((p) => p.toLowerCase().includes('evil.attacker.test') || p.toUpperCase().startsWith('Z:')),
+      false,
+      `must NEVER lstat remote .lnk target ${remoteTarget}`
+    );
+    assert.equal(probedStat.length, 0, `must NEVER stat remote .lnk target ${remoteTarget}`);
+  }
+
+  // 2) WSL UNC targets ARE still probed (not skipped) and report file/dir existence cleanly.
+  probedLstat.length = 0;
+  const wslFileRes = await readQuickLookPreview(lnkFile, {
+    knownDrives: SAMPLE_DRIVES,
+    shell: { resolveLnkTarget: async () => ({ targetPath: wslFile }) },
+  });
+  assert.equal(wslFileRes.ok, true);
+  assert.equal(wslFileRes.preview.kind, 'shortcut');
+  assert.equal(wslFileRes.preview.targetExists, true);
+  assert.equal(wslFileRes.preview.targetIsDirectory, false);
+  assert.equal(wslFileRes.preview.targetProbeSkipped, undefined);
+  assert.ok(probedLstat.some((p) => p.toLowerCase() === wslFile.toLowerCase()));
+
+  const wslDirRes = await readQuickLookPreview(lnkFile, {
+    knownDrives: SAMPLE_DRIVES,
+    shell: { resolveLnkTarget: async () => ({ targetPath: wslDir }) },
+  });
+  assert.equal(wslDirRes.ok, true);
+  assert.equal(wslDirRes.preview.kind, 'shortcut');
+  assert.equal(wslDirRes.preview.targetExists, true);
+  assert.equal(wslDirRes.preview.targetIsDirectory, true);
+  assert.equal(wslDirRes.preview.targetProbeSkipped, undefined);
+
+  // Stalled WSL target still respects remoteTimeoutMs without hanging.
+  resetRemoteProbeState();
+  const wslStart = Date.now();
+  const wslSlowRes = await readQuickLookPreview(lnkFile, {
+    knownDrives: SAMPLE_DRIVES,
+    remoteTimeoutMs: 40,
+    shell: { resolveLnkTarget: async () => ({ targetPath: wslSlow }) },
+  });
+  assert.equal(wslSlowRes.ok, true);
+  assert.equal(wslSlowRes.preview.kind, 'shortcut');
+  assert.equal(wslSlowRes.preview.targetExists, false);
+  assert.ok(Date.now() - wslStart < 1000);
+
+  // 3) Local .lnk target must NOT hit remote negative-cache or remote slot gate.
+  resetRemoteProbeState();
+  const { runRemoteIo, TIMEOUT_SENTINEL } = await import('../server/paths.mjs');
+  let releaseDriveNeg;
+  const poisonDrive = runRemoteIo(localTarget, 25, () => new Promise((resolve) => {
+    releaseDriveNeg = () => resolve('late');
+  }));
+  assert.equal(await poisonDrive, TIMEOUT_SENTINEL);
+  releaseDriveNeg();
+  await new Promise((r) => setImmediate(r));
+
+  // Even with local drive's root key poisoned in remoteNegativeCache, local .lnk target still probes cleanly.
+  const localRes = await readQuickLookPreview(lnkFile, {
+    knownDrives: SAMPLE_DRIVES,
+    shell: { resolveLnkTarget: async () => ({ targetPath: localTarget }) },
+  });
+  assert.equal(localRes.ok, true);
+  assert.equal(localRes.preview.kind, 'shortcut');
+  assert.equal(localRes.preview.targetExists, true);
+  assert.equal(localRes.preview.targetIsDirectory, false);
+  assert.equal(localRes.preview.targetProbeSkipped, undefined);
+
+  // Even when both global remote slow-I/O slots are saturated by stalled shares, local .lnk target is not blocked.
+  resetRemoteProbeState();
+  const blockers = [];
+  const p1 = runRemoteIo('\\\\sat-nas-1\\share\\a.txt', 300, () => new Promise((r) => blockers.push(() => r('1'))));
+  const p2 = runRemoteIo('\\\\sat-nas-2\\share\\b.txt', 300, () => new Promise((r) => blockers.push(() => r('2'))));
+  const unblockedStart = Date.now();
+  const localWhileSat = await readQuickLookPreview(lnkFile, {
+    knownDrives: SAMPLE_DRIVES,
+    shell: { resolveLnkTarget: async () => ({ targetPath: localTarget }) },
+  });
+  assert.equal(localWhileSat.ok, true);
+  assert.equal(localWhileSat.preview.targetExists, true);
+  assert.ok(Date.now() - unblockedStart < 250, 'local .lnk target probe must not queue behind remote slow-I/O slots');
+  while (blockers.length > 0) blockers.shift()();
+  await Promise.all([p1, p2]);
+  resetRemoteProbeState();
+});
+
 test('readQuickLookPreview attaches structuredFormat hints (.csv/.tsv/.json/.jsonl/.svg) and bounded svgDataUrl', async (t) => {
   const tmpDir = useTempDir(t, 'win-explorer-structured-');
   const fixtures = [

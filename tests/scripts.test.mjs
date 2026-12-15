@@ -18,6 +18,7 @@ import {
   checkConfigAndRulesConsistency,
   checkMarkdownLinks,
   checkZeroExternalDependencies,
+  findDynamicImportSpecs,
   runDoctor,
 } from '../scripts/doctor.mjs';
 import { DEFAULT_TEST_TIMEOUT_MS, parseTestArgs } from '../scripts/run-tests.mjs';
@@ -759,4 +760,98 @@ test('plugin skills are included in RUNTIME_ENTRIES, have valid frontmatter/enco
   const extraReport = diffRuntimeSync(srcRoot, dstRoot);
   assert.equal(extraReport.inSync, false);
   assert.ok(extraReport.extra.includes('skills/stale/SKILL.md'));
+});
+
+test('doctor findDynamicImportSpecs tracks regex quotes, division, and nested template interpolations accurately including real repo scripts', (t) => {
+  // 1) Quotes inside regex literals and char classes must never desynchronize scanning.
+  const regexCases = [
+    "#!/usr/bin/env -S node",
+    "const r1 = /'/g;",
+    'const r2 = /"/g;',
+    "const r3 = /`/g;",
+    "const r4 = /['\"`]/g;",
+    "const r5 = /[/'\"]/g;",
+    "const r6 = /\\/'/g;",
+    "const r7 = /import\\('fake-in-regex'\\)/g;",
+    "const a = 10 / 2; const s = 'a / b';",
+    "const propDiv = obj.return / 2; const s2 = \"x / y\";",
+    "const objDiv = { valueOf: () => 2 } / 2; const s3 = 'z / w';",
+    "for await (const x of /'/g.exec(s) || []) { await import('after-for-await'); }",
+    "class C extends /'/.constructor {} await import('after-extends');",
+    "if (a > 0) /'/g.test(s); await import('after-if-regex');",
+    "const withAttrs = await import(/* note */ 'with-attrs' /* end */, { with: { type: 'json' } });",
+    "const tplSpec = await import(`static-tpl-spec`);",
+    "const dynTpl = await import(`./dir/${a}`);",
+    "obj.import('prop-ignored');",
+    "obj?.require('opt-ignored');",
+    "const ignoredStr = \"import('in-str')\";",
+    "// require('in-line-comment')",
+    "/* import('in-block-comment') */",
+    "const r = require('after-all-regexes');",
+  ].join('\n');
+  assert.deepEqual(findDynamicImportSpecs(regexCases), [
+    'after-for-await',
+    'after-extends',
+    'after-if-regex',
+    'with-attrs',
+    'static-tpl-spec',
+    'after-all-regexes',
+  ]);
+
+  // 2) Nested template interpolations (including braces, strings, comments, regexes inside ${...}).
+  const tplCases = [
+    "const plain = `import('fake-in-tpl') \\${await import('escaped-tpl')}`;",
+    "const interp = `head ${await import('in-tpl')} tail`;",
+    "const nested = `outer ${`inner ${require('nested-tpl')}`}`;",
+    "const withObj = `${{ a: 1, b: await import('obj-in-tpl') }}`;",
+    "const withHardTokens = `${x.replace(/'/g, '\"')} ${'}'} ${/* } */ await import('after-hard-tpl')}`;",
+    "const tail = await import('after-all-tpls');",
+  ].join('\n');
+  assert.deepEqual(findDynamicImportSpecs(tplCases), [
+    'in-tpl',
+    'nested-tpl',
+    'obj-in-tpl',
+    'after-hard-tpl',
+    'after-all-tpls',
+  ]);
+
+  // 3) Real scripts/build-ui.mjs (previously blinded by regex quotes) and all real JS/MJS repo sources must never desync.
+  const buildUiSrc = fs.readFileSync(path.join(PLUGIN_ROOT, 'scripts', 'build-ui.mjs'), 'utf8');
+  assert.deepEqual(findDynamicImportSpecs(buildUiSrc), []);
+  assert.deepEqual(
+    findDynamicImportSpecs(`${buildUiSrc}\nawait import('probe-after-build-ui');\n`),
+    ['probe-after-build-ui']
+  );
+
+  const walkRepoJs = (dir, out = []) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) walkRepoJs(full, out);
+      else if (ent.isFile() && (ent.name.endsWith('.mjs') || ent.name.endsWith('.js'))) out.push(full);
+    }
+    return out;
+  };
+  for (const sub of ['scripts', 'server', 'ui', 'tests']) {
+    for (const absPath of walkRepoJs(path.join(PLUGIN_ROOT, sub))) {
+      const rel = path.relative(PLUGIN_ROOT, absPath).replace(/\\/g, '/');
+      const src = fs.readFileSync(absPath, 'utf8');
+      const specs = findDynamicImportSpecs(`${src}\nawait import('sentinel-pkg');\n`);
+      assert.ok(specs.includes('sentinel-pkg'), `findDynamicImportSpecs desynced before EOF on ${rel}`);
+    }
+  }
+
+  // 4) End-to-end checkZeroExternalDependencies catches dynamic import appended after real scripts/build-ui.mjs content + template interpolation.
+  const tmpRoot = useTempDir(t, 'win-explorer-doctor-dynimport-');
+  fs.mkdirSync(path.join(tmpRoot, 'scripts'), { recursive: true });
+  fs.writeFileSync(path.join(tmpRoot, 'package.json'), JSON.stringify({ name: 'fixture' }), 'utf8');
+  fs.writeFileSync(
+    path.join(tmpRoot, 'scripts', 'sneaky.mjs'),
+    `${buildUiSrc}\nconst sneaky = \`val:\${await import('sneaky-pkg')}\`;\n`,
+    'utf8'
+  );
+  const res = checkZeroExternalDependencies({ rootDir: tmpRoot });
+  assert.ok(
+    res.issues.some((msg) => msg.includes('scripts/sneaky.mjs') && msg.includes('sneaky-pkg')),
+    `Expected sneaky-pkg to be flagged, got: ${JSON.stringify(res.issues)}`
+  );
 });

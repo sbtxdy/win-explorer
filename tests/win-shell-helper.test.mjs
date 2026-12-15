@@ -112,6 +112,8 @@ test('win-shell-helper.ps1 is strictly pure ASCII for Windows PowerShell 5.1 loc
   assert.equal(ps1.includes('GetClipboardSequenceNumber') && ps1.includes('ms-screenclip:'), true, 'must expose clipboard sequence number and ms-screenclip: launcher');
   assert.equal(ps1.includes('Windows.Media.Ocr.OcrEngine'), true, 'must support Windows.Media.Ocr offline OCR');
   assert.equal(ps1.includes('Windows.ApplicationModel.DataTransfer.Clipboard'), true, 'must support WinRT clipboard history');
+  assert.equal(ps1.includes('$MaxClipboardTextChars = 65536'), true, 'must define shared 64 KiB clipboard text cap');
+  assert.equal(ps1.includes('function Limit-ClipboardText'), true, 'must enforce shared Limit-ClipboardText cap helper');
   assert.equal(ps1.includes('WScript.Shell') && ps1.includes("if ($action -eq 'resolve_lnk')"), true, 'must support .lnk shortcut resolution');
 });
 
@@ -2125,5 +2127,118 @@ test('Batch 4C: Restart Manager find_locking_processes, resolve_lnk, make_shell_
         await new Promise((r) => setTimeout(r, 80));
       }
     }
+  }
+});
+
+test('Get-WinRtClipboardHistory and get_clipboard_files enforce shared 64 KiB text cap with surrogate-pair safety', { skip: SKIP_PS_SPAWN }, async () => {
+  const ps1Path = path.join(PLUGIN_ROOT, 'server', 'win-shell-helper.ps1');
+  const ps1 = fs.readFileSync(ps1Path, 'utf8');
+  const readyMarker = "Write-JsonResponse @{ ready = $true; pid = $PID; mode = $(if ($ThumbWorker) { 'thumb' } else { 'shell' }) }";
+  assert.equal(ps1.includes(readyMarker), true, 'win-shell-helper.ps1 must contain ready marker');
+  assert.equal(ps1.includes('function Get-WinRtClipboardHistorySource'), true);
+  assert.equal(ps1.includes('function Read-WinRtClipboardItemText'), true);
+
+  // Stub only the WinRT history source / text reader and Read-ClipboardSnapshot in a temp copy so real
+  // Get-WinRtClipboardHistory + Limit-ClipboardText + get_clipboard_files run end-to-end without OS clipboard state.
+  const stubOverride = [
+    'function Get-WinRtClipboardHistorySource {',
+    '    $makeEntry = {',
+    '        param([string]$id, [string]$payload)',
+    '        $content = New-Object PSObject -Property @{ Payload = $payload }',
+    '        $content | Add-Member -MemberType ScriptMethod -Name Contains -Value { param($fmt) return ($fmt -eq "Text") }',
+    '        $ts = [DateTimeOffset]::FromUnixTimeMilliseconds(1700000000000)',
+    '        return (New-Object PSObject -Property @{ Id = $id; Timestamp = $ts; Content = $content })',
+    '    }',
+    '    $hugeText = ("A" * 200000)',
+    '    $exact64k = ("B" * 65536)',
+    '    $surrogateBoundary = ("C" * 65535) + ([char]0xD83D) + ([char]0xDE80) + "TAIL"',
+    '    $shortText = "hello clipboard history"',
+    '    return @{',
+    '        enabled = $true',
+    '        status = "Success"',
+    '        items = @(',
+    '            (& $makeEntry "huge-200k" $hugeText),',
+    '            (& $makeEntry "exact-64k" $exact64k),',
+    '            (& $makeEntry "surrogate-64k" $surrogateBoundary),',
+    '            (& $makeEntry "short-1" $shortText)',
+    '        )',
+    '        textFmt = "Text"',
+    '        bmpFmt = "Bitmap"',
+    '    }',
+    '}',
+    'function Read-WinRtClipboardItemText($content) {',
+    '    return [string]$content.Payload',
+    '}',
+    'function Read-ClipboardSnapshot([string]$imageDir, [bool]$preferText = $false) {',
+    '    if ($imageDir -eq "SURROGATE") {',
+    '        return @{ kind = "text"; text = (("D" * 65535) + ([char]0xD83D) + ([char]0xDE80) + "Z") }',
+    '    }',
+    '    return @{ kind = "text"; text = ("E" * 90000) }',
+    '}',
+    '',
+  ].join('\n');
+
+  const tmpDir = makeTempDir('win-explorer-cliphist-cap-');
+  const stubScript = path.join(tmpDir, 'win-shell-helper-cliphist-stub.ps1');
+  fs.writeFileSync(stubScript, ps1.replace(readyMarker, `${stubOverride}${readyMarker}`), 'utf8');
+
+  const worker = new WinShellWorker(stubScript);
+  try {
+    // 1) Listing only returns 240-char previews and null materialized without blowing up response size.
+    const listRes = await worker.send('get_clipboard_history', { limit: 10 }, 5000);
+    assert.equal(listRes.ok, true);
+    assert.equal(listRes.enabled, true);
+    assert.equal(listRes.materialized, null);
+    assert.equal(listRes.items.length, 4);
+    assert.equal(listRes.items[0].id, 'huge-200k');
+    assert.equal(listRes.items[0].kind, 'text');
+    assert.equal(listRes.items[0].preview.length, 240);
+
+    // 2) Materializing 200 KiB entry caps strictly at 65,536 chars with truncated=true and responds promptly.
+    const t0 = Date.now();
+    const hugeRes = await worker.send('get_clipboard_history', { limit: 4, materializeId: 'huge-200k' }, 4000);
+    const elapsedMs = Date.now() - t0;
+    assert.equal(hugeRes.ok, true);
+    assert.equal(hugeRes.materialized.id, 'huge-200k');
+    assert.equal(hugeRes.materialized.kind, 'text');
+    assert.equal(hugeRes.materialized.text.length, 65536);
+    assert.equal(hugeRes.materialized.truncated, true);
+    assert.ok(elapsedMs < 3500, `capped clipboard history materialization must finish well within 4s timeout, took ${elapsedMs}ms`);
+
+    // 3) Exact 65,536-char boundary does NOT mark truncated.
+    const exactRes = await worker.send('get_clipboard_history', { limit: 4, materializeId: 'exact-64k' }, 4000);
+    assert.equal(exactRes.ok, true);
+    assert.equal(exactRes.materialized.text.length, 65536);
+    assert.equal(exactRes.materialized.truncated, false);
+
+    // 4) Surrogate pair straddling index 65535..65536 backs off by 1 char so no unpaired high surrogate is emitted.
+    const surrRes = await worker.send('get_clipboard_history', { limit: 4, materializeId: 'surrogate-64k' }, 4000);
+    assert.equal(surrRes.ok, true);
+    assert.equal(surrRes.materialized.text.length, 65535);
+    assert.equal(surrRes.materialized.truncated, true);
+    const lastCodeUnit = surrRes.materialized.text.charCodeAt(surrRes.materialized.text.length - 1);
+    assert.equal(lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff, false, 'truncated text must not end with unpaired high surrogate');
+
+    // 5) Short text entry stays verbatim with truncated=false.
+    const shortRes = await worker.send('get_clipboard_history', { limit: 4, materializeId: 'short-1' }, 4000);
+    assert.equal(shortRes.ok, true);
+    assert.equal(shortRes.materialized.text, 'hello clipboard history');
+    assert.equal(shortRes.materialized.truncated, false);
+
+    // 6) get_clipboard_files shares the exact same 64 KiB cap and surrogate-safe boundary.
+    const clipBig = await worker.send('get_clipboard_files', { imageDir: 'BIG' }, 4000);
+    assert.equal(clipBig.ok, true);
+    assert.equal(clipBig.kind, 'text');
+    assert.equal(clipBig.text.length, 65536);
+    assert.equal(clipBig.truncated, true);
+
+    const clipSurr = await worker.send('get_clipboard_files', { imageDir: 'SURROGATE' }, 4000);
+    assert.equal(clipSurr.ok, true);
+    assert.equal(clipSurr.kind, 'text');
+    assert.equal(clipSurr.text.length, 65535);
+    assert.equal(clipSurr.truncated, true);
+  } finally {
+    await disposeWorkerAndWaitExit(worker);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
