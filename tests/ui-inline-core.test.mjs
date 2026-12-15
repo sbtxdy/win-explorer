@@ -455,6 +455,10 @@ test('inline card keeps bootstrap recovery when tool-result lacks structuredCont
   assert.equal(rows[1].getAttribute('aria-current'), 'true');
 
   // P1-3: All scoped header buttons keep visible text as a contiguous substring of accessible name in checked state too.
+  let metaAPrevented = false;
+  env.emitWindowEvent('keydown', { key: 'a', metaKey: true, preventDefault() { metaAPrevented = true; } });
+  assert.equal(metaAPrevented, false, 'Meta+A alone must not trigger Ctrl+A');
+  assert.equal(rows.every((r) => !r.querySelector('.row-check')?.checked), true);
   env.emitWindowEvent('keydown', { key: 'a', ctrlKey: true });
   for (const id of ['btn-attach-all', 'btn-copy-files', 'btn-copy-all']) {
     const btn = env.elements.get(id);
@@ -551,6 +555,10 @@ test('inline UX polish: single-file label denoise, persistent filter-indicator &
   let shiftFPrevented = false;
   env.emitWindowEvent('keydown', { key: 'f', ctrlKey: true, shiftKey: true, target: env.elements.get('list'), preventDefault() { shiftFPrevented = true; } });
   assert.equal(shiftFPrevented, false, 'Ctrl+Shift+F must not be hijacked');
+  let metaFPrevented = false;
+  env.emitWindowEvent('keydown', { key: 'f', metaKey: true, target: env.elements.get('list'), preventDefault() { metaFPrevented = true; } });
+  assert.equal(metaFPrevented, false, 'Meta+F alone must not trigger Ctrl+F');
+  assert.notStrictEqual(env.sandbox.document.activeElement, filterInput);
   env.emitWindowEvent('keydown', { key: 'f', ctrlKey: true, target: env.elements.get('list') });
   assert.strictEqual(env.sandbox.document.activeElement, filterInput);
 

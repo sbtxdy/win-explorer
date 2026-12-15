@@ -124,16 +124,48 @@ function trackAnimation(map, key, anim) {
   return anim;
 }
 
-// --- 1. Compositor-Only Sliding Indicator (Zero Width Layout Transition!) ---
+// --- 1. Sliding Indicator (CSS Anchor Positioning zero-reflow fast path + compositor fallback) ---
 const indicatorMetrics = new WeakMap();
+
+function supportsCssAnchorPositioning() {
+  return Boolean(
+    typeof CSS !== 'undefined' &&
+    typeof CSS.supports === 'function' &&
+    CSS.supports('anchor-name: --a')
+  );
+}
 
 function moveSlidingIndicator(
   hostEl,
   indicatorEl,
   activeEl,
-  { followY = false, mode = 'auto', radius = 'var(--radius-sm)', barHeight = 2, immediate = false } = {}
+  {
+    followY = false,
+    mode = 'auto',
+    radius = 'var(--radius-sm)',
+    barHeight = 2,
+    immediate = false,
+    anchor = true,
+  } = {}
 ) {
   if (!hostEl || !indicatorEl) return;
+
+  if (anchor !== false && supportsCssAnchorPositioning()) {
+    if (!activeEl) {
+      hostEl.classList.remove('has-indicator');
+      indicatorMetrics.delete(indicatorEl);
+      return;
+    }
+    if (indicatorEl.style) {
+      if (indicatorEl.style.transform) indicatorEl.style.transform = '';
+      if (indicatorEl.style.width) indicatorEl.style.width = '';
+      if (indicatorEl.style.clipPath) indicatorEl.style.clipPath = '';
+    }
+    hostEl.classList.add('has-indicator');
+    indicatorMetrics.delete(indicatorEl);
+    return;
+  }
+
   const w = activeEl && typeof activeEl.offsetWidth === 'number' ? activeEl.offsetWidth : 0;
   if (w <= 0) {
     hostEl.classList.remove('has-indicator');

@@ -219,6 +219,7 @@
   align-items: center;
   gap: 0 var(--space-3);
   min-width: 0;
+  anchor-scope: --active-filter;
 }
 
 .filter-indicator {
@@ -266,6 +267,7 @@
 }
 
 .filter-chip[aria-pressed="true"] {
+  anchor-name: --active-filter;
   color: var(--text-primary);
   font-weight: var(--fw-semibold);
   box-shadow: inset 0 -2px 0 var(--ring-primary);
@@ -273,6 +275,38 @@
 
 .status-filters.has-indicator .filter-chip[aria-pressed="true"] {
   box-shadow: none;
+}
+
+@supports (anchor-name: --a) {
+  .filter-indicator {
+    position-anchor: --active-filter;
+    inset: auto;
+    inset-inline-start: anchor(self-start);
+    inset-inline-end: anchor(self-end);
+    inset-block-start: calc(anchor(self-end) - 2px);
+    block-size: 2px;
+    border-radius: var(--radius-pill);
+    clip-path: none;
+    transition: opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
+  }
+
+  .status-filters:has(> .filter-chip[aria-pressed="true"]) .filter-indicator {
+    opacity: 1;
+  }
+
+  .status-filters:has(> .filter-chip[aria-pressed="true"]) .filter-chip[aria-pressed="true"] {
+    box-shadow: none;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .filter-indicator {
+      transition:
+        inset-inline-start var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy),
+        inset-inline-end var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy),
+        inset-block-start var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy),
+        opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
+    }
+  }
 }
 
 .filter-chip:focus-visible {
@@ -1369,7 +1403,7 @@ button.diffstat.is-clickable[aria-expanded="true"] {
   }
 
   .filter-indicator {
-    display: none;
+    background: CanvasText;
   }
 
   .filter-chip[aria-pressed="true"],

@@ -16,6 +16,63 @@ const ORPHAN_UNANSWERED_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_PASTED_IMAGES = 50;
 const MAX_PASTED_IMAGE_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 export const PASTED_IMAGE_RECENT_GRACE_MS = 10 * 60 * 1000;
+export const MAX_SESSION_PASTED_IMAGES = 200;
+
+export function createSessionPastedImagesTracker(maxEntries = MAX_SESSION_PASTED_IMAGES) {
+  const cap = Number.isInteger(maxEntries) && maxEntries > 0 ? maxEntries : MAX_SESSION_PASTED_IMAGES;
+  const entries = new Set();
+
+  function track(filePath) {
+    if (typeof filePath !== 'string' || !filePath.trim()) return false;
+    const key = pathKey(filePath);
+    if (!key) return false;
+    if (entries.has(key)) return true;
+    while (entries.size >= cap) {
+      const oldest = entries.values().next().value;
+      entries.delete(oldest);
+    }
+    entries.add(key);
+    return true;
+  }
+
+  function has(filePath) {
+    if (typeof filePath !== 'string' || !filePath.trim()) return false;
+    const key = pathKey(filePath);
+    return Boolean(key && entries.has(key));
+  }
+
+  function getAll() {
+    return Array.from(entries);
+  }
+
+  function clear() {
+    entries.clear();
+  }
+
+  return {
+    track,
+    has,
+    getAll,
+    clear,
+    get size() {
+      return entries.size;
+    },
+  };
+}
+
+const sessionPastedImages = createSessionPastedImagesTracker(MAX_SESSION_PASTED_IMAGES);
+
+export function trackSessionPastedImage(filePath) {
+  return sessionPastedImages.track(filePath);
+}
+
+export function getSessionPastedImages() {
+  return sessionPastedImages.getAll();
+}
+
+export function clearSessionPastedImages() {
+  sessionPastedImages.clear();
+}
 
 const QUESTION_TYPES = new Set(['single', 'multi', 'text']);
 const QUESTION_TYPE_ALIASES = {
@@ -668,7 +725,13 @@ function sanitizeQuestionStore(parsed) {
   }
   const kept = {};
   for (const id of trimmedOrder) {
-    kept[id] = cards[id];
+    const rec = cards[id];
+    if (rec && typeof rec === 'object' && Object.hasOwn(rec, 'editReferencePaths')) {
+      const { editReferencePaths: _legacyEditRefs, ...rest } = rec;
+      kept[id] = rest;
+    } else {
+      kept[id] = rec;
+    }
   }
   return { order: trimmedOrder, cards: kept };
 }
@@ -697,9 +760,6 @@ export function createQuestionStore(storeFile) {
     createDefault: () => ({ order: [], cards: {} }),
     sanitize: sanitizeQuestionStore,
   });
-  // Session-only map protecting attachments pasted during edit-resubmit / cancel-restore
-  // without polluting persisted submissions on disk.
-  const editReferencePaths = new Map();
 
   function upsertRecord(cardId, buildRecord) {
     let saved = null;
@@ -747,7 +807,7 @@ export function createQuestionStore(storeFile) {
 
   function saveSubmission(cardId, cardSnapshot, submission, accept = () => true) {
     if (!isStorableCardId(cardId)) return null;
-    const saved = upsertRecord(cardId, (existing) => {
+    return upsertRecord(cardId, (existing) => {
       const card = (existing && existing.card) || cardSnapshot;
       if (!card || !accept(existing?.submission)) return null;
       return {
@@ -757,27 +817,6 @@ export function createQuestionStore(storeFile) {
         updatedAt: Date.now(),
       };
     });
-    if (saved) editReferencePaths.delete(cardId);
-    return saved;
-  }
-
-  function setEditReferencePaths(cardId, paths = []) {
-    if (!isStorableCardId(cardId)) return false;
-    const cleaned = [];
-    const seen = new Set();
-    for (const p of paths || []) {
-      if (typeof p !== 'string' || !p.trim()) continue;
-      const key = pathKey(p);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      cleaned.push(p.trim());
-    }
-    if (cleaned.length > 0) {
-      editReferencePaths.set(cardId, cleaned);
-    } else {
-      editReferencePaths.delete(cardId);
-    }
-    return true;
   }
 
   function saveDraft(cardId, cardSnapshot, draftPayload) {
@@ -813,11 +852,6 @@ export function createQuestionStore(storeFile) {
       collectFromContainer(rec && rec.submission);
       collectFromContainer(rec && rec.draft);
     }
-    for (const list of editReferencePaths.values()) {
-      for (const p of list) {
-        if (p) paths.push(p);
-      }
-    }
     return paths;
   }
 
@@ -827,7 +861,6 @@ export function createQuestionStore(storeFile) {
     findMatchingRecord,
     saveSubmission,
     saveDraft,
-    setEditReferencePaths,
     getReferencedFilePaths,
   };
 }

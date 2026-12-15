@@ -1679,3 +1679,115 @@ test('readDirectoryEntries supports offset/limit pagination with hasMore, trunca
   assert.equal(clampedMin.entries.length, 1);
   assert.equal(clampedMin.hasMore, true);
 });
+
+test('Batch 4B: readDirectoryEntries uses listDirectoryFast with zero lstat calls and falls back cleanly on error or remote/recursive', async (t) => {
+  const dir = useTempDir(t, 'win-explorer-fast-dir-');
+  fs.writeFileSync(path.join(dir, 'fallback-only.txt'), 'fallback', 'utf8');
+
+  let lstatCalls = 0;
+  let readdirCalls = 0;
+  const origLstat = fs.promises.lstat;
+  const origReaddir = fs.promises.readdir;
+  t.mock.method(fs.promises, 'lstat', async (...args) => {
+    lstatCalls += 1;
+    return origLstat(...args);
+  });
+  t.mock.method(fs.promises, 'readdir', async (...args) => {
+    readdirCalls += 1;
+    return origReaddir(...args);
+  });
+
+  const fastCalls = [];
+  const fakeFastList = async (targetDir, opts) => {
+    fastCalls.push([targetDir, opts]);
+    return [
+      { name: 'z-folder', isDirectory: true, isHidden: false, isSystem: false, size: 0, mtimeMs: 1000, isSymlink: false, reparseTag: 0, isCloudPlaceholder: false },
+      { name: 'a-folder', isDirectory: true, isHidden: false, isSystem: false, size: 0, mtimeMs: 2000, isSymlink: false, reparseTag: 0, isCloudPlaceholder: false },
+      { name: 'small.txt', isDirectory: false, isHidden: false, isSystem: false, size: 10, mtimeMs: 3000, isSymlink: false, reparseTag: 0, isCloudPlaceholder: false },
+      { name: 'big.md', isDirectory: false, isHidden: false, isSystem: false, size: 5000, mtimeMs: 4000, isSymlink: false, reparseTag: 0, isCloudPlaceholder: true },
+      { name: '.env', isDirectory: false, isHidden: true, isSystem: false, size: 42, mtimeMs: 5000, isSymlink: false, reparseTag: 0, isCloudPlaceholder: false },
+      { name: 'ntfs-sys.dat', isDirectory: false, isHidden: false, isSystem: true, size: 99, mtimeMs: 6000, isSymlink: false, reparseTag: 0, isCloudPlaceholder: false },
+      { name: 'desktop.ini', isDirectory: false, isHidden: false, isSystem: false, size: 12, mtimeMs: 7000, isSymlink: false, reparseTag: 0, isCloudPlaceholder: false },
+    ];
+  };
+
+  // 1) Local non-recursive listing uses fast path with ZERO lstat & ZERO readdir calls!
+  const visible = await readDirectoryEntries(dir, {
+    showHidden: false,
+    sortBy: 'size',
+    sortDir: 'desc',
+    listDirectoryFast: fakeFastList,
+  });
+  assert.equal(lstatCalls, 0, 'fast path must perform zero fs.promises.lstat calls');
+  assert.equal(readdirCalls, 0, 'fast path must perform zero fs.promises.readdir calls');
+  assert.equal(fastCalls.length, 1);
+  assert.deepEqual(fastCalls[0][1], { includeHidden: false });
+  assert.deepEqual(
+    visible.entries.map((e) => e.name),
+    ['z-folder', 'a-folder', 'big.md', 'small.txt']
+  );
+  assert.equal(visible.entries[2].size, 5000);
+  assert.equal(visible.entries[2].isCloudPlaceholder, true);
+  assert.equal(visible.entries[3].ext, '.txt');
+  assert.equal(visible.totalCount, 4);
+
+  // 2) showHidden=true + query + pagination on fast path.
+  const paged = await readDirectoryEntries(dir, {
+    showHidden: true,
+    sortBy: 'name',
+    sortDir: 'asc',
+    offset: 1,
+    limit: 2,
+    listDirectoryFast: fakeFastList,
+  });
+  assert.equal(lstatCalls, 0);
+  assert.equal(paged.totalCount, 7);
+  assert.equal(paged.entries.length, 2);
+  assert.equal(paged.hasMore, true);
+  assert.equal(paged.truncated, true);
+
+  const queried = await readDirectoryEntries(dir, {
+    showHidden: true,
+    query: 'big',
+    listDirectoryFast: fakeFastList,
+  });
+  assert.deepEqual(queried.entries.map((e) => e.name), ['big.md']);
+
+  // 3) createBrowserService forwards listDirectoryFast cleanly.
+  const stateStore = createStateStore(path.join(dir, 'state.json'));
+  const browserService = createBrowserService({
+    stateStore,
+    getDrives: async () => [{ letter: path.parse(dir).root[0], path: path.parse(dir).root, driveType: 'fixed' }],
+    getCachedDrives: () => [{ letter: path.parse(dir).root[0], path: path.parse(dir).root, driveType: 'fixed' }],
+    listDirectoryFast: fakeFastList,
+  });
+  const svcListing = await browserService.readDirectoryEntries(dir, { showHidden: false });
+  assert.equal(lstatCalls, 0);
+  assert.equal(svcListing.totalCount, 4);
+
+  // 4) Graceful fallback to Node readdir + lstat when listDirectoryFast rejects.
+  const fallback = await readDirectoryEntries(dir, {
+    showHidden: false,
+    listDirectoryFast: async () => {
+      throw new Error('Win32 fast list timeout');
+    },
+  });
+  assert.ok(readdirCalls >= 1, 'fallback must invoke fs.promises.readdir');
+  assert.ok(lstatCalls >= 1, 'fallback must invoke fs.promises.lstat');
+  assert.ok(fallback.entries.some((e) => e.name === 'fallback-only.txt'));
+
+  // 5) Remote paths and recursive searches bypass listDirectoryFast.
+  const callsBeforeSkip = fastCalls.length;
+  const rootLetter = path.parse(dir).root[0].toUpperCase();
+  const remoteDrives = [{ letter: rootLetter, path: `${rootLetter}:\\`, driveType: 'network' }];
+  await readDirectoryEntries(dir, {
+    knownDrives: remoteDrives,
+    listDirectoryFast: fakeFastList,
+  });
+  await readDirectoryEntries(dir, {
+    query: 'fallback',
+    recursive: true,
+    listDirectoryFast: fakeFastList,
+  });
+  assert.equal(fastCalls.length, callsBeforeSkip, 'remote and recursive listings must skip listDirectoryFast');
+});

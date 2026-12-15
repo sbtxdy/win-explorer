@@ -3,7 +3,6 @@ import fs from 'node:fs/promises';
 import { win32 as path } from 'node:path';
 import { REMOTE_ACTION_TIMEOUT_MS, isRemoteOrNetworkPath } from './fs-browse.mjs';
 import {
-  IS_WIN,
   TIMEOUT_SENTINEL,
   computeRelativePath,
   inspectFilePathAsync,
@@ -73,8 +72,8 @@ function runGit(args, { cwd, timeoutMs = GIT_TIMEOUT_MS, maxBytes = 8 * 1024 * 1
         cwd,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
-        // Pathspecs use explicit magic prefixes (:(icase,literal) on Windows, :(literal) elsewhere)
-        // so filenames with * ? [ stay literal while remaining case-insensitive on Windows;
+        // Pathspecs use explicit :(icase,literal) magic prefix so filenames with * ? [
+        // stay literal while remaining case-insensitive on Windows;
         // optional locks off so status never rewrites the index behind the user's back;
         // force English diagnostic messages without touching LC_CTYPE (do not set LC_ALL).
         env: {
@@ -499,7 +498,7 @@ function prioritizeConflicts(changes) {
 }
 
 function formatPathspec(spec) {
-  return `${IS_WIN ? ':(icase,literal)' : ':(literal)'}${spec}`;
+  return `:(icase,literal)${spec}`;
 }
 
 function pathspecArgs(pathspecs) {
@@ -520,10 +519,7 @@ function buildInflightGitKey({
 }) {
   const specKey = Array.isArray(pathspecs) && pathspecs.length
     ? pathspecs
-        .map((spec) => {
-          const formatted = formatPathspec(spec);
-          return IS_WIN ? formatted.toLowerCase() : formatted;
-        })
+        .map((spec) => formatPathspec(spec).toLowerCase())
         .sort()
         .join('\0')
     : '';

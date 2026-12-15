@@ -58,8 +58,6 @@ const state = {
 let draftSaveTimer = null;
 let draftSaveInFlight = false;
 let draftSaveDirty = false;
-let draftSnapshotAckCardId = null;
-let lastSyncedEditRefKey = '';
 let lightboxReqSeq = 0;
 let lightboxCloseSeq = 0;
 let lightboxClosing = false;
@@ -559,7 +557,6 @@ function flushDraftSave(targetCard) {
   }
   draftSaveDirty = false;
   draftSaveInFlight = true;
-  const sentSnapshot = draftSnapshotAckCardId !== targetCard.cardId;
   const buildArgs = (includeSnapshot) => {
     const { answers, extraFiles } = collectDraftPayload({ includeCustomOpen: true });
     return {
@@ -569,25 +566,12 @@ function flushDraftSave(targetCard) {
       ...(includeSnapshot ? { cardSnapshot: targetCard } : {}),
     };
   };
-  rpc.callServerTool('save_question_draft', buildArgs(sentSnapshot))
+  rpc.callServerTool('save_question_draft', buildArgs(false))
     .then((res) => {
-      if (res?.structuredContent?.saved === true) {
-        if (state.card === targetCard && !state.disposed) {
-          draftSnapshotAckCardId = targetCard.cardId;
-        }
-        return;
-      }
-      if (!sentSnapshot && res?.structuredContent?.cardMissing === true) {
-        if (draftSnapshotAckCardId === targetCard.cardId) {
-          draftSnapshotAckCardId = null;
-        }
+      if (res?.structuredContent?.cardMissing === true) {
         if (state.card === targetCard && !state.disposed && canSaveDraft(targetCard)) {
           draftSaveDirty = false;
-          return rpc.callServerTool('save_question_draft', buildArgs(true)).then((retryRes) => {
-            if (retryRes?.structuredContent?.saved === true && state.card === targetCard && !state.disposed) {
-              draftSnapshotAckCardId = targetCard.cardId;
-            }
-          });
+          return rpc.callServerTool('save_question_draft', buildArgs(true));
         }
       }
     })
@@ -610,70 +594,9 @@ function flushPendingDraftSave() {
   flushDraftSave(targetCard);
 }
 
-function collectEditReferenceFiles() {
-  const paths = [];
-  const seen = new Set();
-  const pushFiles = (files) => {
-    for (const f of files || []) {
-      const p = typeof f === 'string' ? f : f?.path;
-      if (!p) continue;
-      const key = normalizeUiPath(p);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      paths.push(p);
-    }
-  };
-  const collectState = (draftsObj, extraList) => {
-    for (const d of Object.values(draftsObj || {})) {
-      pushFiles(d?.files);
-    }
-    pushFiles(extraList);
-  };
-  if (state.isEditingResubmit) {
-    collectState(state.drafts, state.extraFiles);
-  }
-  if (state.restorableEditDraft && state.card && state.restorableEditDraft.cardId === state.card.cardId) {
-    collectState(state.restorableEditDraft.drafts, state.restorableEditDraft.extraFiles);
-  }
-  return paths;
-}
-
-function computeEditRefKey(cardId, paths) {
-  return `${cardId}|${paths.map((p) => normalizeUiPath(p)).join('\n')}`;
-}
-
-function seedEditAttachmentBaseline() {
-  if (!state.card) return;
-  const extraFiles = collectEditReferenceFiles();
-  lastSyncedEditRefKey = extraFiles.length > 0 ? computeEditRefKey(state.card.cardId, extraFiles) : '';
-}
-
-function syncEditAttachmentRefs({ force = false } = {}) {
-  if (state.disposed || !state.card) return;
-  const hasEditSource = state.isEditingResubmit || Boolean(state.restorableEditDraft);
-  if (!hasEditSource && !force) return;
-  const targetCard = state.card;
-  const extraFiles = collectEditReferenceFiles();
-  const nextKey = extraFiles.length > 0 ? computeEditRefKey(targetCard.cardId, extraFiles) : '';
-  if (!force && nextKey === lastSyncedEditRefKey) return;
-  if (!hasEditSource && extraFiles.length === 0 && !lastSyncedEditRefKey) return;
-  lastSyncedEditRefKey = extraFiles.length > 0 ? nextKey : '';
-  rpc.callServerTool('save_question_draft', {
-    cardId: targetCard.cardId,
-    extraFiles,
-    editOnly: true,
-  }).catch(() => {
-    // Non-fatal background edit attachment protection sync.
-  });
-}
-
 function scheduleDraftSave() {
   state.hasUserEdited = true;
   cancelDraftSave();
-  if (state.isEditingResubmit) {
-    syncEditAttachmentRefs();
-    return;
-  }
   if (!canSaveDraft()) return;
   const targetCard = state.card;
   draftSaveTimer = setTimeout(() => {
@@ -1210,7 +1133,6 @@ function hydratePersistedState(cardId) {
 function applyPayload(sc, { skipHydrate = false } = {}) {
   if (!sc || typeof sc !== 'object' || !sc.card) return;
   cancelDraftSave();
-  draftSnapshotAckCardId = null;
   state.unsavedReceipt = null;
   state.hasUserEdited = false;
   state.invalidQuestionIds.clear();
@@ -1229,7 +1151,6 @@ function applyPayload(sc, { skipHydrate = false } = {}) {
   state.isEditingResubmit = false;
   state.editBaselineSnapshot = null;
   state.restorableEditDraft = null;
-  lastSyncedEditRefKey = '';
   seedThumbCache(sc.card.files);
   let restoredDraft = false;
   if (!state.submission && sc.draft) {

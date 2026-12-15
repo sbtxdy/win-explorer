@@ -5,12 +5,17 @@ import path from 'node:path';
 import {
   MAX_ANSWER_LEN,
   MAX_CARD_ATTACHMENTS,
+  MAX_SESSION_PASTED_IMAGES,
+  clearSessionPastedImages,
   createQuestionStore,
+  createSessionPastedImagesTracker,
   formatAnswerMessage,
+  getSessionPastedImages,
   normalizeQuestionCardInput,
   prunePastedImages,
   resolveFileList,
   resolveFileListWithMeta,
+  trackSessionPastedImage,
   validateAndNormalizeAnswers,
 } from '../server/questions.mjs';
 import { QUESTION_TOOLS, handleSubmitQuestionAnswer } from '../server/tools/question-tools.mjs';
@@ -1198,4 +1203,100 @@ test('handleSubmitQuestionAnswer distinguishes failed-send retry from explicit i
     { questionStore }
   );
   assert.equal(reorderEdit.structuredContent.formattedText.includes('(已修改)'), false);
+});
+
+test('createSessionPastedImagesTracker enforces bounded FIFO eviction and normalized deduplication', (t) => {
+  t.after(() => clearSessionPastedImages());
+
+  assert.equal(MAX_SESSION_PASTED_IMAGES, 200);
+
+  // Small tracker verifies exact FIFO eviction and case/slash normalization dedup.
+  const small = createSessionPastedImagesTracker(3);
+  assert.equal(small.track(''), false);
+  assert.equal(small.track('   '), false);
+  assert.equal(small.track(null), false);
+  assert.equal(small.size, 0);
+
+  assert.equal(small.track('C:/pasted/shot-1.png'), true);
+  assert.equal(small.track('c:\\pasted\\SHOT-1.PNG'), true);
+  assert.equal(small.size, 1, 'case/slash variants must deduplicate into one slot');
+  assert.equal(small.has('C:\\PASTED\\shot-1.png'), true);
+
+  small.track('C:\\pasted\\shot-2.png');
+  small.track('C:\\pasted\\shot-3.png');
+  assert.equal(small.size, 3);
+
+  // Adding a 4th distinct path evicts shot-1 (FIFO oldest).
+  small.track('C:\\pasted\\shot-4.png');
+  assert.equal(small.size, 3);
+  assert.equal(small.has('C:\\pasted\\shot-1.png'), false);
+  assert.equal(small.has('C:\\pasted\\shot-2.png'), true);
+  assert.equal(small.has('C:\\pasted\\shot-3.png'), true);
+  assert.equal(small.has('C:\\pasted\\shot-4.png'), true);
+
+  small.clear();
+  assert.equal(small.size, 0);
+  assert.deepEqual(small.getAll(), []);
+
+  // Process-level default tracker caps strictly at 200 entries via FIFO eviction.
+  clearSessionPastedImages();
+  for (let i = 0; i < 205; i += 1) {
+    trackSessionPastedImage(`C:\\pasted\\clipboard-${i}.png`);
+  }
+  const tracked = getSessionPastedImages();
+  assert.equal(tracked.length, 200);
+  assert.equal(tracked.includes('c:\\pasted\\clipboard-0.png'), false);
+  assert.equal(tracked.includes('c:\\pasted\\clipboard-4.png'), false);
+  assert.equal(tracked.includes('c:\\pasted\\clipboard-5.png'), true);
+  assert.equal(tracked.includes('c:\\pasted\\clipboard-204.png'), true);
+});
+
+test('createQuestionStore loads legacy question-answers.json with editReferencePaths cleanly and save_question_draft omits editOnly', (t) => {
+  const dir = useTempDir(t);
+  const storeFile = path.join(dir, 'question-answers.json');
+  fs.writeFileSync(
+    storeFile,
+    JSON.stringify({
+      order: ['qcard_legacy_edit_refs'],
+      editReferencePaths: { qcard_legacy_edit_refs: ['C:\\pasted\\clipboard-legacy-top.png'] },
+      cards: {
+        qcard_legacy_edit_refs: {
+          card: {
+            cardId: 'qcard_legacy_edit_refs',
+            title: '历史兼容卡片',
+            questions: [{ id: 'q1', prompt: '说明', type: 'text' }],
+          },
+          submission: {
+            answers: { q1: { text: '历史已答', files: [] } },
+            extraFiles: [],
+            formattedText: '历史已答',
+            deliveredVia: 'message',
+            submittedAt: 1700000000000,
+          },
+          editReferencePaths: ['C:\\pasted\\clipboard-legacy-rec.png'],
+          updatedAt: 1700000000000,
+        },
+      },
+    }),
+    'utf8'
+  );
+
+  const store = createQuestionStore(storeFile);
+  assert.equal('setEditReferencePaths' in store, false);
+  const rec = store.getRecord('qcard_legacy_edit_refs');
+  assert.ok(rec);
+  assert.equal(rec.card.title, '历史兼容卡片');
+  assert.equal(rec.submission.answers.q1.text, '历史已答');
+  assert.equal('editReferencePaths' in rec, false, 'legacy per-record editReferencePaths should be stripped cleanly');
+
+  // Persist a new card and verify legacy editReferencePaths fields are omitted on disk.
+  store.saveCard({ cardId: 'qcard_fresh_01', title: '新卡', questions: [] });
+  const persisted = JSON.parse(fs.readFileSync(storeFile, 'utf8'));
+  assert.equal('editReferencePaths' in persisted, false);
+  assert.equal('editReferencePaths' in persisted.cards.qcard_legacy_edit_refs, false);
+
+  // save_question_draft schema no longer exposes redundant editOnly parameter.
+  const draftTool = QUESTION_TOOLS.find((tool) => tool.schema.name === 'save_question_draft');
+  assert.ok(draftTool);
+  assert.equal('editOnly' in draftTool.schema.inputSchema.properties, false);
 });

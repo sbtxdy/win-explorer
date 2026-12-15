@@ -149,6 +149,12 @@ function matchesSimpleSelector(el, token) {
     if (matchesSelectorList(el, neg)) return false;
   }
 
+  if (rest.includes(':popover-open')) {
+    if (!POPOVER_OPEN_ELEMENTS.has(el)) return false;
+    rest = rest.replace(/:popover-open/g, '');
+    if (!rest) return true;
+  }
+
   const attrMatches = [...rest.matchAll(/\[([^=\]]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/g)];
   rest = rest.replace(/\[[^\]]+\]/g, '');
 
@@ -269,9 +275,12 @@ const NON_BUBBLING_EVENTS = new Set([
   'scroll',
   'close',
   'cancel',
+  'toggle',
+  'beforetoggle',
 ]);
 
 const ELEMENT_LISTENERS = new WeakMap();
+const POPOVER_OPEN_ELEMENTS = new WeakSet();
 
 export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
   const hooks = typeof focusControl === 'function' ? { onFocus: focusControl } : focusControl || {};
@@ -468,6 +477,13 @@ export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
       inert = Boolean(val);
       if (inert) hooks.onBlurSubtree?.(el);
     },
+    get popover() {
+      return el.getAttribute('popover');
+    },
+    set popover(val) {
+      if (val === null || val === undefined) el.removeAttribute('popover');
+      else el.setAttribute('popover', String(val));
+    },
     get innerHTML() {
       return '';
     },
@@ -600,6 +616,7 @@ export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
       attrs.delete(lower);
       if (lower === 'disabled') el.disabled = false;
       else if (lower === 'checked') el.checked = false;
+      else if (lower === 'popover') POPOVER_OPEN_ELEMENTS.delete(el);
       else if (lower.startsWith('data-')) {
         const camel = lower.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
         delete el.dataset[camel];
@@ -672,6 +689,34 @@ export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
     click() {
       this.dispatch('click');
     },
+    showPopover() {
+      if (el.getAttribute('popover') === null) {
+        throw new Error('Element does not have a popover attribute');
+      }
+      if (POPOVER_OPEN_ELEMENTS.has(el)) return;
+      POPOVER_OPEN_ELEMENTS.add(el);
+      el.dispatch('toggle', { oldState: 'closed', newState: 'open', bubbles: false });
+    },
+    hidePopover() {
+      if (el.getAttribute('popover') === null) {
+        throw new Error('Element does not have a popover attribute');
+      }
+      if (!POPOVER_OPEN_ELEMENTS.has(el)) return;
+      POPOVER_OPEN_ELEMENTS.delete(el);
+      el.dispatch('toggle', { oldState: 'open', newState: 'closed', bubbles: false });
+    },
+    togglePopover(force) {
+      if (el.getAttribute('popover') === null) {
+        throw new Error('Element does not have a popover attribute');
+      }
+      const shouldOpen = force === undefined ? !POPOVER_OPEN_ELEMENTS.has(el) : Boolean(force);
+      if (shouldOpen) {
+        el.showPopover();
+        return true;
+      }
+      el.hidePopover();
+      return false;
+    },
     matches(selector) {
       return matchesSelectorList(this, selector);
     },
@@ -723,6 +768,7 @@ export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
         for (const g of node.children || []) detach(g);
       };
       el.parentElement = null;
+      POPOVER_OPEN_ELEMENTS.delete(el);
       detach(el);
     },
     replaceWith(...nodes) {
@@ -752,6 +798,7 @@ export function makeFakeElement(tag = 'div', id = '', focusControl = null) {
       if (curIdx < 0) return;
       parent.children.splice(curIdx, 1, ...flat);
       el.parentElement = null;
+      POPOVER_OPEN_ELEMENTS.delete(el);
       detach(el);
     },
   };

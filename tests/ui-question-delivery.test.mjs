@@ -1157,3 +1157,37 @@ test('Batch 3B question card: non-image ref file Quick Look (content + diff tabs
   assert.equal(msgReq.params.content.length, 2);
   assert.deepEqual(msgReq.params.content[1], sampleLink);
 });
+
+test('question card submits on Ctrl+Enter and ignores macOS Meta+Enter', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  answerInitialize(env, { message: {} });
+  await flush();
+
+  emitToolResult(env, {
+    card: {
+      cardId: 'qcard_ctrl_enter_only',
+      title: '快捷键校验',
+      questions: [{ id: 'q1', prompt: '输入内容', type: 'text' }],
+    },
+    submission: null,
+  });
+  const initStateReq = env.posted.find((m) => m.params?.name === 'get_question_state');
+  if (initStateReq) reply(env, initStateReq.id, { structuredContent: { submission: null } });
+  await flush();
+
+  const ta = env.elements.get('q-body').querySelector('.q-textarea');
+  ta.value = '确认提交';
+  ta.dispatch('input');
+  ta.focus();
+
+  // Meta+Enter must NOT submit on Windows.
+  env.emitWindowEvent('keydown', { key: 'Enter', metaKey: true, ctrlKey: false, target: ta });
+  assert.equal(env.posted.filter((m) => m.params?.name === 'submit_question_answer').length, 0);
+
+  // Ctrl+Enter submits with cardSnapshot intact.
+  env.emitWindowEvent('keydown', { key: 'Enter', ctrlKey: true, metaKey: false, target: ta });
+  const prep = env.posted.findLast((m) => m.params?.name === 'submit_question_answer');
+  assert.ok(prep);
+  assert.equal(prep.params.arguments.phase, 'prepare');
+  assert.equal(prep.params.arguments.cardSnapshot?.cardId, 'qcard_ctrl_enter_only');
+});

@@ -24,6 +24,7 @@ import {
   getCachedWindowsDrives,
   getWindowsDrivesFast,
   isCloudPlaceholder,
+  listDirectoryFast,
   makeImageThumb,
   moveToRecycleBin,
   openFolderInSystemExplorer,
@@ -36,11 +37,17 @@ import {
   showFileProperties,
   transferFiles,
   winShell,
+  winThumbWorker,
 } from './shell.mjs';
 import { createBrowserService } from './fs-browse.mjs';
 import { RESOURCE_TEMPLATES, createResourceLinkStore } from './resource-links.mjs';
 import { TOOLS, createToolHandler } from './tools/index.mjs';
 import { errorResult } from './tools/common.mjs';
+
+if (process.platform !== 'win32') {
+  process.stderr.write('[win-explorer] Windows (win32) only\n');
+  process.exit(1);
+}
 
 const SERVER_INFO = {
   name: 'win-explorer',
@@ -54,7 +61,9 @@ const PASTED_IMAGES_DIR = DATA_DIR
   ? path.join(DATA_DIR, 'pasted-images')
   : path.join(os.tmpdir(), 'win-explorer-pasted');
 
-winShell.setCacheDir(DATA_DIR ? path.join(DATA_DIR, 'cache') : null);
+const nativeCacheDir = DATA_DIR ? path.join(DATA_DIR, 'cache') : null;
+winShell.setCacheDir(nativeCacheDir);
+winThumbWorker.setCacheDir(nativeCacheDir);
 
 const stateStore = createStateStore(STATE_FILE);
 const questionStore = createQuestionStore(QUESTION_STORE_FILE);
@@ -72,6 +81,7 @@ const browserService = createBrowserService({
   stateStore,
   getDrives: getWindowsDrivesFast,
   getCachedDrives: getCachedWindowsDrives,
+  listDirectoryFast,
 });
 
 const resourceLinkStore = createResourceLinkStore();
@@ -89,6 +99,7 @@ const shellApi = {
   readFilesFromSystemClipboard,
   pickLocalFiles,
   makeImageThumb,
+  listDirectoryFast,
   isCloudPlaceholder,
   moveToRecycleBin,
   transferFiles,
@@ -718,6 +729,7 @@ let inFlightCount = 0;
 function cleanup() {
   abortAllInFlightRequests(new Error('MCP server shutting down'));
   disposeActivePickers();
+  winThumbWorker.dispose();
   winShell.dispose();
 }
 

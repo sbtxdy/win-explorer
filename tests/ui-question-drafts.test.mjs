@@ -522,7 +522,7 @@ test('question draft restore keeps single-select exclusive and never resurrects 
   assert.equal(prepReq.params.arguments.answers.q3.custom, '历史旧草稿');
 });
 
-test('question edit-resubmit syncs newly attached screenshots via editOnly without spamming on text edits and keeps protection across cancel-restore', async () => {
+test('question edit-resubmit stays local across paste/cancel/restore without ever sending save_question_draft or editOnly RPCs', async () => {
   const env = createPageSandbox(getTarget('question'));
   answerInitialize(env, { message: {}, updateModelContext: {} });
   await flush();
@@ -531,13 +531,13 @@ test('question edit-resubmit syncs newly attached screenshots via editOnly witho
   const newShot = { name: 'clipboard-new.png', path: 'D:\\pasted\\clipboard-new.png', exists: true, isDirectory: false, ext: '.png' };
   const card = {
     cardId: 'qcard_edit_ref_sync',
-    title: '修改态截图保护',
+    title: '修改态纯本地编辑',
     questions: [{ id: 'q1', prompt: '补充说明', type: 'text' }],
   };
   const submission = {
     answers: { q1: { text: '初版回答', files: [oldShot] } },
     extraFiles: [],
-    formattedText: '【回答 · 修改态截图保护】\n1. 补充说明\n   → 初版回答',
+    formattedText: '【回答 · 修改态纯本地编辑】\n1. 补充说明\n   → 初版回答',
     deliveredVia: 'message',
     submittedAt: Date.now(),
   };
@@ -547,65 +547,41 @@ test('question edit-resubmit syncs newly attached screenshots via editOnly witho
 
   const draftReqs = () => env.posted.filter((m) => m.params?.name === 'save_question_draft');
 
-  // 1) Enter edit-resubmit mode and change only text -> ZERO save_question_draft RPCs.
+  // 1) Enter edit-resubmit mode and change text -> ZERO save_question_draft RPCs.
   env.elements.get('btn-edit-answer').click();
   const ta = env.elements.get('q-body').querySelector('.q-textarea');
-  ta.value = '只改文字不加图';
+  ta.value = '修改文本内容';
   ta.dispatch('input');
   assert.equal(draftReqs().length, 0, 'text-only edit in resubmit mode must not send save_question_draft');
 
-  // 2) Paste a new screenshot during edit-resubmit -> immediately syncs editOnly attachment references.
+  // 2) Paste a new screenshot during edit-resubmit -> still ZERO save_question_draft / editOnly RPCs.
   env.elements.get('btn-paste-global').click();
   const pasteReq = env.posted.filter((m) => m.params?.name === 'read_clipboard_files').at(-1);
   reply(env, pasteReq.id, { structuredContent: { kind: 'image', items: [newShot] } });
   await flush();
+  assert.equal(draftReqs().length, 0, 'attaching screenshots during edit-resubmit must not send editOnly draft RPCs');
 
-  assert.equal(draftReqs().length, 1);
-  assert.equal(draftReqs()[0].params.arguments.editOnly, true);
-  assert.deepEqual(Array.from(draftReqs()[0].params.arguments.extraFiles), [oldShot.path, newShot.path]);
-  reply(env, draftReqs()[0].id, { structuredContent: { ok: true, saved: true, editOnly: true } });
-  await flush();
-
-  // 3) Cancel edit -> restorableEditDraft still holds newShot, so protection stays active without clearing.
+  // 3) Cancel edit -> preserves restorableEditDraft purely locally without any draft RPC.
   env.elements.get('btn-cancel-edit').click();
-  assert.equal(draftReqs().length, 1, 'cancel with restorable edit draft must keep edit references protected');
+  assert.equal(env.elements.get('btn-restore-edit').style.display, 'inline-flex');
+  assert.equal(draftReqs().length, 0);
 
-  // 3b) Clicking "修改回答" directly (discarding restorableEditDraft instead of clicking "恢复修改") must sync away abandoned newShot.
-  env.elements.get('btn-edit-answer').click();
-  assert.equal(draftReqs().length, 2, 're-entering fresh edit mode after abandoning restorable edit must sync cleared attachments');
-  assert.equal(draftReqs()[1].params.arguments.editOnly, true);
-  assert.deepEqual(Array.from(draftReqs()[1].params.arguments.extraFiles), [oldShot.path]);
-  reply(env, draftReqs()[1].id, { structuredContent: { ok: true, saved: true, editOnly: true } });
-  await flush();
-
-  // Re-attach newShot, cancel, then use "恢复修改" to verify restore -> remove -> cancel path cleanly clears refs.
-  env.elements.get('btn-paste-global').click();
-  const pasteReq2 = env.posted.filter((m) => m.params?.name === 'read_clipboard_files').at(-1);
-  reply(env, pasteReq2.id, { structuredContent: { kind: 'image', items: [newShot] } });
-  await flush();
-  assert.equal(draftReqs().length, 3);
-  reply(env, draftReqs()[2].id, { structuredContent: { ok: true, saved: true, editOnly: true } });
-  await flush();
-  env.elements.get('btn-cancel-edit').click();
-
-  // 4) Restore edit, remove newShot, and cancel again -> now no changes remain, so edit references clear.
+  // 4) Restore edit, verify newShot & text are back, remove newShot, cancel -> still ZERO draft RPCs.
   env.elements.get('btn-restore-edit').click();
+  assert.equal(env.elements.get('q-body').querySelector('.q-textarea').value, '修改文本内容');
+  assert.equal(env.elements.get('extra-files-list').querySelectorAll('.file-chip').length, 1);
   const removeBtn = env.elements.get('extra-files-list').querySelector('.file-chip-btn.remove');
   assert.ok(removeBtn);
   removeBtn.click();
-  assert.equal(draftReqs().length, 4);
-  assert.deepEqual(Array.from(draftReqs()[3].params.arguments.extraFiles), [oldShot.path]);
-  reply(env, draftReqs()[3].id, { structuredContent: { ok: true, saved: true, editOnly: true } });
-  await flush();
+  assert.equal(draftReqs().length, 0);
 
-  // Revert text back to baseline so cancelling drops restorableEditDraft and clears edit references.
+  // Revert text back to baseline and cancel -> hides restore button cleanly with ZERO draft RPCs.
   const ta2 = env.elements.get('q-body').querySelector('.q-textarea');
   ta2.value = '初版回答';
   ta2.dispatch('input');
   env.elements.get('btn-cancel-edit').click();
-  assert.equal(draftReqs().length, 5);
-  assert.equal(draftReqs()[4].params.arguments.editOnly, true);
-  assert.deepEqual(Array.from(draftReqs()[4].params.arguments.extraFiles), []);
+  assert.equal(env.elements.get('btn-restore-edit').style.display, 'none');
+  assert.equal(draftReqs().length, 0, 'edit-resubmit lifecycle must never emit save_question_draft or editOnly RPCs');
 });
 
 test('WP5: edit-resubmit validates locally, allowCustom=false drops files on restore, ref chip shows :L location, and global paste/drag/visibility/CSS guards hold', async () => {
@@ -818,7 +794,7 @@ test('WP5: edit-resubmit validates locally, allowCustom=false drops files on res
   assert.match(cssText, /\.img-lightbox-img\s*\{[^}]*min-height:\s*0;/s);
 });
 
-test('question card slims draft payloads after server confirmation, retries once on cardMissing without looping, and resets on card switch', async () => {
+test('question card omits cardSnapshot on routine 500ms draft autosave and retries once with cardSnapshot only on cardMissing', async () => {
   const { env, timers } = createTimedPageSandbox('question');
   answerInitialize(env, { message: {}, updateModelContext: {} });
   await flush();
@@ -842,7 +818,7 @@ test('question card slims draft payloads after server confirmation, retries once
     t.fn();
   };
 
-  // 1) First debounced draft save carries cardSnapshot; server confirms with { ok: true, saved: true }.
+  // 1) Even the very first 500ms debounced draft save omits cardSnapshot because handleAskCard already persisted the card.
   const ta1 = env.elements.get('q-body').querySelector('.q-textarea');
   ta1.value = '第一版草稿';
   ta1.dispatch('input');
@@ -851,25 +827,25 @@ test('question card slims draft payloads after server confirmation, retries once
   assert.equal(draftReqs().length, 1);
   assert.equal(draftReqs()[0].params.arguments.cardId, card1.cardId);
   assert.equal(draftReqs()[0].params.arguments.answers.q1.text, '第一版草稿');
-  assert.equal(draftReqs()[0].params.arguments.cardSnapshot?.cardId, card1.cardId);
+  assert.equal(draftReqs()[0].params.arguments.cardSnapshot, undefined, 'first routine draft save must omit cardSnapshot');
 
   reply(env, draftReqs()[0].id, { structuredContent: { ok: true, saved: true } });
   await flush();
 
-  // 2) Second debounced draft save omits cardSnapshot once server has confirmed the card.
-  ta1.value = '第二版草稿（已瘦身）';
+  // 2) Second debounced draft save also omits cardSnapshot.
+  ta1.value = '第二版草稿（持续瘦身）';
   ta1.dispatch('input');
   fireLatestDraftTimer();
 
   assert.equal(draftReqs().length, 2);
   assert.equal(draftReqs()[1].params.arguments.cardId, card1.cardId);
-  assert.equal(draftReqs()[1].params.arguments.answers.q1.text, '第二版草稿（已瘦身）');
+  assert.equal(draftReqs()[1].params.arguments.answers.q1.text, '第二版草稿（持续瘦身）');
   assert.equal(draftReqs()[1].params.arguments.cardSnapshot, undefined);
 
   reply(env, draftReqs()[1].id, { structuredContent: { ok: true, saved: true } });
   await flush();
 
-  // 3) Third edit hits simulated server restart (cardMissing: true, non-isError) -> immediately retries once with cardSnapshot.
+  // 3) Third edit hits simulated server restart (cardMissing: true) -> immediately retries once with cardSnapshot.
   ta1.value = '第三版草稿（服务端丢卡重试）';
   ta1.dispatch('input');
   fireLatestDraftTimer();
@@ -889,7 +865,7 @@ test('question card slims draft payloads after server confirmation, retries once
   await flush();
   assert.equal(draftReqs().length, 4);
 
-  // Confirm recovery re-established confirmed state so subsequent save omits cardSnapshot again.
+  // Subsequent save after recovery omits cardSnapshot again.
   ta1.value = '第四版草稿（恢复后再次瘦身）';
   ta1.dispatch('input');
   fireLatestDraftTimer();
@@ -898,7 +874,7 @@ test('question card slims draft payloads after server confirmation, retries once
   reply(env, draftReqs()[4].id, { structuredContent: { ok: true, saved: true } });
   await flush();
 
-  // 4) Switching to a new card while previous card was confirmed resets confirmation state and sends cardSnapshot again.
+  // 4) Switching to a new card still omits cardSnapshot on its first routine draft save, and handles { ok: true, cardMissing: true } too.
   const card2 = {
     cardId: 'qcard_draft_slim_02',
     title: '草稿瘦身测试二',
@@ -918,32 +894,22 @@ test('question card slims draft payloads after server confirmation, retries once
   assert.equal(draftReqs().length, 6);
   assert.equal(draftReqs()[5].params.arguments.cardId, card2.cardId);
   assert.equal(draftReqs()[5].params.arguments.answers.q1.text, '卡片二首版草稿');
-  assert.equal(draftReqs()[5].params.arguments.cardSnapshot?.cardId, card2.cardId);
-
-  reply(env, draftReqs()[5].id, { structuredContent: { ok: true, saved: true } });
-  await flush();
+  assert.equal(draftReqs()[5].params.arguments.cardSnapshot, undefined);
 
   // 5) Guard against infinite retry loops: if both slim save and auto-retry return cardMissing: true, stop after 1 retry.
-  ta2.value = '卡片二防死循环草稿';
-  ta2.dispatch('input');
-  fireLatestDraftTimer();
-
-  assert.equal(draftReqs().length, 7);
-  assert.equal(draftReqs()[6].params.arguments.cardSnapshot, undefined);
-
-  reply(env, draftReqs()[6].id, { structuredContent: { ok: false, saved: false, cardMissing: true } });
+  reply(env, draftReqs()[5].id, { structuredContent: { ok: true, cardMissing: true } });
   await flush();
 
-  assert.equal(draftReqs().length, 8);
-  assert.equal(draftReqs()[7].params.arguments.cardSnapshot?.cardId, card2.cardId);
+  assert.equal(draftReqs().length, 7);
+  assert.equal(draftReqs()[6].params.arguments.cardSnapshot?.cardId, card2.cardId);
 
-  reply(env, draftReqs()[7].id, { structuredContent: { ok: false, saved: false, cardMissing: true } });
+  reply(env, draftReqs()[6].id, { structuredContent: { ok: false, saved: false, cardMissing: true } });
   await flush();
   await flush();
 
   assert.equal(
     draftReqs().length,
-    8,
+    7,
     'persistent cardMissing must retry at most once and never enter an infinite retry loop'
   );
 });
@@ -972,56 +938,46 @@ test('question card flushes dirty edit queued during cardMissing auto-retry with
     t.fn();
   };
 
-  // 1) Establish confirmed snapshot state on the server.
+  // 1) Routine slim save hits cardMissing: true -> immediately triggers auto-retry with cardSnapshot while holding draftSaveInFlight.
   const ta = env.elements.get('q-body').querySelector('.q-textarea');
-  ta.value = '初始已确认草稿';
-  ta.dispatch('input');
-  fireLatestDraftTimer();
-
-  assert.equal(draftReqs().length, 1);
-  assert.equal(draftReqs()[0].params.arguments.cardSnapshot?.cardId, card.cardId);
-  reply(env, draftReqs()[0].id, { structuredContent: { ok: true, saved: true } });
-  await flush();
-
-  // 2) Slim save hits cardMissing: true -> immediately triggers auto-retry with cardSnapshot while holding draftSaveInFlight.
   ta.value = '触发服务端丢卡的草稿';
   ta.dispatch('input');
   fireLatestDraftTimer();
 
-  assert.equal(draftReqs().length, 2);
-  assert.equal(draftReqs()[1].params.arguments.cardSnapshot, undefined);
-  reply(env, draftReqs()[1].id, { structuredContent: { ok: false, saved: false, cardMissing: true } });
+  assert.equal(draftReqs().length, 1);
+  assert.equal(draftReqs()[0].params.arguments.cardSnapshot, undefined);
+  reply(env, draftReqs()[0].id, { structuredContent: { ok: false, saved: false, cardMissing: true } });
   await flush();
 
-  assert.equal(draftReqs().length, 3, 'cardMissing must immediately dispatch auto-retry with cardSnapshot');
-  assert.equal(draftReqs()[2].params.arguments.answers.q1.text, '触发服务端丢卡的草稿');
-  assert.equal(draftReqs()[2].params.arguments.cardSnapshot?.cardId, card.cardId);
+  assert.equal(draftReqs().length, 2, 'cardMissing must immediately dispatch auto-retry with cardSnapshot');
+  assert.equal(draftReqs()[1].params.arguments.answers.q1.text, '触发服务端丢卡的草稿');
+  assert.equal(draftReqs()[1].params.arguments.cardSnapshot?.cardId, card.cardId);
 
-  // 3) While auto-retry is still in-flight, user edits again and debounce expires -> marks draftSaveDirty without overlapping RPC.
+  // 2) While auto-retry is still in-flight, user edits again and debounce expires -> marks draftSaveDirty without overlapping RPC.
   ta.value = '重试锁期间新增的草稿内容';
   ta.dispatch('input');
   fireLatestDraftTimer();
-  assert.equal(draftReqs().length, 3, 'dirty edit during in-flight cardMissing retry must wait behind the retry lock');
+  assert.equal(draftReqs().length, 2, 'dirty edit during in-flight cardMissing retry must wait behind the retry lock');
 
-  // 4) Completing auto-retry immediately flushes the queued dirty edit with latest text and omits redundant cardSnapshot.
-  reply(env, draftReqs()[2].id, { structuredContent: { ok: true, saved: true } });
+  // 3) Completing auto-retry immediately flushes the queued dirty edit with latest text and omits redundant cardSnapshot.
+  reply(env, draftReqs()[1].id, { structuredContent: { ok: true, saved: true } });
   await flush();
 
-  assert.equal(draftReqs().length, 4, 'completing cardMissing retry must immediately flush queued dirty edit');
-  assert.equal(draftReqs()[3].params.arguments.cardId, card.cardId);
-  assert.equal(draftReqs()[3].params.arguments.answers.q1.text, '重试锁期间新增的草稿内容');
+  assert.equal(draftReqs().length, 3, 'completing cardMissing retry must immediately flush queued dirty edit');
+  assert.equal(draftReqs()[2].params.arguments.cardId, card.cardId);
+  assert.equal(draftReqs()[2].params.arguments.answers.q1.text, '重试锁期间新增的草稿内容');
   assert.equal(
-    draftReqs()[3].params.arguments.cardSnapshot,
+    draftReqs()[2].params.arguments.cardSnapshot,
     undefined,
     'follow-up flush after confirmed cardMissing retry must omit redundant cardSnapshot'
   );
 
-  reply(env, draftReqs()[3].id, { structuredContent: { ok: true, saved: true } });
+  reply(env, draftReqs()[2].id, { structuredContent: { ok: true, saved: true } });
   await flush();
-  assert.equal(draftReqs().length, 4);
+  assert.equal(draftReqs().length, 3);
 });
 
-test('question card ignores late saved response from previous card after switching cards so new card still sends cardSnapshot', async () => {
+test('question card ignores late cardMissing response from previous card after switching cards', async () => {
   const { env, timers } = createTimedPageSandbox('question');
   answerInitialize(env, { message: {}, updateModelContext: {} });
   await flush();
@@ -1040,7 +996,7 @@ test('question card ignores late saved response from previous card after switchi
     await flush();
   };
 
-  // 1) Start first draft save on cardA and leave it in-flight.
+  // 1) Start first slim draft save on cardA and leave it in-flight.
   const cardA = {
     cardId: 'qcard_late_ack_a',
     title: '旧卡片 A',
@@ -1056,9 +1012,9 @@ test('question card ignores late saved response from previous card after switchi
 
   assert.equal(draftReqs().length, 1);
   assert.equal(draftReqs()[0].params.arguments.cardId, cardA.cardId);
-  assert.equal(draftReqs()[0].params.arguments.cardSnapshot?.cardId, cardA.cardId);
+  assert.equal(draftReqs()[0].params.arguments.cardSnapshot, undefined);
 
-  // 2) Switch to cardB via applyPayload while cardA's first save is still in-flight.
+  // 2) Switch to cardB via applyPayload while cardA's save is still in-flight.
   const cardB = {
     cardId: 'qcard_late_ack_b',
     title: '新卡片 B',
@@ -1067,12 +1023,12 @@ test('question card ignores late saved response from previous card after switchi
   emitToolResult(env, { card: cardB, submission: null });
   await replyLatestState();
 
-  // 3) Late saved:true for cardA arrives after switching to cardB -> must not pollute cardB's snapshot ack state.
-  reply(env, draftReqs()[0].id, { structuredContent: { ok: true, saved: true } });
+  // 3) Late cardMissing:true for cardA arrives after switching to cardB -> must NOT trigger a stale snapshot retry for cardA!
+  reply(env, draftReqs()[0].id, { structuredContent: { ok: false, saved: false, cardMissing: true } });
   await flush();
-  assert.equal(draftReqs().length, 1, 'late response from cardA must not trigger an unrequested save on cardB');
+  assert.equal(draftReqs().length, 1, 'late cardMissing from cardA must not trigger a retry after switching to cardB');
 
-  // 4) First draft save on cardB must still carry cardB's own cardSnapshot.
+  // 4) Routine draft save on cardB still omits cardSnapshot by default.
   const taB = env.elements.get('q-body').querySelector('.q-textarea');
   taB.value = '新卡 B 首版草稿';
   taB.dispatch('input');
@@ -1081,47 +1037,8 @@ test('question card ignores late saved response from previous card after switchi
   assert.equal(draftReqs().length, 2);
   assert.equal(draftReqs()[1].params.arguments.cardId, cardB.cardId);
   assert.equal(draftReqs()[1].params.arguments.answers.q1.text, '新卡 B 首版草稿');
-  assert.equal(
-    draftReqs()[1].params.arguments.cardSnapshot?.cardId,
-    cardB.cardId,
-    'new card first save must still include its own cardSnapshot after late old-card confirmation'
-  );
+  assert.equal(draftReqs()[1].params.arguments.cardSnapshot, undefined);
 
-  // 5) Even if switched away and back to a fresh card instance with the same cardId while an earlier save is still in-flight,
-  // the late saved:true for the stale card instance must not ack the newly applied card instance.
-  const cardC = {
-    cardId: 'qcard_late_ack_c',
-    title: '中转卡片 C',
-    questions: [{ id: 'q1', prompt: '中转说明', type: 'text' }],
-  };
-  const cardBReloaded = {
-    cardId: cardB.cardId,
-    title: '重载卡片 B',
-    questions: [{ id: 'q1', prompt: '新卡说明', type: 'text' }],
-  };
-  emitToolResult(env, { card: cardC, submission: null });
-  await replyLatestState();
-  emitToolResult(env, { card: cardBReloaded, submission: null });
-  await replyLatestState();
-
-  // Late response for original cardB arrives while state.card is now cardBReloaded.
   reply(env, draftReqs()[1].id, { structuredContent: { ok: true, saved: true } });
-  await flush();
-
-  const taBReloaded = env.elements.get('q-body').querySelector('.q-textarea');
-  taBReloaded.value = '重载卡 B 首版草稿';
-  taBReloaded.dispatch('input');
-  fireLatestDraftTimer();
-
-  assert.equal(draftReqs().length, 3);
-  assert.equal(draftReqs()[2].params.arguments.cardId, cardBReloaded.cardId);
-  assert.equal(draftReqs()[2].params.arguments.answers.q1.text, '重载卡 B 首版草稿');
-  assert.equal(
-    draftReqs()[2].params.arguments.cardSnapshot?.title,
-    cardBReloaded.title,
-    'late saved:true for a stale card instance must not pollute draftSnapshotAckCardId for the newly applied card'
-  );
-
-  reply(env, draftReqs()[2].id, { structuredContent: { ok: true, saved: true } });
   await flush();
 });

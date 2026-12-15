@@ -37,6 +37,11 @@ html, body {
 
 .tabs {
   border-radius: var(--radius-md);
+  anchor-scope: --active-tab;
+}
+
+.ql-doc-mode-group {
+  anchor-scope: --active-doc-tab;
 }
 
 .tabs-indicator,
@@ -112,13 +117,61 @@ html, body {
 }
 
 .tab-btn.active {
+  anchor-name: --active-tab;
   box-shadow: var(--surface-highlight), var(--shadow-xs);
+}
+
+.ql-doc-tab.active {
+  anchor-name: --active-doc-tab;
 }
 
 .tabs.has-indicator .tab-btn.active,
 .ql-doc-mode-group.has-indicator .ql-doc-tab.active {
   background: transparent;
   box-shadow: none;
+}
+
+@supports (anchor-name: --a) {
+  .tabs-indicator,
+  .ql-doc-mode-indicator {
+    inset: auto;
+    inset-inline-start: anchor(self-start);
+    inset-inline-end: anchor(self-end);
+    inset-block-start: anchor(self-start);
+    inset-block-end: anchor(self-end);
+    transition: opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
+  }
+
+  .tabs-indicator {
+    position-anchor: --active-tab;
+  }
+
+  .ql-doc-mode-indicator {
+    position-anchor: --active-doc-tab;
+  }
+
+  .tabs:has(> .tab-btn.active) .tabs-indicator,
+  .ql-doc-mode-group:has(> .ql-doc-tab.active) .ql-doc-mode-indicator {
+    opacity: 1;
+  }
+
+  .tabs:has(> .tab-btn.active) .tab-btn.active,
+  .ql-doc-mode-group:has(> .ql-doc-tab.active) .ql-doc-tab.active {
+    background: transparent;
+    box-shadow: none;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .tabs-indicator,
+    .ql-doc-mode-indicator {
+      transition:
+        inset-inline-start var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy),
+        inset-inline-end var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy),
+        inset-block-start var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy),
+        inset-block-end var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy),
+        opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
+    }
+  }
 }
 
 .header-actions {
@@ -2420,7 +2473,9 @@ body:has(.batch-bar.is-open):not(:has(dialog[open])) .toast {
 
   .tabs-indicator,
   .ql-doc-mode-indicator {
-    display: none;
+    background: Canvas;
+    border: 2px solid Highlight;
+    box-shadow: none;
   }
 
   .loading-bar::after {

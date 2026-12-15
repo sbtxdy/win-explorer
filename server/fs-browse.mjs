@@ -648,6 +648,7 @@ export async function readDirectoryEntries(dirPath, options = {}) {
     remoteTimeoutMs = REMOTE_ACTION_TIMEOUT_MS,
     symlinkTimeoutMs = SYMLINK_TARGET_TIMEOUT_MS,
     bypassRemoteCache = false,
+    listDirectoryFast = null,
   } = options;
 
   const safeOffset = Number.isFinite(Number(offset)) ? Math.max(0, Math.trunc(Number(offset))) : 0;
@@ -726,55 +727,100 @@ export async function readDirectoryEntries(dirPath, options = {}) {
       buildDirEntry(dirent.name, fullPath, await readMeta(fullPath, dirent), relativePath)
     );
   } else {
-    const dirents = await readDirentsOrThrow(resolvedDir, ioTimeoutMs, bypassRemoteCache);
+    let fastEntries = null;
+    if (!isSlowRemote && ioTimeoutMs === 0 && typeof listDirectoryFast === 'function') {
+      try {
+        const fastRaw = await listDirectoryFast(resolvedDir, { includeHidden: showHidden });
+        const fastList = Array.isArray(fastRaw)
+          ? fastRaw
+          : (Array.isArray(fastRaw?.entries) ? fastRaw.entries : null);
+        if (fastList !== null) {
+          fastEntries = [];
+          for (const item of fastList) {
+            if (!item || typeof item.name !== 'string' || !item.name) continue;
+            if (!showHidden && (item.isHidden || item.isSystem || isHiddenName(item.name, resolvedDir))) {
+              continue;
+            }
+            if (normalizedQuery && !item.name.toLowerCase().includes(normalizedQuery)) {
+              continue;
+            }
+            const fullPath = normalizePathValue(path.join(resolvedDir, item.name));
+            const isDirectory = Boolean(item.isDirectory);
+            const isSymlink = Boolean(item.isSymlink);
+            const isBrokenLink = Boolean(item.isBrokenLink);
+            const size = isDirectory ? 0 : (Number.isFinite(Number(item.size)) ? Number(item.size) : 0);
+            const mtimeMs = Number.isFinite(Number(item.mtimeMs)) ? Number(item.mtimeMs) : 0;
+            const entry = buildDirEntry(item.name, fullPath, {
+              isDirectory,
+              isSymlink,
+              isBrokenLink,
+              size,
+              mtimeMs,
+            });
+            if (item.isCloudPlaceholder) {
+              entry.isCloudPlaceholder = true;
+            }
+            fastEntries.push(entry);
+          }
+        }
+      } catch {
+        fastEntries = null;
+      }
+    }
 
-    const visible = dirents.filter(({ name }) =>
-      (showHidden || !isHiddenName(name, resolvedDir)) && name.toLowerCase().includes(normalizedQuery)
-    );
-    const readMeta = createMetaReader();
-    const needsMetaForSort = sortBy === 'mtime' || sortBy === 'size';
+    if (fastEntries !== null) {
+      entries = fastEntries;
+    } else {
+      const dirents = await readDirentsOrThrow(resolvedDir, ioTimeoutMs, bypassRemoteCache);
 
-    if (!needsMetaForSort) {
-      const candidates = visible.map((dirent) => {
-        const isSymlink = Boolean(dirent.isSymbolicLink?.());
-        const isDirectory = !isSymlink && Boolean(dirent.isDirectory?.());
-        return {
-          dirent,
-          name: dirent.name,
-          fullPath: null,
-          isSymlink,
-          isDirectory,
-          ext: isDirectory ? '' : path.extname(dirent.name).toLowerCase(),
-          meta: null,
-        };
-      });
+      const visible = dirents.filter(({ name }) =>
+        (showHidden || !isHiddenName(name, resolvedDir)) && name.toLowerCase().includes(normalizedQuery)
+      );
+      const readMeta = createMetaReader();
+      const needsMetaForSort = sortBy === 'mtime' || sortBy === 'size';
 
-      const symlinkCandidates = candidates.filter((c) => c.isSymlink);
-      if (symlinkCandidates.length > 0) {
-        await mapWithConcurrency(symlinkCandidates, metaConcurrency, async (c) => {
-          c.fullPath = normalizePathValue(path.join(resolvedDir, c.name));
-          const meta = await readMeta(c.fullPath, c.dirent);
-          c.meta = meta;
-          c.isDirectory = meta.isDirectory;
-          c.ext = meta.isDirectory ? '' : path.extname(c.name).toLowerCase();
+      if (!needsMetaForSort) {
+        const candidates = visible.map((dirent) => {
+          const isSymlink = Boolean(dirent.isSymbolicLink?.());
+          const isDirectory = !isSymlink && Boolean(dirent.isDirectory?.());
+          return {
+            dirent,
+            name: dirent.name,
+            fullPath: null,
+            isSymlink,
+            isDirectory,
+            ext: isDirectory ? '' : path.extname(dirent.name).toLowerCase(),
+            meta: null,
+          };
+        });
+
+        const symlinkCandidates = candidates.filter((c) => c.isSymlink);
+        if (symlinkCandidates.length > 0) {
+          await mapWithConcurrency(symlinkCandidates, metaConcurrency, async (c) => {
+            c.fullPath = normalizePathValue(path.join(resolvedDir, c.name));
+            const meta = await readMeta(c.fullPath, c.dirent);
+            c.meta = meta;
+            c.isDirectory = meta.isDirectory;
+            c.ext = meta.isDirectory ? '' : path.extname(c.name).toLowerCase();
+          });
+        }
+
+        candidates.sort(compareEntries);
+        totalCount = candidates.length;
+        const pageCandidates = candidates.slice(safeOffset, safeOffset + safeLimit);
+        hasMore = safeOffset + pageCandidates.length < totalCount;
+        truncated = hasMore;
+
+        sliced = await mapWithConcurrency(pageCandidates, metaConcurrency, async (c) => {
+          const fullPath = c.fullPath || normalizePathValue(path.join(resolvedDir, c.name));
+          return buildDirEntry(c.name, fullPath, c.meta || (await readMeta(fullPath, c.dirent)));
+        });
+      } else {
+        entries = await mapWithConcurrency(visible, metaConcurrency, async (dirent) => {
+          const fullPath = normalizePathValue(path.join(resolvedDir, dirent.name));
+          return buildDirEntry(dirent.name, fullPath, await readMeta(fullPath, dirent));
         });
       }
-
-      candidates.sort(compareEntries);
-      totalCount = candidates.length;
-      const pageCandidates = candidates.slice(safeOffset, safeOffset + safeLimit);
-      hasMore = safeOffset + pageCandidates.length < totalCount;
-      truncated = hasMore;
-
-      sliced = await mapWithConcurrency(pageCandidates, metaConcurrency, async (c) => {
-        const fullPath = c.fullPath || normalizePathValue(path.join(resolvedDir, c.name));
-        return buildDirEntry(c.name, fullPath, c.meta || (await readMeta(fullPath, c.dirent)));
-      });
-    } else {
-      entries = await mapWithConcurrency(visible, metaConcurrency, async (dirent) => {
-        const fullPath = normalizePathValue(path.join(resolvedDir, dirent.name));
-        return buildDirEntry(dirent.name, fullPath, await readMeta(fullPath, dirent));
-      });
     }
   }
 
@@ -807,6 +853,7 @@ export function createBrowserService({
   getDrives,
   getCachedDrives = null,
   symlinkTimeoutMs = SYMLINK_TARGET_TIMEOUT_MS,
+  listDirectoryFast = null,
 }) {
   let cachedRoots = null;
   let cachedRootsAt = 0;
@@ -984,12 +1031,16 @@ export function createBrowserService({
       cachedRootsSig = null;
       return removed;
     },
-    async readDefaultDirectory(requestedPath, options) {
+    async readDefaultDirectory(requestedPath, options = {}) {
       const drives = typeof getDrives === 'function' ? await getDrives(false) : readKnownDrives();
       return readDefaultDirectory(
         stateStore.getState(),
         requestedPath,
-        { symlinkTimeoutMs, ...options },
+        {
+          symlinkTimeoutMs,
+          ...(typeof listDirectoryFast === 'function' ? { listDirectoryFast } : {}),
+          ...options,
+        },
         drives
       );
     },
@@ -1001,6 +1052,7 @@ export function createBrowserService({
     },
     readDirectoryEntries(dirPath, options = {}) {
       return readDirectoryEntries(dirPath, {
+        ...(typeof listDirectoryFast === 'function' ? { listDirectoryFast } : {}),
         ...options,
         knownDrives: Array.isArray(options.knownDrives) ? options.knownDrives : readKnownDrives(),
       });

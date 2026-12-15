@@ -248,7 +248,6 @@ function showReceipt(submission) {
   state.savedSubmission = null;
   state.editBaselineSnapshot = null;
   state.restorableEditDraft = null;
-  lastSyncedEditRefKey = '';
   state.invalidQuestionIds.clear();
   state.submission = submission;
   render();
@@ -795,15 +794,10 @@ function enterEditResubmitMode(prepareDrafts, statusText) {
 }
 
 elBtnEditAnswer.addEventListener('click', () => {
-  const prevSyncedKey = lastSyncedEditRefKey;
   enterEditResubmitMode(() => {
     restoreDraftsFromSubmission(state.card, state.submission);
     return serializeDraftSnapshot();
   }, '已恢复上次填答内容，修改后可重新提交');
-  seedEditAttachmentBaseline();
-  if (prevSyncedKey && prevSyncedKey !== lastSyncedEditRefKey) {
-    syncEditAttachmentRefs({ force: true });
-  }
 });
 
 if (elBtnRestoreEdit) {
@@ -847,7 +841,6 @@ elBtnCancelEdit.addEventListener('click', () => {
         extraFiles: abandonedDraft.extraFiles,
       }
     : null;
-  syncEditAttachmentRefs({ force: !state.restorableEditDraft && Boolean(lastSyncedEditRefKey) });
   state.invalidQuestionIds.clear();
   render();
   const returnTarget = !elBtnEditAnswer.disabled ? elBtnEditAnswer : elBtnCopyAnswer;
@@ -926,7 +919,7 @@ function handleWindowKeydown(e) {
       return;
     }
   }
-  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !isImeComposing(e) && !state.submission && state.card) {
+  if (e.ctrlKey && !e.metaKey && e.key === 'Enter' && !isImeComposing(e) && !state.submission && state.card) {
     e.preventDefault();
     handleSubmit('send');
     return;
@@ -984,7 +977,7 @@ function handleWindowKeydown(e) {
       activeTag !== 'TEXTAREA'
     ) {
       const key = typeof e.key === 'string' ? e.key.toLowerCase() : '';
-      const isCtrlV = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (key === 'v' || e.code === 'KeyV');
+      const isCtrlV = e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (key === 'v' || e.code === 'KeyV');
       const isShiftIns = e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Insert';
       if (isCtrlV || isShiftIns) {
         scheduleGlobalPasteFallback(() => {

@@ -14,7 +14,7 @@ export const SAMPLE_DRIVES = [
 ];
 
 
-export function createToolHarness(tmpDir, { drives } = {}) {
+export function createToolHarness(tmpDir, { drives, listDirectoryFast = null } = {}) {
   const stateStore = createStateStore(path.join(tmpDir, 'state.json'));
   const questionStore = createQuestionStore(path.join(tmpDir, 'question-answers.json'));
   const pastedImagesDir = path.join(tmpDir, 'pasted-images');
@@ -34,6 +34,7 @@ export function createToolHarness(tmpDir, { drives } = {}) {
       if (forceRefresh) driveRefreshCalls += 1;
       return browserDrives;
     },
+    ...(typeof listDirectoryFast === 'function' ? { listDirectoryFast } : {}),
   });
 
   const shell = {

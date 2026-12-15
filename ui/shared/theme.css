@@ -964,10 +964,12 @@ html[data-host-ready] body {
   background: var(--surface-pill);
 }
 
-/* Custom Right-Click Context Menu — Liquid Glass Floating Overlay */
+/* Custom Right-Click Context Menu — Liquid Glass Floating Overlay (Native Popover Top Layer) */
 .ctx-menu {
   position: fixed;
   z-index: 1000;
+  margin: 0;
+  inset: auto;
   display: none;
   opacity: 0;
   min-width: 232px;
@@ -978,16 +980,25 @@ html[data-host-ready] body {
   border-radius: var(--radius-menu);
   --glass-blur-active: var(--glass-blur);
   background: var(--glass-bg-elevated);
+  color: var(--text-primary);
   border: 1px solid var(--glass-border);
   backdrop-filter: var(--glass-blur);
   box-shadow: var(--shadow-menu), var(--glass-specular-rim);
   user-select: none;
   pointer-events: none;
   transform-origin: top left;
-  transition-property: opacity, transform, display;
+  transition-property: opacity, transform, display, overlay;
   transition-duration: var(--motion-dur-exit-fast);
   transition-timing-function: var(--motion-ease-exit);
   transition-behavior: allow-discrete;
+}
+
+[popover].ctx-menu {
+  margin: 0;
+  inset: auto;
+  overflow: visible;
+  overflow-y: auto;
+  color: var(--text-primary);
 }
 
 .ctx-menu:focus,
@@ -996,16 +1007,24 @@ html[data-host-ready] body {
   box-shadow: var(--shadow-menu), var(--glass-specular-rim);
 }
 
-.ctx-menu.open {
+.ctx-menu:is(:popover-open, .open) {
   display: block;
   opacity: 1;
   pointer-events: auto;
-  transition-duration: var(--motion-dur-enter-fast), var(--motion-dur-spring-snappy), var(--motion-dur-enter-fast);
-  transition-timing-function: var(--motion-ease-out), var(--motion-ease-spring-snappy), var(--motion-ease-out);
+  transition-duration:
+    var(--motion-dur-enter-fast),
+    var(--motion-dur-spring-snappy),
+    var(--motion-dur-enter-fast),
+    var(--motion-dur-enter-fast);
+  transition-timing-function:
+    var(--motion-ease-out),
+    var(--motion-ease-spring-snappy),
+    var(--motion-ease-out),
+    var(--motion-ease-out);
 }
 
 @starting-style {
-  .ctx-menu.open {
+  .ctx-menu:is(:popover-open, .open) {
     opacity: 0;
   }
 }
@@ -1019,16 +1038,16 @@ html[data-host-ready] body {
     transform: scale(0.96) translateY(4px);
   }
 
-  .ctx-menu.open {
+  .ctx-menu:is(:popover-open, .open) {
     transform: scale(1) translateY(0);
   }
 
   @starting-style {
-    .ctx-menu.open {
+    .ctx-menu:is(:popover-open, .open) {
       transform: scale(0.96) translateY(-4px);
     }
 
-    .ctx-menu.open[data-placement="top"] {
+    .ctx-menu:is(:popover-open, .open)[data-placement="top"] {
       transform: scale(0.96) translateY(4px);
     }
   }

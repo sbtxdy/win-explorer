@@ -6,10 +6,12 @@ import {
   MAX_CARD_ATTACHMENTS,
   PASTED_IMAGE_RECENT_GRACE_MS,
   formatAnswerMessage,
+  getSessionPastedImages,
   normalizeDraftInput,
   normalizeQuestionCardInput,
   prunePastedImages,
   resolveFileListWithMeta,
+  trackSessionPastedImage,
   validateAndNormalizeAnswers,
 } from '../questions.mjs';
 import {
@@ -360,8 +362,12 @@ async function handleReadClipboardFiles(args, { shell, questionStore, pastedImag
   }
 
   if (kind === 'image' && pastedImagesDir) {
+    for (const it of items) {
+      if (it?.path) trackSessionPastedImage(it.path);
+    }
     const keepPaths = [
       ...(questionStore?.getReferencedFilePaths?.() || []),
+      ...getSessionPastedImages(),
       ...items.map((it) => it.path),
     ];
     prunePastedImages(pastedImagesDir, { keepPaths, minAgeMs: PASTED_IMAGE_RECENT_GRACE_MS });
@@ -387,32 +393,6 @@ async function handleSaveQuestionDraft(args, { questionStore, shell } = {}) {
   const cardId = typeof args.cardId === 'string' ? args.cardId.trim() : '';
   if (!cardId) return errorResult('缺少提问卡片 ID');
   const record = questionStore?.getRecord?.(cardId);
-  if (args.editOnly === true) {
-    if (!record?.submission) {
-      return {
-        content: [{ type: 'text', text: '卡片未提交，跳过修改态附件同步' }],
-        structuredContent: { ok: true, skipped: true, editOnly: true },
-      };
-    }
-    const refPaths = [];
-    const maxRefs = MAX_CARD_ATTACHMENTS * 6;
-    const pushPath = (raw) => {
-      if (refPaths.length >= maxRefs) return;
-      const val = typeof raw === 'string' ? raw : raw?.path;
-      if (typeof val === 'string' && val.trim()) refPaths.push(val.trim());
-    };
-    if (args.answers && typeof args.answers === 'object') {
-      for (const ans of Object.values(args.answers)) {
-        for (const f of ans?.files || []) pushPath(f);
-      }
-    }
-    for (const f of args.extraFiles || []) pushPath(f);
-    questionStore?.setEditReferencePaths?.(cardId, refPaths);
-    return {
-      content: [{ type: 'text', text: '已同步修改态附件引用' }],
-      structuredContent: { ok: true, saved: true, editOnly: true },
-    };
-  }
   if (record?.submission) {
     return {
       content: [{ type: 'text', text: '卡片已提交，跳过草稿保存' }],
@@ -669,7 +649,6 @@ export const QUESTION_TOOLS = [
           answers: { type: 'object' },
           extraFiles: { type: 'array', items: { type: 'string' } },
           cardSnapshot: { type: 'object' },
-          editOnly: { type: 'boolean' },
         },
         required: ['cardId'],
       },

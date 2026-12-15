@@ -32,12 +32,42 @@ function createContextMenu({
     });
   }
 
+  function isPopoverOpen() {
+    return Boolean(menuEl && typeof menuEl.matches === 'function' && menuEl.matches(':popover-open'));
+  }
+
+  function showPopoverSafe() {
+    if (!menuEl || typeof menuEl.showPopover !== 'function') return;
+    try {
+      if (!isPopoverOpen()) menuEl.showPopover();
+    } catch {
+      // Fall back to .ctx-menu.open styling when Popover API is unavailable or blocked.
+    }
+  }
+
+  function hidePopoverSafe() {
+    if (!menuEl || typeof menuEl.hidePopover !== 'function') return;
+    try {
+      if (typeof menuEl.matches !== 'function' || menuEl.matches(':popover-open')) {
+        menuEl.hidePopover();
+      }
+    } catch {
+      // Ignore already-closed or unsupported popover errors.
+    }
+  }
+
   if (menuEl) {
+    if (typeof menuEl.setAttribute === 'function') {
+      if (typeof menuEl.getAttribute !== 'function' || menuEl.getAttribute('popover') === null) {
+        menuEl.setAttribute('popover', 'auto');
+      }
+      if (typeof menuEl.getAttribute !== 'function' || !menuEl.getAttribute('aria-label')) {
+        menuEl.setAttribute('aria-label', '快捷操作菜单');
+      }
+      menuEl.setAttribute('aria-hidden', 'true');
+    }
     menuEl.inert = true;
     menuEl.dataset.liquidGlass = '1';
-    if (typeof menuEl.getAttribute === 'function' && !menuEl.getAttribute('aria-label')) {
-      menuEl.setAttribute('aria-label', '快捷操作菜单');
-    }
   }
 
   function restoreTriggerFocus() {
@@ -74,12 +104,16 @@ function createContextMenu({
     menuOpen = false;
     menuFocusIdx = -1;
     const seq = ++closeCleanupSeq;
+    if (restoreFocus) restoreTriggerFocus();
+    else returnFocusEl = null;
     menuEl.inert = true;
+    if (typeof menuEl.setAttribute === 'function') {
+      menuEl.setAttribute('aria-hidden', 'true');
+    }
     menuEl.classList.remove('open');
     menuEl.classList.remove('kb-focus');
     menuEl.removeAttribute('aria-activedescendant');
-    if (restoreFocus) restoreTriggerFocus();
-    else returnFocusEl = null;
+    hidePopoverSafe();
 
     const anims = !immediate && typeof menuEl.getAnimations === 'function'
       ? menuEl.getAnimations()
@@ -228,6 +262,9 @@ function createContextMenu({
     menuEl.style.top = '0px';
     menuEl.style.maxHeight = 'none';
     menuEl.inert = false;
+    if (typeof menuEl.setAttribute === 'function') {
+      menuEl.setAttribute('aria-hidden', 'false');
+    }
     menuOpen = true;
     menuFocusIdx = -1;
 
@@ -301,8 +338,9 @@ function createContextMenu({
     menuEl.style.display = '';
     void menuEl.offsetWidth;
     menuEl.style.transition = '';
-    menuEl.style.visibility = 'visible';
+    menuEl.style.visibility = '';
     menuEl.classList.add('open');
+    showPopoverSafe();
     menuEl.focus({ preventScroll: true });
     if (focusFirst) {
       updateFocus(0, { keyboard: true });
@@ -351,6 +389,17 @@ function createContextMenu({
     return true;
   }
 
+  bindListener(menuEl, 'toggle', (e) => {
+    if (!e || e.newState !== 'closed') return;
+    if (isPopoverOpen()) return;
+    if (!menuOpen) return;
+    const active = document.activeElement;
+    const focusStillInside = Boolean(
+      active && (active === menuEl || (typeof menuEl.contains === 'function' && menuEl.contains(active)))
+    );
+    closeMenu(true, { restoreFocus: focusStillInside });
+  });
+
   bindListener(menuEl, 'pointermove', (e) => {
     if (!menuOpen) return;
     const btn = e.target && typeof e.target.closest === 'function' ? e.target.closest('.ctx-menuitem') : null;
@@ -393,9 +442,13 @@ function createContextMenu({
     lastExpandedH = 0;
     if (menuEl) {
       menuEl.inert = true;
+      if (typeof menuEl.setAttribute === 'function') {
+        menuEl.setAttribute('aria-hidden', 'true');
+      }
       menuEl.classList.remove('open');
       menuEl.classList.remove('kb-focus');
       menuEl.removeAttribute('aria-activedescendant');
+      hidePopoverSafe();
       finalizeClosedMenuDom();
     }
     listenerController?.abort();

@@ -632,7 +632,7 @@ function renderInputBox({ questionId, label, promptText, value, placeholder, fil
     if (state.submission || state.submitting || !state.card) return;
     if (e.repeat || isImeComposing(e)) return;
     const key = typeof e.key === 'string' ? e.key.toLowerCase() : '';
-    const isCtrlV = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (key === 'v' || e.code === 'KeyV');
+    const isCtrlV = e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (key === 'v' || e.code === 'KeyV');
     const isShiftIns = e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Insert';
     if (!isCtrlV && !isShiftIns) return;
     const prevValue = ta.value;

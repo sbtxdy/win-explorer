@@ -3,7 +3,7 @@ import os from 'node:os';
 import { win32 as path } from 'node:path';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
-import { IS_WIN, SERVER_DIR, isDirectoryPathAsync } from './paths.mjs';
+import { SERVER_DIR, isDirectoryPathAsync } from './paths.mjs';
 
 const WIN_HELPER_SCRIPT = path.join(SERVER_DIR, 'win-shell-helper.ps1');
 
@@ -29,10 +29,17 @@ function logShellWarn(msg) {
   process.stderr.write(`[win-explorer:shell] ${msg}\n`);
 }
 
-function assertWindows() {
-  if (!IS_WIN) {
-    throw new Error(`win-explorer 仅支持 Windows 平台（当前：${process.platform}）`);
+export function encodeAsciiJsonLine(obj) {
+  return JSON.stringify(obj).replace(/[\u007f-\uffff]/g, (ch) =>
+    `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`
+  );
+}
+
+function parseHelperJsonLine(trimmed) {
+  if (trimmed.startsWith('{')) {
+    return JSON.parse(trimmed);
   }
+  return JSON.parse(Buffer.from(trimmed, 'base64').toString('utf8'));
 }
 
 function normalizeCacheDir(dir) {
@@ -43,25 +50,44 @@ function normalizeCacheDir(dir) {
 
 export class WinShellWorker {
   constructor(scriptPath = WIN_HELPER_SCRIPT, options = {}) {
-    this.scriptPath = scriptPath;
+    if (scriptPath && typeof scriptPath === 'object') {
+      options = scriptPath;
+      scriptPath = WIN_HELPER_SCRIPT;
+    }
+    this.scriptPath = scriptPath || WIN_HELPER_SCRIPT;
     this.spawnImpl = options.spawnImpl || spawn;
     this.command = options.command || 'powershell.exe';
-    this.args = options.args || [
-      '-NoLogo',
-      '-NoProfile',
-      '-NonInteractive',
-      '-STA',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-File',
-      this.scriptPath,
-    ];
+    this.apartment = options.apartment === 'MTA' ? 'MTA' : 'STA';
+    this.extraArgs = Array.isArray(options.extraArgs) ? [...options.extraArgs] : [];
+    this.idleTimeoutMs = Number.isFinite(Number(options.idleTimeoutMs)) && Number(options.idleTimeoutMs) > 0
+      ? Math.trunc(Number(options.idleTimeoutMs))
+      : 0;
+    if (options.args) {
+      this.args = options.args;
+    } else {
+      const psArgs = [
+        '-NoLogo',
+        '-NoProfile',
+        '-NonInteractive',
+        this.apartment === 'MTA' ? '-MTA' : '-STA',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        this.scriptPath,
+        ...this.extraArgs,
+      ];
+      if (this.idleTimeoutMs > 0 && !psArgs.some((arg) => String(arg).toLowerCase() === '-idletimeoutms')) {
+        psArgs.push('-IdleTimeoutMs', String(this.idleTimeoutMs));
+      }
+      this.args = psArgs;
+    }
     this.readyTimeoutMs = options.readyTimeoutMs || 15000;
     this.onReady = typeof options.onReady === 'function' ? options.onReady : null;
     this.cacheDir = normalizeCacheDir(options.cacheDir);
     this.proc = null;
     this.rlOut = null;
     this.readyTimer = null;
+    this.idleTimer = null;
     this.readyPromise = null;
     this.isReady = false;
     this.disposed = false;
@@ -71,6 +97,27 @@ export class WinShellWorker {
     // a slower STA operation does not prematurely time out and recycle the worker.
     this.sendQueue = Promise.resolve();
     this.activeSendCount = 0;
+  }
+
+  clearIdleTimer() {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  scheduleIdleTimer() {
+    this.clearIdleTimer();
+    if (this.idleTimeoutMs <= 0 || this.disposed || this.isBusy || !this.proc || this.proc.killed) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (this.idleTimer === timer) this.idleTimer = null;
+      if (this.disposed || this.isBusy || !this.proc || this.proc.killed) return;
+      this.recycle('Win32 Shell helper idle timeout');
+    }, this.idleTimeoutMs + 2000);
+    timer.unref?.();
+    this.idleTimer = timer;
   }
 
   get isBusy() {
@@ -144,7 +191,7 @@ export class WinShellWorker {
         if (!trimmed) return;
         let msg;
         try {
-          msg = JSON.parse(Buffer.from(trimmed, 'base64').toString('utf8'));
+          msg = parseHelperJsonLine(trimmed);
         } catch {
           return;
         }
@@ -156,6 +203,7 @@ export class WinShellWorker {
           if (this.proc === child) {
             this.isReady = true;
             if (this.onReady) this.onReady();
+            this.scheduleIdleTimer();
           }
           resolve();
           return;
@@ -196,6 +244,7 @@ export class WinShellWorker {
         // Only clear pending requests if this child is still the active worker;
         // a stale disposed child exiting late must never clobber a replacement worker.
         if (this.proc === child) {
+          this.clearIdleTimer();
           this.rejectAllPending(detail);
           this.proc = null;
           this.rlOut = null;
@@ -215,6 +264,7 @@ export class WinShellWorker {
     if (this.disposed) {
       throw new Error('Win32 Shell helper disposed');
     }
+    this.clearIdleTimer();
     await this.ensureStarted();
     const proc = this.proc;
     if (this.disposed || !proc || proc.killed || !proc.stdin || proc.stdin.destroyed) {
@@ -228,7 +278,7 @@ export class WinShellWorker {
     const body = typeof payloadObj === 'string'
       ? { id, action, path: payloadObj }
       : { id, action, ...payloadObj };
-    const encoded = Buffer.from(JSON.stringify(body), 'utf8').toString('base64');
+    const encoded = encodeAsciiJsonLine(body);
 
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -256,11 +306,13 @@ export class WinShellWorker {
     if (this.disposed) {
       return Promise.reject(new Error('Win32 Shell helper disposed'));
     }
+    this.clearIdleTimer();
     this.activeSendCount += 1;
     const run = () => this.dispatchOne(action, payloadObj, timeoutMs);
     const resultPromise = this.sendQueue.then(run, run);
     const release = () => {
       this.activeSendCount = Math.max(0, this.activeSendCount - 1);
+      if (!this.isBusy) this.scheduleIdleTimer();
     };
     this.sendQueue = resultPromise.then(release, release);
     return resultPromise;
@@ -268,13 +320,13 @@ export class WinShellWorker {
 
   warmUp() {
     if (this.disposed) return;
-    assertWindows();
     this.ensureStarted().catch(() => {
       // Non-fatal: real calls will retry when invoked.
     });
   }
 
   recycle(reason = 'Win32 Shell helper recycled') {
+    this.clearIdleTimer();
     if (this.readyTimer) {
       clearTimeout(this.readyTimer);
       this.readyTimer = null;
@@ -343,6 +395,12 @@ export const winShell = new WinShellWorker(WIN_HELPER_SCRIPT, {
   },
 });
 
+export const winThumbWorker = new WinShellWorker(WIN_HELPER_SCRIPT, {
+  apartment: 'MTA',
+  extraArgs: ['-ThumbWorker'],
+  idleTimeoutMs: 60000,
+});
+
 export async function probeDriveAsync(letter, timeoutMs = 250, statImpl = fs.promises.stat) {
   const root = `${letter}:\\`;
   let timer = null;
@@ -362,7 +420,6 @@ export async function probeDriveAsync(letter, timeoutMs = 250, statImpl = fs.pro
 
 export async function getWindowsDrivesFast(forceRefresh = false) {
   if (driveProbe) return driveProbe;
-  assertWindows();
   const now = Date.now();
   const ttlMs = cachedDrivesSource === 'fallback' ? 3000 : 30000;
   if (!forceRefresh && cachedDrives && cachedDrivesAt > 0 && now - cachedDrivesAt < ttlMs) {
@@ -496,7 +553,6 @@ function formatBatchPathResult(engine, res, { fallbackPaths = [], fallbackCount 
 }
 
 export async function revealInSystemExplorer(targetPathOrPaths) {
-  assertWindows();
   if (Array.isArray(targetPathOrPaths)) {
     const list = requirePathList(targetPathOrPaths, '缺少要定位的文件路径');
     const payload = list.length > 1 ? { path: list[0], paths: list } : { path: list[0] };
@@ -512,14 +568,12 @@ export async function revealInSystemExplorer(targetPathOrPaths) {
 }
 
 export async function openFolderInSystemExplorer(targetPath, { isDirectory } = {}) {
-  assertWindows();
   const folder = await resolveTargetDirectory(targetPath, { isDirectory });
   await winShell.send('open_folder', { path: folder });
   return { engine: 'win_shell' };
 }
 
 export async function openWithDefaultApp(targetPath) {
-  assertWindows();
   const res = await winShell.send('open', { path: targetPath });
   return { engine: 'win_shell', mode: res.mode || 'shell_open' };
 }
@@ -528,7 +582,6 @@ export async function openTerminalInDir(
   targetPath,
   { isDirectory, terminalApp, wtMode } = {}
 ) {
-  assertWindows();
   const dir = await resolveTargetDirectory(targetPath, { isDirectory, requireExists: true });
   const payload = { path: dir };
   if (terminalApp) payload.terminalApp = terminalApp;
@@ -569,7 +622,6 @@ async function sendClipboardAction(action, payload) {
 }
 
 export async function copyFilesToSystemClipboard(paths, { cut = false } = {}) {
-  assertWindows();
   const list = requirePathList(paths, '缺少可复制的文件路径');
   const res = await sendClipboardAction('copy_file', { paths: list, ...(cut ? { cut: true } : {}) });
   return {
@@ -582,13 +634,11 @@ export async function copyFilesToSystemClipboard(paths, { cut = false } = {}) {
 }
 
 export async function copyTextToSystemClipboard(text) {
-  assertWindows();
   await sendClipboardAction('copy_text', { text });
   return { engine: 'win_clipboard' };
 }
 
 export async function copyImageToSystemClipboard(imagePath) {
-  assertWindows();
   if (typeof imagePath !== 'string' || !imagePath.trim()) {
     throw new Error('缺少图片文件路径');
   }
@@ -607,7 +657,6 @@ export async function readFilesFromSystemClipboard(
   imageDir = '',
   { preferText = false, imageNameStyle = '' } = {}
 ) {
-  assertWindows();
   const payload = { imageDir: imageDir || '' };
   if (preferText) payload.preferText = true;
   if (imageNameStyle === 'timestamp') payload.imageNameStyle = 'timestamp';
@@ -625,8 +674,7 @@ export async function readFilesFromSystemClipboard(
 }
 
 export async function makeImageThumb(targetPath, { maxDim = 256 } = {}) {
-  assertWindows();
-  const res = await winShell.send('make_image_thumb', { path: targetPath, maxDim }, 10000);
+  const res = await winThumbWorker.send('make_image_thumb', { path: targetPath, maxDim }, 10000);
   return {
     dataUrl: typeof res.dataUrl === 'string' ? res.dataUrl : null,
     width: res.width || null,
@@ -636,14 +684,21 @@ export async function makeImageThumb(targetPath, { maxDim = 256 } = {}) {
   };
 }
 
+export async function listDirectoryFast(dirPath, { includeHidden = false, maxEntries = 0, timeoutMs = 4000 } = {}) {
+  const payload = { path: dirPath, includeHidden: Boolean(includeHidden) };
+  if (Number.isInteger(maxEntries) && maxEntries > 0) {
+    payload.maxEntries = maxEntries;
+  }
+  const res = await winThumbWorker.send('list_dir_fast', payload, timeoutMs);
+  return Array.isArray(res.entries) ? res.entries : [];
+}
+
 export async function isCloudPlaceholder(targetPath) {
-  assertWindows();
   const res = await winShell.send('is_cloud_placeholder', { path: targetPath }, 5000);
   return Boolean(res?.isCloudPlaceholder);
 }
 
 export async function moveToRecycleBin(paths) {
-  assertWindows();
   const list = requirePathList(paths, '缺少要移入回收站的路径');
   const res = await winShell.send('recycle_items', { paths: list }, 20000);
   return formatBatchPathResult('win_recycle_bin', res);
@@ -654,7 +709,6 @@ export async function transferFiles(
   destDir,
   { mode = 'copy', renameOnCollision = true, timeoutMs = 45000 } = {}
 ) {
-  assertWindows();
   const list = requirePathList(paths, '缺少要复制或移动的路径');
   if (typeof destDir !== 'string' || !destDir.trim()) {
     throw new Error('缺少目标目录路径');
@@ -680,7 +734,6 @@ export async function transferFiles(
 }
 
 export async function showFileProperties(targetPath) {
-  assertWindows();
   if (typeof targetPath !== 'string' || !targetPath.trim()) {
     throw new Error('缺少目标路径');
   }
@@ -689,7 +742,6 @@ export async function showFileProperties(targetPath) {
 }
 
 export async function createZipArchive(paths, destZip, { timeoutMs = 60000 } = {}) {
-  assertWindows();
   const list = requirePathList(paths, '缺少要打包的文件路径');
   if (typeof destZip !== 'string' || !destZip.trim()) {
     throw new Error('缺少目标 ZIP 路径');
@@ -819,7 +871,6 @@ export async function openInExternalEditor(
   targetPath,
   { editorApp = 'auto', line = null, isDirectory = false, spawnImpl = spawn } = {}
 ) {
-  assertWindows();
   if (typeof targetPath !== 'string' || !targetPath.trim()) {
     throw new Error('缺少目标路径');
   }
@@ -868,7 +919,6 @@ export async function compareTwoFiles(
   rightPath,
   { editorApp = 'auto', spawnImpl = spawn } = {}
 ) {
-  assertWindows();
   if (typeof leftPath !== 'string' || !leftPath.trim() || typeof rightPath !== 'string' || !rightPath.trim()) {
     throw new Error('需要提供两个有效的文件路径进行对比');
   }
@@ -977,7 +1027,6 @@ export function pickLocalFiles({
   spawnImpl = spawn,
   signal = null,
 } = {}) {
-  assertWindows();
   if (signal?.aborted) {
     return Promise.resolve({ cancelled: true, paths: [] });
   }

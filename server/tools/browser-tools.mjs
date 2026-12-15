@@ -21,6 +21,7 @@ import {
 } from '../paths.mjs';
 import {
   PASTED_IMAGE_RECENT_GRACE_MS,
+  getSessionPastedImages,
   inspectPastedImagesCache,
   prunePastedImages,
 } from '../questions.mjs';
@@ -884,7 +885,10 @@ async function handlePrepareHtmlPreview(args, { shell }) {
 
 async function handleManagePastedCache(args, { questionStore, pastedImagesDir }) {
   const action = args.action === 'prune' ? 'prune' : 'stats';
-  const keepPaths = questionStore?.getReferencedFilePaths?.() || [];
+  const keepPaths = [
+    ...(questionStore?.getReferencedFilePaths?.() || []),
+    ...getSessionPastedImages(),
+  ];
   const minAgeMs = PASTED_IMAGE_RECENT_GRACE_MS;
   let removed = 0;
   let freedBytes = 0;

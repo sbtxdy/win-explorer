@@ -10,6 +10,7 @@ import { buildInlineItems } from '../server/inline-card.mjs';
 import { PLUGIN_ROOT, resetRemoteProbeState, samePath } from '../server/paths.mjs';
 import {
   PASTED_IMAGE_RECENT_GRACE_MS,
+  clearSessionPastedImages,
   inspectPastedImagesCache,
   normalizeDraftInput,
   validateAndNormalizeAnswers,
@@ -1359,47 +1360,32 @@ test('question drafts persist until submit, protect referenced screenshots from 
   assert.ok(afterSub.structuredContent.submission);
 });
 
-test('manage_pasted_cache protects edit-resubmit screenshots beyond grace period and releases them after resubmit', async (t) => {
+test('manage_pasted_cache protects session-pasted screenshots beyond grace period without editOnly and cleans up after session restart', async (t) => {
+  t.after(() => clearSessionPastedImages());
+  clearSessionPastedImages();
   const tmpDir = useTempDir(t);
   const h = createToolHarness(tmpDir, { drives: SAMPLE_DRIVES });
   const pastGrace = new Date(Date.now() - PASTED_IMAGE_RECENT_GRACE_MS - 120_000);
 
   const submittedImg = path.join(h.pastedImagesDir, 'clipboard-20261127-100001-sub.png');
-  const editOnlyImg = path.join(h.pastedImagesDir, 'clipboard-20261127-100002-edit.png');
+  const sessionEditImg = path.join(h.pastedImagesDir, 'clipboard-20261127-100002-edit.png');
   const finalImg = path.join(h.pastedImagesDir, 'clipboard-20261127-100003-final.png');
   const agedOrphan = path.join(h.pastedImagesDir, 'clipboard-20261127-100004-orphan.png');
   const freshRecent = path.join(h.pastedImagesDir, 'clipboard-20261127-100005-fresh.png');
-  for (const f of [submittedImg, editOnlyImg, finalImg, agedOrphan, freshRecent]) {
+  for (const f of [submittedImg, sessionEditImg, finalImg, agedOrphan, freshRecent]) {
     fs.writeFileSync(f, ONE_PX_PNG);
   }
-  for (const f of [submittedImg, editOnlyImg, finalImg, agedOrphan]) {
+  for (const f of [submittedImg, sessionEditImg, finalImg, agedOrphan]) {
     fs.utimesSync(f, pastGrace, pastGrace);
   }
 
   const ask = await h.handle('ask_card', {
-    title: '修改态截图保护生命周期',
+    title: '会话级截图保护生命周期',
     questions: [{ id: 'q1', prompt: '说明', type: 'text' }],
   });
   const cardId = ask.structuredContent.card.cardId;
 
-  // 0) editOnly on an unsubmitted card must skip instead of overwriting normal draft.
-  await h.handle('save_question_draft', {
-    cardId,
-    answers: { q1: { text: '原有未提交草稿', files: [] } },
-    extraFiles: [],
-  });
-  const editOnlyBeforeSubmit = await h.handle('save_question_draft', {
-    cardId,
-    extraFiles: [editOnlyImg],
-    editOnly: true,
-  });
-  assert.equal(editOnlyBeforeSubmit.structuredContent.skipped, true);
-  assert.equal(editOnlyBeforeSubmit.structuredContent.editOnly, true);
-  const draftStillIntact = await h.handle('get_question_state', { cardId });
-  assert.equal(draftStillIntact.structuredContent.draft.answers.q1.text, '原有未提交草稿');
-  assert.deepEqual(draftStillIntact.structuredContent.draft.extraFiles, []);
-
-  // 1) Initial submit pins submittedImg.
+  // 1) Initial submit pins submittedImg durably in questionStore.
   const prep1 = await h.handle('submit_question_answer', {
     cardId,
     phase: 'prepare',
@@ -1415,47 +1401,41 @@ test('manage_pasted_cache protects edit-resubmit screenshots beyond grace period
   });
   assert.equal(commit1.isError, undefined);
 
-  // 2) Normal save_question_draft without editOnly still skips on submitted card.
+  // 2) Normal save_question_draft still skips on submitted card without altering submission/draft.
   const skipped = await h.handle('save_question_draft', {
     cardId,
-    answers: { q1: { text: '被忽略的草稿', files: [editOnlyImg] } },
+    answers: { q1: { text: '被忽略的草稿', files: [sessionEditImg] } },
   });
   assert.equal(skipped.structuredContent.skipped, true);
 
-  // 3) editOnly sync protects editOnlyImg even past grace period without altering persisted submission/draft.
-  const synced = await h.handle('save_question_draft', {
-    cardId,
-    extraFiles: [editOnlyImg],
-    editOnly: true,
-  });
-  assert.equal(synced.structuredContent.saved, true);
-  assert.equal(synced.structuredContent.editOnly, true);
+  // 3) Pasting screenshots via read_clipboard_files records them in bounded sessionPastedImages automatically.
+  h.setClipboardMock({ kind: 'image', paths: [sessionEditImg], text: '', truncated: false });
+  const paste1 = await h.handle('read_clipboard_files', {});
+  assert.equal(paste1.structuredContent.kind, 'image');
 
   const stateDuringEdit = await h.handle('get_question_state', { cardId });
   assert.equal(stateDuringEdit.structuredContent.draft, null);
   assert.equal(stateDuringEdit.structuredContent.submission.answers.q1.text, '初版');
 
-  // stats & prune agree: only agedOrphan and finalImg (not yet referenced) are cleanable; submittedImg, editOnlyImg, freshRecent stay safe.
+  // stats & prune agree: only agedOrphan and finalImg (not yet pasted/referenced) are cleanable; submittedImg, sessionEditImg, freshRecent stay safe.
   const stats1 = await h.handle('manage_pasted_cache', { action: 'stats' });
   assert.equal(stats1.structuredContent.totalCount, 5);
   assert.equal(stats1.structuredContent.unreferencedCount, 2);
 
-  // Also protect finalImg via editOnly, then prune -> ONLY agedOrphan is deleted.
-  await h.handle('save_question_draft', {
-    cardId,
-    extraFiles: [editOnlyImg, finalImg],
-    editOnly: true,
-  });
+  // Paste finalImg in this session as well -> prune deletes ONLY agedOrphan while keeping sessionEditImg & finalImg safe past grace period.
+  h.setClipboardMock({ kind: 'image', paths: [finalImg], text: '', truncated: false });
+  await h.handle('read_clipboard_files', {});
+
   const prune1 = await h.handle('manage_pasted_cache', { action: 'prune' });
   assert.equal(prune1.structuredContent.removed, 1);
   assert.equal(prune1.structuredContent.unreferencedCount, 0);
   assert.equal(fs.existsSync(agedOrphan), false);
   assert.equal(fs.existsSync(submittedImg), true);
-  assert.equal(fs.existsSync(editOnlyImg), true);
+  assert.equal(fs.existsSync(sessionEditImg), true);
   assert.equal(fs.existsSync(finalImg), true);
   assert.equal(fs.existsSync(freshRecent), true);
 
-  // 4) Resubmitting with finalImg clears editReferencePaths -> abandoned aged submittedImg & editOnlyImg become cleanable.
+  // 4) Resubmit with finalImg; after process restart (clearSessionPastedImages), durable questionStore keeps finalImg while abandoned aged submittedImg & sessionEditImg are pruned.
   const prep2 = await h.handle('submit_question_answer', {
     cardId,
     phase: 'prepare',
@@ -1471,10 +1451,12 @@ test('manage_pasted_cache protects edit-resubmit screenshots beyond grace period
     deliveredVia: 'message',
   });
   assert.equal(commit2.isError, undefined);
+
+  clearSessionPastedImages();
   const prune2 = await h.handle('manage_pasted_cache', { action: 'prune' });
   assert.equal(prune2.structuredContent.removed, 2);
   assert.equal(fs.existsSync(submittedImg), false);
-  assert.equal(fs.existsSync(editOnlyImg), false);
+  assert.equal(fs.existsSync(sessionEditImg), false);
   assert.equal(fs.existsSync(finalImg), true);
   assert.equal(fs.existsSync(freshRecent), true);
 });

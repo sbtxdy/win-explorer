@@ -13,9 +13,12 @@ import {
   copyImageToSystemClipboard,
   copyTextToSystemClipboard,
   disposeActivePickers,
+  encodeAsciiJsonLine,
   getCachedWindowsDrives,
   getWindowsDrivesFast,
   isCloudPlaceholder,
+  listDirectoryFast,
+  makeImageThumb,
   openFolderInSystemExplorer,
   openTerminalInDir,
   openWithDefaultApp,
@@ -25,10 +28,18 @@ import {
   resetDriveCache,
   revealInSystemExplorer,
   winShell,
+  winThumbWorker,
 } from '../server/shell.mjs';
 
 function encodeMsg(obj) {
-  return `${Buffer.from(JSON.stringify(obj), 'utf8').toString('base64')}\n`;
+  return `${encodeAsciiJsonLine(obj)}\n`;
+}
+
+function decodeReqLine(line) {
+  const trimmed = line.trim();
+  return trimmed.startsWith('{')
+    ? JSON.parse(trimmed)
+    : JSON.parse(Buffer.from(trimmed, 'base64').toString('utf8'));
 }
 
 function createFakeChild({ autoRespond = true, delayByAction = null } = {}) {
@@ -49,7 +60,7 @@ function createFakeChild({ autoRespond = true, delayByAction = null } = {}) {
       buf = lines.pop() || '';
       for (const line of lines) {
         if (!line.trim()) continue;
-        const req = JSON.parse(Buffer.from(line.trim(), 'base64').toString('utf8'));
+        const req = decodeReqLine(line);
         const delayMs = delayByAction ? (delayByAction[req.action] || 0) : 0;
         const reply = () => {
           if (!child.killed) {
@@ -96,7 +107,7 @@ test('WinShellWorker stale disposed child exit does not reject replacement worke
     child1.stdin.removeAllListeners('data');
     const reqReceived = new Promise((resolve) => {
       child1.stdin.once('data', (chunk) => {
-        const req = JSON.parse(Buffer.from(chunk.toString('utf8').trim(), 'base64').toString('utf8'));
+        const req = decodeReqLine(chunk.toString('utf8'));
         resolve(req);
       });
     });
@@ -493,7 +504,7 @@ test('WinShellWorker tags helper business errors with fromHelper and actions ret
         buf = lines.pop() || '';
         for (const line of lines) {
           if (!line.trim()) continue;
-          const req = JSON.parse(Buffer.from(line.trim(), 'base64').toString('utf8'));
+          const req = decodeReqLine(line);
           child.stdout.write(encodeMsg({ id: req.id, ok: false, error: 'ShellExecuteW failed with code 1223' }));
         }
       });
@@ -849,7 +860,7 @@ test('appendFriendlyWin32Hint maps common Win32/HRESULT codes while preserving o
         buf = lines.pop() || '';
         for (const line of lines) {
           if (!line.trim()) continue;
-          const req = JSON.parse(Buffer.from(line.trim(), 'base64').toString('utf8'));
+          const req = decodeReqLine(line);
           child.stdout.write(
             encodeMsg({
               id: req.id,
@@ -1106,4 +1117,76 @@ test('Batch 3 UX tail shell wrappers: multi-path revealInSystemExplorer, copyIma
     throw new Error('Unsupported or invalid image file');
   });
   await assert.rejects(() => copyImageToSystemClipboard('C:\\dir\\bad.txt'), /不支持或已损坏的图片格式/);
+});
+
+test('Batch 4B: encodeAsciiJsonLine, MTA winThumbWorker routing for makeImageThumb & listDirectoryFast, and Windows-only cleanup', async (t) => {
+  // 1) encodeAsciiJsonLine escapes all non-ASCII (CJK, emoji, U+2028/U+2029) with zero Base64 inflation.
+  const sample = {
+    id: 42,
+    action: 'make_image_thumb',
+    path: 'D:\\测试目录\\图片_🚀.png',
+    note: 'line1\u2028line2\u2029\x7f',
+    dataUrl: `data:image/png;base64,${'A'.repeat(1000)}`,
+  };
+  const encoded = encodeAsciiJsonLine(sample);
+  assert.equal(encoded.startsWith('{'), true);
+  assert.equal(encoded.includes('\n') || encoded.includes('\r'), false);
+  assert.equal(/^[\x20-\x7e]+$/.test(encoded), true, 'encoded line must be 100% pure printable ASCII');
+  assert.equal(encoded.includes(`"dataUrl":"data:image/png;base64,${'A'.repeat(1000)}"`), true, 'ASCII dataUrl must have zero Base64 re-encoding bloat');
+  assert.deepEqual(JSON.parse(encoded), sample);
+
+  // 2) winThumbWorker uses -MTA, -ThumbWorker, -IdleTimeoutMs 60000 and is NOT warmed up at import.
+  assert.equal(winThumbWorker.apartment, 'MTA');
+  assert.ok(winThumbWorker.args.includes('-MTA'));
+  assert.equal(winThumbWorker.args.includes('-STA'), false);
+  assert.ok(winThumbWorker.args.includes('-ThumbWorker'));
+  assert.equal(winThumbWorker.idleTimeoutMs, 60000);
+  const idleFlagIdx = winThumbWorker.args.indexOf('-IdleTimeoutMs');
+  assert.ok(idleFlagIdx >= 0 && winThumbWorker.args[idleFlagIdx + 1] === '60000');
+
+  // 3) makeImageThumb and listDirectoryFast route to winThumbWorker without blocking on main STA winShell.
+  let staCalls = 0;
+  t.mock.method(winShell, 'send', async () => {
+    staCalls += 1;
+    return new Promise(() => {});
+  });
+  const thumbCalls = [];
+  t.mock.method(winThumbWorker, 'send', async (action, payload, timeoutMs) => {
+    thumbCalls.push([action, payload, timeoutMs]);
+    if (action === 'make_image_thumb') {
+      return { ok: true, dataUrl: 'data:image/png;base64,AAAA', width: 64, height: 32, origWidth: 128, origHeight: 64 };
+    }
+    if (action === 'list_dir_fast') {
+      return {
+        ok: true,
+        entries: [{ name: 'a.txt', isDirectory: false, isHidden: false, isSystem: false, size: 12, mtimeMs: 1700000000000, isSymlink: false, reparseTag: 0, isCloudPlaceholder: false }],
+      };
+    }
+    return { ok: true };
+  });
+
+  const thumb = await makeImageThumb('D:\\测试\\a.png', { maxDim: 128 });
+  assert.deepEqual(thumb, {
+    dataUrl: 'data:image/png;base64,AAAA',
+    width: 64,
+    height: 32,
+    origWidth: 128,
+    origHeight: 64,
+  });
+
+  const fastList = await listDirectoryFast('D:\\测试', { includeHidden: true, maxEntries: 500, timeoutMs: 2500 });
+  assert.equal(fastList.length, 1);
+  assert.equal(fastList[0].name, 'a.txt');
+  assert.equal(staCalls, 0, 'makeImageThumb and listDirectoryFast must NOT touch main STA winShell');
+  assert.deepEqual(thumbCalls, [
+    ['make_image_thumb', { path: 'D:\\测试\\a.png', maxDim: 128 }, 10000],
+    ['list_dir_fast', { path: 'D:\\测试', includeHidden: true, maxEntries: 500 }, 2500],
+  ]);
+
+  // 4) Windows-only cleanup verified in server/shell.mjs and server/git.mjs.
+  const shellSrc = fs.readFileSync(path.join(PLUGIN_ROOT, 'server', 'shell.mjs'), 'utf8');
+  const gitSrc = fs.readFileSync(path.join(PLUGIN_ROOT, 'server', 'git.mjs'), 'utf8');
+  assert.equal(shellSrc.includes('assertWindows'), false, 'redundant assertWindows() must be removed from server/shell.mjs');
+  assert.equal(shellSrc.includes('IS_WIN'), false, 'unused IS_WIN must be removed from server/shell.mjs');
+  assert.equal(gitSrc.includes('IS_WIN'), false, 'redundant IS_WIN must be removed from server/git.mjs');
 });

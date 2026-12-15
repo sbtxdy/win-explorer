@@ -781,3 +781,86 @@ test('WinExplorerZoomPan.attachZoomPanSurface setMaxScale lifts zoom cap above 4
 
   ctrl.destroy();
 });
+
+test('moveSlidingIndicator uses zero-reflow fast path under CSS Anchor Positioning and CSS sheets declare anchor + popover rules', () => {
+  const { dom, motion } = loadMotionModule();
+  dom.CSS = {
+    supports: (cond) => String(cond).includes('anchor-name'),
+  };
+
+  const host = dom.document.createElement('div');
+  const indicator = dom.document.createElement('span');
+  indicator.style.transform = 'translate3d(24px, 0, 0)';
+  indicator.style.width = '88px';
+  indicator.style.clipPath = 'inset(2px 4px 2px 4px round 999px)';
+
+  const activeChip = dom.document.createElement('button');
+  for (const prop of ['offsetWidth', 'offsetLeft', 'offsetTop', 'offsetHeight']) {
+    Object.defineProperty(activeChip, prop, {
+      get() {
+        throw new Error(`unexpected layout read: activeChip.${prop}`);
+      },
+      configurable: true,
+    });
+  }
+  for (const prop of ['clientWidth', 'clientHeight']) {
+    Object.defineProperty(host, prop, {
+      get() {
+        throw new Error(`unexpected layout read: host.${prop}`);
+      },
+      configurable: true,
+    });
+  }
+
+  // Anchor-supported path adds .has-indicator and clears stale inline geometry with ZERO layout reads.
+  motion.moveSlidingIndicator(host, indicator, activeChip, { mode: 'translate' });
+  assert.equal(host.classList.contains('has-indicator'), true);
+  assert.equal(indicator.style.transform, '');
+  assert.equal(indicator.style.width, '');
+  assert.equal(indicator.style.clipPath, '');
+
+  // Null activeEl removes .has-indicator without layout reads.
+  motion.moveSlidingIndicator(host, indicator, null, { mode: 'translate' });
+  assert.equal(host.classList.contains('has-indicator'), false);
+
+  // Explicit { anchor: false } opts back into JS compositor fallback.
+  const fbHost = dom.document.createElement('div');
+  const fbInd = dom.document.createElement('span');
+  const fbTab = dom.document.createElement('button');
+  fbTab.offsetLeft = 64;
+  fbTab.offsetTop = 2;
+  fbTab.offsetWidth = 72;
+  fbTab.offsetHeight = 26;
+  motion.moveSlidingIndicator(fbHost, fbInd, fbTab, { mode: 'translate', anchor: false });
+  assert.equal(fbHost.classList.contains('has-indicator'), true);
+  assert.equal(fbInd.style.transform, 'translate3d(64px, 0, 0)');
+  assert.equal(fbInd.style.width, '72px');
+
+  // CSS Anchor Positioning rules exist in browser.css and inline.css with forced-colors support.
+  const browserCss = fs.readFileSync(path.join(ROOT, 'ui/browser/browser.css'), 'utf8');
+  assert.match(browserCss, /anchor-scope:\s*--active-tab;/);
+  assert.match(browserCss, /anchor-scope:\s*--active-doc-tab;/);
+  assert.match(browserCss, /anchor-name:\s*--active-tab;/);
+  assert.match(browserCss, /anchor-name:\s*--active-doc-tab;/);
+  assert.match(browserCss, /position-anchor:\s*--active-tab;/);
+  assert.match(browserCss, /position-anchor:\s*--active-doc-tab;/);
+  assert.match(browserCss, /@supports\s*\(anchor-name:\s*--a\)/);
+  assert.match(browserCss, /inset-inline-start:\s*anchor\(self-start\);/);
+  assert.match(browserCss, /inset-inline-end:\s*anchor\(self-end\);/);
+  assert.match(browserCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*\.tabs-indicator,\s*\.ql-doc-mode-indicator\s*\{[^}]*Highlight/);
+
+  const inlineCss = fs.readFileSync(path.join(ROOT, 'ui/inline/inline.css'), 'utf8');
+  assert.match(inlineCss, /anchor-scope:\s*--active-filter;/);
+  assert.match(inlineCss, /anchor-name:\s*--active-filter;/);
+  assert.match(inlineCss, /position-anchor:\s*--active-filter;/);
+  assert.match(inlineCss, /@supports\s*\(anchor-name:\s*--a\)/);
+  assert.match(inlineCss, /inset-block-start:\s*calc\(anchor\(self-end\)\s*-\s*2px\);/);
+  assert.match(inlineCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*\.filter-indicator\s*\{[^}]*background:\s*CanvasText;/);
+
+  // Native popover context menu rules exist in theme.css.
+  const themeCss = fs.readFileSync(path.join(ROOT, 'ui/shared/theme.css'), 'utf8');
+  assert.match(themeCss, /\[popover\]\.ctx-menu\s*\{[^}]*margin:\s*0;[^}]*inset:\s*auto;/s);
+  assert.match(themeCss, /\.ctx-menu:is\(:popover-open,\s*\.open\)/);
+  assert.match(themeCss, /@starting-style\s*\{[\s\S]*\.ctx-menu:is\(:popover-open,\s*\.open\)/);
+  assert.match(themeCss, /\.ctx-menu\s*\{[^}]*transition-behavior:\s*allow-discrete;/s);
+});

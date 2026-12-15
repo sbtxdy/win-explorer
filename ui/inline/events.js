@@ -256,7 +256,7 @@ function handleWindowKeydown(e) {
     return;
   }
 
-  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
+  if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
     if (state.items.length > 0) {
       if (elFilterBar.style.display === 'none') {
         if (state.collapsed && state.items.length > (state.maxVisible || 5)) {
@@ -361,7 +361,7 @@ function handleWindowKeydown(e) {
   const { visibleItems, renderedItems, visibleCheckedItems } = computeViewState();
   const curIdx = renderedItems.findIndex((it) => inlineItemKey(it) === state.selectedPath);
 
-  if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'c') {
+  if (e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'c') {
     const selText = window.getSelection ? window.getSelection().toString() : '';
     if (!selText) {
       const checked = visibleCheckedItems;
@@ -383,7 +383,7 @@ function handleWindowKeydown(e) {
 
   if (!visibleItems.length) return;
 
-  if (!inDiffBody && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a') {
+  if (!inDiffBody && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a') {
     e.preventDefault();
     const allChecked = visibleItems.every((it) => state.checkedPaths.has(inlineItemKey(it)));
     if (allChecked) {

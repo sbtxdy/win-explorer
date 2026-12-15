@@ -765,7 +765,7 @@ function bindToolbarEvents() {
     }
   });
   const handleQuickLookSurfaceKeydown = (e, { isModal }) => {
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
+    if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
       if (focusQuickLookFindInput()) {
         e.preventDefault();
         e.stopPropagation();
@@ -924,7 +924,7 @@ function bindListEvents() {
     ctxMenu.close();
     if (e.shiftKey) {
       selectRangeToPath(item.path);
-    } else if (e.ctrlKey || e.metaKey) {
+    } else if (e.ctrlKey && !e.metaKey) {
       toggleSelectItem(item.path);
     } else {
       selectItemByPath(item.path, false);
@@ -1056,7 +1056,7 @@ function handleGlobalKeydown(e) {
   }
 
   if (el.quickLookDialog.open && !el.actionDialog.open) {
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
+    if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
       if (focusQuickLookFindInput()) {
         e.preventDefault();
       }
@@ -1071,7 +1071,7 @@ function handleGlobalKeydown(e) {
   const tag = ((e.target && e.target.tagName) || '').toUpperCase();
   const isInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'l' && state.mode === 'directory') {
+  if (e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'l' && state.mode === 'directory') {
     e.preventDefault();
     if (!state.editingPath) {
       state.editingPath = true;
@@ -1082,7 +1082,7 @@ function handleGlobalKeydown(e) {
     return;
   }
 
-  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
+  if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
     const focusInPreviewPane = Boolean(
       isSplitPreviewActive() &&
       el.previewPane &&
@@ -1213,7 +1213,7 @@ function handleGlobalKeydown(e) {
     }
   }
 
-  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'v' && state.mode === 'directory') {
+  if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'v' && state.mode === 'directory') {
     e.preventDefault();
     pasteIntoCurrentDir();
     return;
@@ -1222,7 +1222,7 @@ function handleGlobalKeydown(e) {
   const items = getCurrentItems();
   if (!items.length) return;
 
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+  if (e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'a') {
     e.preventDefault();
     selectAllItems();
     return;
@@ -1332,7 +1332,7 @@ function handleGlobalKeydown(e) {
     return;
   }
 
-  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'x' && state.mode === 'directory') {
+  if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'x' && state.mode === 'directory') {
     const selText = window.getSelection ? window.getSelection().toString() : '';
     if (!selText) {
       e.preventDefault();
@@ -1344,7 +1344,7 @@ function handleGlobalKeydown(e) {
     return;
   }
 
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c') {
+  if (e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'c') {
     const selText = window.getSelection ? window.getSelection().toString() : '';
     if (!selText) {
       e.preventDefault();

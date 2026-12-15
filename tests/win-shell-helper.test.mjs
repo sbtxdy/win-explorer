@@ -792,7 +792,7 @@ test('make_image_thumb and copy_file handle [bracket] wildcard-sensitive filenam
 test('get_clipboard_files enforces CF_HDROP 100-item cap and case-insensitive dedup without mutating system clipboard', { skip: SKIP_PS_SPAWN }, async () => {
   const ps1Path = path.join(PLUGIN_ROOT, 'server', 'win-shell-helper.ps1');
   const ps1 = fs.readFileSync(ps1Path, 'utf8');
-  const readyMarker = 'Write-B64Response @{ ready = $true; pid = $PID }';
+  const readyMarker = "Write-JsonResponse @{ ready = $true; pid = $PID; mode = $(if ($ThumbWorker) { 'thumb' } else { 'shell' }) }";
   assert.equal(ps1.includes(readyMarker), true, 'win-shell-helper.ps1 must contain ready marker');
   assert.equal(
     ps1.includes('$snapshot = Read-ClipboardSnapshot $imageDir $preferText'),
@@ -1069,7 +1069,7 @@ test('win-shell-helper.ps1 self-terminates when WIN_EXPLORER_PARENT_PID exits ev
         for (const line of lines) {
           if (!line.trim()) continue;
           try {
-            const msg = JSON.parse(Buffer.from(line.trim(), 'base64').toString('utf8'));
+            const msg = JSON.parse(line.trim());
             if (msg.ready) {
               clearTimeout(timer);
               resolve();
@@ -1650,5 +1650,208 @@ test('Batch 3 UX tail win-shell-helper: copy_image PNG+DIB+EXIF roundtrip, times
     }
     await disposeWorkerAndWaitExit(worker);
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Batch 4B: single-line ASCII JSON protocol, FindFirstFileExW list_dir_fast, and MTA -ThumbWorker idle auto-exit', { skip: SKIP_PS_SPAWN }, async () => {
+  checkPowerShellHelper({ parseAst: true });
+  const tmpDir = fs.realpathSync.native(makeTempDir('win-explorer-batch4b-'));
+  const cacheDir = path.join(tmpDir, 'cache');
+  const scanDir = path.join(tmpDir, 'scan_目录_🚀');
+  fs.mkdirSync(scanDir, { recursive: true });
+
+  // Populate scanDir with regular file, subdir, Unicode/emoji file, dotfile, +H file, +S file, and directory junction.
+  const normalFile = path.join(scanDir, 'alpha.txt');
+  const unicodePng = path.join(scanDir, '图片_🚀.png');
+  const subDir = path.join(scanDir, 'sub_dir');
+  const dotFile = path.join(scanDir, '.dot-hidden');
+  const attrHiddenFile = path.join(scanDir, 'ntfs-hidden.txt');
+  const attrSystemFile = path.join(scanDir, 'ntfs-system.txt');
+  const junctionDir = path.join(scanDir, 'sub_junction');
+  fs.writeFileSync(normalFile, 'hello-4b-12345', 'utf8');
+  fs.writeFileSync(unicodePng, ONE_PX_PNG);
+  fs.mkdirSync(subDir);
+  fs.writeFileSync(dotFile, 'dot', 'utf8');
+  fs.writeFileSync(attrHiddenFile, 'hid', 'utf8');
+  fs.writeFileSync(attrSystemFile, 'sys', 'utf8');
+
+  fs.symlinkSync(subDir, junctionDir, 'junction');
+  const setAttrRes = spawnSync(
+    'powershell.exe',
+    [
+      '-NoLogo',
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      '[System.IO.File]::SetAttributes($env:HID_PATH, [System.IO.FileAttributes]::Hidden); [System.IO.File]::SetAttributes($env:SYS_PATH, [System.IO.FileAttributes]::System)',
+    ],
+    {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 15000,
+      env: { ...process.env, HID_PATH: attrHiddenFile, SYS_PATH: attrSystemFile },
+    }
+  );
+  assert.equal(setAttrRes.status, 0, setAttrRes.stderr || setAttrRes.stdout);
+
+  // 1) Raw wire protocol verification: pure single-line ASCII JSON, zero double-Base64 inflation on dataUrl.
+  const helperPath = path.join(PLUGIN_ROOT, 'server', 'win-shell-helper.ps1');
+  const rawProc = spawn(
+    'powershell.exe',
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-MTA', '-ExecutionPolicy', 'Bypass', '-File', helperPath, '-ThumbWorker', '-IdleTimeoutMs', '10000'],
+    {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+      env: { ...process.env, WIN_EXPLORER_CACHE_DIR: cacheDir },
+    }
+  );
+  const rawLines = [];
+  try {
+    const nextLine = () =>
+      new Promise((resolve, reject) => {
+        if (rawLines.length > 0) return resolve(rawLines.shift());
+        const timer = setTimeout(() => reject(new Error('Timed out waiting for raw helper stdout line')), 15000);
+        const onLine = (line) => {
+          clearTimeout(timer);
+          resolve(line);
+        };
+        waiters.push(onLine);
+      });
+    const waiters = [];
+    let outBuf = '';
+    rawProc.stdout.on('data', (chunk) => {
+      outBuf += chunk.toString('utf8');
+      const parts = outBuf.split(/\r?\n/);
+      outBuf = parts.pop() || '';
+      for (const p of parts) {
+        if (!p.trim()) continue;
+        if (waiters.length > 0) waiters.shift()(p);
+        else rawLines.push(p);
+      }
+    });
+
+    const readyLine = await nextLine();
+    assert.equal(readyLine.startsWith('{'), true, `ready line must be raw JSON object, got: ${readyLine.slice(0, 60)}`);
+    assert.equal(/^[\x20-\x7e]+$/.test(readyLine), true, 'ready line must be 100% pure printable ASCII');
+    const readyObj = JSON.parse(readyLine);
+    assert.equal(readyObj.ready, true);
+    assert.equal(readyObj.mode, 'thumb');
+
+    // Send ASCII-escaped JSON request for make_image_thumb on CJK+emoji path.
+    const thumbReq = JSON.stringify({ id: 1, action: 'make_image_thumb', path: unicodePng, maxDim: 64 }).replace(
+      /[\u007f-\uffff]/g,
+      (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`
+    );
+    rawProc.stdin.write(`${thumbReq}\n`);
+    const thumbLine = await nextLine();
+    assert.equal(thumbLine.startsWith('{'), true, 'thumbnail response must be single-line JSON');
+    assert.equal(/^[\x20-\x7e]+$/.test(thumbLine), true, 'thumbnail response must be 100% pure printable ASCII');
+    assert.equal(thumbLine.includes('"dataUrl":"data:image/'), true, 'dataUrl must appear verbatim without Base64 re-wrapping');
+    const thumbObj = JSON.parse(thumbLine);
+    assert.equal(thumbObj.id, 1);
+    assert.equal(thumbObj.ok, true);
+    assert.equal(thumbObj.origWidth, 1);
+    assert.equal(thumbObj.origHeight, 1);
+  } finally {
+    if (!rawProc.killed) {
+      try { rawProc.kill(); } catch {}
+    }
+  }
+
+  // 2) MTA -ThumbWorker via WinShellWorker: list_dir_fast, make_image_thumb, is_cloud_placeholder, STA-action guard, and idle auto-exit!
+  const thumbWorker = new WinShellWorker({
+    apartment: 'MTA',
+    extraArgs: ['-ThumbWorker'],
+    idleTimeoutMs: 1200,
+    cacheDir,
+  });
+  assert.ok(thumbWorker.args.includes('-MTA'));
+  assert.equal(thumbWorker.args.includes('-STA'), false);
+  assert.ok(thumbWorker.args.includes('-ThumbWorker'));
+
+  try {
+    const ping = await thumbWorker.send('ping');
+    assert.equal(ping.ok, true);
+    assert.equal(ping.mode, 'thumb');
+
+    // list_dir_fast with includeHidden=false excludes dotfile, +H, +S.
+    const visibleRes = await thumbWorker.send('list_dir_fast', { path: scanDir, includeHidden: false });
+    assert.equal(visibleRes.ok, true);
+    assert.equal(visibleRes.truncated, false);
+    const visibleNames = visibleRes.entries.map((e) => e.name).sort();
+    assert.deepEqual(visibleNames, ['alpha.txt', 'sub_dir', 'sub_junction', '图片_🚀.png'].sort());
+
+    const alphaEntry = visibleRes.entries.find((e) => e.name === 'alpha.txt');
+    const alphaStat = fs.statSync(normalFile);
+    assert.equal(alphaEntry.isDirectory, false);
+    assert.equal(alphaEntry.isHidden, false);
+    assert.equal(alphaEntry.isSystem, false);
+    assert.equal(alphaEntry.size, 14);
+    assert.ok(Math.abs(alphaEntry.mtimeMs - alphaStat.mtimeMs) < 1000, `mtimeMs mismatch: ${alphaEntry.mtimeMs} vs ${alphaStat.mtimeMs}`);
+    assert.equal(alphaEntry.isSymlink, false);
+    assert.equal(alphaEntry.reparseTag, 0);
+    assert.equal(alphaEntry.isCloudPlaceholder, false);
+
+    const subEntry = visibleRes.entries.find((e) => e.name === 'sub_dir');
+    assert.equal(subEntry.isDirectory, true);
+    assert.equal(subEntry.size, 0);
+
+    const juncEntry = visibleRes.entries.find((e) => e.name === 'sub_junction');
+    assert.equal(juncEntry.isDirectory, true);
+    assert.equal(juncEntry.isSymlink, true);
+    assert.equal(juncEntry.reparseTag, 0xa0000003);
+
+    // list_dir_fast with includeHidden=true includes dotfile, +H, +S with accurate flags.
+    const allRes = await thumbWorker.send('list_dir_fast', { path: scanDir, includeHidden: true });
+    assert.equal(allRes.ok, true);
+    const byName = new Map(allRes.entries.map((e) => [e.name, e]));
+    assert.equal(byName.get('.dot-hidden')?.isHidden, true);
+    assert.equal(byName.get('ntfs-hidden.txt')?.isHidden, true);
+    assert.equal(byName.get('ntfs-system.txt')?.isSystem, true);
+
+    // list_dir_fast maxEntries truncation check.
+    const cappedRes = await thumbWorker.send('list_dir_fast', { path: scanDir, includeHidden: true, maxEntries: 2 });
+    assert.equal(cappedRes.ok, true);
+    assert.equal(cappedRes.entries.length, 2);
+    assert.equal(cappedRes.truncated, true);
+
+    // is_cloud_placeholder works in -ThumbWorker mode.
+    const cloudRes = await thumbWorker.send('is_cloud_placeholder', { path: normalFile });
+    assert.equal(cloudRes.ok, true);
+    assert.equal(cloudRes.isCloudPlaceholder, false);
+
+    // STA-only action is rejected cleanly in -ThumbWorker mode.
+    await assert.rejects(
+      () => thumbWorker.send('get_drives'),
+      /Action not supported in ThumbWorker mode/
+    );
+
+    // Idle auto-exit: wait for PS process to self-terminate cleanly with code 0 after 1200ms idle!
+    const procRef = thumbWorker.proc;
+    assert.ok(procRef, 'thumbWorker must have a live child process before idle exit');
+    const idleExitCode = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('ThumbWorker did not auto-exit after idle timeout')), 5000);
+      procRef.once('exit', (code) => {
+        clearTimeout(timer);
+        resolve(code);
+      });
+    });
+    assert.equal(idleExitCode, 0, 'ThumbWorker must auto-exit cleanly with exit code 0 on idle timeout');
+    assert.equal(thumbWorker.proc, null);
+
+    // On-demand respawn works seamlessly after clean idle exit.
+    const pingAfterIdle = await thumbWorker.send('ping');
+    assert.equal(pingAfterIdle.ok, true);
+    assert.equal(pingAfterIdle.mode, 'thumb');
+  } finally {
+    await disposeWorkerAndWaitExit(thumbWorker);
+    for (let i = 0; i < 15; i += 1) {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 80));
+      }
+    }
   }
 });

@@ -2169,3 +2169,102 @@ test('update_browser_prefs schema and handler validate and clamp v4 preferences 
   await handleUpdateBrowserPrefs({ previewPaneWidth: NaN }, { stateStore, shell, browserService });
   assert.equal(stateStore.getVersion(), versionAt720);
 });
+
+test('context-menu uses native popover="auto" Top Layer lifecycle, toggle light-dismiss cleanup, and non-popover fallback', () => {
+  const env = createBrowserSandbox(['menu', 'trigger', 'outside']);
+  env.loadScript('ui/shared/context-menu.js');
+
+  const menuEl = env.elements.get('menu');
+  const triggerEl = env.elements.get('trigger');
+  const outsideEl = env.elements.get('outside');
+  let closeCalls = 0;
+
+  const menu = env.sandbox.window.WinExplorerMenu.createContextMenu({
+    menuEl,
+    rowSelector: '.row',
+    onClose: () => {
+      closeCalls += 1;
+    },
+  });
+
+  // 1) Init sets popover="auto", aria-hidden="true", and inert=true.
+  assert.equal(menuEl.getAttribute('popover'), 'auto');
+  assert.equal(menuEl.getAttribute('aria-hidden'), 'true');
+  assert.equal(menuEl.inert, true);
+  assert.equal(menuEl.matches(':popover-open'), false);
+
+  const entries = [{ label: '复制路径', action() {} }];
+
+  // 2) open() promotes popover to :popover-open and syncs .open + aria-hidden="false".
+  triggerEl.focus();
+  menu.open(24, 32, entries);
+  assert.equal(menu.isOpen(), true);
+  assert.equal(menuEl.matches(':popover-open'), true);
+  assert.equal(menuEl.classList.contains('open'), true);
+  assert.equal(menuEl.getAttribute('aria-hidden'), 'false');
+  assert.equal(menuEl.inert, false);
+  assert.strictEqual(env.sandbox.document.activeElement, menuEl);
+
+  // 3) Reopening while already open keeps :popover-open true and does not fire spurious onClose.
+  menu.open(36, 48, entries);
+  assert.equal(closeCalls, 0);
+  assert.equal(menu.isOpen(), true);
+  assert.equal(menuEl.matches(':popover-open'), true);
+
+  // 4) Native popover dismissal (e.g. Escape while focus is inside menu) fires toggle -> cleans up once & restores focus.
+  menuEl.hidePopover();
+  assert.equal(menu.isOpen(), false);
+  assert.equal(menuEl.matches(':popover-open'), false);
+  assert.equal(menuEl.classList.contains('open'), false);
+  assert.equal(menuEl.getAttribute('aria-hidden'), 'true');
+  assert.equal(menuEl.inert, true);
+  assert.equal(menuEl.style.left, '');
+  assert.equal(menuEl.children.length, 0);
+  assert.equal(closeCalls, 1);
+  assert.strictEqual(env.sandbox.document.activeElement, triggerEl);
+
+  // 5) Native light-dismiss after focus moved to an outside control must NOT steal focus back to triggerEl.
+  triggerEl.focus();
+  menu.open(24, 32, entries);
+  outsideEl.focus();
+  menuEl.hidePopover();
+  assert.equal(menu.isOpen(), false);
+  assert.equal(closeCalls, 2);
+  assert.strictEqual(env.sandbox.document.activeElement, outsideEl);
+
+  // 6) Programmatic close() hides popover and calls onClose exactly once (no double close from toggle).
+  menu.open(24, 32, entries);
+  assert.equal(menuEl.matches(':popover-open'), true);
+  menu.close();
+  assert.equal(menu.isOpen(), false);
+  assert.equal(menuEl.matches(':popover-open'), false);
+  assert.equal(menuEl.getAttribute('aria-hidden'), 'true');
+  assert.equal(closeCalls, 3);
+
+  menu.destroy();
+
+  // 7) Fallback when showPopover/hidePopover are unavailable still opens, dismisses, and closes cleanly.
+  const fbEnv = createBrowserSandbox(['menu', 'list']);
+  fbEnv.loadScript('ui/shared/context-menu.js');
+  const fbMenuEl = fbEnv.elements.get('menu');
+  fbMenuEl.showPopover = undefined;
+  fbMenuEl.hidePopover = undefined;
+  let fbCloseCalls = 0;
+  const fbMenu = fbEnv.sandbox.window.WinExplorerMenu.createContextMenu({
+    menuEl: fbMenuEl,
+    rowSelector: '.row',
+    onClose: () => {
+      fbCloseCalls += 1;
+    },
+  });
+  fbMenu.open(12, 16, entries);
+  assert.equal(fbMenu.isOpen(), true);
+  assert.equal(fbMenuEl.classList.contains('open'), true);
+  assert.equal(fbMenuEl.getAttribute('aria-hidden'), 'false');
+  fbEnv.emitDocumentEvent('click', { target: fbEnv.elements.get('list') });
+  assert.equal(fbMenu.isOpen(), false);
+  assert.equal(fbMenuEl.classList.contains('open'), false);
+  assert.equal(fbMenuEl.getAttribute('aria-hidden'), 'true');
+  assert.equal(fbCloseCalls, 1);
+  fbMenu.destroy();
+});

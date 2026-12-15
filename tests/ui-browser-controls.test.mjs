@@ -238,6 +238,9 @@ test('browser preserves shortcuts after partial selection deletion and returns f
   // 1) Multi-select a.txt + b.txt (making b.txt the active selectedPath), then refresh with b.txt externally removed.
   const rows = listEl.querySelectorAll('.file-row');
   rows[0].dispatch('click');
+  rows[1].dispatch('click', { metaKey: true });
+  assert.equal(env.elements.get('batch-bar').style.display, 'none', 'Meta+Click alone must not multi-select');
+  rows[0].dispatch('click');
   rows[1].dispatch('click', { ctrlKey: true });
   assert.equal(env.elements.get('batch-bar').style.display, 'flex');
 
@@ -247,6 +250,16 @@ test('browser preserves shortcuts after partial selection deletion and returns f
   await flush();
 
   // Surviving selected item a.txt must become selectedPath so Ctrl+C and Delete stay responsive.
+  let metaCopyPrevented = false;
+  env.emitWindowEvent('keydown', {
+    key: 'c',
+    metaKey: true,
+    target: listEl,
+    preventDefault() { metaCopyPrevented = true; },
+  });
+  assert.equal(metaCopyPrevented, false, 'Meta+C alone must not trigger Ctrl+C');
+  assert.equal(copyCalls().length, 0);
+
   let copyPrevented = false;
   env.emitWindowEvent('keydown', {
     key: 'c',
@@ -483,6 +496,10 @@ test('browser UX polish: auto folder naming, breadcrumb click edit, Escape prefs
   let shiftFPrevented = false;
   env.emitWindowEvent('keydown', { key: 'f', ctrlKey: true, shiftKey: true, target: env.elements.get('list-container'), preventDefault() { shiftFPrevented = true; } });
   assert.equal(shiftFPrevented, false, 'Ctrl+Shift+F must not be hijacked');
+  let metaFPrevented = false;
+  env.emitWindowEvent('keydown', { key: 'f', metaKey: true, target: env.elements.get('list-container'), preventDefault() { metaFPrevented = true; } });
+  assert.equal(metaFPrevented, false, 'Meta+F alone must not trigger Ctrl+F');
+  assert.notStrictEqual(env.sandbox.document.activeElement, searchInput);
   env.emitWindowEvent('keydown', { key: 'f', ctrlKey: true, target: env.elements.get('list-container') });
   assert.strictEqual(env.sandbox.document.activeElement, searchInput);
 

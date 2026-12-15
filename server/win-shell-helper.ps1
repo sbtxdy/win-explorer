@@ -1,10 +1,17 @@
-# Persistent STA helper for Win32 Shell reveal/open/clipboard/terminal/drive operations.
+# Persistent STA/MTA helper for Win32 Shell, thumbnail, and fast directory operations.
 # Pure ASCII source so Windows PowerShell 5.1 parses it identically under any locale.
-# Protocol: one Base64(UTF-8 JSON) request per stdin line -> one Base64(UTF-8 JSON) response per stdout line.
+# Protocol: one single-line ASCII-escaped JSON request per stdin line -> one single-line ASCII-escaped JSON response per stdout line.
+
+param(
+    [switch]$ThumbWorker,
+    [int]$IdleTimeoutMs = 0
+)
 
 $ErrorActionPreference = 'Stop'
 
-Add-Type -AssemblyName System.Windows.Forms
+if (-not $ThumbWorker) {
+    Add-Type -AssemblyName System.Windows.Forms
+}
 Add-Type -AssemblyName System.Drawing
 
 $code = @'
@@ -416,6 +423,59 @@ public static class WinExplorerNative {
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     public static extern uint DragQueryFileW(IntPtr hDrop, uint iFile, StringBuilder lpszFile, uint cch);
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct FILETIME_NATIVE {
+        public uint dwLowDateTime;
+        public uint dwHighDateTime;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct WIN32_FIND_DATAW {
+        public uint dwFileAttributes;
+        public FILETIME_NATIVE ftCreationTime;
+        public FILETIME_NATIVE ftLastAccessTime;
+        public FILETIME_NATIVE ftLastWriteTime;
+        public uint nFileSizeHigh;
+        public uint nFileSizeLow;
+        public uint dwReserved0;
+        public uint dwReserved1;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string cFileName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)]
+        public string cAlternateFileName;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr FindFirstFileExW(
+        string lpFileName,
+        int fInfoLevelId,
+        out WIN32_FIND_DATAW lpFindFileData,
+        int fSearchOp,
+        IntPtr lpSearchFilter,
+        uint dwAdditionalFlags
+    );
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern bool FindNextFileW(
+        IntPtr hFindFile,
+        out WIN32_FIND_DATAW lpFindFileData
+    );
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool FindClose(IntPtr hFindFile);
+
+    public sealed class FastDirEntry {
+        public string name;
+        public bool isDirectory;
+        public bool isHidden;
+        public bool isSystem;
+        public long size;
+        public long mtimeMs;
+        public bool isSymlink;
+        public uint reparseTag;
+        public bool isCloudPlaceholder;
+    }
+
     public const int ASFW_ANY = -1;
     public const int SW_SHOWNORMAL = 1;
     public const int SW_RESTORE = 9;
@@ -448,11 +508,23 @@ public static class WinExplorerNative {
     public const uint DRIVE_RAMDISK = 6;
 
     public const uint INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF;
+    public const uint FILE_ATTRIBUTE_HIDDEN = 0x00000002;
+    public const uint FILE_ATTRIBUTE_SYSTEM = 0x00000004;
     public const uint FILE_ATTRIBUTE_DIRECTORY = 0x10;
     public const uint FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400;
     public const uint FILE_ATTRIBUTE_OFFLINE = 0x00001000;
     public const uint FILE_ATTRIBUTE_RECALL_ON_OPEN = 0x00040000;
     public const uint FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS = 0x00400000;
+    public const uint IO_REPARSE_TAG_SYMLINK = 0xA000000C;
+    public const uint IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003;
+    private static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
+    private const int FindExInfoBasic = 1;
+    private const int FindExSearchNameMatch = 0;
+    private const uint FIND_FIRST_EX_LARGE_FETCH = 2;
+    private const int ERROR_FILE_NOT_FOUND = 2;
+    private const int ERROR_NO_MORE_FILES = 18;
+    private const int ERROR_INVALID_PARAMETER = 87;
+    private const long FILETIME_UNIX_EPOCH_TICKS = 116444736000000000L;
     private const uint GENERIC_READ = 0x80000000;
     private const uint FILE_SHARE_READ_WRITE_DELETE = 0x00000007;
     private const uint OPEN_EXISTING = 3;
@@ -1498,6 +1570,286 @@ public static class WinExplorerNative {
         }
     }
 
+    private static readonly object _stdinLock = new object();
+    private static readonly Queue<string> _stdinQueue = new Queue<string>();
+    private static readonly AutoResetEvent _stdinEvent = new AutoResetEvent(false);
+    private static bool _stdinReaderStarted = false;
+    private static bool _stdinEof = false;
+
+    private static void EnsureStdinReaderStarted() {
+        lock (_stdinLock) {
+            if (_stdinReaderStarted) return;
+            _stdinReaderStarted = true;
+            Thread reader = new Thread(() => {
+                try {
+                    while (true) {
+                        string line = Console.In.ReadLine();
+                        lock (_stdinLock) {
+                            if (line == null) {
+                                _stdinEof = true;
+                                _stdinEvent.Set();
+                                return;
+                            }
+                            _stdinQueue.Enqueue(line);
+                            _stdinEvent.Set();
+                        }
+                    }
+                } catch {
+                    lock (_stdinLock) {
+                        _stdinEof = true;
+                        _stdinEvent.Set();
+                    }
+                }
+            });
+            reader.IsBackground = true;
+            reader.Start();
+        }
+    }
+
+    public static string ReadStdinLineWithTimeout(int timeoutMs, out bool timedOut) {
+        timedOut = false;
+        EnsureStdinReaderStarted();
+        long deadline = timeoutMs > 0 ? (Stopwatch.GetTimestamp() + (long)((double)timeoutMs * Stopwatch.Frequency / 1000.0)) : 0L;
+        while (true) {
+            lock (_stdinLock) {
+                if (_stdinQueue.Count > 0) {
+                    return _stdinQueue.Dequeue();
+                }
+                if (_stdinEof) {
+                    return null;
+                }
+            }
+            int waitMs;
+            if (timeoutMs <= 0) {
+                waitMs = Timeout.Infinite;
+            } else {
+                long remainingTicks = deadline - Stopwatch.GetTimestamp();
+                if (remainingTicks <= 0) {
+                    timedOut = true;
+                    return null;
+                }
+                waitMs = (int)Math.Ceiling((double)remainingTicks * 1000.0 / Stopwatch.Frequency);
+                if (waitMs <= 0) waitMs = 1;
+            }
+            if (!_stdinEvent.WaitOne(waitMs)) {
+                lock (_stdinLock) {
+                    if (_stdinQueue.Count > 0) {
+                        return _stdinQueue.Dequeue();
+                    }
+                    if (_stdinEof) {
+                        return null;
+                    }
+                }
+                timedOut = true;
+                return null;
+            }
+        }
+    }
+
+    public static string EscapeAsciiJson(string json) {
+        if (string.IsNullOrEmpty(json)) return "";
+        bool needsEscape = false;
+        for (int i = 0; i < json.Length; i++) {
+            char c = json[i];
+            if (c >= 0x7F || c == '\r' || c == '\n') {
+                needsEscape = true;
+                break;
+            }
+        }
+        if (!needsEscape) return json;
+        StringBuilder sb = new StringBuilder(json.Length + 64);
+        for (int i = 0; i < json.Length; i++) {
+            char c = json[i];
+            if (c == '\r' || c == '\n') {
+                sb.Append(' ');
+            } else if (c >= 0x7F) {
+                sb.Append("\\u");
+                sb.Append(((int)c).ToString("x4"));
+            } else {
+                sb.Append(c);
+            }
+        }
+        return sb.ToString();
+    }
+
+    private static void AppendJsonEscapedString(StringBuilder sb, string s) {
+        sb.Append('"');
+        if (!string.IsNullOrEmpty(s)) {
+            for (int i = 0; i < s.Length; i++) {
+                char c = s[i];
+                switch (c) {
+                    case '"': sb.Append("\\\""); break;
+                    case '\\': sb.Append("\\\\"); break;
+                    case '\b': sb.Append("\\b"); break;
+                    case '\f': sb.Append("\\f"); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    default:
+                        if (c < 0x20 || c >= 0x7F) {
+                            sb.Append("\\u");
+                            sb.Append(((int)c).ToString("x4"));
+                        } else {
+                            sb.Append(c);
+                        }
+                        break;
+                }
+            }
+        }
+        sb.Append('"');
+    }
+
+    private static long FileTimeToUnixMs(FILETIME_NATIVE ft) {
+        long ticks = ((long)ft.dwHighDateTime << 32) | (uint)ft.dwLowDateTime;
+        if (ticks <= 0) return 0L;
+        return (ticks - FILETIME_UNIX_EPOCH_TICKS) / 10000L;
+    }
+
+    private static string NormalizeSearchDir(string dirPath) {
+        if (string.IsNullOrWhiteSpace(dirPath)) {
+            throw new ArgumentException("Directory path is empty.");
+        }
+        string s = dirPath.Trim().Replace('/', '\\');
+        if (!s.StartsWith("\\\\?\\") && !s.StartsWith("\\\\.\\")) {
+            try {
+                s = Path.GetFullPath(s);
+            } catch (PathTooLongException) {
+                s = NormalizeLexicalLongPath(s);
+            }
+            s = ToExtendedPath(s);
+        }
+        while (s.Length > 0 && s[s.Length - 1] == '\\') {
+            s = s.Substring(0, s.Length - 1);
+        }
+        return s;
+    }
+
+    public static FastDirEntry[] ListDirectoryFast(string dirPath, bool includeHidden, int maxEntries) {
+        bool truncated;
+        return ListDirectoryFast(dirPath, includeHidden, maxEntries, out truncated);
+    }
+
+    public static FastDirEntry[] ListDirectoryFast(string dirPath, bool includeHidden, int maxEntries, out bool truncated) {
+        truncated = false;
+        string normDir = NormalizeSearchDir(dirPath);
+        string pattern = normDir + "\\*";
+        WIN32_FIND_DATAW fd;
+        IntPtr handle = FindFirstFileExW(
+            pattern,
+            FindExInfoBasic,
+            out fd,
+            FindExSearchNameMatch,
+            IntPtr.Zero,
+            FIND_FIRST_EX_LARGE_FETCH
+        );
+        if (handle == INVALID_HANDLE_VALUE) {
+            int err = Marshal.GetLastWin32Error();
+            if (err == ERROR_INVALID_PARAMETER) {
+                handle = FindFirstFileExW(
+                    pattern,
+                    FindExInfoBasic,
+                    out fd,
+                    FindExSearchNameMatch,
+                    IntPtr.Zero,
+                    0u
+                );
+                if (handle == INVALID_HANDLE_VALUE) {
+                    err = Marshal.GetLastWin32Error();
+                }
+            }
+            if (handle == INVALID_HANDLE_VALUE) {
+                if ((err == ERROR_FILE_NOT_FOUND || err == ERROR_NO_MORE_FILES) && DirectoryExists(dirPath)) {
+                    return new FastDirEntry[0];
+                }
+                throw new Win32Exception(err);
+            }
+        }
+
+        List<FastDirEntry> list = new List<FastDirEntry>(maxEntries > 0 && maxEntries < 256 ? maxEntries : 128);
+        try {
+            do {
+                string name = fd.cFileName;
+                if (string.IsNullOrEmpty(name) || name == "." || name == "..") {
+                    continue;
+                }
+                uint attr = fd.dwFileAttributes;
+                bool isDirectory = (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+                bool isHidden = (attr & FILE_ATTRIBUTE_HIDDEN) != 0 || name[0] == '.';
+                bool isSystem = (attr & FILE_ATTRIBUTE_SYSTEM) != 0;
+                if (!includeHidden && (isHidden || isSystem)) {
+                    continue;
+                }
+                if (maxEntries > 0 && list.Count >= maxEntries) {
+                    truncated = true;
+                    break;
+                }
+                bool isReparse = (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+                uint reparseTag = isReparse ? fd.dwReserved0 : 0u;
+                bool isSymlink = isReparse && (fd.dwReserved0 == IO_REPARSE_TAG_SYMLINK || fd.dwReserved0 == IO_REPARSE_TAG_MOUNT_POINT);
+                bool isCloud = IsCloudPlaceholderAttributes(attr);
+                long size = isDirectory ? 0L : (((long)fd.nFileSizeHigh << 32) | (uint)fd.nFileSizeLow);
+                long mtimeMs = FileTimeToUnixMs(fd.ftLastWriteTime);
+
+                FastDirEntry entry = new FastDirEntry();
+                entry.name = name;
+                entry.isDirectory = isDirectory;
+                entry.isHidden = isHidden;
+                entry.isSystem = isSystem;
+                entry.size = size;
+                entry.mtimeMs = mtimeMs;
+                entry.isSymlink = isSymlink;
+                entry.reparseTag = reparseTag;
+                entry.isCloudPlaceholder = isCloud;
+                list.Add(entry);
+            } while (FindNextFileW(handle, out fd));
+        } finally {
+            FindClose(handle);
+        }
+        return list.ToArray();
+    }
+
+    public static string ListDirectoryFastResponseJson(object reqId, string dirPath, bool includeHidden, int maxEntries) {
+        bool truncated;
+        FastDirEntry[] entries = ListDirectoryFast(dirPath, includeHidden, maxEntries, out truncated);
+        StringBuilder sb = new StringBuilder(Math.Max(256, entries.Length * 160));
+        sb.Append("{\"id\":");
+        if (reqId == null) {
+            sb.Append("null");
+        } else if (reqId is int || reqId is long || reqId is double || reqId is decimal) {
+            sb.Append(Convert.ToString(reqId, System.Globalization.CultureInfo.InvariantCulture));
+        } else {
+            AppendJsonEscapedString(sb, reqId.ToString());
+        }
+        sb.Append(",\"ok\":true,\"action\":\"list_dir_fast\",\"truncated\":");
+        sb.Append(truncated ? "true" : "false");
+        sb.Append(",\"entries\":[");
+        for (int i = 0; i < entries.Length; i++) {
+            if (i > 0) sb.Append(',');
+            FastDirEntry e = entries[i];
+            sb.Append("{\"name\":");
+            AppendJsonEscapedString(sb, e.name);
+            sb.Append(",\"isDirectory\":");
+            sb.Append(e.isDirectory ? "true" : "false");
+            sb.Append(",\"isHidden\":");
+            sb.Append(e.isHidden ? "true" : "false");
+            sb.Append(",\"isSystem\":");
+            sb.Append(e.isSystem ? "true" : "false");
+            sb.Append(",\"size\":");
+            sb.Append(e.size);
+            sb.Append(",\"mtimeMs\":");
+            sb.Append(e.mtimeMs);
+            sb.Append(",\"isSymlink\":");
+            sb.Append(e.isSymlink ? "true" : "false");
+            sb.Append(",\"reparseTag\":");
+            sb.Append(e.reparseTag);
+            sb.Append(",\"isCloudPlaceholder\":");
+            sb.Append(e.isCloudPlaceholder ? "true" : "false");
+            sb.Append('}');
+        }
+        sb.Append("]}");
+        return sb.ToString();
+    }
+
     public static void FocusWindow(IntPtr hWnd) {
         if (hWnd == IntPtr.Zero) return;
         if (IsIconic(hWnd)) {
@@ -2198,18 +2550,17 @@ function Get-ReqPathList($req, [string]$target, [string]$actionName) {
     return ,$rawList.ToArray()
 }
 
-function Write-B64Response($obj) {
+function Write-JsonResponse($obj) {
     $json = $obj | ConvertTo-Json -Compress -Depth 6
-    $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
-    $b64 = [System.Convert]::ToBase64String($bytes)
-    [Console]::Out.WriteLine($b64)
+    $ascii = [WinExplorerNative]::EscapeAsciiJson($json)
+    [Console]::Out.WriteLine($ascii)
     [Console]::Out.Flush()
 }
 
 function Write-TerminalOpened($reqId, [string]$engine, [string]$wtMode = '') {
     $res = @{ id = $reqId; ok = $true; action = 'open_terminal'; engine = $engine }
     if ($wtMode) { $res.wtMode = $wtMode }
-    Write-B64Response $res
+    Write-JsonResponse $res
 }
 
 function Invoke-NativeCacheCleanup([string]$cacheDir, [string]$currentDllPath) {
@@ -2248,25 +2599,63 @@ function Invoke-NativeCacheCleanup([string]$cacheDir, [string]$currentDllPath) {
     }
 }
 
-Write-B64Response @{ ready = $true; pid = $PID }
+$effectiveIdleTimeoutMs = if ($IdleTimeoutMs -gt 0) {
+    $IdleTimeoutMs
+} elseif ($ThumbWorker) {
+    60000
+} else {
+    0
+}
+
+Write-JsonResponse @{ ready = $true; pid = $PID; mode = $(if ($ThumbWorker) { 'thumb' } else { 'shell' }) }
 try { Invoke-NativeCacheCleanup $script:NativeCacheDir $script:NativeDllPath } catch {}
 
 while ($true) {
-    $line = [Console]::In.ReadLine()
+    $line = $null
+    if ($effectiveIdleTimeoutMs -gt 0) {
+        $timedOut = $false
+        $line = [WinExplorerNative]::ReadStdinLineWithTimeout($effectiveIdleTimeoutMs, [ref]$timedOut)
+        if ($timedOut) {
+            [Environment]::Exit(0)
+        }
+    } else {
+        $line = [Console]::In.ReadLine()
+    }
     if ($null -eq $line) { break }
     $trimmed = $line.Trim()
     if (-not $trimmed) { continue }
 
     $reqId = $null
     try {
-        $reqJson = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($trimmed))
+        if ($trimmed.StartsWith('{')) {
+            $reqJson = $trimmed
+        } else {
+            $reqJson = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($trimmed))
+        }
         $req = $reqJson | ConvertFrom-Json
         $reqId = $req.id
         $action = [string]$req.action
         $target = if ($null -ne $req.path) { [string]$req.path } else { '' }
 
+        if ($ThumbWorker -and $action -notin @('ping', 'make_image_thumb', 'list_dir_fast', 'is_cloud_placeholder')) {
+            Write-JsonResponse @{ id = $reqId; ok = $false; error = "Action not supported in ThumbWorker mode: $action" }
+            continue
+        }
+
         if ($action -eq 'ping') {
-            Write-B64Response @{ id = $reqId; ok = $true; action = 'ping'; compiled = $true }
+            Write-JsonResponse @{ id = $reqId; ok = $true; action = 'ping'; compiled = $true; mode = $(if ($ThumbWorker) { 'thumb' } else { 'shell' }) }
+            continue
+        }
+
+        if ($action -eq 'list_dir_fast') {
+            if ([string]::IsNullOrWhiteSpace($target)) {
+                throw 'No path provided for list_dir_fast'
+            }
+            $includeHidden = [bool]$req.includeHidden
+            $maxEntries = if ($null -ne $req.maxEntries) { [int]$req.maxEntries } else { 0 }
+            $jsonLine = [WinExplorerNative]::ListDirectoryFastResponseJson($reqId, $target, $includeHidden, $maxEntries)
+            [Console]::Out.WriteLine($jsonLine)
+            [Console]::Out.Flush()
             continue
         }
 
@@ -2290,7 +2679,7 @@ while ($true) {
                 downloads = [WinExplorerNative]::GetKnownFolderPath('downloads')
                 documents = [WinExplorerNative]::GetKnownFolderPath('documents')
             }
-            Write-B64Response @{ id = $reqId; ok = $true; action = 'get_drives'; drives = $drives; knownFolders = $knownFolders }
+            Write-JsonResponse @{ id = $reqId; ok = $true; action = 'get_drives'; drives = $drives; knownFolders = $knownFolders }
             continue
         }
 
@@ -2319,7 +2708,7 @@ while ($true) {
 
                 if ($isDriveRoot) {
                     Open-ExplorerFolder $full
-                    Write-B64Response @{ id = $reqId; ok = $true; action = 'reveal'; mode = 'root'; count = 1; paths = @($full) }
+                    Write-JsonResponse @{ id = $reqId; ok = $true; action = 'reveal'; mode = 'root'; count = 1; paths = @($full) }
                     continue
                 }
 
@@ -2331,7 +2720,7 @@ while ($true) {
                 if ($parentDir) {
                     Focus-ExplorerFolderWithRetry $parentDir | Out-Null
                 }
-                Write-B64Response @{ id = $reqId; ok = $true; action = 'reveal'; mode = 'sh_select'; count = 1; paths = @($full) }
+                Write-JsonResponse @{ id = $reqId; ok = $true; action = 'reveal'; mode = 'sh_select'; count = 1; paths = @($full) }
                 continue
             }
 
@@ -2350,7 +2739,7 @@ while ($true) {
             $firstIsDriveRoot = (-not [string]::IsNullOrEmpty($firstRoot)) -and ($firstPath.TrimEnd('\').Equals($firstRoot.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase))
             if ($firstIsDriveRoot) {
                 Open-ExplorerFolder $firstPath
-                Write-B64Response @{ id = $reqId; ok = $true; action = 'reveal'; mode = 'root'; count = 1; paths = @($firstPath) }
+                Write-JsonResponse @{ id = $reqId; ok = $true; action = 'reveal'; mode = 'root'; count = 1; paths = @($firstPath) }
                 continue
             }
 
@@ -2372,7 +2761,7 @@ while ($true) {
                 if ($firstParent) {
                     Focus-ExplorerFolderWithRetry $firstParent | Out-Null
                 }
-                Write-B64Response @{ id = $reqId; ok = $true; action = 'reveal'; mode = 'shell_multi'; count = $pathArr.Length; paths = @($pathArr) }
+                Write-JsonResponse @{ id = $reqId; ok = $true; action = 'reveal'; mode = 'shell_multi'; count = $pathArr.Length; paths = @($pathArr) }
                 continue
             }
 
@@ -2384,14 +2773,14 @@ while ($true) {
             if ($firstParent) {
                 Focus-ExplorerFolderWithRetry $firstParent | Out-Null
             }
-            Write-B64Response @{ id = $reqId; ok = $true; action = 'reveal'; mode = 'sh_select'; count = 1; paths = @($singlePath) }
+            Write-JsonResponse @{ id = $reqId; ok = $true; action = 'reveal'; mode = 'sh_select'; count = 1; paths = @($singlePath) }
             continue
         }
 
         if ($action -eq 'open_folder') {
             $full = Convert-ToShellPath $target
             Open-ExplorerFolder $full
-            Write-B64Response @{ id = $reqId; ok = $true; action = 'open_folder' }
+            Write-JsonResponse @{ id = $reqId; ok = $true; action = 'open_folder' }
             continue
         }
 
@@ -2409,7 +2798,7 @@ while ($true) {
                 }
                 throw ("ShellExecuteExW failed with code {0}" -f $rc)
             }
-            Write-B64Response @{ id = $reqId; ok = $true; action = 'open'; mode = $openMode }
+            Write-JsonResponse @{ id = $reqId; ok = $true; action = 'open'; mode = $openMode }
             continue
         }
 
@@ -2462,7 +2851,7 @@ while ($true) {
             }
             $maxDim = if ($null -ne $req.maxDim) { [int]$req.maxDim } else { 256 }
             $thumb = New-ImageThumbnailDataUrl $full $maxDim
-            Write-B64Response @{
+            Write-JsonResponse @{
                 id = $reqId
                 ok = $true
                 action = 'make_image_thumb'
@@ -2484,7 +2873,7 @@ while ($true) {
                 throw 'No path provided for is_cloud_placeholder'
             }
             $isCloud = [WinExplorerNative]::IsCloudPlaceholder($full)
-            Write-B64Response @{
+            Write-JsonResponse @{
                 id = $reqId
                 ok = $true
                 action = 'is_cloud_placeholder'
@@ -2519,7 +2908,7 @@ while ($true) {
                 $toRecycle.Add($full)
             }
             if ($toRecycle.Count -eq 0) {
-                Write-B64Response @{
+                Write-JsonResponse @{
                     id = $reqId
                     ok = $true
                     action = 'recycle_items'
@@ -2543,7 +2932,7 @@ while ($true) {
             if ($movedCount -lt $batch.Length) {
                 throw (Format-RecycleFailureMessage 'item still exists' $errPath $movedCount)
             }
-            Write-B64Response @{
+            Write-JsonResponse @{
                 id = $reqId
                 ok = $true
                 action = 'recycle_items'
@@ -2575,7 +2964,7 @@ while ($true) {
             $pathArr = $paths.ToArray()
             [WinExplorerNative]::WriteClipboardDropFiles($pathArr, $isCut)
             $effLabel = if ($isCut) { 'move' } else { 'copy' }
-            Write-B64Response @{ id = $reqId; ok = $true; action = 'copy_file'; count = $pathArr.Length; skipped = $skipped; paths = @($pathArr); effect = $effLabel }
+            Write-JsonResponse @{ id = $reqId; ok = $true; action = 'copy_file'; count = $pathArr.Length; skipped = $skipped; paths = @($pathArr); effect = $effLabel }
             continue
         }
 
@@ -2617,7 +3006,7 @@ while ($true) {
                 throw ('IFileOperation transfer failed with HRESULT ' + $hexHr + $detail)
             }
             $createdList = if ($null -ne $createdArr) { @($createdArr) } else { @() }
-            Write-B64Response @{
+            Write-JsonResponse @{
                 id = $reqId
                 ok = $true
                 action = 'transfer_items'
@@ -2634,7 +3023,7 @@ while ($true) {
             $full = Convert-ToShellPath $target
             if (-not [WinExplorerNative]::PathExists($full)) { throw ('Path does not exist: ' + $full) }
             [WinExplorerNative]::ShowProperties($full)
-            Write-B64Response @{ id = $reqId; ok = $true; action = 'show_properties'; path = $full }
+            Write-JsonResponse @{ id = $reqId; ok = $true; action = 'show_properties'; path = $full }
             continue
         }
 
@@ -2729,7 +3118,7 @@ while ($true) {
                 $archive = $null
                 [System.IO.File]::Move($tmpZip, $destZip)
                 $outInfo = New-Object System.IO.FileInfo($destZip)
-                Write-B64Response @{
+                Write-JsonResponse @{
                     id = $reqId
                     ok = $true
                     action = 'create_zip'
@@ -2747,7 +3136,7 @@ while ($true) {
 
         if ($action -eq 'copy_image') {
             $imgMeta = Copy-ImageFileToClipboard $target
-            Write-B64Response @{
+            Write-JsonResponse @{
                 id = $reqId
                 ok = $true
                 action = 'copy_image'
@@ -2769,7 +3158,7 @@ while ($true) {
                 $textData.SetData([System.Windows.Forms.DataFormats]::UnicodeText, $false, $textVal)
                 [System.Windows.Forms.Clipboard]::SetDataObject($textData, $true, 8, 80)
             }
-            Write-B64Response @{ id = $reqId; ok = $true; action = 'copy_text' }
+            Write-JsonResponse @{ id = $reqId; ok = $true; action = 'copy_text' }
             continue
         }
 
@@ -2847,16 +3236,16 @@ while ($true) {
                 $result.truncated = $snapshot.text.Length -gt $maxTextLen
                 $result.text = if ($result.truncated) { $snapshot.text.Substring(0, $maxTextLen) } else { $snapshot.text }
             }
-            Write-B64Response $result
+            Write-JsonResponse $result
             continue
         }
 
-        Write-B64Response @{ id = $reqId; ok = $false; error = "Unknown action: $action" }
+        Write-JsonResponse @{ id = $reqId; ok = $false; error = "Unknown action: $action" }
     } catch {
         $errMsg = $_.Exception.Message
         if ($null -ne $_.Exception.InnerException -and $null -ne $_.Exception.InnerException.Message -and $_.Exception.InnerException.Message.StartsWith('CLOUD_PLACEHOLDER:')) {
             $errMsg = $_.Exception.InnerException.Message
         }
-        Write-B64Response @{ id = $reqId; ok = $false; error = $errMsg }
+        Write-JsonResponse @{ id = $reqId; ok = $false; error = $errMsg }
     }
 }
