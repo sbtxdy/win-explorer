@@ -105,6 +105,16 @@
           </select>
         </span>
       </div>
+      <div class="artifacts-bar" id="artifacts-bar" style="display:none;" role="toolbar" aria-label="产出筛选与分组">
+        <div class="artifacts-cats" id="artifacts-cats" role="group" aria-label="按类型筛选">
+          <button class="pill-btn toggle-btn active" type="button" data-artifact-cat="all" aria-pressed="true">全部</button>
+          <button class="pill-btn toggle-btn" type="button" data-artifact-cat="doc" aria-pressed="false">文档</button>
+          <button class="pill-btn toggle-btn" type="button" data-artifact-cat="image" aria-pressed="false">图片</button>
+          <button class="pill-btn toggle-btn" type="button" data-artifact-cat="html" aria-pressed="false">HTML</button>
+          <button class="pill-btn toggle-btn" type="button" data-artifact-cat="scratch" aria-pressed="false">Scratch</button>
+        </div>
+        <button class="pill-btn toggle-btn" id="btn-artifacts-group" type="button" aria-pressed="true" title="按所属对话分组折叠">按会话分组</button>
+      </div>
       <div class="loading-bar" id="loading-bar" aria-hidden="true"></div>
     </div>
 

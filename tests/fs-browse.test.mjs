@@ -1544,3 +1544,60 @@ test('resolveUniquePathEntries and resolveEntryListWithMeta support dedupeWithLo
   assert.equal(capped.truncated, true);
   assert.equal(capped.omittedCount, 2);
 });
+
+test('collectRecentArtifacts extracts metadata summaries, Markdown H1 / HTML title semantics, categories, and conversation groups', async (t) => {
+  const brain = useTempDir(t, 'win-explorer-art-sem-');
+  const convA = path.join(brain, 'aaaaaaaa-1111-2222-3333-444444444444');
+  const convB = path.join(brain, 'bbbbbbbb-1111-2222-3333-444444444444');
+  fs.mkdirSync(path.join(convA, 'scratch'), { recursive: true });
+  fs.mkdirSync(convB, { recursive: true });
+
+  const planMd = path.join(convA, 'implementation_plan.md');
+  fs.writeFileSync(
+    planMd,
+    '---\nauthor: test\n---\n\n# Batch 3A **架构设计**\n\n正文内容\n',
+    'utf8'
+  );
+  fs.writeFileSync(
+    `${planMd}.metadata.json`,
+    JSON.stringify({
+      ArtifactType: 'ARTIFACT_TYPE_IMPLEMENTATION_PLAN',
+      Summary: '实现大日志 Tail、编码切换与最近产出语义化。',
+    }),
+    'utf8'
+  );
+
+  const chartHtml = path.join(convA, 'report.html');
+  fs.writeFileSync(chartHtml, '<!doctype html><html><head><title>性能 &amp; 对比报告</title></head><body>ok</body></html>', 'utf8');
+
+  const scratchTxt = path.join(convA, 'scratch', 'tmp.md');
+  fs.writeFileSync(scratchTxt, '# 临时草稿\n', 'utf8');
+
+  const shotPng = path.join(convB, 'preview.png');
+  fs.writeFileSync(shotPng, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+
+  const res = await collectRecentArtifacts({ brainDirOverride: brain, forceRefresh: true });
+  assert.equal(res.items.length, 4);
+  assert.equal(Array.isArray(res.conversations), true);
+  assert.equal(res.conversations.length, 2);
+
+  const byName = new Map(res.items.map((it) => [it.name, it]));
+  const planItem = byName.get('implementation_plan.md');
+  assert.equal(planItem.title, 'Batch 3A 架构设计');
+  assert.equal(planItem.summary, '实现大日志 Tail、编码切换与最近产出语义化。');
+  assert.equal(planItem.artifactType, 'ARTIFACT_TYPE_IMPLEMENTATION_PLAN');
+  assert.equal(planItem.artifactCategory, 'doc');
+  assert.equal(planItem.conversationTitle, 'Batch 3A 架构设计');
+
+  const htmlItem = byName.get('report.html');
+  assert.equal(htmlItem.title, '性能 & 对比报告');
+  assert.equal(htmlItem.artifactCategory, 'html');
+  assert.equal(htmlItem.conversationTitle, 'Batch 3A 架构设计');
+
+  const scratchItem = byName.get('tmp.md');
+  assert.equal(scratchItem.artifactCategory, 'scratch');
+
+  const imgItem = byName.get('preview.png');
+  assert.equal(imgItem.artifactCategory, 'image');
+  assert.equal(imgItem.conversationTitle, 'bbbbbbbb');
+});

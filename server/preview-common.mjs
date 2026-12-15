@@ -193,9 +193,13 @@ export function detectUtf16Bom(slice) {
 }
 
 export function decodeUtf16Chunk(slice, encoding, offset = 0, more = false) {
-  const start = offset === 0 ? 2 : 0;
-  let end = slice.length - (slice.length % 2);
   const isLe = encoding === 'utf-16le';
+  const hasMatchingBom =
+    offset === 0 &&
+    slice.length >= 2 &&
+    ((isLe && slice[0] === 0xff && slice[1] === 0xfe) || (!isLe && slice[0] === 0xfe && slice[1] === 0xff));
+  const start = hasMatchingBom ? 2 : 0;
+  let end = slice.length - ((slice.length - start) % 2);
   const readUnit = (i) => (isLe ? slice.readUInt16LE(i) : slice.readUInt16BE(i));
   let suspicious = 0;
   for (let i = start; i < end; i += 2) {
@@ -318,7 +322,7 @@ export function decodeTextChunk(
   encoding,
   offset = 0,
   more = false,
-  { trimCr = true, maxBinaryCheckBytes = Math.min(slice.length, 8192) } = {}
+  { trimCr = true, maxBinaryCheckBytes = Math.min(slice.length, 8192), strictEncoding = false } = {}
 ) {
   if (encoding === 'utf-16le' || encoding === 'utf-16be') {
     return decodeUtf16Chunk(slice, encoding, offset, more && trimCr);
@@ -331,6 +335,7 @@ export function decodeTextChunk(
   const hasUtf8Bom =
     encoding === 'utf-8-bom' ||
     (offset === 0 && slice.length >= 3 && slice[0] === 0xef && slice[1] === 0xbb && slice[2] === 0xbf);
+  const strictUtf8 = encoding === 'utf-8-strict' || (strictEncoding && encoding === 'utf-8');
   if (encoding !== 'gb18030') {
     const bytes = maybeTrimCr(more ? trimIncompleteTrailingUtf8(slice) : slice);
     try {
@@ -340,9 +345,9 @@ export function decodeTextChunk(
         text: fatalUtf8.decode(bytes),
       };
     } catch {
-      if (hasUtf8Bom) {
+      if (hasUtf8Bom || strictUtf8) {
         return {
-          encoding: 'utf-8-bom',
+          encoding: hasUtf8Bom ? 'utf-8-bom' : 'utf-8',
           consumed: bytes.length,
           text: lenientUtf8.decode(bytes),
         };

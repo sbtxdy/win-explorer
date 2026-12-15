@@ -2,7 +2,7 @@
 
 const DOC_HTML_EXTS = new Set(['.html', '.htm']);
 const DOC_MARKDOWN_EXTS = new Set(['.md', '.markdown', '.mkd']);
-const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp|bmp);base64,[a-z0-9+/=\s]+$/i;
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp|bmp|x-icon|vnd\.microsoft\.icon);base64,[a-z0-9+/=\s]+$/i;
 const GITHUB_ALERT_TYPES = new Map([
   ['NOTE', { cls: 'note', label: 'NOTE' }],
   ['TIP', { cls: 'tip', label: 'TIP' }],
@@ -140,6 +140,178 @@ function safeExternalUrl(rawUrl) {
     return trimmed;
   }
   return null;
+}
+
+const SAFE_MD_LOCAL_IMG_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico']);
+const MAX_MD_AUTO_IMAGES = 12;
+const MD_IMG_CONCURRENCY = 3;
+let activeMarkdownCtx = null;
+
+function slugifyMarkdownHeading(rawText) {
+  const base = String(rawText || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s_-]+/gu, '')
+    .replace(/[\s]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+  return base || 'section';
+}
+
+function allocateMarkdownAnchor(rawText, usedSlugs) {
+  const base = slugifyMarkdownHeading(rawText);
+  if (!usedSlugs) return base;
+  const count = usedSlugs.get(base) || 0;
+  usedSlugs.set(base, count + 1);
+  return count === 0 ? base : `${base}-${count}`;
+}
+
+function resolveMarkdownLocalImagePath(docPath, rawSrc) {
+  if (typeof docPath !== 'string' || !docPath.trim()) return null;
+  const cleaned = String(rawSrc || '').trim().split(/[?#]/)[0].trim();
+  if (!cleaned) return null;
+  let decoded = cleaned;
+  try {
+    decoded = decodeURIComponent(cleaned);
+  } catch {
+    decoded = cleaned;
+  }
+  const trimmed = decoded.trim();
+  if (!trimmed || /[\x00-\x1f]/.test(trimmed)) return null;
+  // Block any URL scheme, absolute Windows drive paths, root-relative paths, or UNC paths.
+  if (
+    /^[a-z][a-z0-9+.-]*:/i.test(cleaned) ||
+    /^[a-z][a-z0-9+.-]*:/i.test(trimmed) ||
+    trimmed.startsWith('\\') ||
+    trimmed.startsWith('/')
+  ) {
+    return null;
+  }
+  const dotIdx = trimmed.lastIndexOf('.');
+  const ext = dotIdx >= 0 ? trimmed.slice(dotIdx).toLowerCase() : '';
+  if (!SAFE_MD_LOCAL_IMG_EXTS.has(ext)) return null;
+
+  const docNorm = docPath.replace(/\//g, '\\');
+  const lastSlash = docNorm.lastIndexOf('\\');
+  if (lastSlash <= 0) return null;
+  const docDir = docNorm.slice(0, lastSlash);
+  const driveMatch = /^([a-zA-Z]:)(?:\\(.*))?$/.exec(docDir);
+  if (!driveMatch) return null;
+  const drive = driveMatch[1];
+  const stack = (driveMatch[2] || '').split('\\').filter(Boolean);
+  const relParts = trimmed.replace(/\//g, '\\').split('\\');
+  for (const part of relParts) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (stack.length === 0) return null;
+      stack.pop();
+    } else {
+      stack.push(part);
+    }
+  }
+  if (stack.length === 0) return null;
+  return `${drive}\\${stack.join('\\')}`;
+}
+
+function jumpToMarkdownAnchor(stage, rawHash) {
+  if (!stage || typeof rawHash !== 'string' || !rawHash.startsWith('#')) return false;
+  const rawTarget = rawHash.slice(1).trim();
+  if (!rawTarget) return false;
+  let decoded = rawTarget;
+  try {
+    decoded = decodeURIComponent(rawTarget);
+  } catch {
+    decoded = rawTarget;
+  }
+  const candidates = new Set([
+    rawTarget.toLowerCase(),
+    decoded.toLowerCase(),
+    slugifyMarkdownHeading(decoded),
+  ]);
+  const headings = stage.querySelectorAll('[data-md-anchor]');
+  for (const h of headings) {
+    const anchor = String(h.dataset?.mdAnchor || '').toLowerCase();
+    if (anchor && candidates.has(anchor)) {
+      if (typeof h.scrollIntoView === 'function') {
+        h.scrollIntoView({ block: 'start' });
+      }
+      replayAnimClass(h, 'is-anchor-target');
+      return true;
+    }
+  }
+  return false;
+}
+
+function loadSingleMarkdownImage(slot, resolvedPath, alt, rawSrc, mdCtx) {
+  const isAlive = () =>
+    mdCtx &&
+    mdCtx.sessionSeq === quickLookSessionSeq &&
+    state.quickLookItem === mdCtx.item &&
+    isQuickLookActive() &&
+    slot.isConnected !== false;
+  if (!isAlive()) return Promise.resolve();
+  const cacheKey = normalizeUiPath(resolvedPath);
+  const applyDataUrl = (dataUrl) => {
+    if (!isAlive()) return;
+    const img = document.createElement('img');
+    img.className = 'ql-md-img';
+    img.setAttribute('src', dataUrl);
+    img.setAttribute('alt', alt || '图片');
+    if (rawSrc) img.title = rawSrc;
+    slot.replaceChildren(img);
+  };
+  if (mdCtx.imageCache && mdCtx.imageCache.has(cacheKey)) {
+    const cached = mdCtx.imageCache.get(cacheKey);
+    if (cached) applyDataUrl(cached);
+    return Promise.resolve();
+  }
+  return rpc.callServerTool('preview_file_content', { path: resolvedPath }, { priority: 'low' })
+    .then((res) => {
+      if (!isAlive()) return;
+      const p = res?.structuredContent?.preview;
+      if (p?.kind === 'image' && typeof p.dataUrl === 'string' && SAFE_DATA_IMAGE_RE.test(p.dataUrl)) {
+        if (mdCtx.imageCache) mdCtx.imageCache.set(cacheKey, p.dataUrl);
+        applyDataUrl(p.dataUrl);
+      }
+    })
+    .catch(() => {
+      // Keep original [图片: alt] fallback chip silently on error.
+    });
+}
+
+function hydrateMarkdownLocalImages(mdCtx) {
+  if (!mdCtx || !Array.isArray(mdCtx.pendingImages) || mdCtx.pendingImages.length === 0) return;
+  const autoList = mdCtx.pendingImages.slice(0, MAX_MD_AUTO_IMAGES);
+  const deferredList = mdCtx.pendingImages.slice(MAX_MD_AUTO_IMAGES);
+  for (const entry of deferredList) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ql-md-img-chip ql-md-img-load-btn';
+    btn.textContent = entry.alt ? `[点击加载图片: ${entry.alt}]` : '[点击加载图片]';
+    if (entry.src) btn.title = entry.src;
+    btn.addEventListener('click', () => {
+      btn.disabled = true;
+      loadSingleMarkdownImage(entry.slot, entry.resolvedPath, entry.alt, entry.src, mdCtx).finally(() => {
+        if (btn.isConnected !== false) btn.disabled = false;
+      });
+    });
+    entry.slot.replaceChildren(btn);
+  }
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < autoList.length) {
+      if (mdCtx.sessionSeq !== quickLookSessionSeq || state.quickLookItem !== mdCtx.item || !isQuickLookActive()) {
+        return;
+      }
+      const next = autoList[cursor];
+      cursor += 1;
+      await loadSingleMarkdownImage(next.slot, next.resolvedPath, next.alt, next.src, mdCtx);
+    }
+  };
+  const workers = Math.min(MD_IMG_CONCURRENCY, autoList.length);
+  for (let w = 0; w < workers; w += 1) {
+    worker();
+  }
 }
 
 function handleMarkdownLinkClick(href) {
@@ -301,11 +473,22 @@ function appendMarkdownInline(parent, rawText, depth = 0, inLink = false) {
             img.setAttribute('alt', alt || '图片');
             parent.appendChild(img);
           } else {
+            const resolvedLocal = activeMarkdownCtx?.docPath
+              ? resolveMarkdownLocalImagePath(activeMarkdownCtx.docPath, src)
+              : null;
             const chip = document.createElement('span');
             chip.className = 'ql-md-img-chip';
             chip.textContent = alt ? `[图片: ${alt}]` : '[图片]';
             if (src) chip.title = src;
-            parent.appendChild(chip);
+            if (resolvedLocal && activeMarkdownCtx) {
+              const slot = document.createElement('span');
+              slot.className = 'ql-md-img-slot';
+              slot.appendChild(chip);
+              parent.appendChild(slot);
+              activeMarkdownCtx.pendingImages.push({ slot, resolvedPath: resolvedLocal, alt, src });
+            } else {
+              parent.appendChild(chip);
+            }
           }
           i = parsedTarget.endIdx + 1;
           continue;
@@ -321,8 +504,25 @@ function appendMarkdownInline(parent, rawText, depth = 0, inLink = false) {
         if (parsedTarget) {
           flushBuf();
           const label = text.slice(i + 1, closeBracket);
-          const safeHref = safeExternalUrl(parsedTarget.url);
-          if (!inLink && safeHref) {
+          const rawUrl = parsedTarget.url;
+          const isLocalAnchor = !inLink && rawUrl.startsWith('#') && rawUrl.length > 1;
+          const safeHref = isLocalAnchor ? null : safeExternalUrl(rawUrl);
+          if (isLocalAnchor) {
+            const a = document.createElement('a');
+            a.className = 'ql-md-link ql-md-anchor-link';
+            a.setAttribute('href', rawUrl);
+            a.title = `跳转到章节 ${rawUrl}`;
+            appendMarkdownInline(a, label || rawUrl, depth + 1, true);
+            const targetStage = activeMarkdownCtx?.stage || null;
+            a.addEventListener('click', (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              if (!jumpToMarkdownAnchor(targetStage, rawUrl)) {
+                showToast(`未找到对应标题：${rawUrl}`);
+              }
+            });
+            parent.appendChild(a);
+          } else if (!inLink && safeHref) {
             const a = document.createElement('a');
             a.className = 'ql-md-link';
             a.setAttribute('href', safeHref);
@@ -338,8 +538,8 @@ function appendMarkdownInline(parent, rawText, depth = 0, inLink = false) {
           } else {
             const span = document.createElement('span');
             span.className = 'ql-md-link-plain';
-            if (parsedTarget.url) span.title = parsedTarget.url;
-            appendMarkdownInline(span, label || parsedTarget.url, depth + 1, inLink);
+            if (rawUrl) span.title = rawUrl;
+            appendMarkdownInline(span, label || rawUrl, depth + 1, inLink);
             parent.appendChild(span);
           }
           i = parsedTarget.endIdx + 1;
@@ -582,6 +782,8 @@ function renderMarkdownBlocks(container, lines, startIdx = 0, depth = 0) {
       const level = headMatch[1].length;
       const h = document.createElement(`h${level}`);
       appendMarkdownInline(h, headMatch[2] || '');
+      const slug = allocateMarkdownAnchor(h.textContent, activeMarkdownCtx?.usedSlugs);
+      if (slug) h.dataset.mdAnchor = slug;
       container.appendChild(h);
       i += 1;
       continue;
@@ -755,7 +957,7 @@ function renderMarkdownBlocks(container, lines, startIdx = 0, depth = 0) {
   }
 }
 
-function renderMarkdownInto(container, rawMarkdown) {
+function renderMarkdownInto(container, rawMarkdown, mdCtx = null) {
   container.replaceChildren();
   const normalized = String(rawMarkdown || '').replace(/\r\n?/g, '\n');
   if (!normalized.trim()) {
@@ -766,8 +968,22 @@ function renderMarkdownInto(container, rawMarkdown) {
     return;
   }
   const frag = document.createDocumentFragment();
-  renderMarkdownBlocks(frag, normalized.split('\n'), 0, 0);
+  if (mdCtx) {
+    mdCtx.stage = container;
+    mdCtx.usedSlugs = new Map();
+    mdCtx.pendingImages = [];
+  }
+  const prevCtx = activeMarkdownCtx;
+  activeMarkdownCtx = mdCtx;
+  try {
+    renderMarkdownBlocks(frag, normalized.split('\n'), 0, 0);
+  } finally {
+    activeMarkdownCtx = prevCtx;
+  }
   container.appendChild(frag);
+  if (mdCtx) {
+    hydrateMarkdownLocalImages(mdCtx);
+  }
 }
 
 function renderMarkdownQuickLook(container, preview, item, seq, sessionSeq = seq) {
@@ -776,7 +992,16 @@ function renderMarkdownQuickLook(container, preview, item, seq, sessionSeq = seq
 
   const mdStage = document.createElement('article');
   mdStage.className = 'ql-md-view ql-content-enter';
-  renderMarkdownInto(mdStage, fullText);
+  const mdCtx = {
+    docPath: item?.path || preview?.meta?.path || '',
+    item,
+    sessionSeq,
+    stage: mdStage,
+    imageCache: new Map(),
+    usedSlugs: new Map(),
+    pendingImages: [],
+  };
+  renderMarkdownInto(mdStage, fullText, mdCtx);
 
   const pre = document.createElement('pre');
   pre.className = 'ql-code';
@@ -833,7 +1058,7 @@ function renderMarkdownQuickLook(container, preview, item, seq, sessionSeq = seq
         }
         fullText += page.text;
         appendSourceText(page.text);
-        renderMarkdownInto(mdStage, fullText);
+        renderMarkdownInto(mdStage, fullText, mdCtx);
         cursor = page.nextCursor;
         status.textContent = formatProgress(page);
       } catch (err) {
@@ -932,30 +1157,61 @@ function openHtmlQuickLook(item, seq, sessionSeq = seq) {
     statusText.textContent = allowScripts ? '沙箱隔离 · 禁数据外联' : '纯静态沙箱 · 已禁脚本';
   };
 
+  let sourceReqSeq = 0;
+  const loadHtmlSource = ({ mode = 'head', encoding = 'auto', onError = null, focusSelector = null } = {}) => {
+    const reqId = ++sourceReqSeq;
+    const focusWasInSource = Boolean(
+      document.activeElement &&
+        typeof sourceStage.contains === 'function' &&
+        sourceStage.contains(document.activeElement)
+    );
+    const args = { path: item.path };
+    if (mode === 'tail') args.mode = 'tail';
+    if (encoding && encoding !== 'auto') args.encoding = encoding;
+    return rpc.callServerTool('preview_file_content', args)
+      .then((res) => {
+        if (!isCurrent() || reqId !== sourceReqSeq) return false;
+        const preview = res?.structuredContent?.preview;
+        if (!preview || preview.kind !== 'text') {
+          if (typeof onError === 'function') onError();
+          else setEmptyMessage(sourceStage, preview?.reason || '无法读取 HTML 源码', 'ql-placeholder');
+          return false;
+        }
+        sourceLoaded = true;
+        sourceStage.replaceChildren();
+        renderQuickLookText(sourceStage, preview, item, seq, {
+          forcePlain: true,
+          sessionSeq,
+          requestedEncoding: encoding || 'auto',
+          onReload: (opts) => loadHtmlSource(opts),
+        });
+        if (focusWasInSource && isFocusLost()) {
+          const target = focusSelector ? sourceStage.querySelector(focusSelector) : null;
+          if (!focusIfAvailable(target)) focusIfAvailable(getQuickLookFocusHost());
+        }
+        return true;
+      })
+      .catch((err) => {
+        if (!isCurrent() || reqId !== sourceReqSeq) return false;
+        if (typeof onError === 'function') {
+          onError();
+          showToast(`重新加载源码失败：${err.message}`, true);
+        } else {
+          setEmptyMessage(sourceStage, `读取源码失败：${err.message}`, 'ql-placeholder', [
+            { label: '重试', className: 'pill-btn primary', onClick: ensureSourceLoaded },
+          ], { icon: 'warn' });
+        }
+        return false;
+      });
+  };
+
   const ensureSourceLoaded = () => {
     if (sourceLoaded || sourceLoading) return;
     sourceLoading = true;
     setEmptyMessage(sourceStage, '正在读取源码…', 'ql-placeholder');
-    rpc.callServerTool('preview_file_content', { path: item.path })
-      .then((res) => {
-        if (!isCurrent()) return;
-        sourceLoading = false;
-        const preview = res?.structuredContent?.preview;
-        if (!preview || preview.kind !== 'text') {
-          setEmptyMessage(sourceStage, preview?.reason || '无法读取 HTML 源码', 'ql-placeholder');
-          return;
-        }
-        sourceLoaded = true;
-        sourceStage.replaceChildren();
-        renderQuickLookText(sourceStage, preview, item, seq, { forcePlain: true, sessionSeq });
-      })
-      .catch((err) => {
-        if (!isCurrent()) return;
-        sourceLoading = false;
-        setEmptyMessage(sourceStage, `读取源码失败：${err.message}`, 'ql-placeholder', [
-          { label: '重试', className: 'pill-btn primary', onClick: ensureSourceLoaded },
-        ], { icon: 'warn' });
-      });
+    loadHtmlSource().finally(() => {
+      sourceLoading = false;
+    });
   };
 
   const modeSwitch = createDocModeSwitch('render', (nextMode) => {

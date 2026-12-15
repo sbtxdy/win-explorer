@@ -301,7 +301,7 @@ function makeTextCursor(meta, offset, encoding) {
 
 function parseTextCursor(meta, token) {
   const match = typeof token === 'string' && token.length <= 96
-    ? /^(\d{1,16}):(utf-8(?:-bom)?|utf-16le|utf-16be|gb18030):([\w-]{43})$/.exec(token)
+    ? /^(\d{1,16}):(utf-8(?:-bom|-strict)?|utf-16le|utf-16be|gb18030):([\w-]{43})$/.exec(token)
     : null;
   if (!match) return null;
   const [, position, encoding, tag] = match;
@@ -313,6 +313,66 @@ function parseTextCursor(meta, token) {
 
 const BINARY_FILE_REASON = '二进制文件，请用系统默认程序打开';
 const REMOTE_READ_TIMEOUT_REASON = '读取网络文件内容超时，请稍后重试或用系统默认程序打开';
+const VALID_PREVIEW_MODES = new Set(['head', 'tail']);
+const VALID_PREVIEW_ENCODINGS = new Set(['auto', 'utf-8', 'gb18030', 'utf-16le', 'utf-16be']);
+
+const TAIL_UTF8_PROBE_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+function isValidUtf8Prefix(slice) {
+  const sample = slice.subarray(0, Math.min(slice.length, 256));
+  const trimmed = trimIncompleteTrailingUtf8(sample);
+  if (trimmed.length === 0) return false;
+  try {
+    TAIL_UTF8_PROBE_DECODER.decode(trimmed);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function alignTailSlice(slice, startOffset, encoding) {
+  if (startOffset <= 0 || slice.length === 0) {
+    return { slice, startOffset };
+  }
+  if (encoding === 'utf-16le' || encoding === 'utf-16be') {
+    let skip = startOffset % 2 === 1 ? 1 : 0;
+    if (slice.length - skip >= 2) {
+      const firstUnit = encoding === 'utf-16le' ? slice.readUInt16LE(skip) : slice.readUInt16BE(skip);
+      if (firstUnit >= 0xdc00 && firstUnit <= 0xdfff) {
+        skip += 2;
+      }
+    }
+    return {
+      slice: slice.subarray(Math.min(skip, slice.length)),
+      startOffset: startOffset + Math.min(skip, slice.length),
+    };
+  }
+  // Prefer aligning to the next newline within the first 4 KiB so tail logs start cleanly on a full line.
+  const scanLimit = Math.min(slice.length, 4096);
+  const nlIdx = slice.subarray(0, scanLimit).indexOf(0x0a);
+  if (nlIdx >= 0 && nlIdx + 1 < slice.length) {
+    return {
+      slice: slice.subarray(nlIdx + 1),
+      startOffset: startOffset + nlIdx + 1,
+    };
+  }
+  // Never strip leading bytes for explicit GB18030 without newline (0x81..0xBF are valid GBK lead bytes).
+  if (encoding === 'gb18030') {
+    return { slice, startOffset };
+  }
+  // For single-line UTF-8 logs, skip 1..3 leading continuation bytes only if doing so yields valid UTF-8.
+  let skip = 0;
+  while (skip < 3 && skip < slice.length && (slice[skip] & 0xc0) === 0x80) {
+    skip += 1;
+  }
+  if (skip > 0 && (encoding === 'utf-8' || (!isValidUtf8Prefix(slice) && isValidUtf8Prefix(slice.subarray(skip))))) {
+    return {
+      slice: slice.subarray(skip),
+      startOffset: startOffset + skip,
+    };
+  }
+  return { slice, startOffset };
+}
 
 function binaryPreview(meta, reason) {
   return { ok: true, preview: { kind: 'binary', meta, reason } };
@@ -327,8 +387,12 @@ export async function readQuickLookPreview(
     remoteTimeoutMs = REMOTE_ACTION_TIMEOUT_MS,
     prefetchedMeta = null,
     cursor = undefined,
+    mode = 'head',
+    encoding: requestedEncodingRaw = 'auto',
   } = {}
 ) {
+  const requestedMode = VALID_PREVIEW_MODES.has(mode) ? mode : 'head';
+  const requestedEncoding = VALID_PREVIEW_ENCODINGS.has(requestedEncodingRaw) ? requestedEncodingRaw : 'auto';
   const timeoutMs = getRemoteProbeTimeoutMs(targetPath, knownDrives, remoteTimeoutMs);
   const remote = isRemoteOrNetworkPath(targetPath, knownDrives);
   const meta = hasPrefetchedMeta(prefetchedMeta, { requireExt: true })
@@ -420,38 +484,72 @@ export async function readQuickLookPreview(
       return binaryPreview(meta, REMOTE_READ_TIMEOUT_REASON);
     }
     handle = opened;
-    const readLen = Math.min(meta.size - offset, Math.min(MAX_TEXT_PREVIEW_BYTES, maxBytes));
+    const windowCap = Math.min(MAX_TEXT_PREVIEW_BYTES, maxBytes);
+    const isTail = !continuation && requestedMode === 'tail';
+    const rawOffset = isTail ? Math.max(0, meta.size - windowCap) : offset;
+    const readLen = Math.min(Math.max(0, meta.size - rawOffset), windowCap);
     const buf = Buffer.allocUnsafe(readLen);
     let bytesRead = 0;
     if (readLen > 0) {
-      const readRes = await readHandleAt(handle, ioTarget, ioTimeoutMs, buf, 0, readLen, offset);
+      const readRes = await readHandleAt(handle, ioTarget, ioTimeoutMs, buf, 0, readLen, rawOffset);
       if (readRes === TIMEOUT_SENTINEL) {
         timedOutIo = true;
         return binaryPreview(meta, REMOTE_READ_TIMEOUT_REASON);
       }
       bytesRead = readRes.bytesRead;
     }
-    const slice = buf.subarray(0, bytesRead);
-    const encoding = continuation?.encoding ?? detectUtf16Bom(slice);
-    const chunk = decodeTextChunk(slice, encoding, offset, offset + bytesRead < meta.size, {
+    const rawSlice = buf.subarray(0, bytesRead);
+    const explicitEncoding = !continuation && requestedEncoding !== 'auto' ? requestedEncoding : null;
+    let detectedEncoding = continuation?.encoding ?? explicitEncoding ?? null;
+    if (!detectedEncoding) {
+      if (rawOffset === 0) {
+        detectedEncoding = detectUtf16Bom(rawSlice);
+      } else if (isTail && meta.size >= 4) {
+        const bomBuf = Buffer.allocUnsafe(4);
+        const bomRes = await readHandleAt(handle, ioTarget, ioTimeoutMs, bomBuf, 0, 4, 0);
+        if (bomRes === TIMEOUT_SENTINEL) {
+          timedOutIo = true;
+          return binaryPreview(meta, REMOTE_READ_TIMEOUT_REASON);
+        }
+        if (bomRes.bytesRead >= 2) {
+          detectedEncoding = detectUtf16Bom(bomBuf.subarray(0, bomRes.bytesRead));
+        }
+      }
+    }
+    const aligned = isTail
+      ? alignTailSlice(rawSlice, rawOffset, detectedEncoding)
+      : { slice: rawSlice, startOffset: rawOffset };
+    const effectiveOffset = aligned.startOffset;
+    const slice = aligned.slice;
+    const moreAfterChunk = !isTail && effectiveOffset + bytesRead < meta.size;
+    const chunk = decodeTextChunk(slice, detectedEncoding, effectiveOffset, moreAfterChunk, {
       maxBinaryCheckBytes: slice.length,
+      strictEncoding: Boolean(explicitEncoding),
     });
     if (!chunk) return binaryPreview(meta, BINARY_FILE_REASON);
-    const end = offset + chunk.consumed;
-    const truncated = end < meta.size;
-    if (truncated && end === offset) return { ok: false, error: INVALID_CURSOR_REASON };
+    const end = effectiveOffset + chunk.consumed;
+    const truncated = !isTail && end < meta.size;
+    if (truncated && end === effectiveOffset) return { ok: false, error: INVALID_CURSOR_REASON };
     const { text } = chunk;
     const lineCount = text ? text.split(/\r?\n/).length : 0;
+    const cursorEncoding =
+      (explicitEncoding === 'utf-8' || continuation?.encoding === 'utf-8-strict') && chunk.encoding === 'utf-8'
+        ? 'utf-8-strict'
+        : chunk.encoding;
     return {
       ok: true,
       preview: {
         kind: 'text',
         meta,
         text,
+        mode: isTail ? 'tail' : 'head',
+        encoding: chunk.encoding,
         truncated,
+        truncatedStart: isTail && effectiveOffset > 0,
+        startByte: effectiveOffset,
         lineCount,
-        bytesRead: end,
-        nextCursor: truncated ? makeTextCursor(meta, end, chunk.encoding) : null,
+        bytesRead: isTail ? chunk.consumed : end,
+        nextCursor: truncated ? makeTextCursor(meta, end, cursorEncoding) : null,
       },
     };
   } catch (err) {

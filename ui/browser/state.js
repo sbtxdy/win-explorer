@@ -46,6 +46,11 @@ const state = {
   breadcrumbs: [],
   entries: [],
   artifacts: [],
+  artifactConversations: [],
+  artifactCategory: 'all',
+  artifactGroupByConv: true,
+  collapsedArtifactGroups: new Set(),
+  qlShowLineNumbers: false,
   roots: [],
   history: [],
   historyIdx: -1,
@@ -330,6 +335,9 @@ const el = {
   btnRecursive: document.getElementById('btn-recursive'),
   btnViewMode: document.getElementById('btn-view-mode'),
   selSort: document.getElementById('sel-sort'),
+  artifactsBar: document.getElementById('artifacts-bar'),
+  artifactsCats: document.getElementById('artifacts-cats'),
+  btnArtifactsGroup: document.getElementById('btn-artifacts-group'),
   hintText: document.getElementById('hint-text'),
   countText: document.getElementById('count-text'),
   browserWorkspace: document.getElementById('browser-workspace'),
@@ -597,8 +605,70 @@ function syncSplitPreviewLayout() {
   }
 }
 
+function getArtifactCategoryOfItem(item) {
+  if (item && typeof item.artifactCategory === 'string' && item.artifactCategory) {
+    return item.artifactCategory;
+  }
+  const rel = String(item?.relativePath || '').replace(/\//g, '\\').toLowerCase();
+  if (rel.startsWith('scratch\\')) return 'scratch';
+  const ext = String(item?.ext || '').toLowerCase();
+  if (ext === '.html' || ext === '.htm') return 'html';
+  if (isImageFile(item)) return 'image';
+  if (['.md', '.markdown', '.txt', '.log', '.json', '.jsonl', '.csv', '.tsv', '.yaml', '.yml'].includes(ext)) {
+    return 'doc';
+  }
+  return 'other';
+}
+
+function getFilteredArtifacts() {
+  const all = Array.isArray(state.artifacts) ? state.artifacts : [];
+  if (!state.artifactCategory || state.artifactCategory === 'all') return all;
+  return all.filter((item) => getArtifactCategoryOfItem(item) === state.artifactCategory);
+}
+
+function groupArtifactsByConversation(items) {
+  const groups = [];
+  const byId = new Map();
+  const titleLookup = new Map(
+    (state.artifactConversations || []).map((c) => [c.id, c.title])
+  );
+  for (const item of items) {
+    const cid = typeof item?.conversationId === 'string' && item.conversationId ? item.conversationId : '_unknown';
+    let group = byId.get(cid);
+    if (!group) {
+      const title =
+        item.conversationTitle ||
+        titleLookup.get(cid) ||
+        (cid === '_unknown' ? '其他产出' : cid.slice(0, 8));
+      group = {
+        id: cid,
+        title,
+        latestMtimeMs: item.mtimeMs || 0,
+        items: [],
+      };
+      byId.set(cid, group);
+      groups.push(group);
+    }
+    group.items.push(item);
+    if ((item.mtimeMs || 0) > group.latestMtimeMs) {
+      group.latestMtimeMs = item.mtimeMs || 0;
+    }
+  }
+  groups.sort((a, b) => b.latestMtimeMs - a.latestMtimeMs);
+  return groups;
+}
+
 function getCurrentItems() {
-  return state.mode === 'directory' ? state.entries : state.artifacts;
+  if (state.mode === 'directory') return state.entries;
+  const filtered = getFilteredArtifacts();
+  if (!state.artifactGroupByConv) return filtered;
+  const groups = groupArtifactsByConversation(filtered);
+  const visible = [];
+  for (const group of groups) {
+    if (state.collapsedArtifactGroups.has(group.id)) continue;
+    for (const item of group.items) visible.push(item);
+  }
+  return visible;
 }
 
 function getSelectedItems() {
@@ -1230,6 +1300,7 @@ function handleStructuredPayload(
   }
   if (sc.artifacts) {
     state.artifacts = sc.artifacts.items || [];
+    state.artifactConversations = Array.isArray(sc.artifacts.conversations) ? sc.artifacts.conversations : [];
   }
   resetViewIntent();
   const locationChanged = state.mode !== prevMode || (sc.listing && !samePath(prevPath, state.currentPath));
@@ -1882,9 +1953,55 @@ function openQuickLook(item, triggerEl = null, { keepFocus = false, dir = null, 
         consumeQuickLookDirEnter();
         return;
       }
-      renderQuickLookBody(preview, item, seq, sessionSeq);
+      renderQuickLookBody(preview, item, seq, sessionSeq, { requestedEncoding: 'auto' });
     },
   });
+}
+
+function reloadQuickLookText(
+  item,
+  { mode = 'head', encoding = 'auto', onError = null, focusSelector = null } = {},
+  sessionSeq = quickLookSessionSeq
+) {
+  if (!item || !item.path) return;
+  const focusHost = getQuickLookFocusHost();
+  const focusWasInQl = Boolean(
+    document.activeElement &&
+      focusHost &&
+      typeof focusHost.contains === 'function' &&
+      focusHost.contains(document.activeElement)
+  );
+  const seq = ++quickLookReqSeq;
+  quickLookInFlight = true;
+  const args = { path: item.path };
+  if (mode === 'tail') args.mode = 'tail';
+  if (encoding && encoding !== 'auto') args.encoding = encoding;
+  rpc.callServerTool('preview_file_content', args)
+    .then((res) => {
+      if (seq !== quickLookReqSeq || sessionSeq !== quickLookSessionSeq || state.quickLookItem !== item || !isQuickLookActive()) {
+        return;
+      }
+      quickLookInFlight = false;
+      const preview = res?.structuredContent?.preview;
+      if (!preview) {
+        if (typeof onError === 'function') onError();
+        showToast('无法重新读取预览内容', true);
+        return;
+      }
+      renderQuickLookBody(preview, item, seq, sessionSeq, { requestedEncoding: encoding || 'auto' });
+      if (focusWasInQl && isFocusLost()) {
+        const target = focusSelector ? el.qlBody?.querySelector?.(focusSelector) : null;
+        if (!focusIfAvailable(target)) {
+          focusIfAvailable(getQuickLookFocusHost());
+        }
+      }
+    })
+    .catch((err) => {
+      if (seq !== quickLookReqSeq || sessionSeq !== quickLookSessionSeq || state.quickLookItem !== item) return;
+      quickLookInFlight = false;
+      if (typeof onError === 'function') onError();
+      showToast(`重新加载预览失败：${err.message}`, true);
+    });
 }
 
 function suggestNewFolderName() {

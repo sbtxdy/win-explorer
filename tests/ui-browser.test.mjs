@@ -5405,3 +5405,259 @@ test('browser regressions: null previewPaneWidth fallback, split-pane focus reco
     'focus lost inside split #preview-pane must recover to #preview-pane'
   );
 });
+
+test('browser Batch 3A: Quick Look tail/encoding/line-numbers, Markdown anchor & local images, and semantic artifacts grouping', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {}, message: {} }, { theme: 'dark' });
+  await flush();
+
+  const logItem = { name: 'server.log', path: 'D:\\repo\\server.log', isDirectory: false, size: 409600, mtimeMs: 3000, ext: '.log' };
+  const mdItem = { name: 'README.md', path: 'D:\\repo\\docs\\README.md', isDirectory: false, size: 1200, mtimeMs: 2000, ext: '.md' };
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: [logItem, mdItem],
+      totalCount: 2,
+      truncated: false,
+    },
+    roots: [{ label: 'D:', path: 'D:\\', category: 'drive', badge: '磁盘' }],
+  });
+  await flush();
+
+  // 1) Quick Look text: tail button, encoding selector, line numbers + find + verbatim copy.
+  const rows = el('list-container').querySelectorAll('.file-row');
+  rows[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ', target: el('list-container') });
+  const initPreviewReq = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  reply(env, initPreviewReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'text',
+        meta: logItem,
+        text: 'alpha line\nbeta target\ngamma line',
+        mode: 'head',
+        encoding: 'utf-8',
+        truncated: true,
+        lineCount: 3,
+        bytesRead: 131072,
+        nextCursor: '131072:utf-8:tok1',
+      },
+    },
+  });
+  await flush();
+
+  // Line numbers toggle renders .ql-code-line[data-ln] and coexists with find <mark> & verbatim copy.
+  const lineBtn = el('ql-body').querySelector('.ql-linenum-btn');
+  lineBtn.click();
+  assert.equal(lineBtn.getAttribute('aria-pressed'), 'true');
+  const codeLines = el('ql-body').querySelectorAll('.ql-code-line');
+  assert.equal(codeLines.length, 3);
+  assert.deepEqual(codeLines.map((n) => n.dataset.ln), ['1', '2', '3']);
+
+  const findInput = el('ql-body').querySelector('.ql-find-input');
+  findInput.value = 'target';
+  findInput.dispatch('input');
+  assert.equal(el('ql-body').querySelectorAll('mark.ql-find-hit').length, 1);
+
+  let copied = '';
+  env.sandbox.navigator.clipboard = { writeText: async (text) => { copied = text; } };
+  el('ql-body').querySelector('.ql-text-copy').click();
+  await flush();
+  assert.equal(copied, 'alpha line\nbeta target\ngamma line');
+
+  // Clicking "跳至末尾" sends mode: 'tail' and switches toolbar to "从头查看" with ~ relative line numbers.
+  el('ql-body').querySelector('.ql-text-tail').click();
+  const tailReq = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  assert.equal(tailReq.params.arguments.mode, 'tail');
+  reply(env, tailReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'text',
+        meta: logItem,
+        text: 'tail line 1\ntail line 2',
+        mode: 'tail',
+        encoding: 'utf-8',
+        truncated: false,
+        truncatedStart: true,
+        startByte: 278528,
+        lineCount: 2,
+        bytesRead: 131072,
+        nextCursor: null,
+      },
+    },
+  });
+  await flush();
+  assert.ok(el('ql-body').querySelector('.ql-text-head'), 'tail view must render 从头查看 button');
+  assert.deepEqual(
+    el('ql-body').querySelectorAll('.ql-code-line').map((n) => n.dataset.ln),
+    ['~1', '~2']
+  );
+
+  // Switching encoding selector sends explicit encoding while staying in tail mode, and rolls back on failure.
+  const encSel = el('ql-body').querySelector('.ql-encoding-select');
+  encSel.value = 'gb18030';
+  encSel.dispatch('change');
+  const encReq = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  assert.equal(encReq.params.arguments.mode, 'tail');
+  assert.equal(encReq.params.arguments.encoding, 'gb18030');
+  reply(env, encReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'text',
+        meta: logItem,
+        text: 'GBK 末尾日志',
+        mode: 'tail',
+        encoding: 'gb18030',
+        truncated: false,
+        truncatedStart: true,
+        startByte: 278528,
+        lineCount: 1,
+        bytesRead: 16,
+        nextCursor: null,
+      },
+    },
+  });
+  await flush();
+  const encSelAfter = el('ql-body').querySelector('.ql-encoding-select');
+  assert.equal(encSelAfter.value, 'gb18030');
+  encSelAfter.value = 'utf-16le';
+  encSelAfter.dispatch('change');
+  const failEncReq = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  reply(env, failEncReq.id, { isError: true, content: [{ type: 'text', text: '读取失败' }] });
+  await flush();
+  assert.equal(encSelAfter.value, 'gb18030', 'failed encoding reload must roll select back to previous value');
+  el('btn-ql-close').click();
+
+  // 2) Markdown Quick Look: #heading anchor jump + local relative image lazy load (blocking absolute paths).
+  rows[1].dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ', target: el('list-container') });
+  const mdReq = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  const mdBody = [
+    '[跳到架构](#架构设计)',
+    '',
+    '![本地图](../assets/hero.png)',
+    '![禁止绝对](C:/Windows/secret.png)',
+    '',
+    '## 架构设计',
+    '内容段',
+  ].join('\n');
+  reply(env, mdReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: { kind: 'text', meta: mdItem, text: mdBody, mode: 'head', encoding: 'utf-8', truncated: false, lineCount: 7 },
+    },
+  });
+  await flush();
+
+  // Anchor link scrolls matching heading and toggles .is-anchor-target.
+  const heading = el('ql-body').querySelector('h2');
+  assert.equal(heading.dataset.mdAnchor, '架构设计');
+  let scrolled = false;
+  heading.scrollIntoView = () => { scrolled = true; };
+  el('ql-body').querySelector('a.ql-md-anchor-link').click();
+  assert.equal(scrolled, true);
+  assert.equal(heading.classList.contains('is-anchor-target'), true);
+
+  // Relative image triggers preview_file_content for resolved D:\repo\assets\hero.png, absolute path does NOT.
+  const imgReqs = env.posted.filter((m) => m.params?.name === 'preview_file_content' && m.params?.arguments?.path !== mdItem.path && m.params?.arguments?.path !== logItem.path);
+  assert.equal(imgReqs.length, 1);
+  assert.equal(imgReqs[0].params.arguments.path, 'D:\\repo\\assets\\hero.png');
+  reply(env, imgReqs[0].id, {
+    structuredContent: {
+      ok: true,
+      preview: { kind: 'image', meta: { name: 'hero.png', path: 'D:\\repo\\assets\\hero.png' }, dataUrl: 'data:image/png;base64,AAA=' },
+    },
+  });
+  await flush();
+  const loadedMdImg = el('ql-body').querySelector('img.ql-md-img');
+  assert.ok(loadedMdImg && loadedMdImg.getAttribute('src') === 'data:image/png;base64,AAA=');
+  el('btn-ql-close').click();
+
+  // 3) Artifacts mode: semantic titles, category filter pills, and conversation collapsible groups.
+  emitToolResult(env, {
+    mode: 'artifacts',
+    artifacts: {
+      brainDir: 'C:\\brain',
+      totalConversations: 2,
+      conversations: [
+        { id: 'conv-alpha-1111', title: 'Batch 3A 方案', count: 2, latestMtimeMs: 5000 },
+        { id: 'conv-beta-2222', title: '截图对比', count: 1, latestMtimeMs: 4000 },
+      ],
+      items: [
+        {
+          name: 'plan.md',
+          title: 'Batch 3A 方案',
+          summary: '大日志 Tail 与语义产出',
+          path: 'C:\\brain\\conv-alpha-1111\\plan.md',
+          relativePath: 'plan.md',
+          conversationId: 'conv-alpha-1111',
+          conversationTitle: 'Batch 3A 方案',
+          artifactCategory: 'doc',
+          ext: '.md',
+          size: 512,
+          mtimeMs: 5000,
+        },
+        {
+          name: 'notes.md',
+          path: 'C:\\brain\\conv-alpha-1111\\scratch\\notes.md',
+          relativePath: 'scratch\\notes.md',
+          conversationId: 'conv-alpha-1111',
+          conversationTitle: 'Batch 3A 方案',
+          artifactCategory: 'scratch',
+          ext: '.md',
+          size: 120,
+          mtimeMs: 4500,
+        },
+        {
+          name: 'shot.png',
+          path: 'C:\\brain\\conv-beta-2222\\shot.png',
+          relativePath: 'shot.png',
+          conversationId: 'conv-beta-2222',
+          conversationTitle: '截图对比',
+          artifactCategory: 'image',
+          ext: '.png',
+          size: 2048,
+          mtimeMs: 4000,
+        },
+      ],
+    },
+    roots: [],
+  });
+  await flush();
+
+  assert.equal(el('artifacts-bar').style.display, 'flex');
+  const groupHeaders = el('list-container').querySelectorAll('.artifact-group-header');
+  assert.equal(groupHeaders.length, 2);
+  assert.equal(groupHeaders[0].querySelector('.artifact-group-title').textContent, 'Batch 3A 方案');
+  assert.equal(el('list-container').querySelectorAll('.file-row').length, 3);
+  assert.equal(el('list-container').querySelector('.file-row .file-name').textContent, 'Batch 3A 方案');
+
+  // Collapse first conversation group while focused -> hides its 2 rows and preserves focus on the group header.
+  groupHeaders[0].focus();
+  groupHeaders[0].click();
+  assert.equal(el('list-container').querySelectorAll('.file-row').length, 1);
+  assert.equal(
+    env.sandbox.document.activeElement?.dataset?.convId,
+    'conv-alpha-1111',
+    'collapsing focused artifact group header must keep focus on the re-rendered header'
+  );
+
+  // Filter by 'image' category -> shows only shot.png and updates count badge.
+  const imgCatBtn = el('artifacts-cats').querySelector('[data-artifact-cat="image"]');
+  imgCatBtn.click();
+  assert.equal(el('list-container').querySelectorAll('.file-row').length, 1);
+  assert.equal(el('count-text').textContent, '1 / 3 个最近产出');
+
+  // Reset to 'all' and turn off grouping -> flat list restores all 3 rows regardless of collapsed group state.
+  el('artifacts-cats').querySelector('[data-artifact-cat="all"]').click();
+  el('btn-artifacts-group').click();
+  assert.equal(el('list-container').querySelectorAll('.artifact-group-header').length, 0);
+  assert.equal(el('list-container').querySelectorAll('.file-row').length, 3);
+});

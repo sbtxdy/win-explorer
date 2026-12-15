@@ -178,6 +178,35 @@ function syncViewModeButton() {
   el.btnViewMode.setAttribute('aria-label', label);
 }
 
+function syncArtifactsBar() {
+  if (!el.artifactsBar) return;
+  const isArtifacts = state.mode !== 'directory';
+  el.artifactsBar.style.display = isArtifacts ? 'flex' : 'none';
+  if (!isArtifacts) return;
+  const all = Array.isArray(state.artifacts) ? state.artifacts : [];
+  const counts = { all: all.length, doc: 0, image: 0, html: 0, scratch: 0 };
+  for (const item of all) {
+    const cat = getArtifactCategoryOfItem(item);
+    if (cat in counts) counts[cat] += 1;
+  }
+  const labels = { all: '全部', doc: '文档', image: '图片', html: 'HTML', scratch: 'Scratch' };
+  if (el.artifactsCats) {
+    for (const btn of el.artifactsCats.querySelectorAll('[data-artifact-cat]')) {
+      const cat = btn.dataset.artifactCat || 'all';
+      const active = state.artifactCategory === cat;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
+      const c = counts[cat] || 0;
+      btn.textContent = c > 0 ? `${labels[cat] || cat} ${c}` : (labels[cat] || cat);
+    }
+  }
+  if (el.btnArtifactsGroup) {
+    const grouped = Boolean(state.artifactGroupByConv);
+    el.btnArtifactsGroup.classList.toggle('active', grouped);
+    el.btnArtifactsGroup.setAttribute('aria-pressed', String(grouped));
+  }
+}
+
 function renderTabsAndToolbar() {
   const isDirMode = state.mode === 'directory';
   const pathRowWasVisible = el.pathRow.style.display !== 'none';
@@ -202,6 +231,7 @@ function renderTabsAndToolbar() {
   el.btnNewFolder.style.display = isDirMode ? 'inline-flex' : 'none';
   el.btnOpenCurrent.style.display = isDirMode ? 'inline-flex' : 'none';
   el.wrapInternal.style.display = isDirMode ? 'none' : 'inline-flex';
+  syncArtifactsBar();
   updateHintStrip();
   syncSearchPlaceholder();
   syncSortControls();
@@ -521,9 +551,40 @@ function renderBatchBar() {
 }
 
 const MAX_QL_FIND_MARKS = 1000;
+const MAX_QL_LINENUM_LINES = 5000;
 
-function renderQuickLookText(container, preview, item, seq, { forcePlain = false, sessionSeq = seq } = {}) {
-  if (!forcePlain && isMarkdownQuickLookItem(item)) {
+function formatEncodingLabel(enc) {
+  switch (enc) {
+    case 'utf-8-bom': return 'UTF-8 BOM';
+    case 'utf-8': return 'UTF-8';
+    case 'gb18030': return 'GB18030';
+    case 'utf-16le': return 'UTF-16LE';
+    case 'utf-16be': return 'UTF-16BE';
+    default: return enc ? String(enc).toUpperCase() : 'UTF-8';
+  }
+}
+
+function renderQuickLookText(
+  container,
+  preview,
+  item,
+  seq,
+  { forcePlain = false, sessionSeq = seq, requestedEncoding = 'auto', onReload = null } = {}
+) {
+  const triggerReload = (opts) => {
+    if (typeof onReload === 'function') {
+      onReload(opts);
+    } else {
+      reloadQuickLookText(item, opts, sessionSeq);
+    }
+  };
+  const isTailMode = preview.mode === 'tail';
+  if (
+    !forcePlain &&
+    !isTailMode &&
+    requestedEncoding === 'auto' &&
+    isMarkdownQuickLookItem(item)
+  ) {
     renderMarkdownQuickLook(container, preview, item, seq, sessionSeq);
     return;
   }
@@ -531,10 +592,6 @@ function renderQuickLookText(container, preview, item, seq, { forcePlain = false
   const pre = document.createElement('pre');
   pre.className = 'ql-code ql-content-enter';
   const code = document.createElement('code');
-  const setPlainCodeText = () => {
-    code.replaceChildren(document.createTextNode(rawText || (preview.truncated ? '' : '（空文件）')));
-  };
-  setPlainCodeText();
   pre.appendChild(code);
 
   const hasTextContent = Boolean(rawText);
@@ -556,6 +613,14 @@ function renderQuickLookText(container, preview, item, seq, { forcePlain = false
   let findMarks = [];
   let findIndex = -1;
   let findTotal = 0;
+
+  const lineNumBtn = document.createElement('button');
+  lineNumBtn.type = 'button';
+  lineNumBtn.className = 'pill-btn toggle-btn ql-linenum-btn';
+  lineNumBtn.textContent = '行号';
+  lineNumBtn.setAttribute('aria-pressed', String(Boolean(state.qlShowLineNumbers)));
+  lineNumBtn.classList.toggle('active', Boolean(state.qlShowLineNumbers));
+  lineNumBtn.title = isTailMode && preview.truncatedStart ? '显示相对行号（末尾预览）' : '显示/隐藏行号';
 
   const wrapBtn = document.createElement('button');
   wrapBtn.type = 'button';
@@ -637,27 +702,24 @@ function renderQuickLookText(container, preview, item, seq, { forcePlain = false
     }
   };
 
-  const applyFind = (nextQuery, { keepIndex = false, scroll = true } = {}) => {
-    findQuery = String(nextQuery || '');
-    findMarks = [];
-    findTotal = 0;
-    if (!findQuery) {
-      findIndex = -1;
-      setPlainCodeText();
-      syncFindUi();
+  const buildFindRegex = (query) => {
+    const escapedQuery = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    try {
+      return new RegExp(escapedQuery, 'giu');
+    } catch {
+      return new RegExp(escapedQuery, 'gi');
+    }
+  };
+
+  const appendHighlightedSegment = (targetNode, textSeg, re) => {
+    if (!re || !textSeg) {
+      targetNode.appendChild(document.createTextNode(textSeg));
       return;
     }
-    const escapedQuery = findQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    let re = null;
-    try {
-      re = new RegExp(escapedQuery, 'giu');
-    } catch {
-      re = new RegExp(escapedQuery, 'gi');
-    }
-    const frag = document.createDocumentFragment();
+    re.lastIndex = 0;
     let lastEnd = 0;
     let match;
-    while ((match = re.exec(rawText)) !== null) {
+    while ((match = re.exec(textSeg)) !== null) {
       if (match[0].length === 0) {
         re.lastIndex += 1;
         continue;
@@ -666,30 +728,90 @@ function renderQuickLookText(container, preview, item, seq, { forcePlain = false
       const end = hit + match[0].length;
       if (findMarks.length < MAX_QL_FIND_MARKS) {
         if (hit > lastEnd) {
-          frag.appendChild(document.createTextNode(rawText.slice(lastEnd, hit)));
+          targetNode.appendChild(document.createTextNode(textSeg.slice(lastEnd, hit)));
         }
         const mark = document.createElement('mark');
         mark.className = 'ql-find-hit';
-        mark.textContent = rawText.slice(hit, end);
-        frag.appendChild(mark);
+        mark.textContent = textSeg.slice(hit, end);
+        targetNode.appendChild(mark);
         findMarks.push(mark);
         lastEnd = end;
       }
       findTotal += 1;
     }
-    if (lastEnd < rawText.length) {
-      frag.appendChild(document.createTextNode(rawText.slice(lastEnd)));
+    if (lastEnd < textSeg.length) {
+      targetNode.appendChild(document.createTextNode(textSeg.slice(lastEnd)));
     }
-    code.replaceChildren(frag);
-    if (findMarks.length === 0) {
+  };
+
+  const renderCodeContent = ({ keepIndex = false, scroll = false } = {}) => {
+    findMarks = [];
+    findTotal = 0;
+    const displayText = rawText || (preview.truncated ? '' : '（空文件）');
+    const re = findQuery && rawText ? buildFindRegex(findQuery) : null;
+    const useLineNums = Boolean(state.qlShowLineNumbers) && Boolean(rawText);
+    if (useLineNums) {
+      const lines = rawText.split('\n');
+      if (lines.length <= MAX_QL_LINENUM_LINES) {
+        pre.classList.add('has-line-numbers');
+        const lnPrefix = isTailMode && preview.truncatedStart ? '~' : '';
+        const digits = Math.max(2, String(lines.length).length + lnPrefix.length);
+        pre.style.setProperty('--ql-ln-ch', `${digits}ch`);
+        const frag = document.createDocumentFragment();
+        for (let idx = 0; idx < lines.length; idx += 1) {
+          const lineSpan = document.createElement('span');
+          lineSpan.className = 'ql-code-line';
+          lineSpan.dataset.ln = `${lnPrefix}${idx + 1}`;
+          appendHighlightedSegment(lineSpan, lines[idx], re);
+          frag.appendChild(lineSpan);
+        }
+        code.replaceChildren(frag);
+      } else {
+        pre.classList.remove('has-line-numbers');
+        if (re) {
+          const frag = document.createDocumentFragment();
+          appendHighlightedSegment(frag, rawText, re);
+          code.replaceChildren(frag);
+        } else {
+          code.replaceChildren(document.createTextNode(displayText));
+        }
+      }
+    } else {
+      pre.classList.remove('has-line-numbers');
+      if (re) {
+        const frag = document.createDocumentFragment();
+        appendHighlightedSegment(frag, rawText, re);
+        code.replaceChildren(frag);
+      } else {
+        code.replaceChildren(document.createTextNode(displayText));
+      }
+    }
+    if (!findQuery || findMarks.length === 0) {
       findIndex = -1;
     } else if (keepIndex && findIndex >= 0 && findIndex < findMarks.length) {
-      // Preserve current match index on continuation appends.
+      // Preserve current match index on continuation appends or line-number toggle.
     } else {
       findIndex = 0;
     }
     syncFindUi({ scroll });
   };
+
+  const applyFind = (nextQuery, { keepIndex = false, scroll = true } = {}) => {
+    findQuery = String(nextQuery || '');
+    renderCodeContent({ keepIndex, scroll });
+  };
+
+  renderCodeContent({ scroll: false });
+
+  lineNumBtn.addEventListener('click', () => {
+    state.qlShowLineNumbers = !state.qlShowLineNumbers;
+    lineNumBtn.classList.toggle('active', state.qlShowLineNumbers);
+    lineNumBtn.setAttribute('aria-pressed', String(state.qlShowLineNumbers));
+    if (state.qlShowLineNumbers && rawText && rawText.split('\n').length > MAX_QL_LINENUM_LINES) {
+      showToast(`当前已加载超过 ${MAX_QL_LINENUM_LINES} 行，已自动关闭行号以保持流畅`);
+    }
+    renderCodeContent({ keepIndex: true, scroll: false });
+  });
 
   const stepFind = (delta) => {
     if (findMarks.length === 0) return;
@@ -718,105 +840,183 @@ function renderQuickLookText(container, preview, item, seq, { forcePlain = false
 
   const appendExtraText = (chunk) => {
     rawText += chunk;
-    if (findQuery) {
-      applyFind(findQuery, { keepIndex: true, scroll: false });
+    if (findQuery || state.qlShowLineNumbers) {
+      renderCodeContent({ keepIndex: true, scroll: false });
     } else {
       code.appendChild(document.createTextNode(chunk));
     }
   };
 
+  const makeEncodingSelect = () => {
+    if (!item || !item.path) return null;
+    const select = document.createElement('select');
+    select.className = 'ql-encoding-select';
+    select.setAttribute('aria-label', '文本编码');
+    select.title = '切换文本解码编码';
+    const detectedLabel = formatEncodingLabel(preview.encoding);
+    const opts = [
+      { value: 'auto', label: preview.encoding ? `自动 (${detectedLabel})` : '自动' },
+      { value: 'utf-8', label: 'UTF-8' },
+      { value: 'gb18030', label: 'GB18030' },
+      { value: 'utf-16le', label: 'UTF-16LE' },
+      { value: 'utf-16be', label: 'UTF-16BE' },
+    ];
+    for (const opt of opts) {
+      const o = document.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      select.appendChild(o);
+    }
+    select.value = requestedEncoding || 'auto';
+    select.addEventListener('change', () => {
+      const nextEncoding = select.value;
+      triggerReload({
+        mode: isTailMode ? 'tail' : 'head',
+        encoding: nextEncoding,
+        focusSelector: '.ql-encoding-select',
+        onError: () => {
+          select.value = requestedEncoding || 'auto';
+        },
+      });
+    });
+    return select;
+  };
+
   let cursor = preview.nextCursor;
-  if (preview.truncated && cursor && item) {
+  if (isTailMode || preview.truncated || hasTextContent) {
     const toolbar = document.createElement('div');
     toolbar.className = 'ql-text-toolbar';
-    const button = document.createElement('button');
-    button.className = 'pill-btn ql-text-next';
-    button.type = 'button';
-    button.textContent = '读取下一段';
     const status = document.createElement('span');
     status.className = 'ql-text-status';
     status.setAttribute('role', 'status');
-    let pending = false;
-    const formatProgress = (page) => page.nextCursor
-      ? `已读取 ${formatSize(page.bytesRead)} / ${formatSize(page.meta?.size)}`
-      : '已读到文件末尾';
-    status.textContent = formatProgress(preview);
-    toolbar.appendChild(button);
-    toolbar.appendChild(status);
-    toolbar.appendChild(wrapBtn);
-    toolbar.appendChild(findGroup);
-    if (hasTextContent) toolbar.appendChild(makeCopyBtn());
-    container.appendChild(toolbar);
-    button.addEventListener('click', async () => {
-      if (!cursor || pending) return;
-      pending = true;
-      button.setAttribute('aria-disabled', 'true');
-      status.textContent = '正在读取下一段…';
-      const isCurrent = () => sessionSeq === quickLookSessionSeq && state.quickLookItem === item && isQuickLookActive();
-      try {
-        const res = await rpc.callServerTool('preview_file_content', { path: item.path, cursor });
-        if (!isCurrent()) return;
-        const page = res?.structuredContent?.preview;
-        if (page?.kind !== 'text' || typeof page.text !== 'string' || page.nextCursor === cursor) {
-          throw new Error(page?.reason || res?.content?.find((part) => part.type === 'text')?.text || '无法读取后续内容');
-        }
-        appendExtraText(page.text);
-        if (rawText && !toolbar.querySelector('.ql-text-copy')) {
-          toolbar.appendChild(makeCopyBtn());
-        }
-        cursor = page.nextCursor;
-        status.textContent = formatProgress(page);
-      } catch (err) {
-        if (!isCurrent()) return;
-        status.textContent = `读取失败：${err.message}`;
-      } finally {
-        pending = false;
-        if (isCurrent()) {
-          if (cursor) {
-            button.removeAttribute('aria-disabled');
-          } else {
-            const wasFocused = document.activeElement === button;
-            button.style.display = 'none';
-            button.disabled = true;
-            if ((wasFocused || isFocusLost()) && isQuickLookActive()) {
-              const copyBtnEl = toolbar.querySelector('.ql-text-copy');
-              if (!focusIfAvailable(copyBtnEl)) {
-                focusIfAvailable(getQuickLookFocusHost());
+
+    if (isTailMode) {
+      if (item && item.path) {
+        const headBtn = document.createElement('button');
+        headBtn.className = 'pill-btn ql-text-head';
+        headBtn.type = 'button';
+        headBtn.textContent = '从头查看';
+        headBtn.title = '切换回文件开头分段浏览';
+        headBtn.addEventListener('click', () => {
+          triggerReload({
+            mode: 'head',
+            encoding: requestedEncoding,
+            focusSelector: '.ql-text-tail',
+          });
+        });
+        toolbar.appendChild(headBtn);
+      }
+      status.textContent = preview.truncatedStart
+        ? `末尾 ${formatSize(preview.bytesRead)} / ${formatSize(preview.meta?.size)}`
+        : (typeof preview.lineCount === 'number' && preview.lineCount > 0 ? `共 ${preview.lineCount} 行` : '已读到文件末尾');
+      toolbar.appendChild(status);
+    } else if (preview.truncated && cursor && item) {
+      const button = document.createElement('button');
+      button.className = 'pill-btn ql-text-next';
+      button.type = 'button';
+      button.textContent = '读取下一段';
+      const tailBtn = document.createElement('button');
+      tailBtn.className = 'pill-btn ql-text-tail';
+      tailBtn.type = 'button';
+      tailBtn.textContent = '跳至末尾';
+      tailBtn.title = '直接定位并查看文件最后 128 KB（适合大日志）';
+      tailBtn.addEventListener('click', () => {
+        triggerReload({
+          mode: 'tail',
+          encoding: requestedEncoding,
+          focusSelector: '.ql-text-head',
+        });
+      });
+      let pending = false;
+      const formatProgress = (page) => page.nextCursor
+        ? `已读取 ${formatSize(page.bytesRead)} / ${formatSize(page.meta?.size)}`
+        : '已读到文件末尾';
+      status.textContent = formatProgress(preview);
+      toolbar.appendChild(button);
+      toolbar.appendChild(tailBtn);
+      toolbar.appendChild(status);
+      button.addEventListener('click', async () => {
+        if (!cursor || pending) return;
+        pending = true;
+        button.setAttribute('aria-disabled', 'true');
+        status.textContent = '正在读取下一段…';
+        const isCurrent = () =>
+          sessionSeq === quickLookSessionSeq &&
+          seq === quickLookReqSeq &&
+          state.quickLookItem === item &&
+          isQuickLookActive() &&
+          toolbar.isConnected !== false;
+        try {
+          const res = await rpc.callServerTool('preview_file_content', { path: item.path, cursor });
+          if (!isCurrent()) return;
+          const page = res?.structuredContent?.preview;
+          if (page?.kind !== 'text' || typeof page.text !== 'string' || page.nextCursor === cursor) {
+            throw new Error(page?.reason || res?.content?.find((part) => part.type === 'text')?.text || '无法读取后续内容');
+          }
+          appendExtraText(page.text);
+          if (rawText && !toolbar.querySelector('.ql-text-copy')) {
+            toolbar.appendChild(makeCopyBtn());
+          }
+          cursor = page.nextCursor;
+          status.textContent = formatProgress(page);
+        } catch (err) {
+          if (!isCurrent()) return;
+          status.textContent = `读取失败：${err.message}`;
+        } finally {
+          pending = false;
+          if (isCurrent()) {
+            if (cursor) {
+              button.removeAttribute('aria-disabled');
+            } else {
+              const wasFocused = document.activeElement === button;
+              button.style.display = 'none';
+              button.disabled = true;
+              tailBtn.style.display = 'none';
+              tailBtn.disabled = true;
+              if ((wasFocused || isFocusLost()) && isQuickLookActive()) {
+                const copyBtnEl = toolbar.querySelector('.ql-text-copy');
+                if (!focusIfAvailable(copyBtnEl)) {
+                  focusIfAvailable(getQuickLookFocusHost());
+                }
               }
             }
           }
         }
+      });
+    } else if (preview.truncated) {
+      if (item && item.path) {
+        const tailBtn = document.createElement('button');
+        tailBtn.className = 'pill-btn ql-text-tail';
+        tailBtn.type = 'button';
+        tailBtn.textContent = '跳至末尾';
+        tailBtn.addEventListener('click', () => {
+          triggerReload({
+            mode: 'tail',
+            encoding: requestedEncoding,
+            focusSelector: '.ql-text-head',
+          });
+        });
+        toolbar.appendChild(tailBtn);
       }
-    });
-  } else if (preview.truncated) {
-    const toolbar = document.createElement('div');
-    toolbar.className = 'ql-text-toolbar';
-    const status = document.createElement('span');
-    status.className = 'ql-text-status';
-    status.textContent = `文件较大（${formatSize(preview.meta?.size)}），仅预览前 128 KB（约 ${preview.lineCount} 行）`;
-    toolbar.appendChild(status);
-    toolbar.appendChild(wrapBtn);
-    toolbar.appendChild(findGroup);
-    if (hasTextContent) toolbar.appendChild(makeCopyBtn());
-    container.appendChild(toolbar);
-  } else if (hasTextContent) {
-    const toolbar = document.createElement('div');
-    toolbar.className = 'ql-text-toolbar';
-    if (typeof preview.lineCount === 'number' && preview.lineCount > 0) {
-      const status = document.createElement('span');
-      status.className = 'ql-text-status';
+      status.textContent = `文件较大（${formatSize(preview.meta?.size)}），仅预览前 128 KB（约 ${preview.lineCount} 行）`;
+      toolbar.appendChild(status);
+    } else if (typeof preview.lineCount === 'number' && preview.lineCount > 0) {
       status.textContent = `共 ${preview.lineCount} 行`;
       toolbar.appendChild(status);
     }
+
+    const encSelect = makeEncodingSelect();
+    if (encSelect) toolbar.appendChild(encSelect);
+    toolbar.appendChild(lineNumBtn);
     toolbar.appendChild(wrapBtn);
     toolbar.appendChild(findGroup);
-    toolbar.appendChild(makeCopyBtn());
+    if (hasTextContent) toolbar.appendChild(makeCopyBtn());
     container.appendChild(toolbar);
   }
   container.appendChild(pre);
 }
 
-function renderQuickLookBody(preview, item, seq, sessionSeq = seq) {
+function renderQuickLookBody(preview, item, seq, sessionSeq = seq, { requestedEncoding = 'auto' } = {}) {
   const meta = preview.meta || {};
   setQuickLookHeader(
     meta.name || meta.path || '快速预览',
@@ -838,7 +1038,7 @@ function renderQuickLookBody(preview, item, seq, sessionSeq = seq) {
     activeQuickLookZoomPan = mounted.controller;
     mountedImg = mounted.img;
   } else if (preview.kind === 'text') {
-    renderQuickLookText(el.qlBody, preview, item, seq, { sessionSeq });
+    renderQuickLookText(el.qlBody, preview, item, seq, { sessionSeq, requestedEncoding });
   } else {
     const info = document.createElement('div');
     info.className = 'ql-placeholder ql-content-enter';
@@ -899,7 +1099,9 @@ function createBrowserRow(item, isDirMode, { eagerActions = true, isGridView = f
     (isGridView ? ' is-grid-tile' : '');
   if (isCurrent) row.setAttribute('aria-current', 'true');
   row.dataset.path = item.path;
-  row.title = `${item.path}\n右键打开快捷菜单 · Space 快速预览`;
+  row.title = item.summary
+    ? `${item.summary}\n${item.path}\n右键打开快捷菜单 · Space 快速预览`
+    : `${item.path}\n右键打开快捷菜单 · Space 快速预览`;
 
   const icon = document.createElement('div');
   icon.className = 'file-icon ui-icon';
@@ -978,7 +1180,7 @@ function createBrowserRow(item, isDirMode, { eagerActions = true, isGridView = f
   } else {
     const nameSpan = document.createElement('span');
     nameSpan.className = 'file-name';
-    nameSpan.textContent = item.name;
+    nameSpan.textContent = !isDirMode && item.title ? item.title : item.name;
     nameLine.appendChild(nameSpan);
   }
 
@@ -993,9 +1195,16 @@ function createBrowserRow(item, isDirMode, { eagerActions = true, isGridView = f
   if (!isDirMode) {
     const sub = document.createElement('div');
     sub.className = 'file-sub';
-    const convShort = typeof item.conversationId === 'string' ? item.conversationId.slice(0, 8) : '';
+    const convLabel =
+      item.conversationTitle ||
+      (typeof item.conversationId === 'string' ? item.conversationId.slice(0, 8) : '');
     const relPath = item.relativePath || item.name || '';
-    sub.textContent = convShort ? `${convShort} · ${relPath}` : relPath;
+    if (state.artifactGroupByConv) {
+      sub.textContent = item.summary ? `${relPath} · ${item.summary}` : relPath;
+    } else {
+      sub.textContent = convLabel ? `${convLabel} · ${relPath}` : relPath;
+    }
+    if (item.summary) sub.title = item.summary;
     main.appendChild(sub);
   } else if (item.relativePath && item.relativePath !== item.name) {
     const sub = document.createElement('div');
@@ -1042,14 +1251,23 @@ function renderList() {
   ctxMenu.close();
   const container = el.listContainer;
   const prevScrollTop = typeof container.scrollTop === 'number' ? container.scrollTop : 0;
+  const activeGroupHeader =
+    document.activeElement &&
+    typeof document.activeElement.closest === 'function' &&
+    container.contains(document.activeElement)
+      ? document.activeElement.closest('.artifact-group-header')
+      : null;
+  const focusedArtifactConvId = activeGroupHeader?.dataset?.convId || null;
   const listFocusSnapshot = captureListFocus(container, '.file-row');
 
   const isDirMode = state.mode === 'directory';
   const isGridView = isDirMode && state.prefs.browserViewMode === 'grid';
   container.classList.toggle('is-grid-view', isGridView);
+  syncArtifactsBar();
+  const filteredArtifacts = isDirMode ? null : getFilteredArtifacts();
   const items = getCurrentItems();
 
-  const countScope = `${state.mode}:${isDirMode ? normalizeUiPath(state.currentPath) : 'artifacts'}`;
+  const countScope = `${state.mode}:${isDirMode ? normalizeUiPath(state.currentPath) : `artifacts:${state.artifactCategory}`}`;
   if (isDirMode) {
     const recPrefix = state.lastSearchRecursive ? '含子目录 · ' : '';
     const timeoutSuffix = state.lastSearchTimedOut ? '（已达 2s 上限）' : '';
@@ -1057,7 +1275,11 @@ function renderList() {
       ? `${recPrefix}显示前 ${items.length} / ${state.totalCount} 项${timeoutSuffix}`
       : `${recPrefix}${items.length} 项${timeoutSuffix}`;
   } else {
-    el.countText.textContent = `${items.length} 个最近产出`;
+    const totalAll = state.artifacts.length;
+    el.countText.textContent =
+      state.artifactCategory !== 'all' && filteredArtifacts.length !== totalAll
+        ? `${filteredArtifacts.length} / ${totalAll} 个最近产出`
+        : `${filteredArtifacts.length} 个最近产出`;
   }
   if (lastListCountScope === countScope && lastListCountValue !== null && lastListCountValue !== items.length) {
     pulseCount(el.countText, items.length - lastListCountValue);
@@ -1068,13 +1290,26 @@ function renderList() {
   renderBatchBar();
   updateHintStrip();
 
-  if (!items || items.length === 0) {
+  const emptyCheckList = isDirMode ? items : filteredArtifacts;
+  if (!emptyCheckList || emptyCheckList.length === 0) {
     resetBrowserListIndex();
     container.classList.remove('is-multi-select');
     const emptyActions = [];
     let msg;
     let emptyIcon = 'folder';
-    if (state.query) {
+    if (!isDirMode && state.artifactCategory !== 'all' && state.artifacts.length > 0) {
+      msg = '当前分类下暂无产出文件';
+      emptyIcon = 'file';
+      emptyActions.push({
+        label: '查看全部产出',
+        className: 'pill-btn',
+        onClick: () => {
+          state.artifactCategory = 'all';
+          pruneSelectionToCurrentItems();
+          renderList();
+        },
+      });
+    } else if (state.query) {
       msg = `没有匹配「${state.query}」的文件`;
       emptyIcon = 'search';
       emptyActions.push({
@@ -1132,7 +1367,7 @@ function renderList() {
   const currentKey = state.selectedPath ? normalizeUiPath(state.selectedPath) : null;
   const pendingThumbs = isGridView ? [] : null;
   const frag = document.createDocumentFragment();
-  for (const item of items) {
+  const appendItemRow = (item) => {
     const key = normalizeUiPath(item.path);
     itemByKey.set(key, item);
     const row = createBrowserRow(item, isDirMode, {
@@ -1144,6 +1379,51 @@ function renderList() {
     if (state.selectedPaths.has(key)) renderedSelectedKeys.add(key);
     if (currentKey && key === currentKey) renderedCurrentKey = key;
     frag.appendChild(row);
+  };
+  if (!isDirMode && state.artifactGroupByConv) {
+    const groups = groupArtifactsByConversation(filteredArtifacts);
+    for (const group of groups) {
+      const collapsed = state.collapsedArtifactGroups.has(group.id);
+      const header = document.createElement('button');
+      header.type = 'button';
+      header.className = 'artifact-group-header' + (collapsed ? ' is-collapsed' : '');
+      header.dataset.convId = group.id;
+      header.setAttribute('aria-expanded', String(!collapsed));
+      const arrow = document.createElement('span');
+      arrow.className = 'artifact-group-arrow ui-icon';
+      arrow.dataset.icon = 'chevron-d';
+      arrow.setAttribute('aria-hidden', 'true');
+      const titleEl = document.createElement('span');
+      titleEl.className = 'artifact-group-title';
+      titleEl.textContent = group.title;
+      titleEl.title = group.id && group.id !== '_unknown' ? `${group.title} (${group.id})` : group.title;
+      const countBadge = document.createElement('span');
+      countBadge.className = 'artifact-group-count';
+      countBadge.textContent = `${group.items.length}`;
+      const timeEl = document.createElement('span');
+      timeEl.className = 'artifact-group-time';
+      timeEl.textContent = formatTime(group.latestMtimeMs);
+      header.appendChild(arrow);
+      header.appendChild(titleEl);
+      header.appendChild(countBadge);
+      header.appendChild(timeEl);
+      header.addEventListener('click', () => {
+        if (state.collapsedArtifactGroups.has(group.id)) {
+          state.collapsedArtifactGroups.delete(group.id);
+        } else {
+          state.collapsedArtifactGroups.add(group.id);
+        }
+        pruneSelectionToCurrentItems();
+        renderList();
+        reportBrowserSize();
+      });
+      frag.appendChild(header);
+      if (!collapsed) {
+        for (const item of group.items) appendItemRow(item);
+      }
+    }
+  } else {
+    for (const item of items) appendItemRow(item);
   }
   container.replaceChildren(frag);
   container.classList.toggle('is-multi-select', state.selectedPaths.size > 1);
@@ -1180,7 +1460,14 @@ function renderList() {
     }
   }
 
-  if (listFocusSnapshot && !state.renamingPath && !isAnyModalOpen()) {
+  if (focusedArtifactConvId && !isDirMode && !isAnyModalOpen()) {
+    const nextHeader = Array.from(container.querySelectorAll('.artifact-group-header')).find(
+      (btn) => btn.dataset?.convId === focusedArtifactConvId
+    );
+    if (!focusIfAvailable(nextHeader)) {
+      focusIfAvailable(container);
+    }
+  } else if (listFocusSnapshot && !state.renamingPath && !isAnyModalOpen()) {
     restoreListFocus(container, listFocusSnapshot, {
       rowSelector: '.file-row',
       actionSelector: '.row-actions button',

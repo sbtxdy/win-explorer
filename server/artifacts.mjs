@@ -11,7 +11,137 @@ import {
 } from './paths.mjs';
 
 const ignoredDirectories = new Set(['node_modules', '__pycache__', '.git', '.system_generated']);
+const ARTIFACT_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.ico', '.avif']);
+const ARTIFACT_HTML_EXTS = new Set(['.html', '.htm']);
+const ARTIFACT_MD_EXTS = new Set(['.md', '.markdown']);
+const ARTIFACT_DOC_EXTS = new Set(['.md', '.markdown', '.txt', '.log', '.json', '.jsonl', '.csv', '.tsv', '.yaml', '.yml']);
+const MAX_METADATA_JSON_BYTES = 16 * 1024;
+const MAX_MD_HEAD_BYTES = 2048;
+const MAX_HTML_HEAD_BYTES = 4096;
 let conversationCache = null;
+
+function compactSingleLine(raw, maxLen) {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  return cleaned.length > maxLen ? `${cleaned.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…` : cleaned;
+}
+
+function stripMarkdownHeadingDecor(raw) {
+  return String(raw || '')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[`*_~]/g, '')
+    .trim();
+}
+
+function decodeBasicHtmlEntities(raw) {
+  return String(raw || '')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&nbsp;/gi, ' ');
+}
+
+export function classifyArtifactCategory(ext, relativePath = '') {
+  const relNorm = String(relativePath || '').replace(/\//g, '\\').toLowerCase();
+  if (relNorm.startsWith('scratch\\')) return 'scratch';
+  const extLow = String(ext || '').toLowerCase();
+  if (ARTIFACT_HTML_EXTS.has(extLow)) return 'html';
+  if (ARTIFACT_IMAGE_EXTS.has(extLow)) return 'image';
+  if (ARTIFACT_DOC_EXTS.has(extLow)) return 'doc';
+  return 'other';
+}
+
+async function readFileHeadUtf8(filePath, maxBytes) {
+  let fh = null;
+  try {
+    fh = await fs.promises.open(filePath, 'r');
+    const buf = Buffer.allocUnsafe(maxBytes);
+    const { bytesRead } = await fh.read(buf, 0, maxBytes, 0);
+    return buf.subarray(0, bytesRead).toString('utf8');
+  } catch {
+    return '';
+  } finally {
+    if (fh) {
+      await fh.close().catch(() => {});
+    }
+  }
+}
+
+function extractMarkdownH1(headText) {
+  if (!headText) return '';
+  const lines = headText.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
+  let i = 0;
+  if (lines[0]?.trim() === '---') {
+    for (let j = 1; j < Math.min(lines.length, 40); j += 1) {
+      if (lines[j].trim() === '---' || lines[j].trim() === '...') {
+        i = j + 1;
+        break;
+      }
+    }
+  }
+  for (; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+    const m = /^#\s+(.+?)\s*#*\s*$/.exec(trimmed);
+    if (m) return compactSingleLine(stripMarkdownHeadingDecor(m[1]), 80);
+  }
+  return '';
+}
+
+function extractHtmlTitle(headText) {
+  if (!headText) return '';
+  const m = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(headText);
+  if (!m) return '';
+  return compactSingleLine(decodeBasicHtmlEntities(m[1]), 80);
+}
+
+async function readArtifactSemantics(item) {
+  const category = classifyArtifactCategory(item.ext, item.relativePath);
+  let summary = '';
+  let artifactType = '';
+  let title = '';
+
+  const metaPath = `${item.path}.metadata.json`;
+  const [metaText, docTitle] = await Promise.all([
+    readFileHeadUtf8(metaPath, MAX_METADATA_JSON_BYTES),
+    ARTIFACT_MD_EXTS.has(item.ext)
+      ? readFileHeadUtf8(item.path, MAX_MD_HEAD_BYTES).then(extractMarkdownH1)
+      : ARTIFACT_HTML_EXTS.has(item.ext)
+        ? readFileHeadUtf8(item.path, MAX_HTML_HEAD_BYTES).then(extractHtmlTitle)
+        : Promise.resolve(''),
+  ]);
+
+  if (docTitle) {
+    title = docTitle;
+  }
+  if (metaText) {
+    try {
+      const parsed = JSON.parse(metaText);
+      const rawSummary = parsed?.Summary ?? parsed?.summary ?? '';
+      const rawType = parsed?.ArtifactType ?? parsed?.artifactType ?? '';
+      if (typeof rawSummary === 'string') {
+        summary = compactSingleLine(rawSummary, 140);
+      }
+      if (typeof rawType === 'string') {
+        artifactType = rawType.trim().slice(0, 64);
+      }
+    } catch {
+      // Ignore truncated or malformed sidecar metadata files.
+    }
+  }
+
+  return {
+    ...item,
+    artifactCategory: category,
+    ...(title ? { title } : {}),
+    ...(summary ? { summary } : {}),
+    ...(artifactType ? { artifactType } : {}),
+  };
+}
 
 async function latestTopLevelChange(dir) {
   let latest = 0;
@@ -110,7 +240,7 @@ export async function collectRecentArtifacts({
 } = {}) {
   const brainDir = normalizePathValue(brainDirOverride || getBrainDir());
   if (!(await isDirectoryPathAsync(brainDir))) {
-    return { brainDir, items: [], totalConversations: 0 };
+    return { brainDir, items: [], conversations: [], totalConversations: 0 };
   }
 
   const normalizedQuery = query.trim().toLowerCase();
@@ -132,7 +262,7 @@ export async function collectRecentArtifacts({
   try {
     allConvDirs = await listConversations(brainDir, forceRefresh, refineCap);
   } catch {
-    return { brainDir, items: [], totalConversations: 0 };
+    return { brainDir, items: [], conversations: [], totalConversations: 0 };
   }
 
   const totalConversations = allConvDirs.length;
@@ -206,9 +336,58 @@ export async function collectRecentArtifacts({
 
   const items = statted.filter(Boolean);
   items.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const topItems = items.slice(0, limit);
+  const enriched = await mapWithConcurrency(topItems, 12, readArtifactSemantics);
+
+  // Aggregate per-conversation semantic titles (doc > non-scratch other > scratch > short ID).
+  const convMap = new Map();
+  for (const item of enriched) {
+    const cid = item.conversationId || '';
+    if (!cid) continue;
+    let group = convMap.get(cid);
+    if (!group) {
+      group = {
+        id: cid,
+        docTitle: '',
+        otherTitle: '',
+        scratchTitle: '',
+        count: 0,
+        latestMtimeMs: item.mtimeMs || 0,
+      };
+      convMap.set(cid, group);
+    }
+    group.count += 1;
+    if ((item.mtimeMs || 0) > group.latestMtimeMs) {
+      group.latestMtimeMs = item.mtimeMs || 0;
+    }
+    if (item.title) {
+      if (item.artifactCategory === 'doc' && !group.docTitle) {
+        group.docTitle = item.title;
+      } else if (item.artifactCategory !== 'scratch' && !group.otherTitle) {
+        group.otherTitle = item.title;
+      } else if (!group.scratchTitle) {
+        group.scratchTitle = item.title;
+      }
+    }
+  }
+  const conversations = Array.from(convMap.values())
+    .map((group) => ({
+      id: group.id,
+      title: group.docTitle || group.otherTitle || group.scratchTitle || group.id.slice(0, 8),
+      count: group.count,
+      latestMtimeMs: group.latestMtimeMs,
+    }))
+    .sort((a, b) => b.latestMtimeMs - a.latestMtimeMs);
+  const convTitleById = new Map(conversations.map((c) => [c.id, c.title]));
+  for (const item of enriched) {
+    const convTitle = convTitleById.get(item.conversationId);
+    if (convTitle) item.conversationTitle = convTitle;
+  }
+
   return {
     brainDir,
     totalConversations,
-    items: items.slice(0, limit),
+    conversations,
+    items: enriched,
   };
 }

@@ -1096,3 +1096,73 @@ test('injectHtmlPreviewHead and readHtmlPreview enforce CSP, theme shim, data-cl
   assert.match(symRes.error, /符号链接指向不支持的 HTML 预览格式/);
   assert.equal(secretOpened, 0);
 });
+
+test('readQuickLookPreview supports tail mode (UTF-8 newline alignment + UTF-16LE BOM) and explicit encoding overrides', async (t) => {
+  const tmpDir = useTempDir(t, 'win-explorer-tail-enc-');
+
+  // 1) Large multi-line UTF-8 log with Chinese text -> tail seeks to end & aligns cleanly to full line.
+  const logPath = path.join(tmpDir, 'app.log');
+  const logLines = Array.from({ length: 40 }, (_, i) => `[INFO ${String(i + 1).padStart(2, '0')}] 中文日志输出记录 line-${i + 1}`);
+  fs.writeFileSync(logPath, `${logLines.join('\n')}\n`, 'utf8');
+
+  const tailRes = await readQuickLookPreview(logPath, { maxBytes: 180, mode: 'tail' });
+  assert.equal(tailRes.ok, true);
+  assert.equal(tailRes.preview.kind, 'text');
+  assert.equal(tailRes.preview.mode, 'tail');
+  assert.equal(tailRes.preview.truncated, false);
+  assert.equal(tailRes.preview.truncatedStart, true);
+  assert.equal(tailRes.preview.nextCursor, null);
+  assert.equal(tailRes.preview.encoding, 'utf-8');
+  assert.ok(tailRes.preview.text.startsWith('[INFO '), 'tail preview should align to newline boundary without partial leading line');
+  assert.ok(tailRes.preview.text.includes('line-40'), 'tail preview must include the very last log line');
+
+  // 2) Large UTF-16LE BOM file in tail mode detects BOM at offset 0 and decodes trailing lines cleanly.
+  const u16BomPath = path.join(tmpDir, 'u16-bom.log');
+  const u16Lines = Array.from({ length: 30 }, (_, i) => `U16-LINE-${String(i + 1).padStart(2, '0')} 日志`);
+  fs.writeFileSync(
+    u16BomPath,
+    Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`${u16Lines.join('\n')}\n`, 'utf16le')])
+  );
+  const u16Tail = await readQuickLookPreview(u16BomPath, { maxBytes: 120, mode: 'tail' });
+  assert.equal(u16Tail.ok, true);
+  assert.equal(u16Tail.preview.kind, 'text');
+  assert.equal(u16Tail.preview.mode, 'tail');
+  assert.equal(u16Tail.preview.encoding, 'utf-16le');
+  assert.ok(u16Tail.preview.text.includes('U16-LINE-30 日志'));
+
+  // 3) BOM-less UTF-16LE file: auto detects NUL as binary, explicit encoding='utf-16le' decodes without eating first 2 bytes.
+  const u16NoBomPath = path.join(tmpDir, 'u16-nobom.txt');
+  fs.writeFileSync(u16NoBomPath, Buffer.from('Hello 世界\nLine2', 'utf16le'));
+  const autoBin = await readQuickLookPreview(u16NoBomPath);
+  assert.equal(autoBin.ok, true);
+  assert.equal(autoBin.preview.kind, 'binary');
+  const forcedU16 = await readQuickLookPreview(u16NoBomPath, { encoding: 'utf-16le' });
+  assert.equal(forcedU16.ok, true);
+  assert.equal(forcedU16.preview.kind, 'text');
+  assert.equal(forcedU16.preview.encoding, 'utf-16le');
+  assert.equal(forcedU16.preview.text, 'Hello 世界\nLine2');
+
+  // 4) GBK bytes: auto/gb18030 decodes Chinese, explicit encoding='utf-8' stays strict UTF-8 (lenient replacement) without switching.
+  const gbkPath = path.join(tmpDir, 'gbk.txt');
+  // GBK bytes for "中文测试"
+  fs.writeFileSync(gbkPath, Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0xb2, 0xe2, 0xca, 0xd4]));
+  const gbRes = await readQuickLookPreview(gbkPath, { encoding: 'gb18030' });
+  assert.equal(gbRes.ok, true);
+  assert.equal(gbRes.preview.encoding, 'gb18030');
+  assert.equal(gbRes.preview.text, '中文测试');
+  const strictUtf8 = await readQuickLookPreview(gbkPath, { encoding: 'utf-8' });
+  assert.equal(strictUtf8.ok, true);
+  assert.equal(strictUtf8.preview.encoding, 'utf-8');
+  assert.ok(strictUtf8.preview.text.includes('\uFFFD'));
+
+  // 5) Single-line GBK file without newlines in tail mode must NOT skip 0x81..0xBF lead bytes as UTF-8 continuations.
+  // GBK bytes for "一" = [0xD2, 0xBB], "中" = [0xD6, 0xD0], "阿" = [0xB0, 0xA2] (0xB0 matches 0x80..0xBF!).
+  const singleLineGbkPath = path.join(tmpDir, 'single-line-gbk.log');
+  const gbkUnit = Buffer.from([0xb0, 0xa2, 0xd6, 0xd0]); // "阿中" (4 bytes)
+  const gbkLong = Buffer.concat(Array.from({ length: 64 }, () => gbkUnit)); // 256 bytes, no \n
+  fs.writeFileSync(singleLineGbkPath, gbkLong);
+  const gbkTail = await readQuickLookPreview(singleLineGbkPath, { maxBytes: 128, mode: 'tail', encoding: 'gb18030' });
+  assert.equal(gbkTail.ok, true);
+  assert.equal(gbkTail.preview.encoding, 'gb18030');
+  assert.equal(gbkTail.preview.text, '阿中'.repeat(32));
+});

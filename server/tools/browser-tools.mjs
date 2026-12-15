@@ -512,6 +512,8 @@ async function handlePreviewFileContent(args, { shell }) {
     remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
     prefetchedMeta: check.meta,
     cursor: args.cursor,
+    mode: args.mode,
+    encoding: args.encoding,
   });
   if (!res.ok) return errorResult(res.error);
   return {
@@ -748,6 +750,12 @@ export const BROWSER_TOOLS = [
         properties: {
           path: { type: 'string' },
           cursor: { type: 'string', maxLength: 96, description: '续读时传入上一段返回的 nextCursor' },
+          mode: { type: 'string', enum: ['head', 'tail'], description: '文本预览位置（默认 head，大日志可传 tail 直达末尾）' },
+          encoding: {
+            type: 'string',
+            enum: ['auto', 'utf-8', 'gb18030', 'utf-16le', 'utf-16be'],
+            description: '手动指定文本解码编码（默认 auto 自动检测）',
+          },
         },
         required: ['path'],
       },

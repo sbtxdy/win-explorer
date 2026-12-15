@@ -384,6 +384,30 @@ function bindToolbarEvents() {
     setPrefsDrawerOpen(!el.prefsBar.classList.contains('open'));
   });
 
+  if (el.artifactsCats) {
+    el.artifactsCats.addEventListener('click', (e) => {
+      const btn = e.target && typeof e.target.closest === 'function'
+        ? e.target.closest('[data-artifact-cat]')
+        : null;
+      if (!btn || !el.artifactsCats.contains(btn)) return;
+      const nextCat = btn.dataset.artifactCat || 'all';
+      if (state.artifactCategory === nextCat) return;
+      state.artifactCategory = nextCat;
+      pruneSelectionToCurrentItems();
+      renderList();
+      reportBrowserSize();
+    });
+  }
+
+  if (el.btnArtifactsGroup) {
+    el.btnArtifactsGroup.addEventListener('click', () => {
+      state.artifactGroupByConv = !state.artifactGroupByConv;
+      pruneSelectionToCurrentItems();
+      renderList();
+      reportBrowserSize();
+    });
+  }
+
   let prefSaveSeq = 0;
   const prefLatestSeq = new Map();
 
