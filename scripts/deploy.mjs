@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PLUGIN_ROOT } from '../server/paths.mjs';
-import { buildAll, getSyncedVersion } from './build-ui.mjs';
+import { buildAll, getSyncedVersion, syncDistToInstalledPlugin } from './build-ui.mjs';
 import { RUNTIME_ENTRIES, diffRuntimeSync, getDefaultPluginDir, readPluginMeta } from './check-sync.mjs';
 import { runDoctor } from './doctor.mjs';
 
@@ -14,12 +14,14 @@ const __filename = fileURLToPath(import.meta.url);
 function parseCliArgs(argv) {
   let skipBuild = false;
   let runTests = false;
+  let uiOnly = false;
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--skip-build') skipBuild = true;
     else if (arg === '--test') runTests = true;
+    else if (arg === '--ui-only') uiOnly = true;
   }
-  return { skipBuild, runTests };
+  return { skipBuild, runTests, uiOnly };
 }
 
 const sharingErrors = new Set(['EPERM', 'EACCES', 'EBUSY']);
@@ -328,6 +330,7 @@ async function refreshAntigravityMcp(pluginName) {
 export async function deployPlugin({
   skipBuild = false,
   runTests = false,
+  uiOnly = false,
   skipPs = null,
   skipSmoke = false,
   destDirOverride = null,
@@ -360,6 +363,16 @@ export async function deployPlugin({
     throw new Error('Invalid plugin directory name');
   }
   const destDir = path.resolve(destDirOverride || getDefaultPluginDir(resolvedName));
+
+  if (uiOnly) {
+    const { files } = syncDistToInstalledPlugin({ rootDir: PLUGIN_ROOT, destDirOverride: destDir });
+    process.stdout.write(`[OK] Fast-synced ${files.length} UI artifact(s) for ${resolvedName} v${version} to ${destDir}\n`);
+    if (!destDirOverride) {
+      await refreshAntigravityMcp(resolvedName);
+    }
+    return { pluginName: resolvedName, version, destDir, uiOnly: true, files };
+  }
+
   const shouldSkipSmoke = Boolean(skipSmoke || typeof move === 'function');
   installRuntime(
     destDir,

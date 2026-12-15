@@ -17,6 +17,7 @@ jobs:
   check:
     name: Windows (Node ${{ matrix.node-version }})
     runs-on: windows-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:

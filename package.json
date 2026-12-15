@@ -28,14 +28,17 @@
   ],
   "scripts": {
     "build": "node scripts/build-ui.mjs",
+    "build:watch": "node scripts/build-ui.mjs --watch --sync-dist",
     "check:ui": "node scripts/build-ui.mjs --check",
     "check:sync": "node scripts/check-sync.mjs",
     "doctor": "node scripts/doctor.mjs",
     "test": "node scripts/run-tests.mjs",
     "test:fast": "node scripts/run-tests.mjs --fast",
+    "smoke": "node scripts/browser-smoke.mjs",
     "check": "node scripts/run-tests.mjs",
     "check:all": "node scripts/run-tests.mjs && node scripts/doctor.mjs --skip-ps",
     "deploy": "node scripts/deploy.mjs",
+    "deploy:ui": "node scripts/deploy.mjs --ui-only",
     "deploy:test": "node scripts/deploy.mjs --test"
   },
   "engines": {

@@ -3,7 +3,15 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { validateDomIds, validateSharedExports, validateAppToolCalls, validateUiSourceCoverage } from '../scripts/build-ui.mjs';
+import {
+  TARGETS,
+  syncDistToInstalledPlugin,
+  validateDomIds,
+  validateSharedExports,
+  validateAppToolCalls,
+  validateUiSourceCoverage,
+  watchUi,
+} from '../scripts/build-ui.mjs';
 import { diffRuntimeSync } from '../scripts/check-sync.mjs';
 import { activateStage, deployPlugin, smokeTestStagedServer } from '../scripts/deploy.mjs';
 import {
@@ -12,6 +20,7 @@ import {
   checkZeroExternalDependencies,
   runDoctor,
 } from '../scripts/doctor.mjs';
+import { DEFAULT_TEST_TIMEOUT_MS, parseTestArgs } from '../scripts/run-tests.mjs';
 import { PLUGIN_ROOT } from '../server/paths.mjs';
 import { TOOLS } from '../server/tools/index.mjs';
 import { useTempDir } from './helpers/fixtures.mjs';
@@ -418,4 +427,260 @@ test('smokeTestStagedServer verifies real staged MCP startup and catches missing
     () => smokeTestStagedServer(hangStage, { timeoutMs: 300 }),
     /timed out/
   );
+});
+
+test('syncDistToInstalledPlugin atomically copies dist/*.html and rejects unsafe destinations', (t) => {
+  const root = useTempDir(t, 'win-explorer-syncdist-');
+  const fakeRepo = path.join(root, 'repo');
+  const installed = path.join(root, 'installed');
+  fs.mkdirSync(path.join(fakeRepo, 'dist'), { recursive: true });
+  fs.writeFileSync(path.join(fakeRepo, 'plugin.json'), JSON.stringify({ name: 'win-explorer', version: '4.0.0' }), 'utf8');
+  fs.writeFileSync(path.join(fakeRepo, 'dist', 'inline.html'), '<html>inline-v2</html>\n', 'utf8');
+  fs.writeFileSync(path.join(fakeRepo, 'dist', 'app.html'), '<html>app-v2</html>\n', 'utf8');
+  fs.writeFileSync(path.join(fakeRepo, 'dist', 'question.html'), '<html>question-v2</html>\n', 'utf8');
+
+  // Missing destination dir is rejected.
+  assert.throws(
+    () => syncDistToInstalledPlugin({ rootDir: fakeRepo, destDirOverride: installed }),
+    /does not exist[\s\S]*npm run deploy/i
+  );
+
+  // Valid installed plugin dir without dist/ yet: creates dist/, copies HTMLs, leaves server/ untouched.
+  fs.mkdirSync(path.join(installed, 'server'), { recursive: true });
+  fs.writeFileSync(path.join(installed, 'plugin.json'), JSON.stringify({ name: 'win-explorer', version: '4.0.0' }), 'utf8');
+  fs.writeFileSync(path.join(installed, 'server', 'index.mjs'), '// untouched server\n', 'utf8');
+
+  const synced = syncDistToInstalledPlugin({ rootDir: fakeRepo, destDirOverride: installed });
+  assert.equal(synced.destDir, installed);
+  assert.deepEqual(
+    synced.files,
+    TARGETS.map((target) => target.outPath)
+  );
+  assert.equal(fs.readFileSync(path.join(installed, 'dist', 'inline.html'), 'utf8'), '<html>inline-v2</html>\n');
+  assert.equal(fs.readFileSync(path.join(installed, 'dist', 'app.html'), 'utf8'), '<html>app-v2</html>\n');
+  assert.equal(fs.readFileSync(path.join(installed, 'dist', 'question.html'), 'utf8'), '<html>question-v2</html>\n');
+  assert.equal(fs.readFileSync(path.join(installed, 'server', 'index.mjs'), 'utf8'), '// untouched server\n');
+
+  // Symlink / junction destination must be rejected.
+  const linkPath = path.join(root, 'linked-installed');
+  fs.symlinkSync(installed, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.throws(
+    () => syncDistToInstalledPlugin({ rootDir: fakeRepo, destDirOverride: linkPath }),
+    /symlink\/junction/i
+  );
+
+  // Non-matching plugin.json name must be rejected.
+  const wrongPlugin = path.join(root, 'other-plugin');
+  fs.mkdirSync(wrongPlugin, { recursive: true });
+  fs.writeFileSync(path.join(wrongPlugin, 'plugin.json'), JSON.stringify({ name: 'other-plugin', version: '1.0.0' }), 'utf8');
+  assert.throws(
+    () => syncDistToInstalledPlugin({ rootDir: fakeRepo, destDirOverride: wrongPlugin }),
+    /name mismatch/i
+  );
+
+  // Missing plugin.json must be rejected.
+  const emptyDir = path.join(root, 'empty-dir');
+  fs.mkdirSync(emptyDir, { recursive: true });
+  assert.throws(
+    () => syncDistToInstalledPlugin({ rootDir: fakeRepo, destDirOverride: emptyDir }),
+    /missing plugin\.json/i
+  );
+
+  // CLI rejects --check combined with --watch.
+  const cliRes = spawnSync(process.execPath, ['scripts/build-ui.mjs', '--check', '--watch'], {
+    cwd: PLUGIN_ROOT,
+    encoding: 'utf8',
+  });
+  assert.notEqual(cliRes.status, 0);
+  assert.match(cliRes.stderr, /--check cannot be combined with --watch/);
+});
+
+test('watchUi performs initial build, debounces edits, catches errors, and closes cleanly', async (t) => {
+  const root = useTempDir(t, 'win-explorer-watchui-');
+  const workspace = path.join(root, 'workspace');
+  const installed = path.join(root, 'installed');
+  fs.mkdirSync(path.join(workspace, 'ui', 'shared'), { recursive: true });
+  fs.mkdirSync(path.join(workspace, 'ui', 'mini'), { recursive: true });
+  fs.mkdirSync(installed, { recursive: true });
+
+  fs.writeFileSync(path.join(workspace, 'plugin.json'), JSON.stringify({ name: 'mini-explorer', version: '1.2.3' }), 'utf8');
+  fs.writeFileSync(path.join(workspace, 'package.json'), JSON.stringify({ name: 'mini-explorer', version: '1.2.3' }), 'utf8');
+  fs.writeFileSync(path.join(installed, 'plugin.json'), JSON.stringify({ name: 'mini-explorer', version: '1.2.3' }), 'utf8');
+
+  const templatePath = path.join(workspace, 'ui', 'mini', 'template.html');
+  fs.writeFileSync(
+    templatePath,
+    '<!DOCTYPE html><html><head><style>/*__SHARED_CSS__*//*__PAGE_CSS__*/</style></head><body><div id="root">v1 __APP_VERSION__</div><script>/*__SHARED_JS__*/\n/*__PAGE_JS__*/</script></body></html>\n',
+    'utf8'
+  );
+  fs.writeFileSync(path.join(workspace, 'ui', 'shared', 'theme.css'), 'body { color: black; }\n', 'utf8');
+  fs.writeFileSync(path.join(workspace, 'ui', 'mini', 'mini.css'), '#root { margin: 0; }\n', 'utf8');
+  fs.writeFileSync(path.join(workspace, 'ui', 'shared', 'shared.js'), 'window.WinExplorerMini = { ping() { return 1; } };\n', 'utf8');
+  fs.writeFileSync(path.join(workspace, 'ui', 'mini', 'page.js'), 'const el = document.getElementById("root"); void el;\n', 'utf8');
+
+  const miniTargets = [
+    {
+      name: 'mini',
+      outPath: 'dist/mini.html',
+      template: 'ui/mini/template.html',
+      sharedCss: ['ui/shared/theme.css'],
+      pageCss: 'ui/mini/mini.css',
+      sharedScripts: ['ui/shared/shared.js'],
+      pageScripts: ['ui/mini/page.js'],
+    },
+  ];
+
+  const builds = [];
+  const errors = [];
+  let waitBuildResolve = null;
+  let waitErrorResolve = null;
+
+  const handle = watchUi({
+    rootDir: workspace,
+    minify: true,
+    syncDist: true,
+    destDirOverride: installed,
+    debounceMs: 40,
+    targets: miniTargets,
+    onBuild: (info) => {
+      builds.push(info);
+      if (waitBuildResolve) {
+        const resolve = waitBuildResolve;
+        waitBuildResolve = null;
+        resolve(info);
+      }
+    },
+    onError: (err, meta) => {
+      errors.push({ err, meta });
+      if (waitErrorResolve) {
+        const resolve = waitErrorResolve;
+        waitErrorResolve = null;
+        resolve({ err, meta });
+      }
+    },
+  });
+  t.after(() => handle.close());
+
+  assert.equal(builds.length, 1);
+  assert.equal(builds[0].reason, 'initial');
+  assert.equal(builds[0].synced?.destDir, installed);
+  assert.match(fs.readFileSync(path.join(installed, 'dist', 'mini.html'), 'utf8'), /v1 1\.2\.3/);
+
+  // Trigger a rebuild by editing template.html.
+  const nextBuild = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Timed out waiting for watchUi rebuild')), 3000);
+    waitBuildResolve = (info) => {
+      clearTimeout(timer);
+      resolve(info);
+    };
+  });
+  fs.writeFileSync(
+    templatePath,
+    '<!DOCTYPE html><html><head><style>/*__SHARED_CSS__*//*__PAGE_CSS__*/</style></head><body><div id="root">v2 __APP_VERSION__</div><script>/*__SHARED_JS__*/\n/*__PAGE_JS__*/</script></body></html>\n',
+    'utf8'
+  );
+  await nextBuild;
+  assert.equal(builds.length, 2);
+  assert.match(fs.readFileSync(path.join(installed, 'dist', 'mini.html'), 'utf8'), /v2 1\.2\.3/);
+
+  // Trigger a build error (missing DOM id) and verify watcher catches it without crashing.
+  const nextError = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Timed out waiting for watchUi error callback')), 3000);
+    waitErrorResolve = (info) => {
+      clearTimeout(timer);
+      resolve(info);
+    };
+  });
+  fs.writeFileSync(
+    templatePath,
+    '<!DOCTYPE html><html><head><style>/*__SHARED_CSS__*//*__PAGE_CSS__*/</style></head><body><div id="renamed">v3 __APP_VERSION__</div><script>/*__SHARED_JS__*/\n/*__PAGE_JS__*/</script></body></html>\n',
+    'utf8'
+  );
+  const errEvent = await nextError;
+  assert.match(errEvent.err.message, /missing DOM id "#root"/);
+  assert.equal(errors.length, 1);
+
+  // Closing twice is safe and leaves zero active handles.
+  handle.close();
+  handle.close();
+});
+
+test('deployPlugin with uiOnly fast-syncs dist/*.html without touching server files and rejects uninstalled dir', async (t) => {
+  const root = useTempDir(t, 'win-explorer-deploy-ui-');
+  const missingDest = path.join(root, 'not-installed-yet');
+
+  await assert.rejects(
+    deployPlugin({ uiOnly: true, skipBuild: true, destDirOverride: missingDest }),
+    /does not exist[\s\S]*npm run deploy/i
+  );
+
+  const installedDest = path.join(root, 'installed-plugin');
+  fs.mkdirSync(path.join(installedDest, 'server'), { recursive: true });
+  fs.writeFileSync(path.join(installedDest, 'plugin.json'), JSON.stringify({ name: 'win-explorer', version: '4.0.0' }), 'utf8');
+  fs.writeFileSync(path.join(installedDest, 'server', 'custom-marker.mjs'), 'export const kept = true;\n', 'utf8');
+
+  const res = await deployPlugin({
+    uiOnly: true,
+    skipBuild: true,
+    destDirOverride: installedDest,
+  });
+
+  assert.equal(res.uiOnly, true);
+  assert.equal(res.pluginName, 'win-explorer');
+  assert.equal(res.destDir, installedDest);
+  assert.deepEqual(
+    res.files,
+    TARGETS.map((target) => target.outPath)
+  );
+  assert.equal(
+    fs.readFileSync(path.join(installedDest, 'server', 'custom-marker.mjs'), 'utf8'),
+    'export const kept = true;\n'
+  );
+  for (const target of TARGETS) {
+    assert.equal(
+      fs.readFileSync(path.join(installedDest, target.outPath), 'utf8'),
+      fs.readFileSync(path.join(PLUGIN_ROOT, target.outPath), 'utf8')
+    );
+  }
+});
+
+test('parseTestArgs parses --fast, --skip-build, --grep, --timeout, and positional filters', () => {
+  assert.deepEqual(parseTestArgs([]), {
+    fast: false,
+    skipBuild: false,
+    grep: null,
+    timeoutMs: DEFAULT_TEST_TIMEOUT_MS,
+    filters: [],
+  });
+
+  assert.deepEqual(parseTestArgs(['--fast', 'ui-question', '--grep', 'draft', '--timeout', '30000']), {
+    fast: true,
+    skipBuild: false,
+    grep: 'draft',
+    timeoutMs: 30000,
+    filters: ['ui-question'],
+  });
+
+  assert.deepEqual(parseTestArgs(['--skip-build', '--grep=bar baz', '--timeout=45000', 'scripts', 'git']), {
+    fast: false,
+    skipBuild: true,
+    grep: 'bar baz',
+    timeoutMs: 45000,
+    filters: ['scripts', 'git'],
+  });
+
+  assert.deepEqual(parseTestArgs(['--fast', '--', 'paths', '--not-a-flag']), {
+    fast: true,
+    skipBuild: false,
+    grep: null,
+    timeoutMs: DEFAULT_TEST_TIMEOUT_MS,
+    filters: ['paths', '--not-a-flag'],
+  });
+
+  assert.throws(() => parseTestArgs(['--grep']), /--grep requires/);
+  assert.throws(() => parseTestArgs(['--grep=']), /--grep requires/);
+  assert.throws(() => parseTestArgs(['--timeout', '0']), /positive integer/);
+  assert.throws(() => parseTestArgs(['--timeout=-5']), /positive integer/);
+  assert.throws(() => parseTestArgs(['--timeout=abc']), /positive integer/);
+  assert.throws(() => parseTestArgs(['--unknown-flag']), /Unknown option/);
 });

@@ -4,6 +4,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { TOOLS } from '../server/tools/index.mjs';
 import { fileURLToPath } from 'node:url';
+import { getDefaultPluginDir, readPluginMeta } from './check-sync.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1128,12 +1129,228 @@ export function buildAll({ checkOnly = false, minify = true, rootDir = ROOT, tar
   return results;
 }
 
+const SYNC_RETRY_ERRORS = new Set(['EBUSY', 'EPERM', 'EACCES']);
+const SYNC_RETRY_DELAYS_MS = [20, 40, 80, 160, 320];
+
+function sleepSync(ms) {
+  const wait = new Int32Array(new SharedArrayBuffer(4));
+  Atomics.wait(wait, 0, 0, ms);
+}
+
+function renameWithShortRetry(from, to) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      fs.renameSync(from, to);
+      return;
+    } catch (err) {
+      if (attempt >= SYNC_RETRY_DELAYS_MS.length || !SYNC_RETRY_ERRORS.has(err?.code)) throw err;
+      sleepSync(SYNC_RETRY_DELAYS_MS[attempt]);
+    }
+  }
+}
+
+export function syncDistToInstalledPlugin({ rootDir = ROOT, destDirOverride = null, targets = TARGETS } = {}) {
+  const pluginMeta = readPluginMeta(rootDir);
+  const pluginName = pluginMeta.name || 'win-explorer';
+  const destDir = path.resolve(destDirOverride || getDefaultPluginDir(pluginName));
+
+  const destStat = fs.lstatSync(destDir, { throwIfNoEntry: false });
+  if (!destStat) {
+    throw new Error(`Installed plugin directory does not exist: ${destDir} (run "npm run deploy" first)`);
+  }
+  if (destStat.isSymbolicLink() || !destStat.isDirectory()) {
+    throw new Error(`Installed plugin destination must be a real directory (not a symlink/junction): ${destDir}`);
+  }
+
+  const destManifestPath = path.join(destDir, 'plugin.json');
+  const destManifestStat = fs.lstatSync(destManifestPath, { throwIfNoEntry: false });
+  if (!destManifestStat || destManifestStat.isSymbolicLink() || !destManifestStat.isFile()) {
+    throw new Error(`Installed plugin directory is missing plugin.json: ${destDir} (run "npm run deploy" first)`);
+  }
+  let destMeta;
+  try {
+    destMeta = JSON.parse(fs.readFileSync(destManifestPath, 'utf8'));
+  } catch (err) {
+    throw new Error(`Failed to parse plugin.json in ${destDir}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (destMeta?.name !== pluginName) {
+    throw new Error(
+      `Destination plugin.json name mismatch: expected "${pluginName}", got "${destMeta?.name ?? ''}" (${destDir})`
+    );
+  }
+
+  const destDistDir = path.join(destDir, 'dist');
+  const destDistStat = fs.lstatSync(destDistDir, { throwIfNoEntry: false });
+  if (destDistStat && (destDistStat.isSymbolicLink() || !destDistStat.isDirectory())) {
+    throw new Error(`Installed plugin dist path must be a real directory (not a symlink/junction): ${destDistDir}`);
+  }
+  if (!destDistStat) {
+    fs.mkdirSync(destDistDir, { recursive: true });
+  }
+
+  const files = [];
+  for (let idx = 0; idx < targets.length; idx += 1) {
+    const target = targets[idx];
+    const relOut = target.outPath.replace(/\\/g, '/');
+    const srcPath = path.join(rootDir, target.outPath);
+    if (!fs.existsSync(srcPath)) {
+      throw new Error(`Missing built artifact to sync: ${target.outPath} (run "npm run build" first)`);
+    }
+    const destPath = path.join(destDir, target.outPath);
+    const parentDir = path.dirname(destPath);
+    fs.mkdirSync(parentDir, { recursive: true });
+    const tmpPath = path.join(parentDir, `.${path.basename(destPath)}.${process.pid}.${Date.now()}.${idx}.tmp`);
+    try {
+      fs.copyFileSync(srcPath, tmpPath);
+      renameWithShortRetry(tmpPath, destPath);
+    } catch (err) {
+      try {
+        fs.rmSync(tmpPath, { force: true });
+      } catch {
+        // Ignore temp file cleanup errors.
+      }
+      throw err;
+    }
+    files.push(relOut);
+  }
+
+  return { destDir, files };
+}
+
+export function watchUi({
+  rootDir = ROOT,
+  minify = true,
+  syncDist = false,
+  destDirOverride = null,
+  debounceMs = 120,
+  onBuild = null,
+  onError = null,
+  targets = TARGETS,
+} = {}) {
+  const uiDir = path.join(rootDir, 'ui');
+  if (!fs.existsSync(uiDir)) {
+    throw new Error(`UI source directory not found: ${uiDir}`);
+  }
+
+  let closed = false;
+  let building = false;
+  let pendingReason = null;
+  let timer = null;
+
+  const runCycle = (initialReason) => {
+    if (closed) return;
+    if (building) {
+      pendingReason = initialReason;
+      return;
+    }
+    building = true;
+    let nextReason = initialReason;
+    try {
+      while (!closed && nextReason !== null) {
+        const reason = nextReason;
+        nextReason = null;
+        try {
+          const built = buildAll({ checkOnly: false, minify, rootDir, targets });
+          const synced = syncDist
+            ? syncDistToInstalledPlugin({ rootDir, destDirOverride, targets })
+            : null;
+          if (typeof onBuild === 'function') {
+            onBuild({ reason, built, synced });
+          }
+        } catch (err) {
+          if (typeof onError === 'function') {
+            onError(err, { reason });
+          } else {
+            process.stderr.write(
+              `[FAIL] UI build failed (${reason}): ${err instanceof Error ? err.message : String(err)}\n`
+            );
+          }
+        }
+        if (pendingReason !== null) {
+          nextReason = pendingReason;
+          pendingReason = null;
+        }
+      }
+    } finally {
+      building = false;
+    }
+  };
+
+  runCycle('initial');
+
+  const watcher = fs.watch(uiDir, { recursive: true }, (eventType, filename) => {
+    if (closed) return;
+    const detail = filename ? `${eventType}:${String(filename).replace(/\\/g, '/')}` : String(eventType || 'change');
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      if (!closed) runCycle(detail);
+    }, debounceMs);
+  });
+
+  watcher.on('error', (err) => {
+    if (closed) return;
+    if (typeof onError === 'function') {
+      onError(err, { reason: 'watch' });
+    } else {
+      process.stderr.write(`[FAIL] UI watch error: ${err instanceof Error ? err.message : String(err)}\n`);
+    }
+  });
+
+  return {
+    close() {
+      if (closed) return;
+      closed = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      watcher.close();
+    },
+  };
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
-  const checkOnly = process.argv.includes('--check');
-  const minify = !process.argv.includes('--pretty');
-  const results = buildAll({ checkOnly, minify });
-  const verb = checkOnly ? 'Verified' : 'Built';
-  for (const r of results) {
-    process.stdout.write(`[OK] ${verb} ${r.outPath} (${r.bytes} bytes, v${r.version})\n`);
+  const cliArgs = process.argv.slice(2);
+  const checkOnly = cliArgs.includes('--check');
+  const watchMode = cliArgs.includes('--watch');
+  const syncDist = cliArgs.includes('--sync-dist');
+  const minify = !cliArgs.includes('--pretty');
+
+  if (checkOnly && watchMode) {
+    process.stderr.write('[FAIL] --check cannot be combined with --watch\n');
+    process.exit(1);
+  }
+
+  if (watchMode) {
+    process.stdout.write(`[WATCH] Watching ui/ for changes${syncDist ? ' (syncing dist/ to installed plugin)' : ''} ...\n`);
+    const handle = watchUi({
+      minify,
+      syncDist,
+      onBuild: ({ reason, built, synced }) => {
+        for (const r of built) {
+          process.stdout.write(`[OK] Built ${r.outPath} (${r.bytes} bytes, v${r.version}) [${reason}]\n`);
+        }
+        if (synced) {
+          process.stdout.write(`[OK] Synced ${synced.files.length} UI artifact(s) to ${synced.destDir}\n`);
+        }
+      },
+    });
+    const shutdown = () => {
+      handle.close();
+      process.exit(0);
+    };
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
+  } else {
+    const results = buildAll({ checkOnly, minify });
+    const verb = checkOnly ? 'Verified' : 'Built';
+    for (const r of results) {
+      process.stdout.write(`[OK] ${verb} ${r.outPath} (${r.bytes} bytes, v${r.version})\n`);
+    }
+    if (!checkOnly && syncDist) {
+      const synced = syncDistToInstalledPlugin();
+      process.stdout.write(`[OK] Synced ${synced.files.length} UI artifact(s) to ${synced.destDir}\n`);
+    }
   }
 }
