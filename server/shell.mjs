@@ -8,10 +8,10 @@ import { SERVER_DIR, isDirectoryPathAsync } from './paths.mjs';
 const WIN_HELPER_SCRIPT = path.join(SERVER_DIR, 'win-shell-helper.ps1');
 
 const FRIENDLY_WIN32_HINTS = [
-  { pattern: /(?:0x80070020|\bcode\s+32)\b/i, hint: '（文件正被其他程序占用）' },
-  { pattern: /(?:0x80070005|\bcode\s+5)\b/i, hint: '（权限不足或拒绝访问）' },
-  { pattern: /(?:0x80070002|0x80070003|\bcode\s+[23])\b/i, hint: '（文件或路径不存在）' },
-  { pattern: /(?:0x800704c7|\bcode\s+1223)\b/i, hint: '（操作已由用户取消）' },
+  { pattern: /(?:0x80070020|0x80070021|0x80270025|0x80270026|0x80270027|0x80270028|\bcode\s+(?:32|33))\b/i, hint: '（文件正被其他程序占用）' },
+  { pattern: /(?:0x80070005|0x80270021|0x80270022|0x80270002|\bcode\s+5)\b/i, hint: '（权限不足或拒绝访问）' },
+  { pattern: /(?:0x80070002|0x80070003|0x80270023|0x80270024|\bcode\s+[23])\b/i, hint: '（文件或路径不存在）' },
+  { pattern: /(?:0x800704c7|0x80270000|\bcode\s+1223)\b/i, hint: '（操作已由用户取消）' },
   { pattern: /(?:\bcode\s+(?:1155|31)|0x80070483)\b/i, hint: '（未找到关联的默认打开程序）' },
 ];
 
@@ -1081,8 +1081,36 @@ function execFileAsync(execFileImpl, exePath, args, options) {
   });
 }
 
+const ES_OPERATOR_RE = /[!|:<>*"?]/;
+
+function buildEsHiddenExcludeArgs(rootDir) {
+  const base = rootDir.replace(/[\\/]+$/, '');
+  if (!base) return [];
+  const hasDotAncestor = /(?:^|[\\/])\./.test(base);
+  const args = [];
+  if (!hasDotAncestor) {
+    // Lightweight '!\\.' avoids slow full-path wildcard scans on large drive roots like C:\.
+    args.push('!\\.');
+  } else if (!/[!|<>*"?]/.test(base)) {
+    // Root sits inside a dot-prefixed folder (e.g. ~/.gemini/...), so scope exclusions under rootDir.
+    const safeBase = base.replace(/\s+/g, '?');
+    args.push(`!${safeBase}\\.*`, `!${safeBase}\\*\\.*`);
+  }
+  if (/^[a-zA-Z]:$/.test(base)) {
+    args.push(
+      `!${base}\\$RECYCLE.BIN\\`,
+      `!${base}\\System?Volume?Information\\`,
+      `!${base}\\Recovery\\`,
+      `!${base}\\Config.Msi\\`
+    );
+  }
+  return args;
+}
+
 function escapeRgGlobLiteral(query) {
-  return query.replace(/\\/g, '/').replace(/[*?[\]{}!]/g, '[$&]');
+  // Do NOT escape '!' as '[!]': globset treats '[!]' as an unclosed negated char class,
+  // and because the outer pattern starts with '**/*', '!' is never at index 0.
+  return query.replace(/\\/g, '/').replace(/[*?[\]{}]/g, '[$&]');
 }
 
 export async function runFastFileSearch(
@@ -1117,13 +1145,26 @@ export async function runFastFileSearch(
       const esPath = tools.es;
       if (!esPath) continue;
       if (trimmedRoot.startsWith('-')) continue;
-      const hasLeadingDashToken = trimmedQuery.split(/\s+/).some((tok) => tok.startsWith('-'));
+      const esQuery = trimmedQuery.replace(/\//g, '\\');
+      // Everything evaluates operators (!, |, :, <, >, *, ?, ") in search terms even after '--'.
+      // Bypass es.exe so literal substring queries fall through to rg.exe / BFS.
+      if (ES_OPERATOR_RE.test(esQuery)) continue;
+      const hasLeadingDashToken = esQuery.split(/\s+/).some((tok) => tok.startsWith('-'));
       if (hasLeadingDashToken && order.includes('rg') && Boolean(tools.rg)) continue;
+      const esArgs = [
+        '-path',
+        trimmedRoot,
+        '-n',
+        String(limit + 1),
+        ...(!includeHidden ? buildEsHiddenExcludeArgs(trimmedRoot) : []),
+        '--',
+        esQuery,
+      ];
       try {
         const { stdout } = await execFileAsync(
           execFileImpl,
           esPath,
-          ['-path', trimmedRoot, '-n', String(limit + 1), '--', trimmedQuery],
+          esArgs,
           { windowsHide: true, timeout, maxBuffer }
         );
         const rawLines = stdout
@@ -1151,7 +1192,7 @@ export async function runFastFileSearch(
         '--no-ignore',
         ...(includeHidden ? ['--hidden'] : []),
         '--iglob',
-        `*${safeGlob}*`,
+        `**/*${safeGlob}*`,
       ];
       try {
         const { stdout } = await execFileAsync(execFileImpl, rgPath, rgArgs, {

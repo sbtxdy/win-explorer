@@ -10,6 +10,7 @@ import {
 } from '../fs-browse.mjs';
 import {
   APP_URI,
+  SYMLINK_TARGET_TIMEOUT_MS,
   TIMEOUT_SENTINEL,
   formatFsError,
   isFsRoot,
@@ -19,6 +20,7 @@ import {
   runRemoteIo,
   samePath,
 } from '../paths.mjs';
+import { resolveRealPathSafe } from '../preview-common.mjs';
 import {
   PASTED_IMAGE_RECENT_GRACE_MS,
   getSessionPastedImages,
@@ -361,7 +363,7 @@ export async function handleUpdateBrowserPrefs(args, { stateStore, shell, browse
 }
 
 const LOCK_ERROR_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
-const LOCK_ERROR_TEXT_RE = /\b(?:EBUSY|EPERM|EACCES|SHARING_VIOLATION|0x80070020)\b|used by another process|being used by another process|正由另一进程使用|被占用|无法访问.*另一进程/i;
+const LOCK_ERROR_TEXT_RE = /\b(?:EBUSY|EPERM|EACCES|SHARING_VIOLATION|0x80070020|0x80070021|0x80270025|0x80270026|0x80270027|0x80270028)\b|used by another process|being used by another process|正由另一进程使用|被占用|正被.*占用|无法访问.*另一进程/i;
 
 function isFileLockError(errOrMessage) {
   if (!errOrMessage) return false;
@@ -990,19 +992,29 @@ async function handleOcrImage(args, { shell }) {
   if (!shell || typeof shell.ocrImageFile !== 'function') {
     return errorResult('当前环境不支持 Windows OCR 文字识别');
   }
-  const isRemote = isRemoteOrNetworkPath(check.targetPath, check.knownDrives);
+  const rp = await resolveRealPathSafe(check.targetPath, {
+    knownDrives: check.knownDrives,
+    knownIsSymlink: typeof check.meta?.isSymlink === 'boolean' ? check.meta.isSymlink : undefined,
+    timeoutMs: SYMLINK_TARGET_TIMEOUT_MS,
+    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+  });
+  if (rp.timedOut) {
+    return errorResult('图片文件位于网络路径且读取超时');
+  }
+  const isRemote = isRemoteOrNetworkPath(check.targetPath, check.knownDrives) || rp.isRemote;
+  const ioTarget = rp.isSymlink || rp.isRemote ? (rp.realPath || check.targetPath) : check.targetPath;
   if (!isRemote && typeof shell.isCloudPlaceholder === 'function') {
     try {
-      if (await shell.isCloudPlaceholder(check.targetPath)) {
+      if (await shell.isCloudPlaceholder(ioTarget)) {
         return errorResult('该文件为 OneDrive 仅联机占位文件，未下载到本地，请先在资源管理器中下载后再识别');
       }
     } catch {
-      // Fail-open when placeholder check fails.
+      // Fail-open when placeholder check fails (helper still guards Invoke-OcrImageFile).
     }
   }
   let res;
   try {
-    res = await shell.ocrImageFile(check.targetPath);
+    res = await shell.ocrImageFile(ioTarget);
   } catch (err) {
     return errorResult(err instanceof Error ? err.message : String(err || '图片 OCR 识别失败'));
   }

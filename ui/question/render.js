@@ -29,6 +29,8 @@ function syncQuestionLightboxCopyImageBtn() {
   const isCompare = Boolean(state.lightboxCompare && state.lightboxImages.length >= 2);
   btn.title = isCompare ? '复制左侧当前图片像素到剪贴板' : '复制图片像素到剪贴板';
   btn.setAttribute('aria-label', btn.title);
+  const canCopy = !state.lightboxItem || isCopyablePixelImage(state.lightboxItem);
+  btn.style.display = canCopy ? '' : 'none';
 }
 
 function ensureQuestionLightboxOcrBtn() {

@@ -808,6 +808,16 @@ test('appendFriendlyWin32Hint maps common Win32/HRESULT codes while preserving o
     appendFriendlyWin32Hint('Failed to move to Recycle Bin (HRESULT 0x80070020, aborted=False): C:\\locked.txt'),
     'Failed to move to Recycle Bin (HRESULT 0x80070020, aborted=False): C:\\locked.txt（文件正被其他程序占用）'
   );
+  for (const hr of ['0x80070021', '0x80270025', '0x80270026', '0x80270027', '0x80270028']) {
+    assert.equal(
+      appendFriendlyWin32Hint(`IFileOperation failed (HRESULT ${hr}): C:\\locked.txt`),
+      `IFileOperation failed (HRESULT ${hr}): C:\\locked.txt（文件正被其他程序占用）`
+    );
+  }
+  assert.equal(
+    appendFriendlyWin32Hint('ShellExecuteExW failed with code 33'),
+    'ShellExecuteExW failed with code 33（文件正被其他程序占用）'
+  );
   assert.equal(
     appendFriendlyWin32Hint('ShellExecuteExW failed with code 32'),
     'ShellExecuteExW failed with code 32（文件正被其他程序占用）'
@@ -816,6 +826,12 @@ test('appendFriendlyWin32Hint maps common Win32/HRESULT codes while preserving o
     appendFriendlyWin32Hint('SHOpenFolderAndSelectItems failed with HRESULT 0x80070005'),
     'SHOpenFolderAndSelectItems failed with HRESULT 0x80070005（权限不足或拒绝访问）'
   );
+  for (const hr of ['0x80270021', '0x80270022', '0x80270002']) {
+    assert.equal(
+      appendFriendlyWin32Hint(`IFileOperation failed (HRESULT ${hr})`),
+      `IFileOperation failed (HRESULT ${hr})（权限不足或拒绝访问）`
+    );
+  }
   assert.equal(
     appendFriendlyWin32Hint('ShellExecuteExW failed with code 5'),
     'ShellExecuteExW failed with code 5（权限不足或拒绝访问）'
@@ -824,6 +840,12 @@ test('appendFriendlyWin32Hint maps common Win32/HRESULT codes while preserving o
     appendFriendlyWin32Hint('SHOpenFolderAndSelectItems failed with HRESULT 0x80070002'),
     'SHOpenFolderAndSelectItems failed with HRESULT 0x80070002（文件或路径不存在）'
   );
+  for (const hr of ['0x80270023', '0x80270024']) {
+    assert.equal(
+      appendFriendlyWin32Hint(`IFileOperation failed (HRESULT ${hr})`),
+      `IFileOperation failed (HRESULT ${hr})（文件或路径不存在）`
+    );
+  }
   assert.equal(
     appendFriendlyWin32Hint('ShellExecuteExW failed with code 2'),
     'ShellExecuteExW failed with code 2（文件或路径不存在）'
@@ -835,6 +857,10 @@ test('appendFriendlyWin32Hint maps common Win32/HRESULT codes while preserving o
   assert.equal(
     appendFriendlyWin32Hint('ShellExecuteExW failed with HRESULT 0x800704C7'),
     'ShellExecuteExW failed with HRESULT 0x800704C7（操作已由用户取消）'
+  );
+  assert.equal(
+    appendFriendlyWin32Hint('IFileOperation aborted (HRESULT 0x80270000)'),
+    'IFileOperation aborted (HRESULT 0x80270000)（操作已由用户取消）'
   );
   assert.equal(
     appendFriendlyWin32Hint('ShellExecuteExW failed with code 1223'),
@@ -1388,7 +1414,38 @@ test('Batch 4C: detectFastSearchTools and runFastFileSearch (es->rg fallback, gl
   try {
     fs.mkdirSync(path.join(tmpDir, 'nested'), { recursive: true });
     fs.writeFileSync(path.join(tmpDir, 'nested', 'alpha [1].txt'), 'ok', 'utf8');
+    fs.writeFileSync(path.join(tmpDir, 'nested', 'important!note.txt'), 'ok', 'utf8');
     fs.writeFileSync(path.join(tmpDir, 'beta.md'), 'ok', 'utf8');
+    const tmpHasDotAncestor = /(?:^|[\\/])\./.test(tmpDir.replace(/[\\/]+$/, ''));
+    const safeTmpBase = tmpDir.replace(/[\\/]+$/, '').replace(/\s+/g, '?');
+    const expectedHiddenExcludes = tmpHasDotAncestor
+      ? [`!${safeTmpBase}\\.*`, `!${safeTmpBase}\\*\\.*`]
+      : ['!\\.'];
+
+    // Dot-prefixed rootDir must use root-scoped exclusions instead of '!\\.' so files inside rootDir stay visible
+    const dotRootDir = path.join(tmpDir, '.dot-workspace');
+    fs.mkdirSync(dotRootDir, { recursive: true });
+    const safeDotBase = dotRootDir.replace(/[\\/]+$/, '').replace(/\s+/g, '?');
+    const dotRootCalls = [];
+    await runFastFileSearch(dotRootDir, 'beta', {
+      includeHidden: false,
+      detected: { es: 'C:\\Tools\\es.exe', rg: null },
+      maxMatches: 10,
+      execFileImpl: (exe, args, _opts, cb) => {
+        dotRootCalls.push({ exe, args });
+        cb(null, `${path.join(dotRootDir, 'beta.md')}\r\n`, '');
+      },
+    });
+    assert.deepEqual(dotRootCalls[0].args, [
+      '-path',
+      dotRootDir,
+      '-n',
+      '11',
+      `!${safeDotBase}\\.*`,
+      `!${safeDotBase}\\*\\.*`,
+      '--',
+      'beta',
+    ]);
 
     // Empty query or missing dir returns ok: false
     assert.deepEqual(await runFastFileSearch(tmpDir, '   '), { ok: false, engine: null, paths: [] });
@@ -1398,13 +1455,13 @@ test('Batch 4C: detectFastSearchTools and runFastFileSearch (es->rg fallback, gl
       paths: [],
     });
 
-    // Mocked es.exe success
+    // Mocked es.exe success (includeHidden: false adds root-scoped hidden exclusions; '/' normalized to '\')
     const execCalls = [];
     const mockEsOk = (exe, args, opts, cb) => {
       execCalls.push({ exe, args, opts });
       cb(null, `${path.join(tmpDir, 'beta.md')}\r\n`, '');
     };
-    const esHit = await runFastFileSearch(tmpDir, 'beta', {
+    const esHit = await runFastFileSearch(tmpDir, 'nested/beta', {
       detected: { es: 'C:\\Tools\\es.exe', rg: 'C:\\Tools\\rg.exe' },
       maxMatches: 50,
       execFileImpl: mockEsOk,
@@ -1415,14 +1472,68 @@ test('Batch 4C: detectFastSearchTools and runFastFileSearch (es->rg fallback, gl
       paths: [path.join(tmpDir, 'beta.md')],
       truncated: false,
     });
-    assert.deepEqual(execCalls[0].args, ['-path', tmpDir, '-n', '51', '--', 'beta']);
+    assert.deepEqual(execCalls[0].args, ['-path', tmpDir, '-n', '51', ...expectedHiddenExcludes, '--', 'nested\\beta']);
+
+    // includeHidden: true omits hidden exclusion terms from es.exe args
+    const esHiddenCalls = [];
+    await runFastFileSearch(tmpDir, 'beta', {
+      includeHidden: true,
+      detected: { es: 'C:\\Tools\\es.exe', rg: null },
+      maxMatches: 50,
+      execFileImpl: (exe, args, _opts, cb) => {
+        esHiddenCalls.push({ exe, args });
+        cb(null, `${path.join(tmpDir, 'beta.md')}\r\n`, '');
+      },
+    });
+    assert.deepEqual(esHiddenCalls[0].args, ['-path', tmpDir, '-n', '51', '--', 'beta']);
+
+    // Drive-root es.exe search with includeHidden: false also excludes $RECYCLE.BIN & System Volume Information
+    const driveRoot = path.parse(tmpDir).root;
+    const driveBase = driveRoot.replace(/[\\/]+$/, '');
+    const driveEsCalls = [];
+    await runFastFileSearch(driveRoot, 'beta', {
+      includeHidden: false,
+      detected: { es: 'C:\\Tools\\es.exe', rg: null },
+      maxMatches: 10,
+      execFileImpl: (exe, args, _opts, cb) => {
+        driveEsCalls.push({ exe, args });
+        cb(null, `${path.join(tmpDir, 'beta.md')}\r\n`, '');
+      },
+    });
+    assert.ok(driveEsCalls[0].args.includes('!\\.'));
+    assert.ok(driveEsCalls[0].args.includes(`!${driveBase}\\$RECYCLE.BIN\\`));
+    assert.ok(driveEsCalls[0].args.includes(`!${driveBase}\\System?Volume?Information\\`));
+
+    // Everything operator queries bypass es.exe and fall through to rg.exe (or ok:false when rg is absent)
+    for (const opQuery of ['!shell', 'a|b', 'ext:mjs', '*.txt', 'a?b', '<group>', '"quoted"']) {
+      const opCalls = [];
+      const opRes = await runFastFileSearch(tmpDir, opQuery, {
+        detected: { es: 'C:\\Tools\\es.exe', rg: 'C:\\Tools\\rg.exe' },
+        execFileImpl: (exe, args, _opts, cb) => {
+          opCalls.push({ exe, args });
+          cb(null, 'beta.md\n', '');
+        },
+      });
+      assert.equal(opRes.ok, true, `operator query ${opQuery} should fall through to rg`);
+      assert.equal(opRes.engine, 'rg', `operator query ${opQuery} must bypass es`);
+      assert.equal(opCalls.length, 1);
+      assert.equal(opCalls[0].exe, 'C:\\Tools\\rg.exe');
+
+      const opNoRg = await runFastFileSearch(tmpDir, opQuery, {
+        detected: { es: 'C:\\Tools\\es.exe', rg: null },
+        execFileImpl: () => {
+          assert.fail(`es.exe must not be invoked for operator query: ${opQuery}`);
+        },
+      });
+      assert.deepEqual(opNoRg, { ok: false, engine: null, paths: [] });
+    }
 
     // Mocked es.exe truncation detection: limit + 1 lines -> truncated: true & sliced to limit
     const esTruncated = await runFastFileSearch(tmpDir, 'beta', {
       detected: { es: 'C:\\Tools\\es.exe', rg: null },
       maxMatches: 2,
       execFileImpl: (_exe, args, _opts, cb) => {
-        assert.deepEqual(args, ['-path', tmpDir, '-n', '3', '--', 'beta']);
+        assert.deepEqual(args, ['-path', tmpDir, '-n', '3', ...expectedHiddenExcludes, '--', 'beta']);
         cb(null, `${path.join(tmpDir, 'a.md')}\r\n${path.join(tmpDir, 'b.md')}\r\n${path.join(tmpDir, 'c.md')}\r\n`, '');
       },
     });
@@ -1447,7 +1558,7 @@ test('Batch 4C: detectFastSearchTools and runFastFileSearch (es->rg fallback, gl
     assert.equal(esDash.engine, 'es');
     assert.equal(esDash.truncated, false);
     assert.equal(dashEsCalls.length, 1);
-    assert.deepEqual(dashEsCalls[0].args, ['-path', tmpDir, '-n', '11', '--', '-draft']);
+    assert.deepEqual(dashEsCalls[0].args, ['-path', tmpDir, '-n', '11', ...expectedHiddenExcludes, '--', '-draft']);
 
     // Mocked es.exe IPC failure -> automatic fallback to rg.exe with --no-ignore & glob metachar escaping
     const fallbackCalls = [];
@@ -1473,7 +1584,7 @@ test('Batch 4C: detectFastSearchTools and runFastFileSearch (es->rg fallback, gl
     assert.equal(fallbackCalls.length, 2);
     assert.ok(fallbackCalls[1].args.includes('--no-ignore'));
     assert.ok(fallbackCalls[1].args.includes('--hidden'));
-    assert.ok(fallbackCalls[1].args.includes('*alpha [[]1[]]*'));
+    assert.ok(fallbackCalls[1].args.includes('**/*alpha [[]1[]]*'));
 
     // Mocked rg.exe truncation detection
     const rgTruncated = await runFastFileSearch(tmpDir, 'item', {
@@ -1530,6 +1641,31 @@ test('Batch 4C: detectFastSearchTools and runFastFileSearch (es->rg fallback, gl
         realRgIgnored.paths.map((p) => p.toLowerCase()),
         [path.join(tmpDir, 'ignored-alpha.txt').toLowerCase()]
       );
+
+      // Regression: '!' must not crash rg globset with '[!]', and nested subpath queries with '/' or '\' must match.
+      const realRgBang = await runFastFileSearch(tmpDir, 'important!', {
+        tool: 'rg',
+        detected,
+      });
+      assert.equal(realRgBang.ok, true);
+      assert.equal(realRgBang.engine, 'rg');
+      assert.deepEqual(
+        realRgBang.paths.map((p) => p.toLowerCase()),
+        [path.join(tmpDir, 'nested', 'important!note.txt').toLowerCase()]
+      );
+
+      for (const subQuery of ['nested/alpha', 'nested\\alpha']) {
+        const realRgSub = await runFastFileSearch(tmpDir, subQuery, {
+          tool: 'rg',
+          detected,
+        });
+        assert.equal(realRgSub.ok, true, `rg subpath query ${subQuery} must succeed`);
+        assert.equal(realRgSub.engine, 'rg');
+        assert.deepEqual(
+          realRgSub.paths.map((p) => p.toLowerCase()),
+          [path.join(tmpDir, 'nested', 'alpha [1].txt').toLowerCase()]
+        );
+      }
     }
   } finally {
     resetFastSearchToolsCache();

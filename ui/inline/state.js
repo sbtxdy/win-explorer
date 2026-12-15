@@ -7,6 +7,7 @@ const {
   formatItemRef,
   getIconName,
   isImageFile,
+  isCopyablePixelImage,
   openModalDialog,
   closeModalDialog,
   positionSlidingIndicator,
@@ -120,7 +121,10 @@ let inlineThumbObserver = null;
 let inlineThumbGen = 0;
 let inlineLbReqSeq = 0;
 
+const SAFE_SVG_DATA_URL_RE = /^data:image\/svg\+xml;base64,[a-z0-9+/=\s]+$/i;
 let refreshGeneration = 0;
+let gitBaseSwitchSeq = 0;
+let pendingGitBaseRollback = null;
 const refreshSpinner = createDelayedSpinner(elBtnRefresh, { delayMs: 160 });
 let lastCheckedCount = 0;
 let lastFilteredCount = null;
@@ -288,6 +292,8 @@ function applyPayload(sc, signature = getInlinePayloadSignature(sc)) {
   state.initialPayloadSignature = signature;
   showStatus.clear();
   refreshGeneration += 1;
+  gitBaseSwitchSeq += 1;
+  pendingGitBaseRollback = null;
   refreshSpinner.stop({ clearOnce: true });
   elBtnRefresh.disabled = false;
   elList.removeAttribute('aria-busy');
@@ -686,7 +692,7 @@ function syncDefaultGitTitleBranch(currentTitle, nextGit) {
 
 async function refreshFiles({ force = false, statusOverride = null } = {}) {
   const { canRescanDir, canRescanArtifacts, canRescanGit } = getRescanCapabilities();
-  if ((!force && elBtnRefresh.disabled) || (!state.items.length && !canRescanDir && !canRescanArtifacts && !canRescanGit)) return false;
+  if ((!force && elBtnRefresh.disabled) || (!state.items.length && !canRescanDir && !canRescanArtifacts && !canRescanGit)) return 'skipped';
   if (force) refreshGeneration += 1;
   const generation = refreshGeneration;
   const hadFocus = document.activeElement === elBtnRefresh;
@@ -703,7 +709,7 @@ async function refreshFiles({ force = false, statusOverride = null } = {}) {
           ? { mode: 'artifacts' }
           : { paths: dedupeItemPaths(state.items), ...(listGitBase ? { gitBase: listGitBase } : {}) };
     const res = await rpc.callServerTool('refresh_inline_files', args);
-    if (generation !== refreshGeneration) return false;
+    if (generation !== refreshGeneration) return 'superseded';
     const updates = res?.structuredContent?.items;
     if (!Array.isArray(updates)) throw new Error('缺少文件信息');
     const rescanMode = res?.structuredContent?.mode;
@@ -757,7 +763,7 @@ async function refreshFiles({ force = false, statusOverride = null } = {}) {
       } else {
         showStatus(`已重新扫描目录（共 ${updates.length} 项）`);
       }
-      return true;
+      return 'ok';
     }
     state.items = state.items.map((item) => {
       const update = updates.find((entry) => samePath(entry.path, item.path));
@@ -766,10 +772,11 @@ async function refreshFiles({ force = false, statusOverride = null } = {}) {
     reconcileStatusFilter();
     reloadOpenDiffs({ alwaysRender: true });
     showStatus(statusOverride || `已刷新 ${updates.length} 项文件信息`);
-    return true;
+    return 'ok';
   } catch (err) {
-    if (generation === refreshGeneration && !state.disposed) showStatus(`刷新失败：${err.message}`, true);
-    return false;
+    if (generation !== refreshGeneration) return 'superseded';
+    if (!state.disposed) showStatus(`刷新失败：${err.message}`, true);
+    return 'error';
   } finally {
     if (generation === refreshGeneration) {
       refreshSpinner.stop();
@@ -843,6 +850,7 @@ async function runGitStageAction(items, action) {
   state.stagingBusy = true;
   if (elBtnStageSelected) elBtnStageSelected.disabled = true;
   if (elBtnUnstageSelected) elBtnUnstageSelected.disabled = true;
+  if (elGitBaseSelect) elGitBaseSelect.disabled = true;
   try {
     await rpc.callServerTool('git_stage_file', {
       paths: targets,
@@ -861,6 +869,7 @@ async function runGitStageAction(items, action) {
     state.stagingBusy = false;
     if (elBtnStageSelected) elBtnStageSelected.disabled = false;
     if (elBtnUnstageSelected) elBtnUnstageSelected.disabled = false;
+    if (elGitBaseSelect) elGitBaseSelect.disabled = false;
   }
 }
 
@@ -898,23 +907,34 @@ function updateGitBaseTitle(currentTitle, nextBase) {
 }
 
 async function switchGitBase(nextBase) {
-  if (state.sourceMode !== 'git' || !state.git) return;
+  if (state.sourceMode !== 'git' || !state.git || state.stagingBusy) return;
   const clean = typeof nextBase === 'string' ? nextBase.trim() : '';
   const prevGit = state.git;
   const prevGitBase = state.gitBase;
   const prevTitle = state.title;
   const curBase = prevGit.base || prevGitBase || '';
   if (clean === curBase) return;
+  if (!pendingGitBaseRollback) {
+    pendingGitBaseRollback = { git: prevGit, gitBase: prevGitBase, title: prevTitle };
+  }
+  const switchSeq = ++gitBaseSwitchSeq;
   state.git = { ...prevGit, base: clean || null };
   state.gitBase = clean || null;
   state.title = updateGitBaseTitle(prevTitle, clean);
   state.diffs.clear();
-  const ok = await refreshFiles({ force: true });
-  if (!ok && !state.disposed) {
-    state.git = prevGit;
-    state.gitBase = prevGitBase;
-    state.title = prevTitle;
+  const outcome = await refreshFiles({ force: true });
+  if (state.disposed || switchSeq !== gitBaseSwitchSeq) return;
+  if (outcome === 'ok') {
+    pendingGitBaseRollback = null;
+  } else if (outcome === 'error') {
+    const rollback = pendingGitBaseRollback || { git: prevGit, gitBase: prevGitBase, title: prevTitle };
+    pendingGitBaseRollback = null;
+    state.git = rollback.git;
+    state.gitBase = rollback.gitBase;
+    state.title = rollback.title;
     render();
+  } else {
+    pendingGitBaseRollback = null;
   }
 }
 
@@ -954,6 +974,11 @@ async function openInlineImageLightbox(item) {
   const reqSeq = ++inlineLbReqSeq;
   state.lightboxItem = item;
   cleanupInlineLightboxZoomPan();
+  ctxMenu.close();
+  const copyImgBtn = typeof ensureInlineLbCopyImageBtn === 'function' ? ensureInlineLbCopyImageBtn() : null;
+  if (copyImgBtn) {
+    copyImgBtn.style.display = isCopyablePixelImage(item) ? '' : 'none';
+  }
   if (elInlineLbTitle) elInlineLbTitle.textContent = item.name || item.path;
   if (elInlineLbMeta) {
     const parts = [];
@@ -981,8 +1006,16 @@ async function openInlineImageLightbox(item) {
     const res = await rpc.callServerTool('preview_file_content', { path: item.path }, { priority: 'high' });
     if (state.disposed || reqSeq !== inlineLbReqSeq || !elInlineLightbox.open) return;
     const preview = res?.structuredContent?.preview;
-    if (preview?.kind === 'image' && preview.dataUrl && elInlineLbImg) {
-      elInlineLbImg.src = preview.dataUrl;
+    const imageSrc =
+      preview?.kind === 'image' && typeof preview.dataUrl === 'string' && preview.dataUrl
+        ? preview.dataUrl
+        : (preview?.structuredFormat === 'svg' &&
+            typeof preview.svgDataUrl === 'string' &&
+            SAFE_SVG_DATA_URL_RE.test(preview.svgDataUrl))
+          ? preview.svgDataUrl
+          : '';
+    if (imageSrc && elInlineLbImg) {
+      elInlineLbImg.src = imageSrc;
       elInlineLbImg.style.display = 'block';
       if (elInlineLbLoading) elInlineLbLoading.style.display = 'none';
       if (preview.width && preview.height && elInlineLbMeta) {

@@ -1497,3 +1497,165 @@ test('Batch 4C question card: 框选截图 (capture_screen_clip), 剪贴板历�
   assert.equal(el('img-lightbox').open, false);
   assert.equal(el('img-lightbox').querySelector('.img-lightbox-ocr-panel'), null);
 });
+
+test('question #file-quicklook blocks digit/Ctrl+Enter/paste shortcuts and lightbox hides copy-image on .svg/.webp (#12-P1-2, #10-3)', async () => {
+  const target = getTarget('question');
+  const env = createPageSandbox(target, { loadScripts: false });
+  const clock = installManualTimers(env);
+  for (const rel of target.sharedScripts) env.loadScript(rel);
+  env.loadScriptsTogether(target.pageScripts);
+
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { message: {}, updateModelContext: {} });
+  await flush();
+
+  const mdRef = {
+    name: 'notes.md',
+    path: 'D:\\repo\\notes.md',
+    relativePath: 'notes.md',
+    exists: true,
+    isDirectory: false,
+    size: 120,
+    ext: '.md',
+  };
+  const svgRef = {
+    name: 'vec.svg',
+    path: 'D:\\repo\\vec.svg',
+    relativePath: 'vec.svg',
+    exists: true,
+    isDirectory: false,
+    size: 320,
+    ext: '.svg',
+    thumbDataUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+  };
+  const webpRef = {
+    name: 'pic.webp',
+    path: 'D:\\repo\\pic.webp',
+    relativePath: 'pic.webp',
+    exists: true,
+    isDirectory: false,
+    size: 640,
+    ext: '.webp',
+    thumbDataUrl: 'data:image/webp;base64,AA==',
+  };
+  const pngRef = {
+    name: 'ok.png',
+    path: 'D:\\repo\\ok.png',
+    relativePath: 'ok.png',
+    exists: true,
+    isDirectory: false,
+    size: 1024,
+    ext: '.png',
+    thumbDataUrl: 'data:image/png;base64,BB==',
+  };
+
+  emitToolResult(env, {
+    card: {
+      cardId: 'qcard_fql_guard_01',
+      title: '快速预览模态拦截与格式校验',
+      files: [mdRef, svgRef, webpRef, pngRef],
+      questions: [
+        {
+          id: 'q1',
+          prompt: '确认方案',
+          type: 'single',
+          options: [
+            { value: 'opt1', label: '方案一' },
+            { value: 'opt2', label: '方案二' },
+          ],
+        },
+      ],
+    },
+    submission: null,
+  });
+  const initReq = env.posted.findLast((m) => m.params?.name === 'get_question_state');
+  if (initReq) {
+    reply(env, initReq.id, { structuredContent: { submission: null } });
+    await flush();
+  }
+
+  // 1) Open #file-quicklook on notes.md -> must block 1-9, Ctrl+Enter, document paste, and Ctrl+V fallback (#12-P1-2).
+  const qlBtn = el('ref-files-list').querySelector('.file-chip-btn.quicklook');
+  assert.ok(qlBtn);
+  qlBtn.click();
+  await flush();
+  const fql = el('file-quicklook');
+  assert.equal(fql.open, true);
+
+  const countTool = (name) => env.posted.filter((m) => m.params?.name === name).length;
+  const submitBefore = countTool('submit_question_answer');
+  const pasteBefore = countTool('read_clipboard_files');
+
+  // Press '1' -> must NOT select option 1.
+  let digitPrevented = false;
+  env.emitWindowEvent('keydown', {
+    key: '1',
+    target: fql,
+    preventDefault() {
+      digitPrevented = true;
+    },
+  });
+  assert.equal(digitPrevented, false);
+  const optBtns = el('q-questions').querySelectorAll('.q-opt');
+  assert.equal(optBtns[0].classList.contains('selected'), false, 'digit 1 must not toggle option behind #file-quicklook');
+
+  // Press Ctrl+Enter -> must NOT submit.
+  let submitPrevented = false;
+  env.emitWindowEvent('keydown', {
+    key: 'Enter',
+    ctrlKey: true,
+    target: fql,
+    preventDefault() {
+      submitPrevented = true;
+    },
+  });
+  assert.equal(submitPrevented, false);
+  assert.equal(countTool('submit_question_answer'), submitBefore, 'Ctrl+Enter must not submit behind #file-quicklook');
+
+  // Document paste -> must NOT intercept or attach.
+  let pastePrevented = false;
+  env.emitDocumentEvent('paste', {
+    target: fql,
+    clipboardData: { files: [{}], types: ['Files'], getData: () => '' },
+    preventDefault() {
+      pastePrevented = true;
+    },
+  });
+  assert.equal(pastePrevented, false);
+  assert.equal(countTool('read_clipboard_files'), pasteBefore, 'paste must not penetrate #file-quicklook');
+
+  // Ctrl+V fallback timer -> must NOT fire while #file-quicklook is open.
+  env.emitWindowEvent('keydown', { key: 'v', code: 'KeyV', ctrlKey: true, target: fql });
+  clock.flushAll();
+  assert.equal(countTool('read_clipboard_files'), pasteBefore, 'Ctrl+V fallback must not fire behind #file-quicklook');
+
+  el('btn-file-ql-close').click();
+  assert.equal(fql.open, false);
+
+  // 2) Lightbox hides 复制图片 on .svg and .webp and restores it on .png (#10-3).
+  const thumbBtns = el('ref-files-list').querySelectorAll('.file-chip-thumb-btn');
+  thumbBtns[0].click(); // vec.svg
+  assert.equal(el('img-lightbox').open, true);
+  const copyImgBtn = el('img-lightbox').querySelector('.img-lightbox-copy-img-btn');
+  assert.ok(copyImgBtn);
+  assert.equal(copyImgBtn.style.display, 'none', '.svg must hide copy-image button in question lightbox');
+  const copyBefore = countTool('copy_image_to_clipboard');
+  copyImgBtn.click();
+  assert.equal(countTool('copy_image_to_clipboard'), copyBefore);
+
+  el('btn-lightbox-next').click(); // pic.webp
+  assert.equal(copyImgBtn.style.display, 'none', '.webp must hide copy-image button in question lightbox');
+  copyImgBtn.click();
+  assert.equal(countTool('copy_image_to_clipboard'), copyBefore);
+
+  el('btn-lightbox-next').click(); // ok.png
+  assert.equal(copyImgBtn.style.display, '', '.png must show copy-image button in question lightbox');
+  copyImgBtn.click();
+  assert.equal(countTool('copy_image_to_clipboard'), copyBefore + 1);
+  const copyReq = env.posted.findLast((m) => m.params?.name === 'copy_image_to_clipboard');
+  assert.equal(copyReq.params.arguments.path, pngRef.path);
+  reply(env, copyReq.id, { structuredContent: { ok: true, path: pngRef.path, width: 100, height: 100 } });
+  await flush();
+
+  el('btn-lightbox-close').click();
+});

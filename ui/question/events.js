@@ -1068,7 +1068,7 @@ if (lightboxOcrBtn) {
 if (lightboxCopyImgBtn) {
   lightboxCopyImgBtn.addEventListener('click', async () => {
     const currentItem = state.lightboxItem;
-    if (!currentItem || !currentItem.path) return;
+    if (!currentItem || !currentItem.path || !isCopyablePixelImage(currentItem)) return;
     try {
       const ok = await actions.copyImagePixels(currentItem, lightboxCopyImgBtn);
       if (ok && !lightboxCopyImgBtn.classList.contains('is-copied')) {
@@ -1230,8 +1230,8 @@ elBtnCopyAnswer.addEventListener('click', async () => {
   }
 });
 
-function isLightboxOpen() {
-  return Boolean(elLightbox.open);
+function isModalDialogOpen() {
+  return Boolean(elLightbox?.open || elFileQuickLook?.open);
 }
 
 function resolveGlobalPasteQuestionId() {
@@ -1242,7 +1242,7 @@ function resolveGlobalPasteQuestionId() {
 
 function handleDocumentPaste(e) {
   clearGlobalPasteFallbackTimer();
-  if (isLightboxOpen() || state.submission || state.submitting || !state.card) return;
+  if (isModalDialogOpen() || state.submission || state.submitting || !state.card) return;
   const tag = (e.target && e.target.tagName) || '';
   if (tag === 'INPUT' || tag === 'TEXTAREA') return;
   const cd = e && e.clipboardData;
@@ -1266,7 +1266,7 @@ function isEditableInputElement(el) {
 
 function handleWindowKeydown(e) {
   if (ctxMenu.handleKeydown(e)) return;
-  if (isLightboxOpen()) return;
+  if (isModalDialogOpen()) return;
   if (isContextMenuShortcut(e)) {
     const chip = closestShortcutTarget(e, '.file-chip');
     const fileItem = chip ? fileChipItems.get(chip) : null;
@@ -1297,7 +1297,7 @@ function handleWindowKeydown(e) {
   }
   if (
     !ctxMenu.isOpen() &&
-    !isLightboxOpen() &&
+    !isModalDialogOpen() &&
     !state.submission &&
     !state.submitting &&
     state.card &&
@@ -1352,7 +1352,7 @@ function handleWindowKeydown(e) {
       const isShiftIns = e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Insert';
       if (isCtrlV || isShiftIns) {
         scheduleGlobalPasteFallback(() => {
-          if (state.disposed || isLightboxOpen() || state.submission || state.submitting || !state.card) return;
+          if (state.disposed || isModalDialogOpen() || state.submission || state.submitting || !state.card) return;
           if (notifyIfAttachBusy()) return;
           pasteClipboardFiles({ questionId: resolveGlobalPasteQuestionId(), parseTextPaths: true });
         });

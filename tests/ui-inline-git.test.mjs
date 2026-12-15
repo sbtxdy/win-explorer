@@ -1265,3 +1265,126 @@ test('Batch 3B inline card: tri-state select-all, git stage/unstage, commit base
   el('btn-inline-lb-close').click();
   assert.equal(el('inline-img-lightbox').open, false);
 });
+
+test('inline switchGitBase avoids superseded rollback race, rolls back confirmed base on real error, and locks select during staging (#12-P1-3)', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  const itemHead = {
+    name: 'a.js',
+    path: 'D:\\repo\\a.js',
+    exists: true,
+    size: 100,
+    ext: '.js',
+    status: { key: 'modified', label: '修改' },
+    git: { stage: 'unstaged', added: 1, deleted: 0 },
+  };
+  const itemC = {
+    name: 'c.js',
+    path: 'D:\\repo\\c.js',
+    exists: true,
+    size: 200,
+    ext: '.js',
+    status: { key: 'added', label: '新增' },
+    git: { base: 'bbbb222', added: 5, deleted: 0 },
+  };
+
+  emitToolResult(env, {
+    title: 'Git 改动：repo@main',
+    sourceMode: 'git',
+    sourceDir: 'D:\\repo',
+    git: { root: 'D:\\repo', scope: 'D:\\repo', branch: 'main' },
+    maxVisible: 5,
+    items: [itemHead],
+  });
+
+  const baseSel = el('git-base-select');
+  baseSel.dispatch('focus');
+  const commitsReq = env.posted.findLast((m) => m.params?.name === 'list_git_commits');
+  reply(env, commitsReq.id, {
+    structuredContent: {
+      commits: [
+        { hash: 'aaaa1110000', shortHash: 'aaaa111', subject: 'commit B' },
+        { hash: 'bbbb2220000', shortHash: 'bbbb222', subject: 'commit C' },
+        { hash: 'cccc3330000', shortHash: 'cccc333', subject: 'commit D' },
+        { hash: 'dddd4440000', shortHash: 'dddd444', subject: 'commit E' },
+      ],
+    },
+  });
+  await flush();
+
+  // 1) Staging disables #git-base-select while in flight and re-enables afterwards.
+  const rows0 = el('list').querySelectorAll('.row');
+  rows0[0].querySelector('.row-check').checked = true;
+  rows0[0].querySelector('.row-check').dispatch('change');
+  el('btn-stage-selected').click();
+  assert.equal(baseSel.disabled, true, '#git-base-select must be disabled while stagingBusy');
+  const stageReq = env.posted.findLast((m) => m.params?.name === 'git_stage_file');
+  reply(env, stageReq.id, { structuredContent: { ok: true, action: 'stage', count: 1 } });
+  await flush();
+  const afterStageRefresh = env.posted.findLast((m) => m.params?.name === 'refresh_inline_files');
+  reply(env, afterStageRefresh.id, {
+    structuredContent: { mode: 'git', git: { root: 'D:\\repo', scope: 'D:\\repo', branch: 'main' }, items: [itemHead] },
+  });
+  await flush();
+  assert.equal(baseSel.disabled, false);
+
+  // 2) Rapid base switch HEAD -> aaaa111 -> bbbb222: bbbb222 resolves first, late aaaa111 must NOT clobber state.
+  baseSel.value = 'aaaa111';
+  baseSel.dispatch('change');
+  const reqB = env.posted.findLast((m) => m.params?.name === 'refresh_inline_files');
+  assert.equal(reqB.params.arguments.gitBase, 'aaaa111');
+
+  baseSel.value = 'bbbb222';
+  baseSel.dispatch('change');
+  const reqC = env.posted.findLast((m) => m.params?.name === 'refresh_inline_files');
+  assert.equal(reqC.params.arguments.gitBase, 'bbbb222');
+
+  // Resolve C first.
+  reply(env, reqC.id, {
+    structuredContent: {
+      mode: 'git',
+      git: { root: 'D:\\repo', scope: 'D:\\repo', branch: 'main', base: 'bbbb222' },
+      items: [itemC],
+    },
+  });
+  await flush();
+  assert.equal(baseSel.value, 'bbbb222');
+  assert.ok(el('title').textContent.includes('对比 bbbb222'));
+  assert.ok(el('list').textContent.includes('c.js'));
+
+  // Now resolve stale B -> superseded refresh must NOT trigger rollback to HEAD.
+  reply(env, reqB.id, {
+    structuredContent: {
+      mode: 'git',
+      git: { root: 'D:\\repo', scope: 'D:\\repo', branch: 'main', base: 'aaaa111' },
+      items: [itemHead],
+    },
+  });
+  await flush();
+  assert.equal(baseSel.value, 'bbbb222', 'superseded switchGitBase must not clobber gitBase back to prev');
+  assert.ok(el('title').textContent.includes('对比 bbbb222'), 'superseded switchGitBase must not clobber title');
+  assert.ok(el('list').textContent.includes('c.js'));
+
+  // 3) Rapid switch bbbb222 -> cccc333 -> dddd444 where cccc333 errors late and dddd444 genuinely errors -> rolls back to last confirmed bbbb222.
+  baseSel.value = 'cccc333';
+  baseSel.dispatch('change');
+  const reqD = env.posted.findLast((m) => m.params?.name === 'refresh_inline_files');
+  assert.equal(reqD.params.arguments.gitBase, 'cccc333');
+
+  baseSel.value = 'dddd444';
+  baseSel.dispatch('change');
+  const reqE = env.posted.findLast((m) => m.params?.name === 'refresh_inline_files');
+  assert.equal(reqE.params.arguments.gitBase, 'dddd444');
+
+  reply(env, reqD.id, { isError: true, content: [{ type: 'text', text: 'stale error' }] });
+  await flush();
+  assert.equal(baseSel.value, 'dddd444', 'superseded error must not trigger rollback');
+
+  reply(env, reqE.id, { isError: true, content: [{ type: 'text', text: 'bad revision dddd444' }] });
+  await flush();
+  assert.equal(baseSel.value, 'bbbb222', 'real error on latest switch must roll back to last confirmed gitBase');
+  assert.ok(el('title').textContent.includes('对比 bbbb222'));
+});

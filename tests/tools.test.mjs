@@ -3223,7 +3223,7 @@ test('Batch 4C: ocr_image, capture_screen_clip, get_clipboard_history, and lock-
   assert.match(trashFailed.content[0].text, /占用进程：WINWORD\.EXE \(PID 4321\)/);
   assert.equal(trashFailed.structuredContent.lockingProcesses.length, 2);
 
-  // 4c) paste_entries move/copy lock error
+  // 4c) paste_entries move/copy lock error (including IFileOperation CopyEngine HRESULTs)
   const origTransfer = h.shell.transferFiles;
   h.shell.transferFiles = async () => {
     throw new Error('目标文件被占用，无法移动');
@@ -3232,6 +3232,17 @@ test('Batch 4C: ocr_image, capture_screen_clip, get_clipboard_history, and lock-
   assert.equal(pasteLocked.isError, true);
   assert.match(pasteLocked.content[0].text, /占用进程：WINWORD\.EXE \(PID 4321\)/);
   assert.equal(pasteLocked.structuredContent.lockingProcesses.length, 2);
+
+  for (const hr of ['0x80270027', '0x80270028', '0x80070021', '0x80270025', '0x80270026']) {
+    const probesBeforeHr = lockProbes.length;
+    h.shell.transferFiles = async () => {
+      throw new Error(`IFileOperation transfer failed with HRESULT ${hr}: ${lockedFile}`);
+    };
+    const hrRes = await h.handle('paste_entries', { destDir, paths: [lockedFile], mode: 'move' });
+    assert.equal(hrRes.isError, true);
+    assert.equal(lockProbes.length, probesBeforeHr + 1, `HRESULT ${hr} must trigger findLockingProcesses`);
+    assert.match(hrRes.content[0].text, /占用进程：WINWORD\.EXE \(PID 4321\)/);
+  }
 
   // 4d) Diagnostic failure never crashes the error path; non-lock error skips findLockingProcesses.
   const probesBeforeNonLock = lockProbes.length;
@@ -3252,4 +3263,102 @@ test('Batch 4C: ocr_image, capture_screen_clip, get_clipboard_history, and lock-
   h.shell.transferFiles = origTransfer;
   assert.equal(diagCrashRes.isError, true);
   assert.match(diagCrashRes.content[0].text, /EBUSY/);
+});
+
+test('copy_image_to_clipboard and ocr_image resolve symlinks before cloud placeholder and remote checks', async (t) => {
+  const tmpDir = useTempDir(t, 'win-explorer-symlink-img-guard-');
+  const cloudTarget = path.join(tmpDir, 'cloud-only.png');
+  const localTarget = path.join(tmpDir, 'local-real.png');
+  const cloudLink = path.join(tmpDir, 'link-to-cloud.png');
+  const localLink = path.join(tmpDir, 'link-to-local.png');
+  const uncLink = path.join(tmpDir, 'link-to-unc.png');
+  const uncTarget = '\\\\fileserver\\share\\remote.png';
+  fs.writeFileSync(cloudTarget, ONE_PX_PNG);
+  fs.writeFileSync(localTarget, ONE_PX_PNG);
+
+  const linkMap = new Map([
+    [cloudLink.toLowerCase(), cloudTarget],
+    [localLink.toLowerCase(), localTarget],
+    [uncLink.toLowerCase(), uncTarget],
+  ]);
+
+  const origLstat = fs.promises.lstat;
+  const origStat = fs.promises.stat;
+  const origReadlink = fs.promises.readlink;
+  const origRealpath = fs.promises.realpath;
+  t.mock.method(fs.promises, 'lstat', async (p, ...rest) => {
+    if (linkMap.has(String(p).toLowerCase())) {
+      return { isSymbolicLink: () => true, isDirectory: () => false, size: 0, mtimeMs: 1000 };
+    }
+    return origLstat.call(fs.promises, p, ...rest);
+  });
+  t.mock.method(fs.promises, 'stat', async (p, ...rest) => {
+    if (linkMap.has(String(p).toLowerCase())) {
+      return { isSymbolicLink: () => false, isDirectory: () => false, size: ONE_PX_PNG.length, mtimeMs: 1000 };
+    }
+    return origStat.call(fs.promises, p, ...rest);
+  });
+  t.mock.method(fs.promises, 'readlink', async (p, ...rest) => {
+    const mapped = linkMap.get(String(p).toLowerCase());
+    if (mapped) return mapped;
+    return origReadlink.call(fs.promises, p, ...rest);
+  });
+  t.mock.method(fs.promises, 'realpath', async (p, ...rest) => {
+    const mapped = linkMap.get(String(p).toLowerCase());
+    if (mapped) return mapped;
+    return origRealpath.call(fs.promises, p, ...rest);
+  });
+
+  const h = createToolHarness(tmpDir, { drives: SAMPLE_DRIVES });
+  const cloudChecked = [];
+  const copyImgCalls = [];
+  const ocrCalls = [];
+  h.shell.isCloudPlaceholder = async (p) => {
+    cloudChecked.push(p);
+    return samePath(p, cloudTarget);
+  };
+  h.shell.copyImageToSystemClipboard = async (p) => {
+    copyImgCalls.push(p);
+    return { engine: 'win_clipboard_image', path: p, width: 1, height: 1, bytes: ONE_PX_PNG.length, formats: ['PNG'] };
+  };
+  h.shell.ocrImageFile = async (p) => {
+    ocrCalls.push(p);
+    return { ok: true, text: 'OK', language: 'en-US', lineCount: 1 };
+  };
+
+  // 1) Symlink -> OneDrive cloud placeholder must be blocked using resolved target before helper invocation.
+  const copyCloud = await h.handle('copy_image_to_clipboard', { path: cloudLink });
+  assert.equal(copyCloud.isError, true);
+  assert.match(copyCloud.content[0].text, /OneDrive/);
+  assert.equal(copyImgCalls.length, 0);
+  assert.equal(samePath(cloudChecked[0], cloudTarget), true);
+
+  const ocrCloud = await h.handle('ocr_image', { path: cloudLink });
+  assert.equal(ocrCloud.isError, true);
+  assert.match(ocrCloud.content[0].text, /OneDrive/);
+  assert.equal(ocrCalls.length, 0);
+  assert.equal(samePath(cloudChecked[1], cloudTarget), true);
+
+  // 2) Symlink -> hydrated local image passes resolved target to helper while keeping original path in response.
+  const copyLocal = await h.handle('copy_image_to_clipboard', { path: localLink });
+  assert.equal(copyLocal.isError, undefined);
+  assert.equal(samePath(copyImgCalls[0], localTarget), true);
+  assert.equal(samePath(copyLocal.structuredContent.path, localLink), true);
+
+  const ocrLocal = await h.handle('ocr_image', { path: localLink });
+  assert.equal(ocrLocal.isError, undefined);
+  assert.equal(samePath(ocrCalls[0], localTarget), true);
+  assert.equal(samePath(ocrLocal.structuredContent.path, localLink), true);
+
+  // 3) Symlink -> remote UNC target skips local isCloudPlaceholder and forwards resolved UNC path.
+  const cloudCountBeforeUnc = cloudChecked.length;
+  const copyUnc = await h.handle('copy_image_to_clipboard', { path: uncLink });
+  assert.equal(copyUnc.isError, undefined);
+  assert.equal(cloudChecked.length, cloudCountBeforeUnc);
+  assert.equal(samePath(copyImgCalls[1], uncTarget), true);
+
+  const ocrUnc = await h.handle('ocr_image', { path: uncLink });
+  assert.equal(ocrUnc.isError, undefined);
+  assert.equal(cloudChecked.length, cloudCountBeforeUnc);
+  assert.equal(samePath(ocrCalls[1], uncTarget), true);
 });

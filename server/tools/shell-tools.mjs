@@ -1,6 +1,15 @@
 import { win32 as path } from 'node:path';
+import { isRemoteOrNetworkPath } from '../fs-browse.mjs';
+import { SYMLINK_TARGET_TIMEOUT_MS } from '../paths.mjs';
+import { resolveRealPathSafe } from '../preview-common.mjs';
 import { copyImageToSystemClipboard } from '../shell.mjs';
-import { requireExistingFile, requireExistingPath, resolveBatchExistingPaths } from './common.mjs';
+import {
+  REMOTE_ACTION_TIMEOUT_MS,
+  errorResult,
+  requireExistingFile,
+  requireExistingPath,
+  resolveBatchExistingPaths,
+} from './common.mjs';
 
 const MAX_REVEAL_PATHS = 100;
 
@@ -211,18 +220,38 @@ async function handleCopyImageToClipboard(args, { shell }) {
     shell,
   });
   if (!check.ok) return check.error;
+  const rp = await resolveRealPathSafe(check.targetPath, {
+    knownDrives: check.knownDrives,
+    knownIsSymlink: typeof check.meta?.isSymlink === 'boolean' ? check.meta.isSymlink : undefined,
+    timeoutMs: SYMLINK_TARGET_TIMEOUT_MS,
+    remoteTimeoutMs: REMOTE_ACTION_TIMEOUT_MS,
+  });
+  if (rp.timedOut) {
+    return errorResult('图片文件位于网络路径且读取超时');
+  }
+  const effectiveRemote = isRemoteOrNetworkPath(check.targetPath, check.knownDrives) || rp.isRemote;
+  const ioTarget = rp.isSymlink || rp.isRemote ? (rp.realPath || check.targetPath) : check.targetPath;
+  if (!effectiveRemote && typeof shell?.isCloudPlaceholder === 'function') {
+    try {
+      if (await shell.isCloudPlaceholder(ioTarget)) {
+        return errorResult('该文件为 OneDrive 仅联机占位文件，未下载到本地，请先在资源管理器中下载后再复制');
+      }
+    } catch {
+      // Fail-open when placeholder check fails (helper still guards OpenFileRead).
+    }
+  }
   const copyImg = typeof shell?.copyImageToSystemClipboard === 'function'
     ? shell.copyImageToSystemClipboard
     : copyImageToSystemClipboard;
-  const meta = await copyImg(check.targetPath);
+  const meta = await copyImg(ioTarget);
   const dimText = meta?.width && meta?.height ? `（${meta.width}×${meta.height}）` : '';
   return {
     content: [{ type: 'text', text: `已复制图片像素到剪贴板${dimText}` }],
     structuredContent: {
       ok: true,
+      ...meta,
       path: check.targetPath,
       action: 'copy_image',
-      ...meta,
     },
   };
 }

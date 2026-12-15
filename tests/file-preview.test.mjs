@@ -986,6 +986,16 @@ test('injectHtmlPreviewHead and readHtmlPreview enforce CSP, theme shim, data-cl
     ['stray closing tag quote', '</" ><script>evil()</script> "><head></head>', '<script>'],
     ['stray < non-letter', '<1><head><script>evil()</script></head>', '<1>'],
     ['stray quote in html attr name', '<html "><script>evil()</script> "><head></head>', '<script>'],
+    ['leading = quote in <head>', '<head ="><body><img src="https://evil.test/x">">', '<body>'],
+    ['leading = quote in <html>', '<html ="><body><img src="https://evil.test/x">">', '<body>'],
+    ['slash then = quote in <head>', '<head a/="><body><img src="https://evil.test/x">">', '<body>'],
+    ['NBSP before <head>', '\u00A0<head><img src="https://evil.test/x"></head>', '\u00A0<head>'],
+    ['vertical tab before <head>', '\u000B<head><img src="https://evil.test/x"></head>', '\u000B<head>'],
+    ['ideographic space before <head>', '\u3000<head><img src="https://evil.test/x"></head>', '\u3000<head>'],
+    ['BOM before <head>', '\uFEFF<head><img src="https://evil.test/x"></head>', '\uFEFF<head>'],
+    ['doctype + NBSP before <head>', '<!DOCTYPE html>\u00A0<head><img src="https://evil.test/x"></head>', '\u00A0<head>'],
+    ['NBSP in <head> tag name', '<head\u00A0><img src="https://evil.test/x"></head>', '<head\u00A0>'],
+    ['NBSP after = before quote in <head>', '<head a=\u00A0"><body><img src="https://evil.test/x">">', '<body>'],
   ];
   for (const [label, payload, attackerToken] of adversarialPayloads) {
     const out = injectHtmlPreviewHead(payload, { allowScripts: true, theme: 'light' });
@@ -993,6 +1003,16 @@ test('injectHtmlPreviewHead and readHtmlPreview enforce CSP, theme shim, data-cl
     const atkPos = out.indexOf(attackerToken);
     assert.ok(metaPos >= 0 && atkPos > metaPos, `${label}: CSP meta must precede ${attackerToken}`);
   }
+
+  // Leading '=' attr before a real class attr on <html> still updates class safely and keeps CSP before <body>.
+  const eqThenClassOut = injectHtmlPreviewHead('<html =" class="app"><body>ok</body></html>', {
+    allowScripts: false,
+    theme: 'dark',
+  });
+  assert.ok(eqThenClassOut.includes('<html =" class="app dark">'));
+  assert.ok(
+    eqThenClassOut.indexOf('<meta http-equiv="Content-Security-Policy"') < eqThenClassOut.indexOf('<body>')
+  );
 
   // Embedded class="..." substring inside another attribute value on <html> must not be hijacked.
   const attrSubstrHtml = `<html lang="en" data-note='see class="demo"'><head></head><body>ok</body></html>`;
@@ -1165,6 +1185,40 @@ test('readQuickLookPreview supports tail mode (UTF-8 newline alignment + UTF-16L
   assert.equal(gbkTail.ok, true);
   assert.equal(gbkTail.preview.encoding, 'gb18030');
   assert.equal(gbkTail.preview.text, '阿中'.repeat(32));
+
+  // 5b) >128 KiB single-line multi-byte UTF-8 file in tail + auto-encoding aligns across mid-character cut cleanly.
+  const singleLineUtf8Path = path.join(tmpDir, 'single-line-cjk.log');
+  // '中' is 3 UTF-8 bytes; 43691 * 3 = 131073 B -> default 128 KiB tail starts at offset 1 (continuation byte 0xB8).
+  fs.writeFileSync(singleLineUtf8Path, '中'.repeat(43691), 'utf8');
+  const singleUtf8Tail = await readQuickLookPreview(singleLineUtf8Path, { mode: 'tail', encoding: 'auto' });
+  assert.equal(singleUtf8Tail.ok, true);
+  assert.equal(singleUtf8Tail.preview.kind, 'text');
+  assert.equal(singleUtf8Tail.preview.mode, 'tail');
+  assert.equal(singleUtf8Tail.preview.encoding, 'utf-8');
+  assert.equal(singleUtf8Tail.preview.truncated, false);
+  assert.equal(singleUtf8Tail.preview.truncatedStart, true);
+  assert.equal(singleUtf8Tail.preview.startByte, 3);
+  assert.equal(singleUtf8Tail.preview.text, '中'.repeat(43690));
+  assert.equal(singleUtf8Tail.preview.text.includes('\uFFFD'), false);
+
+  // 4-byte UTF-8 emoji split mid-character (3 trailing continuation bytes) also aligns cleanly in auto tail mode.
+  const singleLineEmojiPath = path.join(tmpDir, 'single-line-emoji.log');
+  // '😀' is 4 UTF-8 bytes; 32768 * 4 + 1 = 131073 B -> offset 1 lands on byte 1 of first emoji (3 continuation bytes).
+  fs.writeFileSync(singleLineEmojiPath, `${'😀'.repeat(32768)}A`, 'utf8');
+  const singleEmojiTail = await readQuickLookPreview(singleLineEmojiPath, { mode: 'tail', encoding: 'auto' });
+  assert.equal(singleEmojiTail.ok, true);
+  assert.equal(singleEmojiTail.preview.kind, 'text');
+  assert.equal(singleEmojiTail.preview.encoding, 'utf-8');
+  assert.equal(singleEmojiTail.preview.startByte, 4);
+  assert.equal(singleEmojiTail.preview.text, `${'😀'.repeat(32767)}A`);
+  assert.equal(singleEmojiTail.preview.text.includes('\uFFFD'), false);
+
+  // Auto-encoding single-line GBK file starting with 0xB0 (in 0x80..0xBF) must still decode as gb18030 without dropping bytes.
+  const autoSingleGbkTail = await readQuickLookPreview(singleLineGbkPath, { maxBytes: 128, mode: 'tail', encoding: 'auto' });
+  assert.equal(autoSingleGbkTail.ok, true);
+  assert.equal(autoSingleGbkTail.preview.kind, 'text');
+  assert.equal(autoSingleGbkTail.preview.encoding, 'gb18030');
+  assert.equal(autoSingleGbkTail.preview.text, '阿中'.repeat(32));
 
   // 6) Binary-flagged file exposes canForceEncoding=true and permits forced UTF-8 / GB18030 decoding.
   assert.equal(autoBin.preview.canForceEncoding, true);

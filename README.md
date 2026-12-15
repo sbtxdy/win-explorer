@@ -46,7 +46,7 @@
 ### 环境要求
 
 - **操作系统**：Windows 10 / 11（内置 Windows PowerShell 5.1）
-- **运行时**：Node.js `>= 20.0.0`（零外部依赖，无需执行 `npm install`）
+- **运行时**：Node.js `>= 20.0.0`（零外部依赖，无需执行 `npm install`；插件运行时与单元测试支持 Node `>= 20`，`npm run smoke` 需 Node `>= 22` 或在 Node 20 下附加 `--experimental-websocket`）
 - **宿主**：Antigravity
 
 ### 一键安装
@@ -145,7 +145,7 @@ npm run build:watch                   # 监听 ui/ 变更自动重建并同步�
 npm run test:fast -- ui-question      # 按文件名快速跑相关测试
 node scripts/run-tests.mjs --grep 关键词 # 按测试名过滤运行
 npm test                              # 完整测试（含 Windows PowerShell Helper 实测）
-npm run smoke                         # 启动无头 Chromium CDP 对三张卡片做前端冒烟校验
+npm run smoke                         # 启动无头 Chromium CDP 对三张卡片做前端冒烟校验（需 Node >= 22 或 --experimental-websocket）
 npm run check:all                     # 构建 + 完整测试 + doctor 体检
 npm run deploy:ui                     # 仅更新构建后的 UI 到已安装插件目录
 npm run deploy:test                   # 构建、测试、校验临时副本后安装到本机并请求热刷新

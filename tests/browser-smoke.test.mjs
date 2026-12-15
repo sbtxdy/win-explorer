@@ -207,6 +207,10 @@ test('real Chromium smoke test runs inline card cleanly when browser is availabl
     t.skip('Skipped under WIN_EXPLORER_FAST=1');
     return;
   }
+  if (typeof globalThis.WebSocket !== 'function') {
+    t.skip('Node native WebSocket requires Node >= 22');
+    return;
+  }
   const browserBinary = resolveBrowserPath();
   if (!browserBinary) {
     t.skip('No local Chromium/Edge executable detected');

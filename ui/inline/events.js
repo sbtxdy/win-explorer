@@ -97,7 +97,7 @@ const inlineLbCopyImgBtn = ensureInlineLbCopyImageBtn();
 if (inlineLbCopyImgBtn) {
   inlineLbCopyImgBtn.addEventListener('click', async () => {
     const currentItem = state.lightboxItem;
-    if (!currentItem || !currentItem.path) return;
+    if (!currentItem || !currentItem.path || !isCopyablePixelImage(currentItem)) return;
     try {
       const ok = await actions.copyImagePixels(currentItem, inlineLbCopyImgBtn);
       if (ok && !inlineLbCopyImgBtn.classList.contains('is-copied')) {
@@ -236,6 +236,7 @@ const keydownController = typeof AbortController === 'function' ? new AbortContr
 function handleWindowKeydown(e) {
   if (isImeComposing(e)) return;
   if (ctxMenu.handleKeydown(e)) return;
+  if (elInlineLightbox && elInlineLightbox.open) return;
 
   const target = e.target;
   const inDiffBody = Boolean(

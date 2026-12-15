@@ -5,6 +5,7 @@ const {
   formatItemRef,
   getIconName,
   isImageFile,
+  isCopyablePixelImage,
   openModalDialog,
   closeModalDialog,
   announceAria,
@@ -790,6 +791,9 @@ function syncLightboxChrome() {
     if (elLightboxComparePane) elLightboxComparePane.style.display = 'contents';
   } else {
     clearLightboxCompareDom();
+  }
+  if (typeof syncQuestionLightboxCopyImageBtn === 'function') {
+    syncQuestionLightboxCopyImageBtn();
   }
 }
 

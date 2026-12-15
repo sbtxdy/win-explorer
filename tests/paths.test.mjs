@@ -711,11 +711,35 @@ test('extended >=260 paths, Volume GUID roots, device namespaces, drive-relative
   // Protect \\?\Volume{GUID}\ trailing backslash from being stripped into a raw volume device.
   assert.equal(normalizePathValue('\\\\?\\Volume{1234-5678}\\'), '\\\\?\\Volume{1234-5678}\\');
   assert.equal(normalizePathValue('\\\\?\\Volume{1234-5678}\\sub\\'), '\\\\?\\Volume{1234-5678}\\sub');
+  assert.equal(normalizePathValue('\\\\?\\C:\\foo'), 'C:\\foo');
+  assert.equal(normalizePathValue('\\\\?\\C:'), 'C:\\');
+  assert.equal(normalizePathValue('//?/C:/foo'), 'C:\\foo');
+  assert.equal(normalizePathValue('\\\\?\\UNC\\server\\share\\a'), '\\\\server\\share\\a');
   assert.equal(isFsRoot('\\\\?\\Volume{1234-5678}\\'), true);
   assert.equal(isFsRoot('\\\\?\\Volume{1234-5678}\\sub'), false);
 
-  // Reject Win32 device namespace and drive-relative paths.
-  for (const bad of ['\\\\.\\pipe\\demo', '\\\\.\\PhysicalDrive0', '//./pipe/demo', 'D:foo', 'd:sub\\a.txt']) {
+  // Reject Win32 device namespace, NT extended device paths, and drive-relative paths.
+  for (const bad of [
+    '\\\\.\\pipe\\demo',
+    '\\\\.\\PhysicalDrive0',
+    '//./pipe/demo',
+    '\\\\?\\PIPE\\foo',
+    '//?/pipe/foo',
+    '\\\\?\\GLOBALROOT\\Device\\HarddiskVolume1\\Windows',
+    '\\\\?\\PhysicalDrive0',
+    '\\\\?\\CON',
+    '\\\\?\\NUL',
+    '\\\\?\\',
+    '\\\\?',
+    '//?/',
+    '\\\\?\\UNC\\',
+    '\\\\?\\UNC\\?\\PIPE\\foo',
+    `\\\\?\\UNC\\?\\PIPE\\${longSeg}`,
+    `\\\\?\\UNC\\.\\pipe\\${longSeg}`,
+    '\\\\?\\C:foo',
+    'D:foo',
+    'd:sub\\a.txt',
+  ]) {
     assert.equal(normalizePathValue(bad), '', `normalizePathValue must reject ${bad}`);
     assert.equal(toSafeFileUri(bad), null, `toSafeFileUri must return null for ${bad}`);
     const resolved = await resolvePathAsync(bad, 'D:\\repo');

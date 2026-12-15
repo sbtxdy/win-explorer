@@ -6,6 +6,8 @@ const {
   formatTime,
   formatFullTime,
   isImageFile,
+  isThumbnailableFile,
+  isCopyablePixelImage,
   openModalDialog,
   closeModalDialog,
   announceAria,
@@ -594,7 +596,9 @@ function syncSplitPreviewLayout() {
       if (dialogWasOpen) {
         closeQuickLookDialogSilently();
       }
-      quickLookReqSeq += 1;
+      if (!carriedItem || carriedInFlight) {
+        quickLookReqSeq += 1;
+      }
       moveQuickLookSurfaceTo(el.previewPane);
       if (el.btnQlClose) el.btnQlClose.style.display = 'none';
       activeQuickLookZoomPan?.reset?.(true);
@@ -2146,12 +2150,14 @@ function openQuickLook(item, triggerEl = null, { keepFocus = false, dir = null, 
   loading.textContent = '正在加载预览…';
   el.qlBody.appendChild(loading);
   el.qlMeta.textContent = item.path;
-  const showInitialImgActions = isImageFile(item) && !item.isBrokenLink && item.exists !== false;
+  const itemExtLower = (item.ext || '').toLowerCase();
+  const showInitialOcr = isImageFile(item) && itemExtLower !== '.svg' && !item.isBrokenLink && item.exists !== false;
+  const showInitialCopyImage = showInitialOcr && isCopyablePixelImage(item);
   if (el.btnQlCopyImage) {
-    el.btnQlCopyImage.style.display = showInitialImgActions ? 'inline-flex' : 'none';
+    el.btnQlCopyImage.style.display = showInitialCopyImage ? 'inline-flex' : 'none';
   }
   if (el.btnQlOcr) {
-    el.btnQlOcr.style.display = showInitialImgActions ? 'inline-flex' : 'none';
+    el.btnQlOcr.style.display = showInitialOcr ? 'inline-flex' : 'none';
     el.btnQlOcr.disabled = false;
     el.btnQlOcr.textContent = '识别文字';
   }

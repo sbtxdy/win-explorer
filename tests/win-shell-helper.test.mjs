@@ -2023,6 +2023,94 @@ test('Batch 4C: Restart Manager find_locking_processes, resolve_lnk, make_shell_
     assert.equal(typeof histRes.enabled, 'boolean');
     assert.ok(Array.isArray(histRes.items));
     assert.ok(histRes.items.length <= 5);
+
+    // 6) Reparse-tag-aware create_zip (skips junctions/symlinks without blanket ReparsePoint skip) & no-recall symlink cloud guard.
+    const zipSrcDir = path.join(tmpDir, 'zip-src');
+    const junctionTarget = path.join(tmpDir, 'junction-target');
+    fs.mkdirSync(zipSrcDir, { recursive: true });
+    fs.mkdirSync(junctionTarget, { recursive: true });
+    fs.writeFileSync(path.join(zipSrcDir, 'keep.txt'), 'keep-me', 'utf8');
+    fs.writeFileSync(path.join(junctionTarget, 'secret-outside.txt'), 'must-not-archive', 'utf8');
+    const nestedJunction = path.join(zipSrcDir, 'linked-dir');
+    fs.symlinkSync(junctionTarget, nestedJunction, 'junction');
+
+    const zipGuardPath = path.join(tmpDir, 'reparse-guard.zip');
+    const zipGuardRes = await staWorker.send('create_zip', { paths: [zipSrcDir, nestedJunction], destZip: zipGuardPath }, 20000);
+    assert.equal(zipGuardRes.ok, true);
+    assert.equal(zipGuardRes.entryCount, 1, 'create_zip must archive regular file and skip top-level + nested junctions');
+    assert.equal(zipGuardRes.skippedCloud, 0);
+
+    const createZipIdx = ps1Src.indexOf("if ($action -eq 'create_zip')");
+    const createZipEndIdx = ps1Src.indexOf("if ($action -eq 'copy_image')", createZipIdx);
+    const createZipBlock = ps1Src.slice(createZipIdx, createZipEndIdx);
+    assert.ok(createZipBlock.includes('[WinExplorerNative]::IsSymlinkOrMountPoint($full)'));
+    assert.ok(createZipBlock.includes('[WinExplorerNative]::IsCloudPlaceholder($full)'));
+    assert.ok(createZipBlock.includes('[WinExplorerNative]::ListDirectoryFast($curDir, $true, 0)'));
+    assert.ok(createZipBlock.includes('if ($child.isSymlink)'));
+    assert.ok(createZipBlock.includes('if ($child.isCloudPlaceholder)'));
+    assert.equal(createZipBlock.includes('IsReparsePoint'), false, 'create_zip must not skip all reparse points (breaks hydrated OneDrive files)');
+    assert.equal(createZipBlock.includes('FileAttributes]::ReparsePoint'), false);
+
+    assert.ok(ps1Src.includes('FILE_FLAG_OPEN_NO_RECALL'));
+    assert.ok(ps1Src.includes('GetResolvedTargetAttributesNoRecall'));
+    const isCloudIdx = ps1Src.indexOf('public static bool IsCloudPlaceholder(string path)');
+    const isCloudSlice = ps1Src.slice(isCloudIdx, isCloudIdx + 600);
+    assert.ok(
+      isCloudSlice.includes('IsSymlinkOrMountPoint(path)') && isCloudSlice.includes('GetResolvedTargetAttributesNoRecall(path)'),
+      'IsCloudPlaceholder must follow symlinks/junctions with no-recall handle inspection'
+    );
+
+    // Verify compiled WinExplorerNative C# methods directly against real file + junction + cloud attribute bitmasks.
+    const psProbe = spawnSync(
+      'powershell.exe',
+      [
+        '-NoLogo',
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        [
+          "$dll = Get-ChildItem -Path $env:CACHE_DIR -Filter 'WinExplorerNative-*.dll' | Select-Object -First 1;",
+          "if (-not $dll) { throw 'DLL not found' }",
+          "[void][System.Reflection.Assembly]::Load([System.IO.File]::ReadAllBytes($dll.FullName));",
+          "$res = @{",
+          "  juncIsSym = [WinExplorerNative]::IsSymlinkOrMountPoint($env:JUNC_PATH);",
+          "  fileIsSym = [WinExplorerNative]::IsSymlinkOrMountPoint($env:FILE_PATH);",
+          "  dirIsSym = [WinExplorerNative]::IsSymlinkOrMountPoint($env:DIR_PATH);",
+          "  hydratedCloudAttr = [WinExplorerNative]::IsCloudPlaceholderAttributes([uint32]0x00000420);",
+          "  recallDataAttr = [WinExplorerNative]::IsCloudPlaceholderAttributes([uint32]0x00400420);",
+          "  recallOpenAttr = [WinExplorerNative]::IsCloudPlaceholderAttributes([uint32]0x00040420);",
+          "  offlineReparseAttr = [WinExplorerNative]::IsCloudPlaceholderAttributes([uint32]0x00001420);",
+          "  resolvedLen = [WinExplorerNative]::GetResolvedFileLengthNoRecall($env:FILE_PATH);",
+          "  juncTargetAttr = [WinExplorerNative]::GetResolvedTargetAttributesNoRecall($env:JUNC_PATH);",
+          "};",
+          "$res | ConvertTo-Json -Compress",
+        ].join(' '),
+      ],
+      {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 15000,
+        env: {
+          ...process.env,
+          CACHE_DIR: cacheDir,
+          JUNC_PATH: nestedJunction,
+          FILE_PATH: path.join(zipSrcDir, 'keep.txt'),
+          DIR_PATH: zipSrcDir,
+        },
+      }
+    );
+    assert.equal(psProbe.status, 0, psProbe.stderr || psProbe.stdout);
+    const nativeCheck = JSON.parse(psProbe.stdout.trim());
+    assert.equal(nativeCheck.juncIsSym, true);
+    assert.equal(nativeCheck.fileIsSym, false);
+    assert.equal(nativeCheck.dirIsSym, false);
+    assert.equal(nativeCheck.hydratedCloudAttr, false, 'plain FILE_ATTRIBUTE_REPARSE_POINT (hydrated OneDrive) must not be treated as cloud placeholder');
+    assert.equal(nativeCheck.recallDataAttr, true);
+    assert.equal(nativeCheck.recallOpenAttr, true);
+    assert.equal(nativeCheck.offlineReparseAttr, true);
+    assert.equal(nativeCheck.resolvedLen, 7);
+    assert.notEqual(nativeCheck.juncTargetAttr, 0xffffffff);
+    assert.equal((nativeCheck.juncTargetAttr & 0x10) !== 0, true);
   } finally {
     if (lockedFd !== null) {
       try { fs.closeSync(lockedFd); } catch {}

@@ -1242,3 +1242,224 @@ test('Batch 3 UX tail: >800 listing load-more pagination appends deduped entries
   assert.equal(listEl.querySelectorAll('.file-row').length, 1);
   assert.equal(listEl.querySelector('.file-row').dataset.path, 'D:\\only.txt');
 });
+
+test('browser Grid View requests shell thumbnails for SHELL_THUMB_EXTS while keeping isImageFile scoped to images (#10-1)', async () => {
+  const target = getTarget('browser');
+  const env = createPageSandbox(target, { loadScripts: false });
+  const io = installIntersectionObserver(env);
+  for (const rel of target.sharedScripts) env.loadScript(rel);
+  env.loadScriptsTogether(target.pageScripts);
+
+  const el = (id) => env.elements.get(id);
+  const utils = env.sandbox.window.WinExplorerUtils;
+  answerInitialize(env, { updateModelContext: {} }, { theme: 'light' });
+  await flush();
+
+  const entries = [
+    { name: 'shot.png', path: 'D:\\media\\shot.png', isDirectory: false, exists: true, size: 1024, mtimeMs: 1001, ext: '.png' },
+    { name: 'spec.pdf', path: 'D:\\media\\spec.pdf', isDirectory: false, exists: true, size: 4096, mtimeMs: 1002, ext: '.pdf' },
+    { name: 'demo.mp4', path: 'D:\\media\\demo.mp4', isDirectory: false, exists: true, size: 8192, mtimeMs: 1003, ext: '.mp4' },
+    { name: 'plan.docx', path: 'D:\\media\\plan.docx', isDirectory: false, exists: true, size: 2048, mtimeMs: 1004, ext: '.docx' },
+    { name: 'notes.txt', path: 'D:\\media\\notes.txt', isDirectory: false, exists: true, size: 120, mtimeMs: 1005, ext: '.txt' },
+    { name: 'sub', path: 'D:\\media\\sub', isDirectory: true, exists: true, size: 0, mtimeMs: 1006, ext: '' },
+  ];
+
+  // isImageFile stays scoped to image files; isThumbnailableFile covers both image & shell thumbnail extensions.
+  assert.equal(utils.isImageFile(entries[0]), true);
+  assert.equal(utils.isImageFile(entries[1]), false);
+  assert.equal(utils.isImageFile(entries[2]), false);
+  assert.equal(utils.isImageFile(entries[3]), false);
+  assert.equal(utils.isThumbnailableFile(entries[0]), true);
+  assert.equal(utils.isThumbnailableFile(entries[1]), true);
+  assert.equal(utils.isThumbnailableFile(entries[2]), true);
+  assert.equal(utils.isThumbnailableFile(entries[3]), true);
+  assert.equal(utils.isThumbnailableFile(entries[4]), false);
+  assert.equal(utils.isThumbnailableFile(entries[5]), false);
+
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\media',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'media', path: 'D:\\media' }],
+      entries,
+      totalCount: entries.length,
+      truncated: false,
+    },
+    roots: [{ label: 'D:', path: 'D:\\', category: 'drive', badge: '磁盘' }],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [], browserViewMode: 'grid' },
+  });
+  await flush();
+
+  const thumbImgs = el('list-container').querySelectorAll('.grid-thumb-img');
+  assert.equal(thumbImgs.length, 4, 'png + pdf + mp4 + docx must render .grid-thumb-img in Grid View');
+
+  // Trigger lazy thumbnail loads for .pdf and .mp4 -> requests get_image_preview(maxDim: 220).
+  io.trigger(thumbImgs[1], true);
+  io.trigger(thumbImgs[2], true);
+  const thumbReqs = env.posted.filter((m) => m.params?.name === 'get_image_preview');
+  assert.deepEqual(
+    thumbReqs.map((r) => ({ path: r.params.arguments.path, maxDim: r.params.arguments.maxDim })),
+    [
+      { path: 'D:\\media\\spec.pdf', maxDim: 220 },
+      { path: 'D:\\media\\demo.mp4', maxDim: 220 },
+    ]
+  );
+
+  reply(env, thumbReqs[0].id, { structuredContent: { dataUrl: 'data:image/png;base64,PDF1==' } });
+  reply(env, thumbReqs[1].id, { structuredContent: { dataUrl: 'data:image/png;base64,MP41==' } });
+  await flush();
+  assert.equal(thumbImgs[1].getAttribute('src'), 'data:image/png;base64,PDF1==');
+  assert.equal(thumbImgs[1].classList.contains('is-loaded'), true);
+  assert.equal(thumbImgs[2].getAttribute('src'), 'data:image/png;base64,MP41==');
+  assert.equal(thumbImgs[2].classList.contains('is-loaded'), true);
+});
+
+test('browser Quick Look modal->split migration keeps 读取下一段 working for text and HTML source views (#10-2)', async () => {
+  const target = getTarget('browser');
+  const env = createPageSandbox(target, { loadScripts: false });
+  const ro = installResizeObserver(env);
+  installManualTimers(env);
+  for (const rel of target.sharedScripts) env.loadScript(rel);
+  env.loadScriptsTogether(target.pageScripts);
+
+  const el = (id) => env.elements.get(id);
+  const appEl = el('app');
+  const qlDialog = el('quick-look-dialog');
+  appEl.clientWidth = 420;
+  answerInitialize(env, { updateModelContext: {}, message: {} }, { theme: 'light' });
+  await flush();
+
+  const logItem = { name: 'big.log', path: 'D:\\logs\\big.log', isDirectory: false, exists: true, size: 300000, mtimeMs: 1000, ext: '.log' };
+  const htmlItem = { name: 'page.html', path: 'D:\\logs\\page.html', isDirectory: false, exists: true, size: 300000, mtimeMs: 1001, ext: '.html' };
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\logs',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'logs', path: 'D:\\logs' }],
+      entries: [logItem, htmlItem],
+      totalCount: 2,
+      truncated: false,
+    },
+    roots: [],
+    prefs: { previewPaneOpen: true, previewPaneWidth: 380 },
+  });
+  await flush();
+
+  // 1) Plain text Quick Look opened in modal, settled, then migrated to split pane -> 读取下一段 still works.
+  el('list-container').querySelectorAll('.file-row')[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ', target: el('list-container') });
+  assert.equal(qlDialog.open, true);
+  const page1Req = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  reply(env, page1Req.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'text',
+        meta: logItem,
+        text: 'CHUNK_1\n',
+        truncated: true,
+        bytesRead: 131072,
+        nextCursor: 'cursor-2',
+        lineCount: 1,
+      },
+    },
+  });
+  await flush();
+
+  // Widen viewport to trigger modal -> split-pane migration.
+  appEl.clientWidth = 1040;
+  ro.trigger(appEl);
+  env.emitWindowEvent('resize');
+  assert.equal(qlDialog.open, false);
+  assert.equal(appEl.classList.contains('is-split-preview'), true);
+
+  const nextBtn = el('ql-body').querySelector('.ql-text-next');
+  assert.ok(nextBtn, 'migrated split preview must retain 读取下一段 button');
+  nextBtn.click();
+  const page2Req = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  assert.equal(page2Req.params.arguments.path, logItem.path);
+  assert.equal(page2Req.params.arguments.cursor, 'cursor-2');
+  reply(env, page2Req.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'text',
+        meta: logItem,
+        text: 'CHUNK_2\n',
+        truncated: true,
+        bytesRead: 262144,
+        nextCursor: 'cursor-3',
+        lineCount: 1,
+      },
+    },
+  });
+  await flush();
+
+  assert.ok(el('ql-body').textContent.includes('CHUNK_1'));
+  assert.ok(el('ql-body').textContent.includes('CHUNK_2'));
+  assert.equal(nextBtn.getAttribute('aria-disabled'), null, 'button must not freeze aria-disabled="true" after migration');
+
+  // 2) HTML source view opened in modal, settled, then migrated to split pane -> 读取下一段 still works.
+  appEl.clientWidth = 420;
+  ro.trigger(appEl);
+  env.emitWindowEvent('resize');
+  el('list-container').querySelectorAll('.file-row')[1].dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ', target: el('list-container') });
+  assert.equal(qlDialog.open, true);
+  const htmlRenderReq = env.posted.filter((m) => m.params?.name === 'prepare_html_preview').at(-1);
+  reply(env, htmlRenderReq.id, {
+    structuredContent: { ok: true, html: { srcdoc: '<!doctype html><html><body><h1>Doc</h1></body></html>', meta: htmlItem } },
+  });
+  await flush();
+
+  const srcTab = el('ql-body').querySelectorAll('.ql-doc-tab').find((b) => b.dataset.docMode === 'source');
+  srcTab.click();
+  const htmlSrc1 = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  reply(env, htmlSrc1.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'text',
+        meta: htmlItem,
+        text: '<div>PART_A</div>\n',
+        truncated: true,
+        bytesRead: 131072,
+        nextCursor: 'html-cursor-2',
+        lineCount: 1,
+      },
+    },
+  });
+  await flush();
+
+  appEl.clientWidth = 1040;
+  ro.trigger(appEl);
+  env.emitWindowEvent('resize');
+  assert.equal(qlDialog.open, false);
+
+  const htmlNextBtn = el('ql-body').querySelector('.ql-html-source .ql-text-next');
+  assert.ok(htmlNextBtn);
+  htmlNextBtn.click();
+  const htmlSrc2 = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  assert.equal(htmlSrc2.params.arguments.path, htmlItem.path);
+  assert.equal(htmlSrc2.params.arguments.cursor, 'html-cursor-2');
+  reply(env, htmlSrc2.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'text',
+        meta: htmlItem,
+        text: '<div>PART_B</div>\n',
+        truncated: false,
+        bytesRead: 300000,
+        nextCursor: null,
+        lineCount: 1,
+      },
+    },
+  });
+  await flush();
+
+  assert.ok(el('ql-body').querySelector('.ql-html-source').textContent.includes('<div>PART_B</div>'));
+  assert.equal(htmlNextBtn.style.display, 'none');
+});

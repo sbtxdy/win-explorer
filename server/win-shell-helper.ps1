@@ -526,6 +526,26 @@ public static class WinExplorerNative {
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern bool CloseHandle(IntPtr hObject);
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct BY_HANDLE_FILE_INFORMATION {
+        public uint dwFileAttributes;
+        public FILETIME_NATIVE ftCreationTime;
+        public FILETIME_NATIVE ftLastAccessTime;
+        public FILETIME_NATIVE ftLastWriteTime;
+        public uint dwVolumeSerialNumber;
+        public uint nFileSizeHigh;
+        public uint nFileSizeLow;
+        public uint nNumberOfLinks;
+        public uint nFileIndexHigh;
+        public uint nFileIndexLow;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool GetFileInformationByHandle(
+        SafeFileHandle hFile,
+        out BY_HANDLE_FILE_INFORMATION lpFileInformation
+    );
+
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern SafeFileHandle CreateFileW(
         string lpFileName,
@@ -692,6 +712,8 @@ public static class WinExplorerNative {
     private const uint FILE_SHARE_READ_WRITE_DELETE = 0x00000007;
     private const uint OPEN_EXISTING = 3;
     private const uint FILE_ATTRIBUTE_NORMAL = 0x80;
+    private const uint FILE_FLAG_OPEN_NO_RECALL = 0x00100000;
+    private const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
     public const uint SEM_FAILCRITICALERRORS = 0x0001;
     public const uint SEM_NOOPENFILEERRORBOX = 0x8000;
     private const uint SYNCHRONIZE = 0x00100000;
@@ -932,8 +954,111 @@ public static class WinExplorerNative {
         return (attr & FILE_ATTRIBUTE_OFFLINE) != 0 && (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
     }
 
+    public static bool IsSymlinkOrMountPoint(string path) {
+        uint attr = GetAttributesSafe(path);
+        if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
+            return false;
+        }
+        string extPath = ToExtendedPath(path).TrimEnd('\\', '/');
+        if (string.IsNullOrEmpty(extPath) || extPath.EndsWith(":", StringComparison.Ordinal)) {
+            return false;
+        }
+        WIN32_FIND_DATAW fd;
+        IntPtr handle = FindFirstFileExW(
+            extPath,
+            FindExInfoBasic,
+            out fd,
+            FindExSearchNameMatch,
+            IntPtr.Zero,
+            0u
+        );
+        if (handle == INVALID_HANDLE_VALUE) {
+            string plainTrimmed = path.TrimEnd('\\', '/');
+            if (!string.Equals(extPath, plainTrimmed, StringComparison.Ordinal)) {
+                handle = FindFirstFileExW(
+                    plainTrimmed,
+                    FindExInfoBasic,
+                    out fd,
+                    FindExSearchNameMatch,
+                    IntPtr.Zero,
+                    0u
+                );
+            }
+            if (handle == INVALID_HANDLE_VALUE) {
+                return false;
+            }
+        }
+        try {
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
+                return false;
+            }
+            return fd.dwReserved0 == IO_REPARSE_TAG_SYMLINK || fd.dwReserved0 == IO_REPARSE_TAG_MOUNT_POINT;
+        } finally {
+            FindClose(handle);
+        }
+    }
+
+    private static bool TryGetResolvedTargetInfoNoRecall(string path, out BY_HANDLE_FILE_INFORMATION info) {
+        info = new BY_HANDLE_FILE_INFORMATION();
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        string extPath = ToExtendedPath(path);
+        uint flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_NO_RECALL;
+        SafeFileHandle handle = CreateFileW(
+            extPath,
+            0u,
+            FILE_SHARE_READ_WRITE_DELETE,
+            IntPtr.Zero,
+            OPEN_EXISTING,
+            flags,
+            IntPtr.Zero
+        );
+        if ((handle == null || handle.IsInvalid) && !string.Equals(extPath, path, StringComparison.Ordinal)) {
+            if (handle != null) handle.Dispose();
+            handle = CreateFileW(
+                path,
+                0u,
+                FILE_SHARE_READ_WRITE_DELETE,
+                IntPtr.Zero,
+                OPEN_EXISTING,
+                flags,
+                IntPtr.Zero
+            );
+        }
+        if (handle == null || handle.IsInvalid) {
+            if (handle != null) handle.Dispose();
+            return false;
+        }
+        try {
+            return GetFileInformationByHandle(handle, out info);
+        } finally {
+            handle.Dispose();
+        }
+    }
+
+    public static uint GetResolvedTargetAttributesNoRecall(string path) {
+        BY_HANDLE_FILE_INFORMATION info;
+        return TryGetResolvedTargetInfoNoRecall(path, out info) ? info.dwFileAttributes : INVALID_FILE_ATTRIBUTES;
+    }
+
+    public static long GetResolvedFileLengthNoRecall(string path) {
+        BY_HANDLE_FILE_INFORMATION info;
+        if (!TryGetResolvedTargetInfoNoRecall(path, out info)) return -1L;
+        return ((long)info.nFileSizeHigh << 32) | (uint)info.nFileSizeLow;
+    }
+
     public static bool IsCloudPlaceholder(string path) {
-        return IsCloudPlaceholderAttributes(GetAttributesSafe(path));
+        uint attr = GetAttributesSafe(path);
+        if (IsCloudPlaceholderAttributes(attr)) {
+            return true;
+        }
+        if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
+            return false;
+        }
+        if (!IsSymlinkOrMountPoint(path)) {
+            return false;
+        }
+        // Follow symlink/junction to its final target without triggering OneDrive recall.
+        return IsCloudPlaceholderAttributes(GetResolvedTargetAttributesNoRecall(path));
     }
 
     public static bool IsReparsePoint(string path) {
@@ -3033,8 +3158,12 @@ function Invoke-OcrImageFile([string]$filePath) {
     if ([WinExplorerNative]::IsCloudPlaceholder($full)) {
         throw 'CLOUD_PLACEHOLDER: Image file is a OneDrive cloud-only placeholder'
     }
-    $fi = New-Object System.IO.FileInfo($full)
-    if ($fi.Length -gt $MaxCopyImageFileBytes) {
+    $resolvedLen = [WinExplorerNative]::GetResolvedFileLengthNoRecall($full)
+    if ($resolvedLen -lt 0) {
+        $fi = New-Object System.IO.FileInfo($full)
+        $resolvedLen = [int64]$fi.Length
+    }
+    if ($resolvedLen -gt $MaxCopyImageFileBytes) {
         throw 'Image file exceeds 25 MB limit'
     }
 
@@ -3912,6 +4041,7 @@ while ($true) {
             $maxZipEntries = 5000
             $maxZipBytes = [int64](500 * 1024 * 1024)
             $entryCount = 0
+            $skippedCloudCount = 0
             $totalInputBytes = [int64]0
             $usedNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
             $archive = $null
@@ -3921,7 +4051,11 @@ while ($true) {
                     $full = Convert-ToShellPath $itemPath
                     if ([string]::IsNullOrWhiteSpace($full) -or -not [WinExplorerNative]::PathExists($full)) { continue }
                     if ([string]::Equals($full, $destZip, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
-                    if ([WinExplorerNative]::IsReparsePoint($full)) { continue }
+                    if ([WinExplorerNative]::IsSymlinkOrMountPoint($full)) { continue }
+                    if ([WinExplorerNative]::IsCloudPlaceholder($full)) {
+                        $skippedCloudCount++
+                        continue
+                    }
                     $baseName = [System.IO.Path]::GetFileName($full.TrimEnd('\', '/'))
                     if ([string]::IsNullOrWhiteSpace($baseName)) { continue }
                     if ([WinExplorerNative]::DirectoryExists($full)) {
@@ -3931,24 +4065,26 @@ while ($true) {
                             $frame = $stack.Pop()
                             $curDir = [string]$frame.dir
                             $curRel = [string]$frame.rel
-                            $dirInfo = New-Object System.IO.DirectoryInfo($curDir)
-                            $children = @($dirInfo.GetFileSystemInfos())
+                            $children = @([WinExplorerNative]::ListDirectoryFast($curDir, $true, 0))
                             $addedAnyChild = $false
                             foreach ($child in $children) {
-                                $isReparse = (($child.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
-                                if ($isReparse) { continue }
-                                $childFull = $child.FullName
+                                if ($child.isSymlink) { continue }
+                                if ($child.isCloudPlaceholder) {
+                                    $skippedCloudCount++
+                                    continue
+                                }
+                                $childFull = [System.IO.Path]::Combine($curDir, $child.name)
                                 if ([string]::Equals($childFull, $destZip, [System.StringComparison]::OrdinalIgnoreCase) -or [string]::Equals($childFull, $tmpZip, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
                                 $addedAnyChild = $true
-                                $childRel = $curRel + '/' + $child.Name
-                                if ($child -is [System.IO.DirectoryInfo]) {
+                                $childRel = $curRel + '/' + $child.name
+                                if ($child.isDirectory) {
                                     $stack.Push(@{ dir = $childFull; rel = $childRel })
                                 } else {
                                     $normEntry = $childRel.Replace('\', '/')
                                     if ($usedNames.Add($normEntry)) {
                                         $entryCount++
                                         if ($entryCount -gt $maxZipEntries) { throw 'Archive exceeds maximum entry count (5000)' }
-                                        $totalInputBytes += [int64]$child.Length
+                                        $totalInputBytes += [int64]$child.size
                                         if ($totalInputBytes -gt $maxZipBytes) { throw 'Archive input exceeds 500 MB safety limit' }
                                         [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $childFull, $normEntry, [System.IO.Compression.CompressionLevel]::Optimal)
                                     }
@@ -3980,6 +4116,9 @@ while ($true) {
                         [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $full, $normEntry, [System.IO.Compression.CompressionLevel]::Optimal)
                     }
                 }
+                if ($entryCount -eq 0 -and $skippedCloudCount -gt 0) {
+                    throw 'CLOUD_PLACEHOLDER: Selected items are OneDrive cloud-only placeholders'
+                }
                 if ($entryCount -eq 0) { throw 'No files found to archive' }
                 $archive.Dispose()
                 $archive = $null
@@ -3991,6 +4130,7 @@ while ($true) {
                     action = 'create_zip'
                     path = $destZip
                     entryCount = $entryCount
+                    skippedCloud = $skippedCloudCount
                     bytes = [int64]$outInfo.Length
                 }
             } catch {

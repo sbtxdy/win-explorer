@@ -117,7 +117,7 @@ function openInlineItemContextMenu({ item, rowEl, clientX, clientY, options }) {
 
   const exists = item && item.exists !== false;
   const broken = Boolean(item && item.isBrokenLink);
-  if (exists && !broken && isImageFile(item) && !entries.some((e) => e && e.label === '复制图片像素')) {
+  if (exists && !broken && isCopyablePixelImage(item) && !entries.some((e) => e && e.label === '复制图片像素')) {
     const copyImgEntry = {
       label: '复制图片像素',
       icon: 'image',
@@ -1121,6 +1121,7 @@ function syncGitBaseSelect() {
     elGitBaseSelect.replaceChildren(frag);
   }
   elGitBaseSelect.value = currentBase;
+  elGitBaseSelect.disabled = Boolean(state.stagingBusy);
 }
 
 function syncSelectAllCheckbox(viewState) {

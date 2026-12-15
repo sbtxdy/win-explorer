@@ -737,6 +737,7 @@ export async function readDirectoryEntries(dirPath, options = {}) {
           searchTimedOut = Boolean(fastRes.timedOut || fastRes.truncated);
           const seenKeys = new Set();
           const candidates = [];
+          let droppedHiddenCount = 0;
           for (const rawMatch of fastRes.paths) {
             if (typeof rawMatch !== 'string' || !rawMatch.trim()) continue;
             const fullPath = normalizePathValue(
@@ -755,21 +756,39 @@ export async function readDirectoryEntries(dirPath, options = {}) {
                   : path.join(resolvedDir, ...segments.slice(0, idx));
                 return isHiddenName(seg, parentForSeg);
               });
-              if (hasHiddenSegment) continue;
+              if (hasHiddenSegment) {
+                droppedHiddenCount += 1;
+                continue;
+              }
             }
             seenKeys.add(key);
             candidates.push({ fullPath, name: path.basename(fullPath), relativePath: rel });
           }
-          const stated = await mapWithConcurrency(candidates, 32, async ({ fullPath, name, relativePath }) => {
-            const probe = await probeEntryMetadata(fullPath, null, {
-              symlinkTimeoutMs,
-              ioTimeoutMs: symlinkTimeoutMs,
-              isRemote: false,
+          // If es.exe returned a truncated result set completely saturated by hidden/system dirs,
+          // fall back to BFS instead of returning false-empty visible results.
+          if (
+            fastRes.engine === 'es' &&
+            fastRes.truncated &&
+            !showHidden &&
+            droppedHiddenCount > 0 &&
+            candidates.length === 0
+          ) {
+            fastSearchEntries = null;
+            searchEngine = null;
+            searchTimedOut = false;
+            searchTruncated = false;
+          } else {
+            const stated = await mapWithConcurrency(candidates, 32, async ({ fullPath, name, relativePath }) => {
+              const probe = await probeEntryMetadata(fullPath, null, {
+                symlinkTimeoutMs,
+                ioTimeoutMs: symlinkTimeoutMs,
+                isRemote: false,
+              });
+              if (!probe.metadata.exists) return null;
+              return buildDirEntry(name, fullPath, probe.metadata, relativePath);
             });
-            if (!probe.metadata.exists) return null;
-            return buildDirEntry(name, fullPath, probe.metadata, relativePath);
-          });
-          fastSearchEntries = stated.filter(Boolean);
+            fastSearchEntries = stated.filter(Boolean);
+          }
         }
       } catch {
         fastSearchEntries = null;

@@ -1668,3 +1668,101 @@ test('Batch 4C browser previewers: .lnk shortcut card, directory Top-8 bar list,
   el('btn-ql-close').click();
   assert.equal(btnOcr.style.display, 'none');
 });
+
+test('browser hides copy-image-pixels on .svg and .webp and avoids loading flash on .svg Quick Look (#10-3)', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} }, { theme: 'light' });
+  await flush();
+
+  const svgItem = { name: 'logo.svg', path: 'D:\\img\\logo.svg', exists: true, isDirectory: false, size: 512, ext: '.svg', mtimeMs: 100 };
+  const webpItem = { name: 'banner.webp', path: 'D:\\img\\banner.webp', exists: true, isDirectory: false, size: 2048, ext: '.webp', mtimeMs: 101 };
+  const pngItem = { name: 'shot.png', path: 'D:\\img\\shot.png', exists: true, isDirectory: false, size: 4096, ext: '.png', mtimeMs: 102 };
+
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\img',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'img', path: 'D:\\img' }],
+      entries: [svgItem, webpItem, pngItem],
+      totalCount: 3,
+      truncated: false,
+    },
+    roots: [{ label: 'D:', path: 'D:\\', category: 'drive', badge: '磁盘' }],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  await flush();
+
+  const rows = el('list-container').querySelectorAll('.file-row');
+  const hasCopyPixelsMenuItem = () =>
+    Array.from(el('ctx-menu').querySelectorAll('.ctx-menuitem')).some((b) => b.textContent.includes('复制图片像素'));
+
+  // Context menu must omit 复制图片像素 for .svg and .webp, while exposing it for .png.
+  rows[0].dispatch('contextmenu', { clientX: 20, clientY: 20, preventDefault() {}, stopPropagation() {} });
+  assert.equal(hasCopyPixelsMenuItem(), false, '.svg context menu must not expose 复制图片像素');
+  env.emitWindowEvent('keydown', { key: 'Escape', preventDefault() {} });
+
+  rows[1].dispatch('contextmenu', { clientX: 20, clientY: 20, preventDefault() {}, stopPropagation() {} });
+  assert.equal(hasCopyPixelsMenuItem(), false, '.webp context menu must not expose 复制图片像素');
+  env.emitWindowEvent('keydown', { key: 'Escape', preventDefault() {} });
+
+  rows[2].dispatch('contextmenu', { clientX: 20, clientY: 20, preventDefault() {}, stopPropagation() {} });
+  assert.equal(hasCopyPixelsMenuItem(), true, '.png context menu must expose 复制图片像素');
+  env.emitWindowEvent('keydown', { key: 'Escape', preventDefault() {} });
+
+  // Quick Look on .svg must NOT flash #btn-ql-copy-image or #btn-ql-ocr while loading OR after render.
+  rows[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ', target: el('list-container'), preventDefault() {} });
+  assert.equal(el('btn-ql-copy-image').style.display, 'none', '.svg must not flash #btn-ql-copy-image while loading');
+  assert.equal(el('btn-ql-ocr').style.display, 'none', '.svg must not flash #btn-ql-ocr while loading');
+  const svgReq = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  reply(env, svgReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'text',
+        meta: svgItem,
+        text: '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+        structuredFormat: 'svg',
+        svgDataUrl: 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg==',
+        lineCount: 1,
+        truncated: false,
+      },
+    },
+  });
+  await flush();
+  assert.equal(el('btn-ql-copy-image').style.display, 'none');
+  assert.equal(el('btn-ql-ocr').style.display, 'none');
+
+  // Step to .webp: #btn-ql-copy-image stays hidden both while loading and after render; #btn-ql-ocr remains available.
+  el('btn-ql-next').click();
+  assert.equal(el('btn-ql-copy-image').style.display, 'none', '.webp must not expose #btn-ql-copy-image while loading');
+  assert.equal(el('btn-ql-ocr').style.display, 'inline-flex');
+  const webpReq = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  reply(env, webpReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: { kind: 'image', meta: webpItem, dataUrl: 'data:image/webp;base64,AAAA', width: 320, height: 240 },
+    },
+  });
+  await flush();
+  assert.equal(el('btn-ql-copy-image').style.display, 'none', '.webp must keep #btn-ql-copy-image hidden after render');
+  assert.equal(el('btn-ql-ocr').style.display, 'inline-flex');
+
+  // Step to .png: both #btn-ql-copy-image and #btn-ql-ocr are visible.
+  el('btn-ql-next').click();
+  assert.equal(el('btn-ql-copy-image').style.display, 'inline-flex');
+  assert.equal(el('btn-ql-ocr').style.display, 'inline-flex');
+  const pngReq = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  reply(env, pngReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: { kind: 'image', meta: pngItem, dataUrl: 'data:image/png;base64,AAAA', width: 640, height: 480 },
+    },
+  });
+  await flush();
+  assert.equal(el('btn-ql-copy-image').style.display, 'inline-flex');
+  assert.equal(el('btn-ql-ocr').style.display, 'inline-flex');
+  el('btn-ql-close').click();
+});

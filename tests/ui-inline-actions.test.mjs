@@ -1244,3 +1244,149 @@ test('inline multi-select same-dir reveal calls reveal_in_explorer with path and
   reply(env, revealReq4.id, { structuredContent: { ok: true } });
   await flush();
 });
+
+test('inline lightbox renders .svg via svgDataUrl, hides copy-image on .svg/.webp, and isolates window keyboard shortcuts (#12-P1-1, #12-P1-4, #10-3)', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  const items = [
+    {
+      name: 'icon.svg',
+      path: 'D:\\repo\\icon.svg',
+      exists: true,
+      isDirectory: false,
+      size: 320,
+      ext: '.svg',
+      fileUri: 'file:///D:/repo/icon.svg',
+      git: { stage: 'unstaged', added: 2, deleted: 0 },
+    },
+    {
+      name: 'photo.webp',
+      path: 'D:\\repo\\photo.webp',
+      exists: true,
+      isDirectory: false,
+      size: 1024,
+      ext: '.webp',
+      fileUri: 'file:///D:/repo/photo.webp',
+    },
+    {
+      name: 'shot.png',
+      path: 'D:\\repo\\shot.png',
+      exists: true,
+      isDirectory: false,
+      size: 2048,
+      ext: '.png',
+      fileUri: 'file:///D:/repo/shot.png',
+    },
+  ];
+  emitToolResult(env, {
+    title: 'Git 改动：repo@main',
+    sourceMode: 'git',
+    sourceDir: 'D:\\repo',
+    git: { root: 'D:\\repo', scope: 'D:\\repo', branch: 'main' },
+    maxVisible: 5,
+    items,
+  });
+
+  const rows = () => el('list').querySelectorAll('.row');
+  const getMenuLabels = () => el('ctx-menu').querySelectorAll('.ctx-item').map((b) => b.children[0].textContent);
+
+  // 1) Context menu omits 复制图片像素 for .svg and .webp, includes it for .png (#10-3).
+  rows()[0].dispatch('contextmenu', { clientX: 10, clientY: 10 });
+  assert.equal(getMenuLabels().includes('复制图片像素'), false);
+  env.emitWindowEvent('keydown', { key: 'Escape' });
+
+  rows()[1].dispatch('contextmenu', { clientX: 10, clientY: 10 });
+  assert.equal(getMenuLabels().includes('复制图片像素'), false);
+  env.emitWindowEvent('keydown', { key: 'Escape' });
+
+  rows()[2].dispatch('contextmenu', { clientX: 10, clientY: 10 });
+  assert.equal(getMenuLabels().includes('复制图片像素'), true);
+  env.emitWindowEvent('keydown', { key: 'Escape' });
+
+  // 2) Check row 0 and select it before opening lightbox on icon.svg.
+  rows()[0].dispatch('click');
+  rows()[0].querySelector('.row-check').checked = true;
+  rows()[0].querySelector('.row-check').dispatch('change');
+  assert.equal(rows()[0].querySelector('.row-check').checked, true);
+
+  rows()[0].querySelector('.row-thumb-btn').click();
+  const lightbox = el('inline-img-lightbox');
+  assert.equal(lightbox.open, true);
+
+  // Copy-image button is hidden for .svg and clicking it is a no-op (#10-3).
+  const lbCopyImgBtn = lightbox.querySelector('.inline-lb-copy-img-btn');
+  assert.equal(lbCopyImgBtn.style.display, 'none');
+  const copyImgBefore = env.posted.filter((m) => m.params?.name === 'copy_image_to_clipboard').length;
+  lbCopyImgBtn.click();
+  assert.equal(env.posted.filter((m) => m.params?.name === 'copy_image_to_clipboard').length, copyImgBefore);
+
+  // Reply with server's SVG structured preview -> renders cleanly via svgDataUrl (#12-P1-4).
+  const svgReq = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  assert.equal(svgReq.params.arguments.path, 'D:\\repo\\icon.svg');
+  const svgUrl = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg==';
+  reply(env, svgReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: { kind: 'text', structuredFormat: 'svg', text: '<svg></svg>', svgDataUrl: svgUrl },
+    },
+  });
+  await flush();
+  assert.equal(el('inline-lb-img').src, svgUrl);
+  assert.equal(el('inline-lb-img').style.display, 'block');
+  assert.equal(el('inline-lb-loading').style.display, 'none');
+
+  // 3) While #inline-img-lightbox is open, window shortcuts must NOT fire underneath (#12-P1-1).
+  const postedBeforeKeys = env.posted.length;
+  let escPrevented = false;
+  env.emitWindowEvent('keydown', {
+    key: 'Escape',
+    target: lightbox,
+    preventDefault() {
+      escPrevented = true;
+    },
+  });
+  assert.equal(escPrevented, false, 'Escape must reach native dialog closedby="any" without preventDefault');
+  assert.equal(rows()[0].querySelector('.row-check').checked, true, 'Escape must not clear background selection');
+
+  for (const evt of [
+    { key: 'F5' },
+    { key: 'f', ctrlKey: true },
+    { key: 'a', ctrlKey: true },
+    { key: 'ArrowDown' },
+    { key: 's' },
+    { key: 'u' },
+    { key: 'd' },
+    { key: 'g' },
+    { key: 'w' },
+    { key: ' ' },
+    { key: 'Enter' },
+  ]) {
+    let prevented = false;
+    env.emitWindowEvent('keydown', {
+      ...evt,
+      target: lightbox,
+      preventDefault() {
+        prevented = true;
+      },
+    });
+    assert.equal(prevented, false, `key "${evt.key}" must not be intercepted while inline lightbox is open`);
+  }
+  assert.equal(env.posted.length, postedBeforeKeys, 'no background RPC should fire while inline lightbox is open');
+  assert.equal(el('filter-bar').style.display, 'none');
+  assert.equal(el('btn-group-dir').getAttribute('aria-pressed'), 'false');
+
+  // 4) Close lightbox -> .webp hides copy-image button, .png restores it (#10-3).
+  el('btn-inline-lb-close').click();
+  assert.equal(lightbox.open, false);
+
+  rows()[1].querySelector('.row-thumb-btn').click();
+  assert.equal(lbCopyImgBtn.style.display, 'none', '.webp inline lightbox must hide copy-image button');
+  el('btn-inline-lb-close').click();
+
+  rows()[2].querySelector('.row-thumb-btn').click();
+  assert.equal(lbCopyImgBtn.style.display, '', '.png inline lightbox must show copy-image button');
+  el('btn-inline-lb-close').click();
+});

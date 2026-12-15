@@ -66,7 +66,8 @@ export function parseArgs(argv) {
 const WIN32_MAX_PATH = 260;
 const DEVICE_NAMESPACE_RE = /^(?:\\\\|\/\/)\.(?:[\\/]|$)/;
 const DRIVE_RELATIVE_RE = /^[a-zA-Z]:(?![\\/]|$)/;
-const EXTENDED_DRIVE_RELATIVE_RE = /^(?:\\\\|\/\/)\?[\\/][a-zA-Z]:(?![\\/]|$)/;
+const EXTENDED_NAMESPACE_RE = /^(?:\\\\|\/\/)\?(?:[\\/]|$)/;
+const EXTENDED_VALID_FS_RE = /^(?:\\\\|\/\/)\?[\\/](?:[a-zA-Z]:(?:[\\/]|$)|UNC[\\/](?![.?](?:[\\/]|$))[^\\/]|Volume\{[^\\/}]+\}(?:[\\/]|$))/i;
 const VOLUME_GUID_ROOT_RE = /^\\\\\?\\Volume\{[^\\/}]+\}$/i;
 const VOLUME_GUID_ROOT_WITH_SLASH_RE = /^\\\\\?\\Volume\{[^\\/}]+\}\\$/i;
 const WSL_UNC_RE = /^(?:(?:\\\\|\/\/)\?[\\/]UNC[\\/]|(?:\\\\|\/\/))(?:wsl\.localhost|wsl\$)(?:[\\/]|$)/i;
@@ -79,11 +80,13 @@ export function isWslPath(targetPath) {
 function isRejectedWindowsPath(input) {
   if (!input || typeof input !== 'string') return false;
   const trimmed = input.trim();
-  return (
-    DEVICE_NAMESPACE_RE.test(trimmed) ||
-    DRIVE_RELATIVE_RE.test(trimmed) ||
-    EXTENDED_DRIVE_RELATIVE_RE.test(trimmed)
-  );
+  if (DEVICE_NAMESPACE_RE.test(trimmed) || DRIVE_RELATIVE_RE.test(trimmed)) {
+    return true;
+  }
+  if (EXTENDED_NAMESPACE_RE.test(trimmed)) {
+    return !EXTENDED_VALID_FS_RE.test(trimmed);
+  }
+  return false;
 }
 
 function hasNonDriveColon(resolvedPath) {
@@ -118,6 +121,7 @@ export function normalizePathValue(p) {
   const { stripped, value } = stripExtendedPathPrefix(input);
   if (stripped) {
     const resolvedCandidate = path.win32.resolve(value);
+    if (isRejectedWindowsPath(resolvedCandidate)) return '';
     if (resolvedCandidate.length < WIN32_MAX_PATH) {
       input = resolvedCandidate;
     }

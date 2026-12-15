@@ -109,7 +109,7 @@ function openBrowserItemMenu(item, rowEl, clientX, clientY, options) {
       });
     },
   });
-  if (isImageFile(item) && item.exists !== false && !item.isBrokenLink && typeof actions.copyImagePixels === 'function') {
+  if (isCopyablePixelImage(item) && item.exists !== false && !item.isBrokenLink && typeof actions.copyImagePixels === 'function') {
     const copyFileIdx = entries.findIndex((entry) => entry && entry.label === '复制文件');
     const imgEntry = {
       label: '复制图片像素',
@@ -1303,7 +1303,6 @@ function renderQuickLookText(
         status.textContent = '正在读取下一段…';
         const isCurrent = () =>
           sessionSeq === quickLookSessionSeq &&
-          seq === quickLookReqSeq &&
           state.quickLookItem === item &&
           isQuickLookActive() &&
           toolbar.isConnected !== false;
@@ -1638,8 +1637,9 @@ function renderQuickLookBody(preview, item, seq, sessionSeq = seq, { requestedEn
     el.quickLookDialog.classList.toggle('is-compact', preview.kind !== 'image' && preview.kind !== 'text');
   }
   const showImgActions = preview.kind === 'image' && item && !item.isBrokenLink && item.exists !== false;
+  const showCopyImgAction = showImgActions && isCopyablePixelImage(item);
   if (el.btnQlCopyImage) {
-    el.btnQlCopyImage.style.display = showImgActions ? 'inline-flex' : 'none';
+    el.btnQlCopyImage.style.display = showCopyImgAction ? 'inline-flex' : 'none';
   }
   if (el.btnQlOcr) {
     el.btnQlOcr.style.display = showImgActions ? 'inline-flex' : 'none';
@@ -1779,7 +1779,7 @@ function createBrowserRow(item, isDirMode, { eagerActions = true, isGridView = f
     const thumbBox = document.createElement('div');
     thumbBox.className = 'grid-thumb-box';
     thumbBox.appendChild(icon);
-    if (isImageFile(item) && !item.isBrokenLink && item.exists !== false) {
+    if (isThumbnailableFile(item) && !item.isBrokenLink && item.exists !== false) {
       const thumbImg = document.createElement('img');
       thumbImg.className = 'grid-thumb-img';
       thumbImg.setAttribute('alt', '');

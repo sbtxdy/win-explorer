@@ -894,3 +894,211 @@ test('minifyCss avoids synthetic descendant spaces across block comments while p
     '@media/@container `and (` spacing and non-descendant compound selector must both hold'
   );
 });
+
+test('minifyJs disambiguates regex vs division for for-await, labeled break/continue, class extends, and expression vs block braces', async () => {
+  // 1) for await (... of /[/*]/) must treat `of` inside `for await (...)` as expr-kw so /[/*]/ is parsed as a regex.
+  const forAwaitSrc = [
+    'async function runForAwait(s) {',
+    '  const items = [];',
+    '  for await (const x of /[/*]/g.exec(s) || []) {',
+    '    items.push(x);',
+    '  }',
+    '  /* tail comment */ return items;',
+    '}',
+  ].join('\n');
+  const minForAwait = minifyJs(forAwaitSrc);
+  assert.ok(minForAwait.includes('for await (const x of /[/*]/g.exec(s) || []) {'), 'for-await regex literal must survive');
+  assert.ok(minForAwait.includes('items.push(x);'), 'for-await loop body must not be swallowed into block comment');
+  assert.equal(minForAwait.includes('tail comment'), false);
+  const runForAwait = new Function(`${minForAwait}\nreturn runForAwait;`)();
+  assert.deepEqual(await runForAwait('a/*b'), ['/']);
+
+  // 2) Labeled `break lbl` and `continue lbl` followed by newline + regex must reset to regex-capable state.
+  const labeledSrc = [
+    'function runLabeled(s) {',
+    '  let hits = 0;',
+    '  outer: for (let i = 0; i < 2; i += 1) {',
+    '    if (i === 0) {',
+    '      continue outer',
+    '      /[/*]/.test(s);',
+    '    }',
+    '    hits += 1;',
+    '    if (hits > 0) {',
+    '      break outer /* inline comment before newline */',
+    '      /[/*]/.test(s);',
+    '    }',
+    '  }',
+    '  /* after loop */ return hits;',
+    '}',
+  ].join('\n');
+  const minLabeled = minifyJs(labeledSrc);
+  assert.equal(minLabeled.includes('inline comment before newline'), false);
+  assert.equal(minLabeled.includes('after loop'), false);
+  assert.ok(minLabeled.includes('continue outer\n/[/*]/.test(s);'), 'regex after labeled continue newline must survive');
+  assert.ok(minLabeled.includes('break outer\n/[/*]/.test(s);'), 'regex after labeled break newline must survive');
+  assert.ok(minLabeled.includes('hits += 1;'), 'statements between labeled continue/break and trailing comment must survive');
+  const runLabeled = new Function(`${minLabeled}\nreturn runLabeled;`)();
+  assert.equal(runLabeled('/*'), 1);
+
+  // 3) `class C extends /[/*]/...` must parse regex after `extends`.
+  const extendsSrc = [
+    'function runExtends() {',
+    '  class CustomRe extends /[/*]/.constructor {',
+    '    tag() { return "ok"; }',
+    '  }',
+    '  /* trailing */ return new CustomRe("a").tag();',
+    '}',
+  ].join('\n');
+  const minExtends = minifyJs(extendsSrc);
+  assert.ok(minExtends.includes('class CustomRe extends /[/*]/.constructor {'), 'regex after class extends must survive');
+  assert.ok(minExtends.includes('tag() { return "ok"; }'), 'class body must not be swallowed into block comment');
+  assert.equal(minExtends.includes('trailing'), false);
+  const runExtends = new Function(`${minExtends}\nreturn runExtends;`)();
+  assert.equal(runExtends(), 'ok');
+
+  // 4) Expression-closing `}` followed by `/` must parse `/` as division, while block-closing `}` still permits regex.
+  const braceSrc = [
+    'function runBraces(ok) {',
+    '  const a = { valueOf: () => 20 } / 2; const y = "a/b"; // strip obj comment',
+    '  const b = ({ valueOf: () => 20 } / 2); const y2 = "c/d"; // strip paren obj comment',
+    '  const c = `${ { valueOf: () => 20 } / 2 }`; // strip tpl obj comment',
+    '  const d = ok ? 0 : { valueOf: () => 20 } / 2; // strip ternary obj comment',
+    '  const e = { nested: { valueOf() { return 20; } } / 2 }; // strip nested obj comment',
+    '  const kwObj = { class: 1, function: 2, async: 3, valueOf() { return 20; } } / 2; // strip kw obj comment',
+    '  const fnDiv = function () { return 1; } / 2; // strip fn expr comment',
+    '  const fnNamedDiv = function* gen() { yield 1; } / 2; // strip gen expr comment',
+    '  const asyncFnDiv = async function () { return 1; } / 2; // strip async fn expr comment',
+    '  const clsDiv = class Sub extends /[/*]/.constructor { m() { return 1; } } / 2; // strip cls expr comment',
+    '  function helper() { return 1; }',
+    '  /[/*]/.test("/*");',
+    '  const arrow = () => { return 2; }',
+    '  /[/*]/.test("/*");',
+    '  let blockHit = false;',
+    '  if (ok) { blockHit = true; } else { blockHit = false; }',
+    '  /[/*]/.test("/*");',
+    '  try { blockHit = blockHit && true; } catch { blockHit = false; } finally { blockHit = Boolean(blockHit); }',
+    '  /[/*]/.test("/*");',
+    '  switch (a) { default: { blockHit = blockHit && true; } }',
+    '  /[/*]/.test("/*");',
+    '  lbl: { blockHit = blockHit && true; }',
+    '  /[/*]/.test("/*");',
+    '  class Decl { m() {} }',
+    '  /[/*]/.test("/*");',
+    '  /* strip end comment */ return { a, b, c, d, nested: e.nested, kwObj, y, y2, fnNaN: Number.isNaN(fnDiv), fnNamedNaN: Number.isNaN(fnNamedDiv), asyncFnNaN: Number.isNaN(asyncFnDiv), clsNaN: Number.isNaN(clsDiv), blockHit, helperOut: helper(), arrowOut: arrow(), declOk: typeof Decl === "function" };',
+    '}',
+  ].join('\n');
+  const minBraces = minifyJs(braceSrc);
+  for (const stripped of [
+    'strip obj comment',
+    'strip paren obj comment',
+    'strip tpl obj comment',
+    'strip ternary obj comment',
+    'strip nested obj comment',
+    'strip kw obj comment',
+    'strip fn expr comment',
+    'strip gen expr comment',
+    'strip async fn expr comment',
+    'strip cls expr comment',
+    'strip end comment',
+  ]) {
+    assert.equal(minBraces.includes(stripped), false, `comment "${stripped}" must be stripped after expression brace division`);
+  }
+  assert.ok(minBraces.includes('const a = { valueOf: () => 20 } / 2; const y = "a/b";'));
+  assert.ok(minBraces.includes('const b = ({ valueOf: () => 20 } / 2); const y2 = "c/d";'));
+  assert.ok(minBraces.includes('function helper() { return 1; }\n/[/*]/.test("/*");'));
+  assert.ok(minBraces.includes('const arrow = () => { return 2; }\n/[/*]/.test("/*");'));
+  assert.ok(minBraces.includes('class Decl { m() {} }\n/[/*]/.test("/*");'));
+  const runBraces = new Function(`${minBraces}\nreturn runBraces;`)();
+  assert.deepEqual(runBraces(false), {
+    a: 10,
+    b: 10,
+    c: '10',
+    d: 10,
+    nested: 10,
+    kwObj: 10,
+    y: 'a/b',
+    y2: 'c/d',
+    fnNaN: true,
+    fnNamedNaN: true,
+    asyncFnNaN: true,
+    clsNaN: true,
+    blockHit: false,
+    helperOut: 1,
+    arrowOut: 2,
+    declOk: true,
+  });
+  assert.equal(runBraces(true).blockHit, true);
+
+  // Also verify `return { valueOf: () => 20 } / 2;` vs ASI `return\n{ ... }\n/[/*]/`.
+  const retExprSrc = 'function retExpr() {\n  return { valueOf: () => 20 } / 2; // strip ret comment\n}';
+  const minRetExpr = minifyJs(retExprSrc);
+  assert.equal(minRetExpr.includes('strip ret comment'), false);
+  assert.equal(new Function(`${minRetExpr}\nreturn retExpr();`)(), 10);
+
+  const retAsiSrc = 'function retAsi() {\n  return\n  { const x = 1; }\n  /[/*]/.test("/*");\n  /* tail */ const dead = 1;\n}';
+  const minRetAsi = minifyJs(retAsiSrc);
+  assert.equal(minRetAsi.includes('tail'), false);
+  assert.ok(minRetAsi.includes('/[/*]/.test("/*");'));
+  assert.equal(new Function(`${minRetAsi}\nreturn retAsi();`)(), undefined);
+
+  // 5) Function-expression / IIFE / class-expression bodies (`expr-block`) must parse statements inside while yielding `'ident'` on closing `}`.
+  const exprBlockCases = [
+    {
+      name: 'IIFE with leading function declaration + regex',
+      src: 'const res = (function() {\n  function helper() { return 1; }\n  /[/*]/.test("/*");\n  /* tail */ return helper();\n})();\nres',
+      expected: 1,
+    },
+    {
+      name: 'bare parenthesized IIFE with leading function declaration + regex',
+      src: '(function() {\n  function helper() { return 1; }\n  /[/*]/.test("/*");\n  /* tail */ return helper();\n})()',
+      evalPrefix: 'return ',
+      expected: 1,
+    },
+    {
+      name: 'function expression with leading block + regex',
+      src: 'const f = function() {\n  { const a = 1; }\n  /[/*]/.test("/*");\n  /* tail */ return 42;\n};\nf()',
+      expected: 42,
+    },
+    {
+      name: 'function expression with labeled block + regex',
+      src: 'const f = function() {\n  const x = 1;\n  lbl: { break lbl; }\n  /[/*]/.test("/*");\n  /* tail */ return 41 + x;\n};\nf()',
+      expected: 42,
+    },
+    {
+      name: 'function expression with leading class declaration + regex',
+      src: 'const f = function() {\n  class Inner { m() { return 7; } }\n  /[/*]/.test("/*");\n  /* tail */ return new Inner().m();\n};\nf()',
+      expected: 7,
+    },
+    {
+      name: 'class expression with static block + method leading decl + trailing division',
+      src: [
+        'const C = class {',
+        '  a = { valueOf: () => 20 } / 2; // strip cls field comment',
+        '  static {',
+        '    function h() { return 1; }',
+        '    /[/*]/.test("/*");',
+        '    /* tail static */',
+        '  }',
+        '  m() {',
+        '    function inner() { return 2; }',
+        '    /[/*]/.test("/*");',
+        '    /* tail method */ return inner();',
+        '  }',
+        '} / 2; // strip after cls expr comment',
+        'Number.isNaN(C)',
+      ].join('\n'),
+      expected: true,
+    },
+  ];
+  for (const tc of exprBlockCases) {
+    const min = minifyJs(tc.src);
+    assert.ok(min.includes('/[/*]/.test("/*");'), `${tc.name}: regex must survive without being eaten as block comment`);
+    assert.equal(min.includes('tail'), false, `${tc.name}: block comment must be stripped`);
+    assert.equal(min.includes('strip '), false, `${tc.name}: line comment must be stripped`);
+    const lines = min.split('\n');
+    const exprBody = tc.evalPrefix
+      ? `${tc.evalPrefix}${min}`
+      : `${lines.slice(0, -1).join('\n')}\nreturn (${lines[lines.length - 1]});`;
+    assert.equal(new Function(exprBody)(), tc.expected, `${tc.name}: runtime result must match`);
+  }
+});

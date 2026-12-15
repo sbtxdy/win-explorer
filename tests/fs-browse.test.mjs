@@ -2012,4 +2012,20 @@ test('readDirectoryEntries integrates runFastFileSearch (es/rg) with pagination,
   assert.equal(truncRes.truncated, true);
   assert.equal(truncRes.searchTruncated, true);
   assert.equal(truncRes.searchTimedOut, true);
+
+  // 6) When es.exe returns a truncated set completely saturated by hidden dirs, fall back to BFS instead of returning 0.
+  const saturatedRes = await readDirectoryEntries(dir, {
+    query: 'match',
+    recursive: true,
+    showHidden: false,
+    runFastFileSearch: async () => ({
+      ok: true,
+      engine: 'es',
+      paths: [fHidden],
+      truncated: true,
+    }),
+  });
+  assert.equal(saturatedRes.searchEngine, undefined);
+  assert.equal(saturatedRes.totalCount, 3);
+  assert.deepEqual(saturatedRes.entries.map((e) => e.name), ['match-01.txt', 'match-02.txt', 'match-03.txt']);
 });

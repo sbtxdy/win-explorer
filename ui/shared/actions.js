@@ -97,10 +97,37 @@ function formatMarkdownLink(item) {
 }
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.svg']);
+const SHELL_THUMB_EXTS = new Set([
+  '.pdf', '.mp4', '.mkv', '.mov', '.avi', '.wmv', '.webm',
+  '.docx', '.xlsx', '.pptx', '.psd', '.heic', '.heif', '.avif', '.ico',
+]);
+const COPY_PIXEL_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.ico']);
+
+function getNormalizedItemExt(item) {
+  if (!item || item.isDirectory) return '';
+  if (typeof item.ext === 'string' && item.ext) return item.ext.toLowerCase();
+  const raw = typeof item.name === 'string' && item.name
+    ? item.name
+    : (typeof item.path === 'string' ? item.path : '');
+  const base = raw.split(/[\\/]/).pop() || '';
+  const dot = base.lastIndexOf('.');
+  return dot > 0 ? base.slice(dot).toLowerCase() : '';
+}
 
 function isImageFile(item) {
   if (!item || item.isDirectory) return false;
   return IMAGE_EXTS.has((item.ext || '').toLowerCase());
+}
+
+function isThumbnailableFile(item) {
+  if (!item || item.isDirectory) return false;
+  const ext = getNormalizedItemExt(item);
+  return IMAGE_EXTS.has(ext) || SHELL_THUMB_EXTS.has(ext);
+}
+
+function isCopyablePixelImage(item) {
+  if (!item || item.isDirectory) return false;
+  return COPY_PIXEL_IMAGE_EXTS.has(getNormalizedItemExt(item));
 }
 
 function openModalDialog(dialogEl, triggerEl = null) {
@@ -1346,7 +1373,10 @@ window.WinExplorerUtils = {
   formatFullTime,
   formatItemRef,
   formatMarkdownLink,
+  SHELL_THUMB_EXTS,
   isImageFile,
+  isThumbnailableFile,
+  isCopyablePixelImage,
   openModalDialog,
   closeModalDialog,
   announceAria,

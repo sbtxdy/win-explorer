@@ -452,23 +452,22 @@ export function minifyCss(css) {
   return out;
 }
 
-const JS_CONTROL_HEADER_KEYWORDS = new Set(['if', 'while', 'with']);
-const JS_STATEMENT_END_KEYWORDS = new Set(['break', 'continue', 'debugger']);
+const JS_CONTROL_HEADER_KEYWORDS = new Set(['if', 'while', 'with', 'switch', 'catch']);
+const JS_BLOCK_STATEMENT_KEYWORDS = new Set(['else', 'do', 'try', 'finally']);
+const JS_LABELABLE_STATEMENT_KEYWORDS = new Set(['break', 'continue']);
+const JS_STATEMENT_END_KEYWORDS = new Set(['debugger']);
+const JS_ASI_EXPR_KEYWORDS = new Set(['return', 'yield']);
 const JS_EXPR_EXPECTING_KEYWORDS = new Set([
-  'return',
   'case',
   'throw',
   'delete',
   'void',
   'typeof',
-  'yield',
   'await',
   'in',
   'instanceof',
   'new',
-  'else',
-  'do',
-  'export',
+  'extends',
   'default',
 ]);
 
@@ -492,11 +491,31 @@ function isJsIdentPart(ch) {
 
 function canStartJsRegex(prevType) {
   return (
-    prevType === 'start' ||
-    prevType === 'op' ||
+    prevType === 'stmt-start' ||
+    prevType === 'expr-op' ||
     prevType === 'expr-kw' ||
+    prevType === 'asi-expr-kw' ||
+    prevType === 'export-default' ||
     prevType === 'control-kw' ||
     prevType === 'for'
+  );
+}
+
+function canStartObjectBrace(prevType) {
+  return (
+    prevType === 'expr-op' ||
+    prevType === 'expr-kw' ||
+    prevType === 'asi-expr-kw' ||
+    prevType === 'export-default'
+  );
+}
+
+function isAsiNewlineResetType(prevType) {
+  return (
+    prevType === 'stmt-kw' ||
+    prevType === 'labelable-stmt-kw' ||
+    prevType === 'stmt-kw-label' ||
+    prevType === 'asi-expr-kw'
   );
 }
 
@@ -517,9 +536,8 @@ export function minifyJs(js) {
   let protectedLen = 0;
   let atLineStart = true;
   let mode = 'code'; // 'code' | 'template'
-  const templateStack = [];
-  const parenStack = [];
-  let prevType = 'start';
+  const delimStack = [{ kind: 'root', ternaryDepth: 0, pendingClassExpr: false }];
+  let prevType = 'stmt-start';
   let i = 0;
 
   const trimTrailingHorizontalWs = () => {
@@ -554,8 +572,8 @@ export function minifyJs(js) {
         i += 2;
         atLineStart = false;
         protectedLen = out.length;
-        templateStack.push({ braceDepth: 0 });
-        prevType = 'op';
+        delimStack.push({ kind: 'template-expr', ternaryDepth: 0, pendingClassExpr: false });
+        prevType = 'expr-op';
         mode = 'code';
         continue;
       }
@@ -575,7 +593,11 @@ export function minifyJs(js) {
         out += '\n';
         atLineStart = true;
       }
-      if (prevType === 'stmt-kw') prevType = 'op';
+      if (isAsiNewlineResetType(prevType)) {
+        prevType = 'stmt-start';
+      } else if (prevType === 'async-expr') {
+        prevType = 'ident';
+      }
       i += 1;
       continue;
     }
@@ -607,7 +629,11 @@ export function minifyJs(js) {
           out += '\n';
           atLineStart = true;
         }
-        if (prevType === 'stmt-kw') prevType = 'op';
+        if (isAsiNewlineResetType(prevType)) {
+          prevType = 'stmt-start';
+        } else if (prevType === 'async-expr') {
+          prevType = 'ident';
+        }
       } else {
         const lastChar = out.length > 0 ? out[out.length - 1] : '';
         const nextChar = i < len ? src[i] : '';
@@ -689,7 +715,7 @@ export function minifyJs(js) {
         i += 1;
         atLineStart = false;
         protectedLen = out.length;
-        prevType = 'op';
+        prevType = 'expr-op';
       }
       continue;
     }
@@ -732,18 +758,45 @@ export function minifyJs(js) {
       out += word;
       atLineStart = false;
       protectedLen = out.length;
+      const top = delimStack[delimStack.length - 1];
+      const isExprPos = canStartObjectBrace(prevType) && prevType !== 'export-default';
       if (prevType === 'dot') {
         prevType = 'ident';
+      } else if (prevType === 'labelable-stmt-kw') {
+        prevType = 'stmt-kw-label';
+      } else if (prevType === 'fn-expr') {
+        prevType = 'fn-expr';
       } else if (word === 'for') {
         prevType = 'for';
       } else if (word === 'await' && prevType === 'for') {
-        prevType = 'control-kw';
-      } else if (word === 'of' && parenStack[parenStack.length - 1] === 'for') {
+        prevType = 'for';
+      } else if (word === 'of' && top.kind === 'paren-for') {
         prevType = 'expr-kw';
+      } else if (word === 'export') {
+        prevType = 'export';
+      } else if (word === 'default' && prevType === 'export') {
+        prevType = 'export-default';
+      } else if (word === 'async') {
+        prevType = isExprPos ? 'async-expr' : 'ident';
+      } else if (word === 'function') {
+        prevType = isExprPos || prevType === 'async-expr' ? 'fn-expr' : 'ident';
+      } else if (word === 'class') {
+        if (isExprPos) {
+          top.pendingClassExpr = true;
+          prevType = 'class-kw';
+        } else {
+          prevType = 'ident';
+        }
       } else if (JS_CONTROL_HEADER_KEYWORDS.has(word)) {
         prevType = 'control-kw';
+      } else if (JS_BLOCK_STATEMENT_KEYWORDS.has(word)) {
+        prevType = 'stmt-start';
+      } else if (JS_LABELABLE_STATEMENT_KEYWORDS.has(word)) {
+        prevType = 'labelable-stmt-kw';
       } else if (JS_STATEMENT_END_KEYWORDS.has(word)) {
         prevType = 'stmt-kw';
+      } else if (JS_ASI_EXPR_KEYWORDS.has(word)) {
+        prevType = 'asi-expr-kw';
       } else if (JS_EXPR_EXPECTING_KEYWORDS.has(word)) {
         prevType = 'expr-kw';
       } else {
@@ -752,13 +805,13 @@ export function minifyJs(js) {
       continue;
     }
 
-    // Multi-char punctuators relevant to regex/dot/division disambiguation.
+    // Multi-char punctuators relevant to regex/dot/division/ternary disambiguation.
     if (ch === '.' && src[i + 1] === '.' && src[i + 2] === '.') {
       out += '...';
       i += 3;
       atLineStart = false;
       protectedLen = out.length;
-      prevType = 'op';
+      prevType = 'expr-op';
       continue;
     }
     if (ch === '?' && src[i + 1] === '.' && !(src[i + 2] >= '0' && src[i + 2] <= '9')) {
@@ -769,12 +822,20 @@ export function minifyJs(js) {
       prevType = 'dot';
       continue;
     }
+    if (ch === '?' && src[i + 1] === '?') {
+      out += '??';
+      i += 2;
+      atLineStart = false;
+      protectedLen = out.length;
+      prevType = 'expr-op';
+      continue;
+    }
     if (ch === '=' && src[i + 1] === '>') {
       out += '=>';
       i += 2;
       atLineStart = false;
       protectedLen = out.length;
-      prevType = 'op';
+      prevType = 'stmt-start';
       continue;
     }
     if ((ch === '+' && src[i + 1] === '+') || (ch === '-' && src[i + 1] === '-')) {
@@ -786,34 +847,55 @@ export function minifyJs(js) {
       continue;
     }
 
-    // Delimiters with paren / template brace stacks.
+    // Delimiters with unified paren/bracket/brace/template stack.
     if (ch === '(') {
-      parenStack.push(prevType === 'for' ? 'for' : prevType === 'control-kw' ? 'ctrl' : 'other');
+      const top = delimStack[delimStack.length - 1];
+      if (prevType === 'class-kw') {
+        top.pendingClassExpr = false;
+      }
+      const parenKind =
+        prevType === 'for'
+          ? 'paren-for'
+          : prevType === 'control-kw'
+            ? 'paren-ctrl'
+            : prevType === 'fn-expr'
+              ? 'paren-fn-expr'
+              : 'paren-other';
+      delimStack.push({ kind: parenKind, ternaryDepth: 0, pendingClassExpr: false });
       out += '(';
       i += 1;
       atLineStart = false;
       protectedLen = out.length;
-      prevType = 'op';
+      prevType = 'expr-op';
       continue;
     }
     if (ch === ')') {
-      const parenKind = parenStack.length > 0 ? parenStack.pop() : 'other';
+      const top = delimStack[delimStack.length - 1];
+      const parenKind = top.kind.startsWith('paren-') ? delimStack.pop().kind : 'paren-other';
       out += ')';
       i += 1;
       atLineStart = false;
       protectedLen = out.length;
-      prevType = parenKind === 'for' || parenKind === 'ctrl' ? 'op' : 'ident';
+      prevType =
+        parenKind === 'paren-for' || parenKind === 'paren-ctrl'
+          ? 'stmt-start'
+          : parenKind === 'paren-fn-expr'
+            ? 'fn-expr-body'
+            : 'ident';
       continue;
     }
     if (ch === '[') {
+      delimStack.push({ kind: 'bracket', ternaryDepth: 0, pendingClassExpr: false });
       out += '[';
       i += 1;
       atLineStart = false;
       protectedLen = out.length;
-      prevType = 'op';
+      prevType = 'expr-op';
       continue;
     }
     if (ch === ']') {
+      const top = delimStack[delimStack.length - 1];
+      if (top.kind === 'bracket') delimStack.pop();
       out += ']';
       i += 1;
       atLineStart = false;
@@ -822,40 +904,43 @@ export function minifyJs(js) {
       continue;
     }
     if (ch === '{') {
-      if (templateStack.length > 0) {
-        templateStack[templateStack.length - 1].braceDepth += 1;
+      const top = delimStack[delimStack.length - 1];
+      let braceKind = 'block';
+      if (prevType === 'fn-expr-body') {
+        braceKind = 'expr-block';
+      } else if (canStartObjectBrace(prevType)) {
+        braceKind = 'obj-brace';
+      } else if (top.pendingClassExpr) {
+        top.pendingClassExpr = false;
+        braceKind = 'expr-block';
       }
+      delimStack.push({ kind: braceKind, ternaryDepth: 0, pendingClassExpr: false });
       out += '{';
       i += 1;
       atLineStart = false;
       protectedLen = out.length;
-      prevType = 'op';
+      prevType = braceKind === 'obj-brace' ? 'expr-op' : 'stmt-start';
       continue;
     }
     if (ch === '}') {
-      if (templateStack.length > 0) {
-        const top = templateStack[templateStack.length - 1];
-        if (top.braceDepth > 0) {
-          top.braceDepth -= 1;
-          out += '}';
-          i += 1;
-          atLineStart = false;
-          protectedLen = out.length;
-          prevType = 'op';
-        } else {
-          templateStack.pop();
-          out += '}';
-          i += 1;
-          atLineStart = false;
-          protectedLen = out.length;
-          mode = 'template';
-        }
-      } else {
+      const top = delimStack[delimStack.length - 1];
+      if (top.kind === 'template-expr') {
+        delimStack.pop();
         out += '}';
         i += 1;
         atLineStart = false;
         protectedLen = out.length;
-        prevType = 'op';
+        mode = 'template';
+      } else {
+        const braceKind =
+          top.kind === 'obj-brace' || top.kind === 'expr-block' || top.kind === 'block'
+            ? delimStack.pop().kind
+            : 'block';
+        out += '}';
+        i += 1;
+        atLineStart = false;
+        protectedLen = out.length;
+        prevType = braceKind === 'obj-brace' || braceKind === 'expr-block' ? 'ident' : 'stmt-start';
       }
       continue;
     }
@@ -867,13 +952,65 @@ export function minifyJs(js) {
       prevType = 'dot';
       continue;
     }
+    if (ch === ';') {
+      delimStack[delimStack.length - 1].pendingClassExpr = false;
+      out += ';';
+      i += 1;
+      atLineStart = false;
+      protectedLen = out.length;
+      prevType = 'stmt-start';
+      continue;
+    }
+    if (ch === ',') {
+      delimStack[delimStack.length - 1].pendingClassExpr = false;
+      out += ',';
+      i += 1;
+      atLineStart = false;
+      protectedLen = out.length;
+      prevType = 'expr-op';
+      continue;
+    }
+    if (ch === '?') {
+      delimStack[delimStack.length - 1].ternaryDepth += 1;
+      out += '?';
+      i += 1;
+      atLineStart = false;
+      protectedLen = out.length;
+      prevType = 'expr-op';
+      continue;
+    }
+    if (ch === ':') {
+      const top = delimStack[delimStack.length - 1];
+      top.pendingClassExpr = false;
+      out += ':';
+      i += 1;
+      atLineStart = false;
+      protectedLen = out.length;
+      if (top.ternaryDepth > 0) {
+        top.ternaryDepth -= 1;
+        prevType = 'expr-op';
+      } else if (top.kind === 'obj-brace') {
+        prevType = 'expr-op';
+      } else {
+        prevType = 'stmt-start';
+      }
+      continue;
+    }
+    if (ch === '*' && src[i + 1] !== '*' && prevType === 'fn-expr') {
+      out += '*';
+      i += 1;
+      atLineStart = false;
+      protectedLen = out.length;
+      prevType = 'fn-expr';
+      continue;
+    }
 
     // All other single operators/punctuators.
     out += ch;
     i += 1;
     atLineStart = false;
     protectedLen = out.length;
-    prevType = 'op';
+    prevType = 'expr-op';
   }
 
   // Trim trailing whitespace/newlines outside protected literals.

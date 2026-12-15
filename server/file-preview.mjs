@@ -23,6 +23,7 @@ import {
   openReadHandle,
   readHandleAt,
   resolveRealPathSafe,
+  trimIncompleteTrailingUtf8,
 } from './preview-common.mjs';
 
 const IMAGE_MIME_MAP = new Map([
@@ -1037,27 +1038,33 @@ function findHtmlCommentEnd(html, lt) {
   return -1;
 }
 
+// HTML5 defines ASCII whitespace strictly as TAB, LF, FF, CR, SPACE (never \u000B, \u00A0, \u3000, \uFEFF).
+const HTML_ASCII_WS_RE = /[\t\n\f\r ]/;
+const HTML_NON_ASCII_WS_RE = /[^\t\n\f\r ]/;
+
 function findStartTagClose(html, start) {
   const len = html.length;
   let i = start;
   while (i < len) {
-    while (i < len && /[\s/]/.test(html[i])) i += 1;
+    while (i < len && (HTML_ASCII_WS_RE.test(html[i]) || html[i] === '/')) i += 1;
     if (i >= len) return -1;
     if (html[i] === '>') return i;
-    // In HTML5, quotes only delimit attribute values after '=', never inside attribute names.
-    while (i < len && !/[\s=>]/.test(html[i])) i += 1;
-    while (i < len && /\s/.test(html[i])) i += 1;
+    // HTML5 §13.2.5.32-33: the first char of an attribute name (even '=') always starts the
+    // name rather than a value; quotes only delimit values after '=' following a non-empty name.
+    i += 1;
+    while (i < len && !/[\t\n\f\r /=>]/.test(html[i])) i += 1;
+    while (i < len && HTML_ASCII_WS_RE.test(html[i])) i += 1;
     if (i < len && html[i] === '=') {
       i += 1;
-      while (i < len && /\s/.test(html[i])) i += 1;
+      while (i < len && HTML_ASCII_WS_RE.test(html[i])) i += 1;
       if (i >= len) return -1;
       const ch = html[i];
       if (ch === '"' || ch === "'") {
         const closeQuote = html.indexOf(ch, i + 1);
         if (closeQuote < 0) return -1;
         i = closeQuote + 1;
-      } else {
-        while (i < len && !/[\s>]/.test(html[i])) i += 1;
+      } else if (ch !== '>') {
+        while (i < len && !/[\t\n\f\r >]/.test(html[i])) i += 1;
       }
     }
   }
@@ -1068,17 +1075,18 @@ function findHtmlClassAttr(tagRaw) {
   const len = tagRaw.length;
   let i = 5; // skip '<html'
   while (i < len - 1) {
-    while (i < len - 1 && /[\s/]/.test(tagRaw[i])) i += 1;
+    while (i < len - 1 && (HTML_ASCII_WS_RE.test(tagRaw[i]) || tagRaw[i] === '/')) i += 1;
     if (i >= len - 1 || tagRaw[i] === '>') break;
     const attrStart = i;
-    while (i < len - 1 && !/[\s=>/]/.test(tagRaw[i])) i += 1;
+    i += 1;
+    while (i < len - 1 && !/[\t\n\f\r /=>]/.test(tagRaw[i])) i += 1;
     const name = tagRaw.slice(attrStart, i).toLowerCase();
-    while (i < len - 1 && /\s/.test(tagRaw[i])) i += 1;
+    while (i < len - 1 && HTML_ASCII_WS_RE.test(tagRaw[i])) i += 1;
     let value = '';
     let quote = '"';
     if (i < len - 1 && tagRaw[i] === '=') {
       i += 1;
-      while (i < len - 1 && /\s/.test(tagRaw[i])) i += 1;
+      while (i < len - 1 && HTML_ASCII_WS_RE.test(tagRaw[i])) i += 1;
       if (i < len - 1 && (tagRaw[i] === '"' || tagRaw[i] === "'")) {
         quote = tagRaw[i];
         const valStart = i + 1;
@@ -1086,9 +1094,9 @@ function findHtmlClassAttr(tagRaw) {
         if (closeQuote < 0 || closeQuote >= len - 1) break;
         value = tagRaw.slice(valStart, closeQuote);
         i = closeQuote + 1;
-      } else {
+      } else if (i < len - 1 && tagRaw[i] !== '>') {
         const valStart = i;
-        while (i < len - 1 && !/[\s>]/.test(tagRaw[i])) i += 1;
+        while (i < len - 1 && !/[\t\n\f\r >]/.test(tagRaw[i])) i += 1;
         value = tagRaw.slice(valStart, i);
       }
     }
@@ -1108,8 +1116,8 @@ function scanHtmlInsertionPoints(html) {
 
   while (i < len) {
     const lt = html.indexOf('<', i);
-    // Any non-whitespace text implicitly opens <body> in HTML5, so stop before it.
-    if (lt < 0 || /\S/.test(html.slice(i, lt))) break;
+    // Any non-ASCII-whitespace char implicitly closes <head> and opens <body> in HTML5, so stop before it.
+    if (lt < 0 || HTML_NON_ASCII_WS_RE.test(html.slice(i, lt))) break;
 
     if (html.startsWith('<!--', lt)) {
       const end = findHtmlCommentEnd(html, lt);
@@ -1124,7 +1132,7 @@ function scanHtmlInsertionPoints(html) {
       const close = html.indexOf('>', lt + 2);
       if (close < 0) break;
       const raw = html.slice(lt, close + 1);
-      if (!doctype && !htmlTag && /^<!doctype(?:\s|>)/i.test(raw)) {
+      if (!doctype && !htmlTag && /^<!doctype(?:[\t\n\f\r ]|>)/i.test(raw)) {
         doctype = { start: lt, end: close + 1, raw };
       }
       i = close + 1;
@@ -1149,7 +1157,7 @@ function scanHtmlInsertionPoints(html) {
       nameEnd += 1;
     }
     const afterName = html[nameEnd] || '';
-    if (afterName && !/[\s/>]/.test(afterName)) break;
+    if (afterName && !/[\t\n\f\r />]/.test(afterName)) break;
     const tagName = html.slice(lt + 1, nameEnd).toLowerCase();
     const close = findStartTagClose(html, nameEnd);
     if (close < 0) break;
@@ -1186,7 +1194,7 @@ export function injectHtmlPreviewHead(rawHtml, { allowScripts = false, theme = '
     let nextTag = htmlTag.raw;
     const classAttr = findHtmlClassAttr(nextTag);
     if (classAttr) {
-      const tokens = classAttr.value.split(/\s+/).filter(Boolean);
+      const tokens = classAttr.value.split(/[\t\n\f\r ]+/).filter(Boolean);
       if (!tokens.includes('light') && !tokens.includes('dark')) {
         const updated = `class=${classAttr.quote}${[...tokens, themeClass].join(' ')}${classAttr.quote}`;
         nextTag = nextTag.slice(0, classAttr.start) + updated + nextTag.slice(classAttr.end);
