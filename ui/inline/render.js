@@ -493,7 +493,7 @@ function computeHunkWordDiffs(lines) {
 }
 
 function formatDiffLineText(line) {
-  return line.t === '\\' ? line.s : `${line.t}${line.s}`;
+  return line.t === '\\' ? line.s : `${line.p || line.t}${line.s}`;
 }
 
 function formatDiffHunkText(hunk) {
@@ -553,10 +553,14 @@ function createDiffLine(line, wordDiffSlice = null, item = null) {
   }
   const code = document.createElement('span');
   code.className = 'diff-code';
+  const linePrefix = kind === 'meta' ? '' : (line.p || line.t);
+  if (linePrefix.length > 1) {
+    code.style.setProperty('--diff-prefix-ch', `${linePrefix.length}ch`);
+  }
   if (wordDiffSlice && (kind === 'del' || kind === 'add')) {
     const [prefix, changed, suffix] = wordDiffSlice;
     if (changed) {
-      code.appendChild(document.createTextNode(`${line.t}${prefix}`));
+      code.appendChild(document.createTextNode(`${linePrefix}${prefix}`));
       const mark = document.createElement('mark');
       mark.className = kind === 'del' ? 'diff-word-del' : 'diff-word-add';
       mark.textContent = changed;
@@ -565,10 +569,10 @@ function createDiffLine(line, wordDiffSlice = null, item = null) {
         code.appendChild(document.createTextNode(suffix));
       }
     } else {
-      code.textContent = `${line.t}${line.s}`;
+      code.textContent = `${linePrefix}${line.s}`;
     }
   } else {
-    code.textContent = kind === 'meta' ? line.s : `${line.t}${line.s}`;
+    code.textContent = kind === 'meta' ? line.s : `${linePrefix}${line.s}`;
   }
   el.appendChild(oldNo);
   el.appendChild(newNo);

@@ -334,4 +334,23 @@ test('question UI sends isResubmit=false on failed-send retry and isResubmit=tru
   assert.ok(editMsg.params.content[0].text.startsWith('【修改回答 · 重填链路】（请以本次更新为准）\n'));
   assert.equal(editMsg.params.content[0].text.includes('1. 选择方案 (已修改)'), false);
   assert.ok(editMsg.params.content[0].text.includes('2. 补充说明 (已修改)\n'));
+
+  // 4) Edit-resubmit degrades to clipboard (not 'failed') -> clicking retry must preserve isResubmit & changedIds.
+  respond(editMsg, { isError: true });
+  await flush();
+  respond(lastTool('copy_text_to_clipboard'), { structuredContent: { ok: true } });
+  await flush();
+  await runAnswerCall(); // commit clipboard
+
+  env.elements.get('btn-retry-delivery').click();
+  const retryEditPrep = await runAnswerCall();
+  assert.equal(retryEditPrep.params.arguments.allowOverwrite, true);
+  assert.equal(retryEditPrep.params.arguments.isResubmit, false);
+  const retryEditMsg = lastHost('ui/message');
+  assert.ok(
+    retryEditMsg.params.content[0].text.startsWith('【修改回答 · 重填链路】（请以本次更新为准）\n'),
+    'retrying a clipboard-delivered resubmit must preserve the resubmit header'
+  );
+  assert.equal(retryEditMsg.params.content[0].text.includes('1. 选择方案 (已修改)'), false);
+  assert.ok(retryEditMsg.params.content[0].text.includes('2. 补充说明 (已修改)\n'));
 });

@@ -3229,3 +3229,72 @@ test('inline card renders git meta pill, clickable source dir bar, persisted gro
   const cappedReqs = env.posted.filter((m) => m.params?.name === 'get_git_diff').slice(diffsBeforeCap);
   assert.equal(cappedReqs.length, 10, 'expand-all diffs must cap total queued requests at 10 (never 12)');
 });
+
+test('inline combined-diff (@@@) preserves multi-column line.p prefixes in render, wrap indent, and copy actions', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {}, message: {} }, { theme: 'dark' });
+  await flush();
+
+  let copiedText = '';
+  env.sandbox.navigator.clipboard = {
+    writeText: async (text) => { copiedText = text; },
+  };
+
+  const item = {
+    name: 'conflict.js',
+    path: 'D:\\work\\proj\\conflict.js',
+    exists: true,
+    size: 128,
+    ext: '.js',
+    git: { added: 2, deleted: 1, binary: false, status: 'UU' },
+  };
+  emitToolResult(env, {
+    title: '合并冲突测试',
+    sourceDir: 'D:\\work\\proj',
+    sourceMode: 'git',
+    diffWrap: true,
+    maxVisible: 5,
+    git: { root: 'D:\\work\\proj', scope: 'D:\\work\\proj', branch: 'main' },
+    items: [item],
+  });
+
+  const diffBtn = el('list').querySelector('.mini-btn.diff');
+  diffBtn.click();
+  const req = env.posted.filter((m) => m.params?.name === 'get_git_diff').at(-1);
+  reply(env, req.id, {
+    structuredContent: {
+      sections: [
+        {
+          label: '冲突差异',
+          binary: false,
+          hunks: [
+            {
+              header: '@@@ -1,2 -1,2 +1,3 @@@',
+              lines: [
+                { t: ' ', p: '  ', o: 1, n: 1, s: 'const base = 1;' },
+                { t: '+', p: '+ ', o: null, n: 2, s: 'const ours = 2;' },
+                { t: '+', p: ' +', o: null, n: 3, s: 'const theirs = 3;' },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  });
+  await flush();
+
+  const codes = el('list').querySelectorAll('.diff-line .diff-code');
+  assert.deepEqual(
+    codes.map((n) => n.textContent),
+    ['  const base = 1;', '+ const ours = 2;', ' +const theirs = 3;']
+  );
+  assert.equal(codes[1].style.getPropertyValue('--diff-prefix-ch'), '2ch');
+
+  el('list').querySelector('.diff-hunk-copy').click();
+  await flush();
+  assert.equal(
+    copiedText,
+    '@@@ -1,2 -1,2 +1,3 @@@\n  const base = 1;\n+ const ours = 2;\n +const theirs = 3;'
+  );
+});

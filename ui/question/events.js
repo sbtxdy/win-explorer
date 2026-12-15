@@ -413,7 +413,7 @@ if (elBtnResetRecommended) {
     showStatus('已恢复推荐选项', false, {
       actionLabel: '撤销',
       onAction: () => {
-        if (state.disposed || state.submitting || state.submission || state.card !== targetCard) return;
+        if (state.disposed || state.submitting || state.pasting || state.picking || state.submission || state.card !== targetCard) return;
         state.drafts = prevSnapshot.drafts;
         state.extraFiles = prevSnapshot.extraFiles;
         state.invalidQuestionIds.clear();
@@ -422,7 +422,7 @@ if (elBtnResetRecommended) {
       },
     });
     if (wasFocused && (isFocusLost() || elBtnResetRecommended.style.display === 'none')) {
-      const undoBtn = elStatus?.querySelector?.('.status-action');
+      const undoBtn = elStatus?.querySelector?.('.status-bar-action');
       if (!focusIfAvailable(undoBtn)) focusIfAvailable(elBtnSubmit);
     }
   });

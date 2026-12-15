@@ -252,14 +252,16 @@ export async function handleSubmitQuestionAnswer(args, { questionStore, shell } 
   const hadPriorDelivery = Boolean(
     previous && (previous.deliveredVia !== 'failed' || previous.hadPriorDelivery === true || previous.isResubmit === true)
   );
-  const retryingFailedResubmit = Boolean(
-    previous && !args.isResubmit && previous.deliveredVia === 'failed' && previous.isResubmit === true
+  const retryingResubmit = Boolean(
+    previous && !args.isResubmit && previous.deliveredVia !== 'message' && previous.isResubmit === true
   );
-  const isResubmit = Boolean((args.isResubmit && hadPriorDelivery) || retryingFailedResubmit);
+  const isResubmit = Boolean((args.isResubmit && hadPriorDelivery) || retryingResubmit);
   const baselineAnswers = isResubmit
-    ? (previous.deliveredVia === 'failed' && previous.baselineAnswers ? previous.baselineAnswers : previous.answers)
+    ? ((retryingResubmit || previous.deliveredVia === 'failed') && previous.baselineAnswers
+        ? previous.baselineAnswers
+        : previous.answers)
     : null;
-  const changedIds = retryingFailedResubmit
+  const changedIds = retryingResubmit
     ? new Set(Array.isArray(previous.changedIds) ? previous.changedIds : [])
     : (isResubmit ? computeChangedQuestionIds(card, baselineAnswers, validated.answers) : null);
   const formattedText = isResubmit

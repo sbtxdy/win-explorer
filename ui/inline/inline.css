@@ -1115,8 +1115,8 @@ button.diffstat.is-clickable[aria-expanded="true"] {
 }
 
 .diff-panel.is-wrap .diff-line:not(.meta) .diff-code {
-  padding-inline-start: calc(var(--space-1) + 1ch);
-  text-indent: -1ch;
+  padding-inline-start: calc(var(--space-1) + var(--diff-prefix-ch, 1ch));
+  text-indent: calc(-1 * var(--diff-prefix-ch, 1ch));
 }
 
 .diff-line.add {

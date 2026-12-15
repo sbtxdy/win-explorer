@@ -343,7 +343,7 @@ function removeAttachmentWithUndo(target, { questionId = null } = {}) {
   showStatus(`已移除「${removedItem.name || removedItem.relativePath || fallbackLabel}」`, false, {
     actionLabel: '撤销',
     onAction: () => {
-      if (state.disposed || state.submitting || state.submission || state.card !== targetCard) return;
+      if (state.disposed || state.submitting || state.pasting || state.picking || state.submission || state.card !== targetCard) return;
       const liveFiles = getFiles();
       if (!liveFiles) return;
       const existingIdx = liveFiles.findIndex((it) => samePath(it.path, removedItem.path));

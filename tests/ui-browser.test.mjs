@@ -5316,3 +5316,92 @@ test('browser Quick Look supports wrap toggle, capped 1000-mark text find, image
     sourceLabel: '文件浏览器',
   });
 });
+
+test('browser regressions: null previewPaneWidth fallback, split-pane focus recovery, and Turkish dotted-I in-page find', async () => {
+  const target = getTarget('browser');
+  const env = createPageSandbox(target, { loadScripts: false });
+  const ro = installResizeObserver(env);
+  installManualTimers(env);
+  for (const rel of target.sharedScripts) env.loadScript(rel);
+  env.loadScriptsTogether(target.pageScripts);
+
+  const el = (id) => env.elements.get(id);
+  const appEl = el('app');
+  const previewPane = el('preview-pane');
+  const btnNext = el('btn-ql-next');
+
+  appEl.clientWidth = 1040;
+  answerInitialize(env, { updateModelContext: {}, message: {} }, { theme: 'light' });
+  await flush();
+
+  const itemA = { name: 'a.txt', path: 'D:\\repo\\a.txt', isDirectory: false, size: 16, mtimeMs: 1000, ext: '.txt' };
+  const itemB = { name: 'b.txt', path: 'D:\\repo\\b.txt', isDirectory: false, size: 24, mtimeMs: 2000, ext: '.txt' };
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: [itemA, itemB],
+      totalCount: 2,
+      truncated: false,
+    },
+    roots: [{ label: 'D:', path: 'D:\\', category: 'drive', badge: '磁盘' }],
+    prefs: {
+      showHidden: false,
+      folderDoubleClick: 'enter',
+      pinnedPaths: [],
+      browserViewMode: 'list',
+      previewPaneOpen: true,
+      previewPaneWidth: null,
+    },
+  });
+  ro.trigger(appEl);
+  await flush();
+
+  // 1) null previewPaneWidth must fall back to default 380px rather than clamping Number(null)=0 to 260px.
+  assert.equal(appEl.style.getPropertyValue('--preview-pane-width'), '380px');
+
+  // 2) Focus inside #preview-pane (#btn-ql-next) that becomes disabled at boundary must recover to #preview-pane.
+  const rows = el('list-container').querySelectorAll('.file-row');
+  rows[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ', target: el('list-container') });
+  const reqA = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  reply(env, reqA.id, {
+    structuredContent: {
+      ok: true,
+      preview: { kind: 'text', meta: itemA, text: 'İstanbul foo BAR', truncated: false, byteLength: 17 },
+    },
+  });
+  await flush();
+
+  // 3) Quick Look find with case-expanding 'İ' (U+0130) must slice original text accurately with zero offset drift.
+  const findInput = el('ql-body').querySelector('.ql-find-input');
+  findInput.value = 'foo';
+  findInput.dispatch('input');
+  const marks = el('ql-body').querySelectorAll('mark.ql-find-hit');
+  assert.equal(marks.length, 1);
+  assert.equal(marks[0].textContent, 'foo');
+
+  btnNext.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, btnNext);
+  // Simulate browser dropping focus to body when focused button transitions to disabled.
+  let nextDisabled = Boolean(btnNext.disabled);
+  Object.defineProperty(btnNext, 'disabled', {
+    configurable: true,
+    get() { return nextDisabled; },
+    set(val) {
+      nextDisabled = Boolean(val);
+      if (nextDisabled && env.sandbox.document.activeElement === btnNext) {
+        env.sandbox.document.activeElement = env.sandbox.document.body;
+      }
+    },
+  });
+  btnNext.click();
+  assert.equal(btnNext.disabled, true);
+  assert.strictEqual(
+    env.sandbox.document.activeElement,
+    previewPane,
+    'focus lost inside split #preview-pane must recover to #preview-pane'
+  );
+});

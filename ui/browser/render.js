@@ -647,27 +647,35 @@ function renderQuickLookText(container, preview, item, seq, { forcePlain = false
       syncFindUi();
       return;
     }
-    const needle = findQuery.toLowerCase();
-    const haystack = rawText.toLowerCase();
+    const escapedQuery = findQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    let re = null;
+    try {
+      re = new RegExp(escapedQuery, 'giu');
+    } catch {
+      re = new RegExp(escapedQuery, 'gi');
+    }
     const frag = document.createDocumentFragment();
-    let pos = 0;
     let lastEnd = 0;
-    while (pos <= haystack.length - needle.length) {
-      const hit = haystack.indexOf(needle, pos);
-      if (hit < 0) break;
+    let match;
+    while ((match = re.exec(rawText)) !== null) {
+      if (match[0].length === 0) {
+        re.lastIndex += 1;
+        continue;
+      }
+      const hit = match.index;
+      const end = hit + match[0].length;
       if (findMarks.length < MAX_QL_FIND_MARKS) {
         if (hit > lastEnd) {
           frag.appendChild(document.createTextNode(rawText.slice(lastEnd, hit)));
         }
         const mark = document.createElement('mark');
         mark.className = 'ql-find-hit';
-        mark.textContent = rawText.slice(hit, hit + needle.length);
+        mark.textContent = rawText.slice(hit, end);
         frag.appendChild(mark);
         findMarks.push(mark);
-        lastEnd = hit + needle.length;
+        lastEnd = end;
       }
       findTotal += 1;
-      pos = hit + needle.length;
     }
     if (lastEnd < rawText.length) {
       frag.appendChild(document.createTextNode(rawText.slice(lastEnd)));

@@ -374,8 +374,8 @@ const el = {
 };
 
 function clampPreviewPaneWidth(raw) {
-  const num = Math.round(Number(raw));
-  if (!Number.isFinite(num)) return PREVIEW_PANE_DEFAULT_WIDTH;
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return PREVIEW_PANE_DEFAULT_WIDTH;
+  const num = Math.round(raw);
   return Math.max(PREVIEW_PANE_MIN_WIDTH, Math.min(PREVIEW_PANE_MAX_WIDTH, num));
 }
 
@@ -1809,6 +1809,12 @@ function openQuickLook(item, triggerEl = null, { keepFocus = false, dir = null, 
   cleanupActiveHtmlPreview();
   cleanupQuickLookZoomPan();
   const wasOpen = Boolean(el.quickLookDialog.open);
+  const focusWasInPreview = Boolean(
+    document.activeElement &&
+      el.previewPane &&
+      typeof el.previewPane.contains === 'function' &&
+      el.previewPane.contains(document.activeElement)
+  );
   state.quickLookItem = item;
   quickLookInFlight = true;
   if (el.quickLookDialog) {
@@ -1832,6 +1838,14 @@ function openQuickLook(item, triggerEl = null, { keepFocus = false, dir = null, 
     if (el.btnQlClose) el.btnQlClose.style.display = 'none';
     syncSplitPreviewPaneContentVisibility();
     if (!keepFocus && el.previewPane && typeof el.previewPane.focus === 'function') {
+      el.previewPane.focus({ preventScroll: true });
+    } else if (
+      keepFocus &&
+      focusWasInPreview &&
+      isFocusLost() &&
+      el.previewPane &&
+      typeof el.previewPane.focus === 'function'
+    ) {
       el.previewPane.focus({ preventScroll: true });
     }
   } else {

@@ -309,6 +309,7 @@ const rpc = window.WinExplorerRpc.createBridge({
 rpc.onTeardown(() => {
   state.disposed = true;
   cancelDraftSave();
+  showStatus.clear();
   clearLightboxStatus();
   clearTextareaPasteFallbackTimer();
   clearGlobalPasteFallbackTimer();
@@ -1335,7 +1336,7 @@ function syncActionControls() {
     elBtnRestoreEdit.disabled = state.submitting || Boolean(state.unsavedReceipt);
   }
   for (const btn of elStatus.querySelectorAll('.status-bar-action')) {
-    btn.disabled = state.submitting;
+    btn.disabled = state.submitting || state.pasting || state.picking;
   }
 }
 

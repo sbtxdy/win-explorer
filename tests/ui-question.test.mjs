@@ -4410,7 +4410,8 @@ test('WP-2B-3: full-recommended submit label, #btn-reset-recommended with undo, 
   assert.equal(el('btn-reset-recommended').style.display, 'inline-flex');
   assert.equal(navBar.querySelectorAll('.q-nav-pill')[2].classList.contains('is-answered'), true);
 
-  // 4) Clicking #btn-reset-recommended restores recommendations and offers Undo in #status-bar.
+  // 4) Clicking #btn-reset-recommended restores recommendations, moves focus to .status-bar-action Undo, and supports undo.
+  el('btn-reset-recommended').focus();
   el('btn-reset-recommended').click();
   assert.equal(el('btn-submit').textContent, '按推荐提交');
   assert.equal(el('btn-reset-recommended').style.display, 'none');
@@ -4418,6 +4419,11 @@ test('WP-2B-3: full-recommended submit label, #btn-reset-recommended with undo, 
   assert.match(el('status-bar').textContent, /已恢复推荐选项/);
   const undoBtn = el('status-bar').querySelector('.status-bar-action');
   assert.equal(undoBtn?.textContent, '撤销');
+  assert.strictEqual(
+    env.sandbox.document.activeElement,
+    undoBtn,
+    'hiding focused #btn-reset-recommended must move focus to .status-bar-action Undo button'
+  );
   undoBtn.click();
   assert.equal(blocks[2].querySelector('.q-textarea').value, '我的补充');
   assert.equal(el('btn-submit').textContent, '提交并发送');

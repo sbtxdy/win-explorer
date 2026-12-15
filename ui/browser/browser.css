@@ -916,11 +916,16 @@ html, body {
   inset-block: var(--space-1-5) auto;
   inset-inline: var(--space-1-5);
   justify-content: flex-end;
+  overflow: hidden;
   padding: var(--space-0-5);
   border-radius: var(--radius-sm);
   background: var(--glass-bg-elevated);
   backdrop-filter: var(--glass-blur-subtle);
   box-shadow: var(--shadow-xs);
+}
+
+.list-container.is-grid-view .row-actions .secondary-action {
+  display: none;
 }
 
 .list-container.is-grid-view .file-row:hover .file-meta,
