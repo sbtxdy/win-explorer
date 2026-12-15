@@ -151,6 +151,7 @@ export async function resolveBatchExistingPaths(
     knownDrives = null,
     remoteTimeoutMs = REMOTE_FALLBACK_TIMEOUT_MS,
     literalOnly = false,
+    skipBrokenLinks = false,
   } = {}
 ) {
   const rawList = collectRawInputPaths(args);
@@ -165,6 +166,7 @@ export async function resolveBatchExistingPaths(
     resolvePathWithRemoteTimeout(raw, {
       knownDrives: drives,
       remoteTimeoutMs,
+      includeMeta: skipBrokenLinks,
       literalOnly,
     })
   );
@@ -173,16 +175,23 @@ export async function resolveBatchExistingPaths(
   let skipped = 0;
   for (const info of probed) {
     const key = pathKey(info.path);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    if (!info.path || !info.exists) {
+    if (key) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    if (!info.path || !info.exists || (skipBrokenLinks && info.meta?.isBrokenLink)) {
       skipped += 1;
       continue;
     }
     resolved.push(info.path);
   }
   if (!resolved.length) {
-    return { ok: false, error: errorResult('文件或目录不存在：' + rawList[0]) };
+    const allBroken =
+      skipBrokenLinks && probed.length > 0 && probed.every((info) => info.exists && info.meta?.isBrokenLink);
+    return {
+      ok: false,
+      error: errorResult((allBroken ? '符号链接目标已失效：' : '文件或目录不存在：') + rawList[0]),
+    };
   }
   return { ok: true, paths: resolved, skipped };
 }

@@ -10,6 +10,7 @@ import {
   collectFallbackDriveLetters,
   copyFilesToSystemClipboard,
   copyTextToSystemClipboard,
+  disposeActivePickers,
   getCachedWindowsDrives,
   getWindowsDrivesFast,
   openFolderInSystemExplorer,
@@ -340,11 +341,138 @@ test('pickLocalFiles passes localized Chinese default dialog title via environme
   const res = await pickLocalFiles({ spawnImpl: fakeSpawn });
   assert.equal(res.cancelled, true);
   assert.equal(capturedEnv.WIN_EXPLORER_PICKER_TITLE, '选择本地文件');
+  assert.equal(capturedEnv.WIN_EXPLORER_PARENT_PID, String(process.pid));
   assert.equal(capturedEnv.WIN_EXPLORER_PICKER_DIR, undefined);
   const encIdx = capturedArgs.indexOf('-EncodedCommand');
   assert.ok(encIdx >= 0);
   const decodedScript = Buffer.from(capturedArgs[encIdx + 1], 'base64').toString('utf16le');
   assert.equal(decodedScript.includes('Directory]::Exists'), false);
+  assert.equal(decodedScript.includes('WinExplorerPickerWatchdog'), true);
+  assert.equal(decodedScript.includes('OpenProcess(0x00100000'), true);
+  assert.equal(decodedScript.includes('WaitForSingleObject'), true);
+  assert.equal(decodedScript.includes('IsBackground = true'), true);
+  assert.equal(decodedScript.includes('Process.GetProcessById'), true);
+});
+
+test('WinShellWorker injects WIN_EXPLORER_PARENT_PID and pickLocalFiles supports AbortSignal cancellation and listener cleanup', async (t) => {
+  if (process.platform !== 'win32') return t.skip('Windows shell actions');
+
+  // 1) WinShellWorker.ensureStarted injects parent PID via env.
+  let workerEnv = null;
+  const worker = new WinShellWorker('mock.ps1', {
+    spawnImpl: (_cmd, _args, opts) => {
+      workerEnv = opts?.env || null;
+      const child = createFakeChild({ autoRespond: true });
+      queueMicrotask(() => {
+        child.stdout.write(encodeMsg({ ready: true, pid: 5001 }));
+      });
+      return child;
+    },
+  });
+  try {
+    await worker.ensureStarted();
+    assert.equal(workerEnv?.WIN_EXPLORER_PARENT_PID, String(process.pid));
+  } finally {
+    worker.dispose();
+  }
+
+  // 2) Pre-aborted signal returns cancelled immediately without spawning PowerShell.
+  const preAborted = new AbortController();
+  preAborted.abort();
+  let spawnCalls = 0;
+  const preRes = await pickLocalFiles({
+    signal: preAborted.signal,
+    spawnImpl: () => {
+      spawnCalls += 1;
+      return createFakeChild({ autoRespond: false });
+    },
+  });
+  assert.deepEqual(preRes, { cancelled: true, paths: [] });
+  assert.equal(spawnCalls, 0);
+
+  // 3) In-flight abort immediately kills child, cleans up activePickerProcesses and removes abort listener.
+  let killCount = 0;
+  let spawnedChild = null;
+  const abortController = new AbortController();
+  let addedAbortListeners = 0;
+  let removedAbortListeners = 0;
+  const trackedSignal = {
+    get aborted() {
+      return abortController.signal.aborted;
+    },
+    addEventListener(type, fn, opts) {
+      if (type === 'abort') addedAbortListeners += 1;
+      abortController.signal.addEventListener(type, fn, opts);
+    },
+    removeEventListener(type, fn) {
+      if (type === 'abort') removedAbortListeners += 1;
+      abortController.signal.removeEventListener(type, fn);
+    },
+  };
+  const pendingPick = pickLocalFiles({
+    signal: trackedSignal,
+    timeoutMs: 10000,
+    spawnImpl: () => {
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.killed = false;
+      child.kill = () => {
+        killCount += 1;
+        child.killed = true;
+      };
+      spawnedChild = child;
+      return child;
+    },
+  });
+  assert.ok(spawnedChild);
+  assert.equal(addedAbortListeners, 1);
+  abortController.abort();
+  const abortedRes = await pendingPick;
+  assert.deepEqual(abortedRes, { cancelled: true, paths: [] });
+  assert.equal(killCount, 1);
+  assert.equal(removedAbortListeners, 1);
+  // disposeActivePickers should have nothing left to kill.
+  disposeActivePickers();
+  assert.equal(killCount, 1);
+  // Late close event after abort settlement must be ignored cleanly.
+  spawnedChild.emit('close', 1);
+
+  // 4) Normal completion removes abort listener cleanly (zero leak on reused signal).
+  const okController = new AbortController();
+  let okRemoved = 0;
+  const okSignal = {
+    get aborted() {
+      return okController.signal.aborted;
+    },
+    addEventListener(type, fn, opts) {
+      okController.signal.addEventListener(type, fn, opts);
+    },
+    removeEventListener(type, fn) {
+      if (type === 'abort') okRemoved += 1;
+      okController.signal.removeEventListener(type, fn);
+    },
+  };
+  const okRes = await pickLocalFiles({
+    signal: okSignal,
+    spawnImpl: () => {
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.killed = false;
+      child.kill = () => {
+        child.killed = true;
+      };
+      setImmediate(() => {
+        const payload = Buffer.from(JSON.stringify({ cancelled: false, paths: ['C:\\demo.txt'] }), 'utf8').toString('base64');
+        child.stdout.end(`${payload}\n`);
+        child.emit('close', 0);
+      });
+      return child;
+    },
+  });
+  assert.deepEqual(okRes, { cancelled: false, paths: ['C:\\demo.txt'] });
+  assert.equal(okRemoved, 1);
 });
 
 test('WinShellWorker tags helper business errors with fromHelper and actions rethrow them without secondary fallback', async (t) => {

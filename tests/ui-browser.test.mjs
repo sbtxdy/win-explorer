@@ -4524,3 +4524,254 @@ test('browser Quick Look renders Markdown safely with source toggle & continuati
   const artHtmlReq = env.posted.filter((m) => m.params?.name === 'prepare_html_preview').at(-1);
   assert.equal(artHtmlReq.params.arguments.allowScripts, true, 'artifacts mode should enable sandboxed scripts by default');
 });
+
+test('browser Quick Look clears qlBody/qlMeta after close animations, wires context menu onTeardown, fixes toast WAAPI translate, and backfills image natural dimensions', async () => {
+  const target = getTarget('browser');
+  const env = createPageSandbox(target, { loadScripts: false });
+  for (const rel of target.sharedScripts) env.loadScript(rel);
+  let capturedMenuOpts = null;
+  const origCreateMenu = env.sandbox.window.WinExplorerMenu.createContextMenu;
+  env.sandbox.window.WinExplorerMenu.createContextMenu = (opts) => {
+    capturedMenuOpts = opts;
+    return origCreateMenu(opts);
+  };
+  env.loadScriptsTogether(target.pageScripts);
+
+  assert.equal(typeof capturedMenuOpts?.onTeardown, 'function', 'browser createContextMenu must wire rpc.onTeardown');
+
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} }, { theme: 'light' });
+  await flush();
+
+  // 1) Toast micro-pulse WAAPI frames must scale in place without duplicating translate3d(-50%).
+  const toastEl = el('toast');
+  let popoverOpen = false;
+  const toastAnimations = [];
+  toastEl.matches = (sel) => sel === ':popover-open' && popoverOpen;
+  toastEl.showPopover = () => { popoverOpen = true; };
+  toastEl.hidePopover = () => { popoverOpen = false; };
+  toastEl.animate = (frames, opts) => {
+    toastAnimations.push({ frames, opts });
+    return { finished: Promise.resolve(), cancel() {} };
+  };
+
+  const imgItem = { name: 'small.png', path: 'D:\\pics\\small.png', isDirectory: false, size: 84200, mtimeMs: 1000, ext: '.png' };
+  const txtItem = { name: 'note.txt', path: 'D:\\pics\\note.txt', isDirectory: false, size: 32, mtimeMs: 1001, ext: '.txt' };
+  const baseListing = {
+    currentPath: 'D:\\pics',
+    parentPath: 'D:\\',
+    breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'pics', path: 'D:\\pics' }],
+    entries: [imgItem, txtItem],
+    totalCount: 2,
+    truncated: false,
+  };
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: baseListing,
+    missingRequestedPath: 'D:\\missing-1',
+    roots: [{ label: 'D:', path: 'D:\\', category: 'drive', badge: '磁盘' }],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: baseListing,
+    missingRequestedPath: 'D:\\missing-2',
+    roots: [{ label: 'D:', path: 'D:\\', category: 'drive', badge: '磁盘' }],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+  assert.equal(toastAnimations.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(toastAnimations[0].frames)), [
+    { transform: 'scale(0.98)' },
+    { transform: 'scale(1)' },
+  ]);
+
+  // 2) <2 MB image preview without server width/height backfills naturalWidth x naturalHeight on load.
+  const rows = el('list-container').querySelectorAll('.file-row');
+  rows[0].dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ', target: el('list-container'), preventDefault() {} });
+  const imgReq = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  reply(env, imgReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'image',
+        meta: imgItem,
+        dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+      },
+    },
+  });
+  await flush();
+
+  const imgEl = el('ql-body').querySelector('img.ql-img');
+  assert.ok(imgEl);
+  assert.equal(el('ql-meta').textContent.includes('×'), false, 'meta initially omits dimensions when server omits them');
+  imgEl.naturalWidth = 1280;
+  imgEl.naturalHeight = 720;
+  imgEl.dispatch('load');
+  assert.ok(el('ql-meta').textContent.includes('1280×720'), 'image load should backfill natural dimensions into ql-meta');
+
+  // 3) Quick Look close waits for active close animations, then clears qlBody and qlMeta.
+  const qlDialog = el('quick-look-dialog');
+  let resolveCloseAnim;
+  const closeAnim = {
+    playState: 'running',
+    finished: new Promise((resolve) => { resolveCloseAnim = resolve; }),
+  };
+  qlDialog.getAnimations = () => [closeAnim];
+  el('btn-ql-close').click();
+  assert.equal(qlDialog.open, false);
+  assert.ok(el('ql-body').children.length > 0, 'ql-body stays visible while close animation runs');
+  closeAnim.playState = 'finished';
+  resolveCloseAnim();
+  await flush();
+  assert.equal(el('ql-body').children.length, 0, 'ql-body must clear after close animation settles');
+  assert.equal(el('ql-meta').children.length, 0, 'ql-meta must clear after close animation settles');
+
+  // Stale image load after close must not repopulate ql-meta.
+  imgEl.dispatch('load');
+  assert.equal(el('ql-meta').children.length, 0);
+
+  // 4) Re-opening Quick Look before an old close animation settles must NOT clear the newly opened preview.
+  rows[1].dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ', target: el('list-container'), preventDefault() {} });
+  const txtReq1 = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  reply(env, txtReq1.id, {
+    structuredContent: {
+      ok: true,
+      preview: { kind: 'text', meta: txtItem, text: 'first open', truncated: false, lineCount: 1 },
+    },
+  });
+  await flush();
+  let resolveStaleClose;
+  qlDialog.getAnimations = () => [{
+    playState: 'running',
+    finished: new Promise((resolve) => { resolveStaleClose = resolve; }),
+  }];
+  el('btn-ql-close').click();
+  // Immediately re-open before stale close animation finishes.
+  qlDialog.getAnimations = () => [];
+  env.emitWindowEvent('keydown', { key: ' ', target: el('list-container'), preventDefault() {} });
+  const txtReq2 = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  reply(env, txtReq2.id, {
+    structuredContent: {
+      ok: true,
+      preview: { kind: 'text', meta: txtItem, text: 'second open', truncated: false, lineCount: 1 },
+    },
+  });
+  await flush();
+  resolveStaleClose();
+  await flush();
+  assert.equal(qlDialog.open, true);
+  assert.ok(el('ql-body').textContent.includes('second open'), 'stale close animation must not wipe re-opened Quick Look');
+  assert.ok(el('ql-meta').children.length > 0);
+
+  // Closing with no active animations clears immediately.
+  el('btn-ql-close').click();
+  assert.equal(el('ql-body').children.length, 0);
+  assert.equal(el('ql-meta').children.length, 0);
+});
+
+test('browser Markdown Quick Look parses 4-space nested lists, blocks nested <a> double-trigger, and keeps pipes inside table inline code', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {}, openLinks: {} }, { theme: 'light' });
+  await flush();
+
+  const mdItem = { name: 'nested.md', path: 'D:\\docs\\nested.md', isDirectory: false, size: 512, mtimeMs: 2000, ext: '.md' };
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\docs',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'docs', path: 'D:\\docs' }],
+      entries: [mdItem],
+      totalCount: 1,
+      truncated: false,
+    },
+    roots: [{ label: 'D:', path: 'D:\\', category: 'drive', badge: '磁盘' }],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+  });
+
+  el('list-container').querySelector('.file-row').dispatch('click');
+  env.emitWindowEvent('keydown', { key: ' ', target: el('list-container'), preventDefault() {} });
+  const mdReq = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  reply(env, mdReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'text',
+        meta: mdItem,
+        text: [
+          '- 一级项',
+          '    - 四空格子项一',
+          '        1. 八空格有序孙项',
+          '    - 四空格子项二',
+          '- [x] 二空格任务项',
+          '  1. 二空格有序子项',
+          '',
+          '[外层链接 [内层链接](https://inner.example)](https://outer.example)',
+          '[粗体外层 **[粗体内层](https://inner2.example)**](https://outer2.example)',
+          '',
+          '| 语法 | 说明 | 边界 |',
+          '| --- | --- | --- |',
+          '| `a | b` | ``c `|` d`` | `\\` |',
+          '| lone`tick | a \\| b | plain |',
+        ].join('\n'),
+        truncated: false,
+        lineCount: 14,
+        bytesRead: 512,
+        nextCursor: null,
+      },
+    },
+  });
+  await flush();
+
+  const mdView = el('ql-body').querySelector('.ql-md-view');
+  assert.ok(mdView);
+
+  // 1) Both 4-space (and 8-space) nested lists and 2-space nested task sub-lists render properly.
+  const nestedUlItems = mdView.querySelectorAll('ul > li > ul > li');
+  assert.equal(nestedUlItems.length, 2, '4-space nested list items should render inside child <ul>');
+  assert.ok(nestedUlItems[0].textContent.includes('四空格子项一'));
+  assert.equal(nestedUlItems[0].querySelector('ol > li')?.textContent, '八空格有序孙项');
+  assert.equal(nestedUlItems[1].textContent, '四空格子项二');
+  assert.equal(mdView.querySelector('.ql-md-task ol li')?.textContent, '二空格有序子项');
+
+  // 2) Nested links never emit nested <a> elements and stopPropagation prevents bubbling double-trigger.
+  const anchors = mdView.querySelectorAll('a.ql-md-link');
+  assert.equal(anchors.length, 2, 'nested links must only emit outer <a> anchors');
+  for (const a of anchors) {
+    assert.equal(a.querySelector('a'), null, 'must never nest <a> inside <a>');
+  }
+  assert.equal(anchors[0].getAttribute('href'), 'https://outer.example/');
+  assert.equal(anchors[0].querySelector('.ql-md-link-plain')?.textContent, '内层链接');
+  assert.equal(anchors[1].getAttribute('href'), 'https://outer2.example/');
+  assert.equal(anchors[1].querySelector('strong .ql-md-link-plain')?.textContent, '粗体内层');
+
+  let stopped = false;
+  let prevented = false;
+  anchors[0].dispatch('click', {
+    preventDefault() { prevented = true; },
+    stopPropagation() { stopped = true; },
+  });
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+  const openLinks = env.posted.filter((m) => m.method === 'ui/open-link');
+  assert.equal(openLinks.length, 1);
+  assert.equal(openLinks[0].params.url, 'https://outer.example/');
+
+  // 3) GFM table preserves pipes inside inline code spans without splitting cells.
+  const bodyRows = mdView.querySelectorAll('tbody tr');
+  assert.equal(bodyRows.length, 2);
+  const row1Cells = bodyRows[0].querySelectorAll('td');
+  assert.equal(row1Cells.length, 3);
+  assert.equal(row1Cells[0].querySelector('code')?.textContent, 'a | b');
+  assert.equal(row1Cells[1].querySelector('code')?.textContent, 'c `|` d');
+  assert.equal(row1Cells[2].querySelector('code')?.textContent, '\\');
+
+  const row2Cells = bodyRows[1].querySelectorAll('td');
+  assert.equal(row2Cells.length, 3);
+  assert.equal(row2Cells[0].textContent, 'lone`tick');
+  assert.equal(row2Cells[1].textContent, 'a | b');
+  assert.equal(row2Cells[2].textContent, 'plain');
+});

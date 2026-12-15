@@ -68,6 +68,10 @@ export class WinShellWorker {
         {
           stdio: ['pipe', 'pipe', 'pipe'],
           windowsHide: true,
+          env: {
+            ...process.env,
+            WIN_EXPLORER_PARENT_PID: String(process.pid),
+          },
         }
       );
 
@@ -582,10 +586,54 @@ export function pickLocalFiles({
   title = '选择本地文件',
   timeoutMs = 175000,
   spawnImpl = spawn,
+  signal = null,
 } = {}) {
   assertWindows();
+  if (signal?.aborted) {
+    return Promise.resolve({ cancelled: true, paths: [] });
+  }
   const script = [
     "$ErrorActionPreference = 'Stop'",
+    '$parentWatchPid = 0',
+    'if ($env:WIN_EXPLORER_PARENT_PID -and [int]::TryParse($env:WIN_EXPLORER_PARENT_PID, [ref]$parentWatchPid) -and $parentWatchPid -gt 0 -and $parentWatchPid -ne $PID) {',
+    "  Add-Type -Language CSharp -TypeDefinition @'",
+    'using System;',
+    'using System.Diagnostics;',
+    'using System.Runtime.InteropServices;',
+    'using System.Threading;',
+    'public static class WinExplorerPickerWatchdog {',
+    '  [DllImport("kernel32.dll", SetLastError = true)]',
+    '  private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, int dwProcessId);',
+    '  [DllImport("kernel32.dll", SetLastError = true)]',
+    '  private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);',
+    '  [DllImport("kernel32.dll", SetLastError = true)]',
+    '  private static extern bool CloseHandle(IntPtr hObject);',
+    '  public static void Start(int parentPid) {',
+    '    if (parentPid <= 0 || parentPid == Process.GetCurrentProcess().Id) return;',
+    '    Thread t = new Thread(() => {',
+    '      IntPtr h = OpenProcess(0x00100000, false, parentPid);',
+    '      if (h != IntPtr.Zero) {',
+    '        try {',
+    '          if (WaitForSingleObject(h, 0xFFFFFFFF) == 0) Environment.Exit(0);',
+    '        } finally { CloseHandle(h); }',
+    '        return;',
+    '      }',
+    '      if (Marshal.GetLastWin32Error() == 5) return;',
+    '      try {',
+    '        using (Process p = Process.GetProcessById(parentPid)) {',
+    '          if (p.HasExited) Environment.Exit(0);',
+    '        }',
+    '      } catch (ArgumentException) {',
+    '        Environment.Exit(0);',
+    '      } catch {}',
+    '    });',
+    '    t.IsBackground = true;',
+    '    t.Start();',
+    '  }',
+    '}',
+    "'@",
+    '  [WinExplorerPickerWatchdog]::Start($parentWatchPid)',
+    '}',
     'Add-Type -AssemblyName System.Windows.Forms',
     '[System.Windows.Forms.Application]::EnableVisualStyles()',
     '$dlg = New-Object System.Windows.Forms.OpenFileDialog',
@@ -638,6 +686,7 @@ export function pickLocalFiles({
         env: {
           ...process.env,
           WIN_EXPLORER_PICKER_TITLE: title || '选择本地文件',
+          WIN_EXPLORER_PARENT_PID: String(process.pid),
         },
       }
     );
@@ -645,17 +694,30 @@ export function pickLocalFiles({
     let stdout = '';
     let stderr = '';
     let settled = false;
+    let timer = null;
 
     const finish = (err, value) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (signal && typeof signal.removeEventListener === 'function') {
+        signal.removeEventListener('abort', onAbort);
+      }
       activePickerProcesses.delete(child);
       if (err) reject(err);
       else resolve(value);
     };
 
-    const timer = setTimeout(() => {
+    const onAbort = () => {
+      try {
+        if (!child.killed) child.kill();
+      } catch {
+        // Ignore kill error.
+      }
+      finish(null, { cancelled: true, paths: [] });
+    };
+
+    timer = setTimeout(() => {
       try {
         if (!child.killed) child.kill();
       } catch {
@@ -663,6 +725,14 @@ export function pickLocalFiles({
       }
       finish(new Error('文件选择弹窗已超时'));
     }, timeoutMs);
+
+    if (signal && typeof signal.addEventListener === 'function') {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
 
     child.stdout.on('data', (chunk) => {
       stdout += chunk.toString('utf8');

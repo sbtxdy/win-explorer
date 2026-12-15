@@ -5,15 +5,36 @@ function createContextMenu({
   onExpandHeight = null,
   onClose = null,
   getMaxHeight = null,
+  onTeardown = null,
 }) {
   let menuOpen = false;
   let menuFocusIdx = -1;
   let returnFocusEl = null;
   let closeCleanupSeq = 0;
+  let hasExpandedHeight = false;
+  let lastExpandedH = 0;
+  let pendingCloseNotify = false;
+  let destroyed = false;
+  const listenerController = typeof AbortController === 'function' ? new AbortController() : null;
+  const listenerSignal = listenerController ? listenerController.signal : undefined;
+  const detachListeners = [];
+
+  function bindListener(target, type, handler, capture = false) {
+    if (!target || typeof target.addEventListener !== 'function') return;
+    const options = listenerSignal
+      ? (capture ? { capture: true, signal: listenerSignal } : { signal: listenerSignal })
+      : capture;
+    target.addEventListener(type, handler, options);
+    detachListeners.push(() => {
+      if (typeof target.removeEventListener === 'function') {
+        target.removeEventListener(type, handler, capture);
+      }
+    });
+  }
+
   if (menuEl) {
     menuEl.inert = true;
     menuEl.dataset.liquidGlass = '1';
-    window.WinExplorerMotion?.registerLiquidGlass?.(menuEl);
     if (typeof menuEl.getAttribute === 'function' && !menuEl.getAttribute('aria-label')) {
       menuEl.setAttribute('aria-label', '快捷操作菜单');
     }
@@ -41,6 +62,13 @@ function createContextMenu({
     menuEl.replaceChildren();
   }
 
+  function notifyMenuClosed() {
+    pendingCloseNotify = false;
+    hasExpandedHeight = false;
+    lastExpandedH = 0;
+    if (onClose) onClose();
+  }
+
   function closeMenu(notifyClose, { restoreFocus = false, immediate = false } = {}) {
     if (!menuOpen) return;
     menuOpen = false;
@@ -57,6 +85,7 @@ function createContextMenu({
       ? menuEl.getAnimations()
       : [];
     if (anims.length > 0) {
+      if (notifyClose) pendingCloseNotify = true;
       const closeFallbackMs = (window.WinExplorerMotion?.MOTION_DURATIONS?.exitFast || 115) + 60;
       Promise.race([
         Promise.allSettled(anims.map((a) => a.finished)),
@@ -64,12 +93,12 @@ function createContextMenu({
       ]).then(() => {
         if (!menuOpen && seq === closeCleanupSeq) {
           finalizeClosedMenuDom();
-          if (notifyClose && onClose) onClose();
+          if (notifyClose) notifyMenuClosed();
         }
       });
     } else {
       finalizeClosedMenuDom();
-      if (notifyClose && onClose) onClose();
+      if (notifyClose) notifyMenuClosed();
     }
   }
 
@@ -94,6 +123,7 @@ function createContextMenu({
   }
 
   function open(clientX, clientY, entries, { focusFirst = false } = {}) {
+    if (destroyed) return;
     if (!entries || !entries.length) {
       close();
       return;
@@ -102,6 +132,7 @@ function createContextMenu({
       ? returnFocusEl
       : (document.activeElement && document.activeElement !== menuEl ? document.activeElement : null);
     closeCleanupSeq += 1;
+    pendingCloseNotify = false;
     closeMenu(false, { immediate: true });
     returnFocusEl = prevTrigger;
 
@@ -144,7 +175,7 @@ function createContextMenu({
           btn.addEventListener('click', (e) => {
             e.stopPropagation();
             if (!menuOpen) return;
-            closeMenu(true, { restoreFocus: true });
+            closeMenu(true, { restoreFocus: true, immediate: true });
             act.action();
           });
           bar.appendChild(btn);
@@ -183,7 +214,7 @@ function createContextMenu({
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         if (!menuOpen) return;
-        closeMenu(true, { restoreFocus: true });
+        closeMenu(true, { restoreFocus: true, immediate: true });
         entry.action();
       });
       menuEl.appendChild(btn);
@@ -207,13 +238,30 @@ function createContextMenu({
     const initialViewH = window.innerHeight || document.documentElement.clientHeight || 300;
     let viewH = initialViewH;
 
-    if (onExpandHeight && viewH < naturalH + 12) {
+    let expandedByMenu = false;
+    if (onExpandHeight) {
       const cap = typeof getMaxHeight === 'function' ? getMaxHeight() : 800;
       const neededH = Math.min(cap, Math.ceil(naturalH) + 16);
-      if (neededH > viewH) {
-        const expanded = onExpandHeight(neededH);
-        if (typeof expanded === 'number' && expanded > viewH) {
-          viewH = expanded;
+      if (viewH < naturalH + 12) {
+        if (neededH > viewH) {
+          const expanded = onExpandHeight(neededH);
+          if (typeof expanded === 'number' && expanded > viewH) {
+            viewH = expanded;
+            expandedByMenu = true;
+            hasExpandedHeight = true;
+            lastExpandedH = expanded;
+          }
+        }
+      } else if (hasExpandedHeight) {
+        if (initialViewH > lastExpandedH) {
+          notifyMenuClosed();
+        } else if (neededH < lastExpandedH) {
+          const expanded = onExpandHeight(neededH);
+          if (typeof expanded === 'number' && expanded > 0) {
+            viewH = Math.min(viewH, expanded);
+            lastExpandedH = expanded;
+            expandedByMenu = true;
+          }
         }
       }
     }
@@ -246,14 +294,15 @@ function createContextMenu({
     menuEl.style.transformOrigin = `${originX}px ${originY}`;
     menuEl.style.left = `${leftPx}px`;
     menuEl.style.top = `${topPx}px`;
-    menuEl.style.maxHeight = `calc(100vh - ${topPx + 6}px)`;
+    menuEl.style.maxHeight = expandedByMenu
+      ? `${Math.max(80, Math.min(maxMenuH, naturalH))}px`
+      : `calc(100vh - ${topPx + 6}px)`;
     menuEl.style.transform = '';
     menuEl.style.display = '';
     void menuEl.offsetWidth;
     menuEl.style.transition = '';
     menuEl.style.visibility = 'visible';
     menuEl.classList.add('open');
-    window.WinExplorerMotion?.registerLiquidGlass?.(menuEl);
     menuEl.focus({ preventScroll: true });
     if (focusFirst) {
       updateFocus(0, { keyboard: true });
@@ -302,7 +351,7 @@ function createContextMenu({
     return true;
   }
 
-  menuEl.addEventListener('pointermove', (e) => {
+  bindListener(menuEl, 'pointermove', (e) => {
     if (!menuOpen) return;
     const btn = e.target && typeof e.target.closest === 'function' ? e.target.closest('.ctx-menuitem') : null;
     if (!btn || !menuEl.contains(btn)) return;
@@ -313,27 +362,62 @@ function createContextMenu({
     }
   });
 
-  document.addEventListener('click', (e) => {
+  bindListener(document, 'click', (e) => {
     if (menuOpen && !menuEl.contains(e.target)) {
       close();
     }
   }, true);
 
-  document.addEventListener('contextmenu', (e) => {
+  bindListener(document, 'contextmenu', (e) => {
     const inRow = e.target && typeof e.target.closest === 'function' ? e.target.closest(rowSelector) : null;
     if (menuOpen && !inRow) {
       close();
     }
   }, true);
 
-  window.addEventListener('blur', close);
+  bindListener(window, 'blur', close);
   if (scrollContainer) {
-    scrollContainer.addEventListener('scroll', close);
+    bindListener(scrollContainer, 'scroll', close);
+  }
+
+  function destroy() {
+    if (destroyed) return;
+    destroyed = true;
+    const shouldNotifyClose = menuOpen || pendingCloseNotify || hasExpandedHeight;
+    closeCleanupSeq += 1;
+    menuOpen = false;
+    menuFocusIdx = -1;
+    returnFocusEl = null;
+    pendingCloseNotify = false;
+    hasExpandedHeight = false;
+    lastExpandedH = 0;
+    if (menuEl) {
+      menuEl.inert = true;
+      menuEl.classList.remove('open');
+      menuEl.classList.remove('kb-focus');
+      menuEl.removeAttribute('aria-activedescendant');
+      finalizeClosedMenuDom();
+    }
+    listenerController?.abort();
+    for (const detach of detachListeners) detach();
+    detachListeners.length = 0;
+    if (shouldNotifyClose && onClose) onClose();
+  }
+
+  const registerTeardown =
+    typeof onTeardown === 'function'
+      ? onTeardown
+      : onTeardown && typeof onTeardown.onTeardown === 'function'
+        ? onTeardown.onTeardown.bind(onTeardown)
+        : null;
+  if (registerTeardown) {
+    registerTeardown(destroy);
   }
 
   return {
     open,
     close,
+    destroy,
     isOpen: () => menuOpen,
     handleKeydown,
   };

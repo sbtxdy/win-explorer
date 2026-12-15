@@ -237,7 +237,7 @@ function parseMarkdownParenTarget(text, openParenIdx) {
   return { url: url.trim(), endIdx: i };
 }
 
-function appendMarkdownInline(parent, rawText, depth = 0) {
+function appendMarkdownInline(parent, rawText, depth = 0, inLink = false) {
   const text = String(rawText || '');
   if (!text) return;
   if (depth > 8) {
@@ -329,15 +329,16 @@ function appendMarkdownInline(parent, rawText, depth = 0) {
           flushBuf();
           const label = text.slice(i + 1, closeBracket);
           const safeHref = safeExternalUrl(parsedTarget.url);
-          if (safeHref) {
+          if (!inLink && safeHref) {
             const a = document.createElement('a');
             a.className = 'ql-md-link';
             a.setAttribute('href', safeHref);
             a.setAttribute('rel', 'noopener noreferrer');
             a.title = safeHref;
-            appendMarkdownInline(a, label || safeHref, depth + 1);
+            appendMarkdownInline(a, label || safeHref, depth + 1, true);
             a.addEventListener('click', (e) => {
               e.preventDefault();
+              e.stopPropagation();
               handleMarkdownLinkClick(safeHref);
             });
             parent.appendChild(a);
@@ -345,7 +346,7 @@ function appendMarkdownInline(parent, rawText, depth = 0) {
             const span = document.createElement('span');
             span.className = 'ql-md-link-plain';
             if (parsedTarget.url) span.title = parsedTarget.url;
-            appendMarkdownInline(span, label || parsedTarget.url, depth + 1);
+            appendMarkdownInline(span, label || parsedTarget.url, depth + 1, inLink);
             parent.appendChild(span);
           }
           i = parsedTarget.endIdx + 1;
@@ -364,7 +365,7 @@ function appendMarkdownInline(parent, rawText, depth = 0) {
           flushBuf();
           const tag = pair === '~~' ? 'del' : 'strong';
           const node = document.createElement(tag);
-          appendMarkdownInline(node, inner, depth + 1);
+          appendMarkdownInline(node, inner, depth + 1, inLink);
           parent.appendChild(node);
           i = close + 2;
           continue;
@@ -385,7 +386,7 @@ function appendMarkdownInline(parent, rawText, depth = 0) {
         if (close > i + 1 && text[close - 1] !== ' ' && validUnderscoreEnd) {
           flushBuf();
           const em = document.createElement('em');
-          appendMarkdownInline(em, text.slice(i + 1, close), depth + 1);
+          appendMarkdownInline(em, text.slice(i + 1, close), depth + 1, inLink);
           parent.appendChild(em);
           i = close + 1;
           continue;
@@ -402,17 +403,54 @@ function appendMarkdownInline(parent, rawText, depth = 0) {
   flushBuf();
 }
 
+function findClosingBackticks(str, startIdx, ticks) {
+  let j = startIdx;
+  while (j < str.length) {
+    if (str[j] !== '`') {
+      j += 1;
+      continue;
+    }
+    let run = 1;
+    while (j + run < str.length && str[j + run] === '`') run += 1;
+    if (run === ticks) return j;
+    j += run;
+  }
+  return -1;
+}
+
 function splitMarkdownTableRow(line) {
   let trimmed = line.trim();
   if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
   if (trimmed.endsWith('|') && !trimmed.endsWith('\\|')) trimmed = trimmed.slice(0, -1);
   const cells = [];
+  const deadTicks = new Set();
   let cur = '';
   for (let i = 0; i < trimmed.length; i += 1) {
     const ch = trimmed[i];
     if (ch === '\\' && trimmed[i + 1] === '|') {
       cur += '|';
       i += 1;
+      continue;
+    }
+    if (ch === '\\' && trimmed[i + 1] === '`') {
+      cur += '\\`';
+      i += 1;
+      continue;
+    }
+    if (ch === '`') {
+      let ticks = 1;
+      while (i + ticks < trimmed.length && trimmed[i + ticks] === '`') ticks += 1;
+      if (!deadTicks.has(ticks)) {
+        const closeIdx = findClosingBackticks(trimmed, i + ticks, ticks);
+        if (closeIdx >= 0) {
+          cur += trimmed.slice(i, closeIdx + ticks);
+          i = closeIdx + ticks - 1;
+          continue;
+        }
+        deadTicks.add(ticks);
+      }
+      cur += trimmed.slice(i, i + ticks);
+      i += ticks - 1;
       continue;
     }
     if (ch === '|') {
@@ -452,7 +490,7 @@ function isMarkdownBlockStarter(lines, idx) {
   if (/^\s{0,3}#{1,6}(?:\s|$)/.test(line)) return true;
   if (/^\s{0,3}>/.test(line)) return true;
   if (isMarkdownHorizontalRule(line)) return true;
-  if (/^\s{0,3}(?:[-*+]|\d{1,9}[.)])\s+/.test(line)) return true;
+  if (/^\s*(?:[-*+]|\d{1,9}[.)])\s+/.test(line)) return true;
   if (line.includes('|') && idx + 1 < lines.length && parseMarkdownTableAligns(lines[idx + 1])) return true;
   return false;
 }
@@ -645,6 +683,13 @@ function renderMarkdownBlocks(container, lines, startIdx = 0, depth = 0) {
       }
       while (i < total) {
         const curLine = lines[i];
+        if (!curLine.trim() && i + 1 < total && listEl.lastElementChild) {
+          const nextList = /^(\s*)(?:([-*+])|(\d{1,9})[.)])\s+(.*)$/.exec(lines[i + 1]);
+          if (nextList && nextList[1].length > baseIndent) {
+            i += 1;
+            continue;
+          }
+        }
         const anyList = /^(\s*)(?:([-*+])|(\d{1,9})[.)])\s+(.*)$/.exec(curLine);
         if (!anyList) break;
         const curIndent = anyList[1].length;

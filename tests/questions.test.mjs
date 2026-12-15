@@ -13,6 +13,7 @@ import {
   resolveFileListWithMeta,
   validateAndNormalizeAnswers,
 } from '../server/questions.mjs';
+import { QUESTION_TOOLS } from '../server/tools/question-tools.mjs';
 import { samePath } from '../server/paths.mjs';
 import { useTempDir } from './helpers/fixtures.mjs';
 
@@ -56,6 +57,7 @@ test('normalizeQuestionCardInput infers types, tolerates LLM quirks, and avoids 
   });
 
   assert.equal(res.ok, true);
+  assert.equal(res.card.limits.maxAnswerLen, MAX_ANSWER_LEN);
   assert.equal(res.card.questions.length, 3);
   assert.notEqual(res.card.questions[0].id, res.card.questions[1].id);
   assert.equal(res.card.questions[0].type, 'single');
@@ -256,12 +258,15 @@ test('normalizeQuestionCardInput strips line suffixes on missing/offline files a
   assert.equal(res.card.files.length, 3);
   assert.equal(res.card.files[0].name, 'spec.md');
   assert.equal(res.card.files[0].ext, '.md');
+  assert.equal(res.card.files[0].location, 'L10-L20');
   assert.equal(res.card.files[0].exists, false);
   assert.equal(res.card.files[1].name, 'app.ts');
   assert.equal(res.card.files[1].ext, '.ts');
+  assert.equal(res.card.files[1].location, 'L15');
   assert.equal(res.card.files[1].exists, false);
   assert.equal(res.card.files[2].name, 'ref.md');
   assert.equal(res.card.files[2].ext, '.md');
+  assert.equal(res.card.files[2].location, 'L5');
   assert.equal(res.card.files[2].path, 'Z:\\offline\\ref.md');
   assert.equal(res.card.files[2].exists, false);
   assert.equal(res.card.files[2].parentExists, false);
@@ -381,4 +386,174 @@ test('createQuestionStore guards prototype keys via Object.hasOwn and deduplicat
   assert.deepEqual(raw.order, ['card-b', 'card-a', 'card-c']);
   assert.equal(raw.cards['card-c'].filesTruncated, true);
   assert.equal(raw.cards['card-c'].filesOmittedCount, 2);
+});
+
+test('normalizeQuestionCardInput merges option-level recommended flags, passes file line locations, and exposes maxAnswerLen', async (t) => {
+  const dir = useTempDir(t);
+  const aFile = path.join(dir, 'a.js');
+  const bFile = path.join(dir, 'b.js');
+  fs.writeFileSync(aFile, 'export const a = 1;\n', 'utf8');
+  fs.writeFileSync(bFile, 'export const b = 2;\n', 'utf8');
+
+  const res = await normalizeQuestionCardInput({
+    title: '多推荐项与行号透传',
+    baseDir: dir,
+    files: [
+      { path: 'a.js', line: 12, note: '入口' },
+      { path: 'b.js#L20-L35', line: 99, note: '范围优先' },
+      { path: 'a.js', line: 0 }, // duplicate path, invalid line
+    ],
+    questions: [
+      {
+        id: 'multiOptOnly',
+        prompt: '多选仅选项级推荐',
+        type: 'multi',
+        options: [
+          { value: 'm1', label: 'M1', recommended: true },
+          { value: 'm2', label: 'M2', recommended: false },
+          { value: 'm3', label: 'M3', recommended: true },
+          { value: 'm4', label: 'M4', recommended: 'true' },
+        ],
+      },
+      {
+        id: 'multiMerged',
+        prompt: '多选题级与选项级合并去重',
+        type: 'multi',
+        recommended: 'x1',
+        options: [
+          { value: 'x1', label: 'X1', recommended: true },
+          { value: 'x2', label: 'X2' },
+          { value: 'x3', label: 'X3', recommended: true },
+        ],
+      },
+      {
+        id: 'singleOptOnly',
+        prompt: '单选选项级推荐',
+        type: 'single',
+        options: [
+          { value: 's1', label: 'S1' },
+          { value: 's2', label: 'S2', recommended: true },
+          { value: 's3', label: 'S3', recommended: true },
+        ],
+      },
+      {
+        id: 'singleCompat',
+        prompt: '单选题级优先兼容',
+        type: 'single',
+        recommended: 'S1',
+        options: [
+          { value: 's1', label: 'S1' },
+          { value: 's2', label: 'S2', recommended: true },
+        ],
+      },
+    ],
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.card.limits.maxAnswerLen, MAX_ANSWER_LEN);
+  assert.deepEqual(res.card.questions[0].recommended, ['m1', 'm3']);
+  assert.deepEqual(res.card.questions[1].recommended, ['x1', 'x3']);
+  assert.equal(res.card.questions[2].recommended, 's2');
+  assert.equal(res.card.questions[3].recommended, 's1');
+  assert.equal('recommended' in res.card.questions[0].options[0], false);
+
+  assert.equal(res.card.files.length, 2);
+  assert.equal(res.card.files[0].location, 'L12');
+  assert.equal(res.card.files[0].note, '入口');
+  assert.equal(res.card.files[1].location, 'L20-L35');
+  assert.equal(res.card.files[1].note, '范围优先');
+});
+
+test('validateAndNormalizeAnswers clears files when allowCustom is false while preserving preset+files when allowed', async (t) => {
+  const dir = useTempDir(t);
+  const attach = path.join(dir, 'shot.png');
+  fs.writeFileSync(attach, 'png', 'utf8');
+
+  const { card } = await normalizeQuestionCardInput({
+    title: '禁用自定义边界测试',
+    questions: [
+      {
+        id: 'strict',
+        prompt: '必选且禁止自定义',
+        type: 'single',
+        allowCustom: false,
+        options: [
+          { value: 'a', label: '方案 A' },
+          { value: 'b', label: '方案 B' },
+        ],
+      },
+      {
+        id: 'strictOpt',
+        prompt: '选填且禁止自定义',
+        type: 'multi',
+        optional: true,
+        allowCustom: false,
+        options: [
+          { value: 'x', label: 'X' },
+          { value: 'y', label: 'Y' },
+        ],
+      },
+    ],
+  });
+
+  const onlyFile = await validateAndNormalizeAnswers(card, {
+    strict: { selected: [], custom: '试图绕过', files: [attach] },
+  });
+  assert.equal(onlyFile.ok, false);
+  assert.match(onlyFile.error, /必填问题/);
+
+  const withSelectedAndFile = await validateAndNormalizeAnswers(card, {
+    strict: { selected: ['a'], custom: '试图绕过', files: [attach] },
+    strictOpt: { selected: [], custom: '试图绕过', files: [attach] },
+  });
+  assert.equal(withSelectedAndFile.ok, true);
+  assert.deepEqual(withSelectedAndFile.answers.strict, { selected: ['a'], custom: '', files: [] });
+  assert.equal(withSelectedAndFile.answers.strictOpt, undefined);
+});
+
+test('ask_card schema exposes option recommended & file line, and pick_local_files forwards AbortSignal', async () => {
+  const askCardTool = QUESTION_TOOLS.find((t) => t.schema.name === 'ask_card');
+  assert.ok(askCardTool);
+  const optProps = askCardTool.schema.inputSchema.properties.questions.items.properties.options.items.properties;
+  assert.equal(optProps.recommended?.type, 'boolean');
+  const fileProps = askCardTool.schema.inputSchema.properties.files.items.properties;
+  assert.equal(fileProps.line?.type, 'integer');
+
+  const pickTool = QUESTION_TOOLS.find((t) => t.schema.name === 'pick_local_files');
+  assert.ok(pickTool);
+  const ac = new AbortController();
+  let receivedOpts = null;
+  const res = await pickTool.handler(
+    { multiple: false },
+    {
+      signal: ac.signal,
+      shell: {
+        pickLocalFiles: async (opts) => {
+          receivedOpts = opts;
+          return { cancelled: true, paths: [] };
+        },
+      },
+    }
+  );
+  assert.equal(receivedOpts.multiple, false);
+  assert.strictEqual(receivedOpts.signal, ac.signal);
+  assert.equal(res.structuredContent.cancelled, true);
+
+  // If aborted while pickLocalFiles resolves with paths, treat as cancelled cleanly.
+  const ac2 = new AbortController();
+  const abortedRes = await pickTool.handler(
+    { multiple: true },
+    {
+      signal: ac2.signal,
+      shell: {
+        pickLocalFiles: async (opts) => {
+          assert.strictEqual(opts.signal, ac2.signal);
+          ac2.abort();
+          return { cancelled: false, paths: ['C:\\fake\\file.txt'] };
+        },
+      },
+    }
+  );
+  assert.equal(abortedRes.structuredContent.cancelled, true);
+  assert.deepEqual(abortedRes.structuredContent.items, []);
 });

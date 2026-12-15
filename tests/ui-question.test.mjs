@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { PLUGIN_ROOT } from '../server/paths.mjs';
 import { createPageSandbox } from './helpers/dom-sandbox.mjs';
 import { ONE_PX_PNG, useTempDir } from './helpers/fixtures.mjs';
 import { SAMPLE_DRIVES, createToolHarness } from './helpers/tool-harness.mjs';
@@ -2594,11 +2595,11 @@ test('question card supports Ctrl+V keydown fallback, textarea context menu, ric
   assert.equal(ta1.value, '前缀 剪贴板文字');
   assert.strictEqual(env.sandbox.document.activeElement, ta1, 'fallback text paste must focus textarea');
 
-  // 4b) Per-question toolbar Paste button passes preferText=true, while global Paste keeps image priority (no preferText).
+  // 4b) Per-question toolbar Paste button and global Paste both keep image/file priority (no preferText).
   q1PasteBtn.click();
   const clipReqBtn = env.posted.filter((m) => m.params?.name === 'read_clipboard_files').at(-1);
   assert.ok(clipReqBtn && clipReqBtn.id !== clipReq1.id);
-  assert.equal(clipReqBtn.params.arguments.preferText, true, 'per-question paste button must pass preferText=true');
+  assert.equal(clipReqBtn.params.arguments.preferText, undefined, 'per-question paste button must keep image/file priority');
   reply(env, clipReqBtn.id, { structuredContent: { kind: 'empty', items: [], text: '', truncated: false } });
   await flush();
 
@@ -3498,4 +3499,214 @@ test('question UX upgrades: single-text denoise, Home/End options, image preview
   el('btn-edit-answer').click();
   assert.equal(el('btn-submit').textContent, '重新提交并发送');
   assert.equal(el('btn-attach').textContent, '引用到对话');
+});
+
+test('WP5: edit-resubmit validates locally, allowCustom=false drops files on restore, ref chip shows :L location, and global paste/drag/visibility/CSS guards hold', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  installManualTimers(env);
+  answerInitialize(env, { message: {}, updateModelContext: {} });
+  await flush();
+
+  const el = (id) => env.elements.get(id);
+
+  // 1) Reference file chip shows compact :L10-L25 location and context menu offers copy-with-line.
+  emitToolResult(env, {
+    card: {
+      cardId: 'qcard_wp5_resubmit_and_loc',
+      title: 'WP5 综合回归',
+      limits: { maxAnswerLen: 20, maxAttachmentsPerQ: 10, maxCardAttachments: 15 },
+      files: [
+        {
+          name: 'app.js',
+          relativePath: 'src/app.js',
+          path: 'D:\\repo\\src\\app.js',
+          location: 'L10-L25',
+          note: '核心入口',
+          exists: true,
+          isDirectory: false,
+          ext: '.js',
+        },
+      ],
+      questions: [
+        {
+          id: 'q1',
+          prompt: '必填说明',
+          type: 'text',
+        },
+        {
+          id: 'q2',
+          prompt: '固定单选',
+          type: 'single',
+          allowCustom: false,
+          options: [
+            { value: 'a', label: 'A' },
+            { value: 'b', label: 'B' },
+          ],
+        },
+      ],
+    },
+    submission: {
+      deliveryId: 'd-wp5-1',
+      deliveredVia: 'message',
+      answers: {
+        q1: { text: '原回答', files: [] },
+        q2: {
+          selected: ['a'],
+          custom: '不应恢复的自定义',
+          files: [{ name: 'leak.png', path: 'D:\\repo\\leak.png', exists: true, ext: '.png' }],
+        },
+      },
+      extraFiles: [],
+      formattedText: '原回答',
+    },
+  });
+  await flush();
+
+  const refChip = el('ref-files-list').querySelector('.file-chip');
+  assert.ok(refChip);
+  assert.equal(refChip.querySelector('.file-chip-loc')?.textContent, ':L10-L25');
+  assert.match(refChip.title, /src\\app\.js#L10-L25/);
+
+  refChip.dispatch('contextmenu', { clientX: 20, clientY: 20, preventDefault() {}, stopPropagation() {} });
+  const copyLineItem = Array.from(el('ctx-menu').querySelectorAll('.ctx-menuitem')).find((b) =>
+    b.textContent.includes('复制路径（含行号）')
+  );
+  assert.ok(copyLineItem, 'reference chip with location must expose copy-with-line menu item');
+  copyLineItem.click();
+  const copyLineReq = env.posted.findLast((m) => m.params?.name === 'copy_text_to_clipboard');
+  assert.equal(copyLineReq?.params?.arguments?.text, 'D:\\repo\\src\\app.js#L10-L25');
+  reply(env, copyLineReq.id, { structuredContent: { ok: true } });
+  await flush();
+
+  // 2) Edit-resubmit drops disallowed custom/files on allowCustom=false and enforces required + maxAnswerLen locally.
+  el('btn-edit-answer').click();
+  const q2Block = el('q-body').querySelectorAll('.q-item')[1];
+  assert.equal(q2Block.querySelector('.q-textarea'), null, 'allowCustom=false must not restore custom box');
+  assert.equal(q2Block.querySelector('.file-chip'), null, 'allowCustom=false must not restore files');
+
+  const ta = el('q-body').querySelector('.q-textarea');
+  const submitCountBefore = env.posted.filter((m) => m.params?.name === 'submit_question_answer').length;
+
+  // Empty required text in edit-resubmit -> blocked locally with invalid state.
+  ta.value = '';
+  ta.dispatch('input');
+  el('btn-submit').click();
+  await flush();
+  assert.equal(env.posted.filter((m) => m.params?.name === 'submit_question_answer').length, submitCountBefore);
+  assert.equal(el('q-body').querySelectorAll('.q-item')[0].classList.contains('invalid'), true);
+  assert.match(el('status-bar').textContent, /必填问题/);
+
+  // Overlength text in edit-resubmit -> blocked locally using card.limits.maxAnswerLen (20).
+  ta.value = 'x'.repeat(25);
+  ta.dispatch('input');
+  el('btn-submit').click();
+  await flush();
+  assert.equal(env.posted.filter((m) => m.params?.name === 'submit_question_answer').length, submitCountBefore);
+  assert.match(el('status-bar').textContent, /20/);
+
+  // Valid edit-resubmit -> proceeds to prepare with cleaned allowCustom=false answer.
+  ta.value = '新回答';
+  ta.dispatch('input');
+  el('btn-submit').click();
+  const prepEdit = env.posted.findLast((m) => m.params?.name === 'submit_question_answer');
+  assert.equal(prepEdit.params.arguments.phase, 'prepare');
+  assert.equal(prepEdit.params.arguments.allowOverwrite, true);
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(prepEdit.params.arguments.answers.q2)),
+    { selected: ['a'], custom: '', files: [] }
+  );
+
+  // 3) Draft flush on visibilitychange (hidden) & pagehide, global Ctrl+V 35ms fallback, and dragover/drop guard.
+  const env2 = createPageSandbox(getTarget('question'));
+  const { timers: timers2 } = installManualTimers(env2);
+  answerInitialize(env2, { message: {} });
+  await flush();
+
+  emitToolResult(env2, {
+    card: {
+      cardId: 'qcard_wp5_draft_and_events',
+      title: '草稿与快捷键兜底',
+      questions: [
+        { id: 'q1', prompt: '方案', type: 'single', options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }] },
+        { id: 'q2', prompt: '备注', type: 'text', optional: true },
+      ],
+    },
+    submission: null,
+  });
+  reply(env2, env2.posted.findLast((m) => m.params?.name === 'get_question_state').id, { structuredContent: { submission: null } });
+  await flush();
+
+  // Select option -> schedules 500ms draftSaveTimer without sending immediately.
+  const countDrafts = () => env2.posted.filter((m) => m.params?.name === 'save_question_draft').length;
+  env2.elements.get('q-body').querySelector('.q-opt').click();
+  assert.equal(countDrafts(), 0);
+
+  // visibilityState='visible' must not flush; 'hidden' flushes immediately once.
+  env2.sandbox.document.visibilityState = 'visible';
+  env2.emitDocumentEvent('visibilitychange');
+  assert.equal(countDrafts(), 0);
+  env2.sandbox.document.visibilityState = 'hidden';
+  env2.emitDocumentEvent('visibilitychange');
+  assert.equal(countDrafts(), 1);
+  reply(env2, env2.posted.findLast((m) => m.params?.name === 'save_question_draft').id, { structuredContent: { ok: true } });
+  await flush();
+
+  // Non-input Ctrl+V: cancelled if document paste arrives within 35ms; otherwise fires read_clipboard_files.
+  const clipCount = () => env2.posted.filter((m) => m.params?.name === 'read_clipboard_files').length;
+  env2.sandbox.document.activeElement = env2.sandbox.document.body;
+  env2.emitWindowEvent('keydown', { key: 'v', code: 'KeyV', ctrlKey: true, target: env2.sandbox.document.body });
+  const canceledGlobalTimer = timers2.findLast((t) => t.ms === 35 && !t.cleared);
+  assert.ok(canceledGlobalTimer, 'non-input Ctrl+V must arm 35ms fallback timer');
+  env2.emitDocumentEvent('paste', {
+    target: env2.sandbox.document.body,
+    clipboardData: { files: [], types: ['text/plain'], getData: () => '普通文本' },
+    preventDefault() {},
+  });
+  assert.equal(canceledGlobalTimer.cleared, true, 'DOM paste must cancel global Ctrl+V fallback timer');
+  assert.equal(clipCount(), 0);
+
+  env2.emitWindowEvent('keydown', { key: 'v', code: 'KeyV', ctrlKey: true, target: env2.sandbox.document.body });
+  const firedGlobalTimer = timers2.findLast((t) => t.ms === 35 && !t.cleared);
+  assert.ok(firedGlobalTimer);
+  firedGlobalTimer.fn();
+  assert.equal(clipCount(), 1, 'suppressed DOM paste must trigger clipboard read via 35ms fallback');
+  const globalClipReq = env2.posted.findLast((m) => m.params?.name === 'read_clipboard_files');
+  assert.equal(globalClipReq.params.arguments.parseTextPaths, true);
+  assert.equal(globalClipReq.params.arguments.preferText, undefined);
+  reply(env2, globalClipReq.id, { structuredContent: { kind: 'empty', items: [], text: '' } });
+  await flush();
+
+  // dragover and drop preventDefault() before teardown; pending draft flushes BEFORE pagehide disposes RPC, and teardown unbinds listeners.
+  let dragoverPrevented = false;
+  let dropPrevented = false;
+  const dt = { dropEffect: 'copy' };
+  env2.emitWindowEvent('dragover', { type: 'dragover', dataTransfer: dt, preventDefault() { dragoverPrevented = true; } });
+  env2.emitWindowEvent('drop', { type: 'drop', preventDefault() { dropPrevented = true; } });
+  assert.equal(dragoverPrevented, true);
+  assert.equal(dt.dropEffect, 'none');
+  assert.equal(dropPrevented, true);
+
+  const ta2 = env2.elements.get('q-body').querySelector('.q-textarea');
+  ta2.value = '退出前草稿';
+  ta2.dispatch('input');
+  assert.equal(countDrafts(), 1);
+  env2.emitWindowEvent('pagehide');
+  assert.equal(countDrafts(), 2, 'pagehide must flush pending draft via onBeforeTeardown before rpc disposes');
+  env2.emitWindowEvent('pagehide');
+  assert.equal(countDrafts(), 2, 'repeated pagehide must be idempotent and never double-save');
+
+  let afterTeardownDrag = false;
+  let afterTeardownDrop = false;
+  env2.emitWindowEvent('dragover', { preventDefault() { afterTeardownDrag = true; } });
+  env2.emitWindowEvent('drop', { preventDefault() { afterTeardownDrop = true; } });
+  assert.equal(afterTeardownDrag, false, 'dragover listener must be removed on pagehide teardown');
+  assert.equal(afterTeardownDrop, false, 'drop listener must be removed on pagehide teardown');
+
+  // 4) CSS guards: short-viewport .q-body has min-height: 0 and lightbox drops hardcoded 130px magic number.
+  const cssText = fs.readFileSync(path.join(PLUGIN_ROOT, 'ui', 'question', 'question.css'), 'utf8');
+  assert.equal(cssText.includes('min(88px, 28vh)'), false);
+  assert.equal(cssText.includes('130px'), false);
+  assert.match(cssText, /\.qcard\[data-height-constrained\]\s*\.q-body\s*\{[^}]*min-height:\s*0;/s);
+  assert.match(cssText, /\.img-lightbox-img\s*\{[^}]*max-height:\s*100%;/s);
+  assert.match(cssText, /\.img-lightbox-img\s*\{[^}]*min-height:\s*0;/s);
 });

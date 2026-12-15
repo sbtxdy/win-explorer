@@ -4,6 +4,13 @@ function buildAnswerContextLabel(cardTitle) {
   return raw.length > 48 ? `${raw.slice(0, 45)}…` : raw;
 }
 
+function isUnconfirmedError(err) {
+  if (!err) return false;
+  if (err.code === 'TIMEOUT' || err.code === 'DISPOSED') return true;
+  const msg = typeof err.message === 'string' ? err.message : '';
+  return msg.includes('超时') || msg.includes('卸载');
+}
+
 async function deliverAnswer(mode, formattedText) {
   const caps = rpc.getHostCapabilities();
   const content = [{ type: 'text', text: formattedText }];
@@ -14,11 +21,15 @@ async function deliverAnswer(mode, formattedText) {
       if (!response?.isError) return { deliveredVia: 'message' };
     } catch (err) {
       // A lost acknowledgement is different from an explicit host rejection.
-      messageUnconfirmed = err.message.includes('超时') || err.message.includes('卸载');
+      messageUnconfirmed = isUnconfirmedError(err);
     }
   }
 
   if (state.disposed) throw new Error('界面资源已卸载');
+  if (messageUnconfirmed) {
+    // Host may have accepted ui/message while busy; never auto-inject a second copy via context.
+    return { deliveredVia: 'failed', messageUnconfirmed: true };
+  }
   if (caps.updateModelContext) {
     try {
       const label = buildAnswerContextLabel(state.card?.title);
@@ -176,7 +187,7 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
         }
       : null;
 
-  if (!retry && !state.unsavedReceipt && !state.isEditingResubmit) {
+  if (!retry && !state.unsavedReceipt) {
     const missingList = findMissingRequiredQuestions(card);
     if (missingList.length > 0) {
       state.invalidQuestionIds = new Set(missingList.map((q) => q.id));
@@ -207,6 +218,7 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
 
   cancelDraftSave();
   let validationMissingQ = null;
+  let pendingUnsavedSubmission = null;
   state.submitting = true;
   state.submittingAction = retry ? 'retry' : mode;
   syncActionControls();
@@ -260,6 +272,7 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
 
     const result = await deliverAnswer(mode, formattedText);
     if (state.disposed || state.card !== card) return;
+    pendingUnsavedSubmission = { ...submission, ...result };
     state.unsavedReceipt = {
       phase: 'commit',
       cardId: card.cardId,
@@ -267,7 +280,6 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
       cardSnapshot: card,
       ...result,
     };
-    showReceipt({ ...submission, ...result });
     const saveOutcome = await saveReceipt();
     if (state.disposed || state.card !== card) return;
     if (saveOutcome === 'synced') {
@@ -278,13 +290,17 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
       showStatus('服务端无此投递记录，已解锁重试与修改');
       return;
     }
-    const labels = {
-      message: '回答已发送给 AI',
-      context: '回答已引用到下一条消息，可补充说明后发送',
-      clipboard: '回答已复制，请粘贴到输入框发送',
-      failed: '回答已保存，投递失败，可重试发送',
-    };
-    showStatus(labels[result.deliveredVia], result.deliveredVia === 'failed');
+    if (result.messageUnconfirmed) {
+      showStatus('宿主未确认是否收到消息，请先核对对话记录后再重试或复制回答', true);
+    } else {
+      const labels = {
+        message: '回答已发送给 AI',
+        context: '回答已引用到下一条消息，可补充说明后发送',
+        clipboard: '回答已复制，请粘贴到输入框发送',
+        failed: '回答已保存，投递失败，可重试发送',
+      };
+      showStatus(labels[result.deliveredVia], result.deliveredVia === 'failed');
+    }
   } catch (err) {
     if (!retry && err && typeof err.message === 'string' && err.message.includes('必填问题')) {
       const missingList = findMissingRequiredQuestions(card);
@@ -298,7 +314,11 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
     elBody.inert = false;
     elExtraBar.inert = false;
     if (!state.disposed && state.card === card && state.unsavedReceipt) {
-      render();
+      if (pendingUnsavedSubmission) {
+        showReceipt(pendingUnsavedSubmission);
+      } else {
+        render();
+      }
     } else {
       syncActionControls();
       if (!state.disposed && state.card === card && !state.submission && validationMissingQ) {
@@ -524,7 +544,14 @@ function isLightboxOpen() {
   return Boolean(elLightbox.open);
 }
 
-document.addEventListener('paste', (e) => {
+function resolveGlobalPasteQuestionId() {
+  return isSingleTextQuestionCard() && state.extraFiles.length === 0
+    ? state.card.questions[0].id
+    : null;
+}
+
+function handleDocumentPaste(e) {
+  clearGlobalPasteFallbackTimer();
   if (isLightboxOpen() || state.submission || state.submitting || !state.card) return;
   const tag = (e.target && e.target.tagName) || '';
   if (tag === 'INPUT' || tag === 'TEXTAREA') return;
@@ -533,14 +560,10 @@ document.addEventListener('paste', (e) => {
   if (!shouldInterceptPasteEvent(e) && !looksLikeLocalPathText(plainText)) return;
   if (notifyIfAttachBusy(e)) return;
   e.preventDefault();
-  const targetQuestionId =
-    isSingleTextQuestionCard() && state.extraFiles.length === 0
-      ? state.card.questions[0].id
-      : null;
-  pasteClipboardFiles({ questionId: targetQuestionId, parseTextPaths: true });
-});
+  pasteClipboardFiles({ questionId: resolveGlobalPasteQuestionId(), parseTextPaths: true });
+}
 
-window.addEventListener('keydown', (e) => {
+function handleWindowKeydown(e) {
   if (ctxMenu.handleKeydown(e)) return;
   if (isLightboxOpen()) return;
   if (isContextMenuShortcut(e)) {
@@ -569,12 +592,64 @@ window.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !isImeComposing(e) && !state.submission && state.card) {
     e.preventDefault();
     handleSubmit('send');
+    return;
   }
-});
+  if (!state.submission && !state.submitting && state.card && !e.repeat && !isImeComposing(e)) {
+    const targetTag = ((e.target && e.target.tagName) || '').toUpperCase();
+    const activeTag = ((document.activeElement && document.activeElement.tagName) || '').toUpperCase();
+    if (
+      targetTag !== 'INPUT' &&
+      targetTag !== 'TEXTAREA' &&
+      activeTag !== 'INPUT' &&
+      activeTag !== 'TEXTAREA'
+    ) {
+      const key = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+      const isCtrlV = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (key === 'v' || e.code === 'KeyV');
+      const isShiftIns = e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Insert';
+      if (isCtrlV || isShiftIns) {
+        scheduleGlobalPasteFallback(() => {
+          if (state.disposed || isLightboxOpen() || state.submission || state.submitting || !state.card) return;
+          if (notifyIfAttachBusy()) return;
+          pasteClipboardFiles({ questionId: resolveGlobalPasteQuestionId(), parseTextPaths: true });
+        });
+      }
+    }
+  }
+}
+
+function preventUnhandledDragNavigation(e) {
+  if (!e) return;
+  if (typeof e.preventDefault === 'function') e.preventDefault();
+  if (e.type === 'dragover' && e.dataTransfer) {
+    try {
+      e.dataTransfer.dropEffect = 'none';
+    } catch {
+      // Ignore read-only dataTransfer in synthetic events.
+    }
+  }
+}
+
+function handleVisibilityChange() {
+  if (document.visibilityState === 'hidden') {
+    flushPendingDraftSave();
+  }
+}
+
+document.addEventListener('paste', handleDocumentPaste);
+window.addEventListener('keydown', handleWindowKeydown);
+window.addEventListener('dragover', preventUnhandledDragNavigation);
+window.addEventListener('drop', preventUnhandledDragNavigation);
+document.addEventListener('visibilitychange', handleVisibilityChange);
+rpc.onBeforeTeardown(flushPendingDraftSave);
 
 let questionConnectSeq = 0;
 rpc.onTeardown(() => {
   questionConnectSeq += 1;
+  document.removeEventListener('paste', handleDocumentPaste);
+  window.removeEventListener('keydown', handleWindowKeydown);
+  window.removeEventListener('dragover', preventUnhandledDragNavigation);
+  window.removeEventListener('drop', preventUnhandledDragNavigation);
+  document.removeEventListener('visibilitychange', handleVisibilityChange);
 });
 
 async function init() {

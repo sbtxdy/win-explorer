@@ -54,7 +54,17 @@ function collectFiles(rootDir, entries) {
     }
   };
 
+  const topEntriesByLower = new Map(
+    fs.readdirSync(rootDir).map((name) => [name.toLowerCase(), name])
+  );
   for (const rel of entries) {
+    if (!rel.includes('/') && !rel.includes('\\')) {
+      const actualName = topEntriesByLower.get(rel.toLowerCase());
+      if (actualName) {
+        walk(path.join(rootDir, actualName), actualName);
+      }
+      continue;
+    }
     const abs = path.join(rootDir, rel);
     if (fs.lstatSync(abs, { throwIfNoEntry: false })) {
       walk(abs, rel);
@@ -94,16 +104,26 @@ export function diffRuntimeSync(sourceRoot = PLUGIN_ROOT, destDir = null) {
   }
 
   const dstFiles = collectFiles(targetDir, RUNTIME_ENTRIES);
+  const runtimeEntriesLower = new Set(RUNTIME_ENTRIES.map((entry) => entry.toLowerCase()));
+  const dstByLower = new Map();
+  for (const [rel, hash] of dstFiles.entries()) {
+    dstByLower.set(rel.toLowerCase(), { rel, hash });
+  }
+  const srcByLower = new Map();
+  for (const [rel, hash] of srcFiles.entries()) {
+    srcByLower.set(rel.toLowerCase(), { rel, hash });
+  }
   const missing = [];
   const modified = [];
-  const extra = fs.readdirSync(targetDir).filter((name) => !RUNTIME_ENTRIES.includes(name));
+  const extra = fs.readdirSync(targetDir).filter((name) => !runtimeEntriesLower.has(name.toLowerCase()));
 
   for (const [rel, srcHash] of srcFiles.entries()) {
-    if (!dstFiles.has(rel)) missing.push(rel);
-    else if (dstFiles.get(rel) !== srcHash) modified.push(rel);
+    const dstEntry = dstByLower.get(rel.toLowerCase());
+    if (!dstEntry) missing.push(rel);
+    else if (dstEntry.hash !== srcHash || dstEntry.rel !== rel) modified.push(rel);
   }
   for (const rel of dstFiles.keys()) {
-    if (!srcFiles.has(rel)) extra.push(rel);
+    if (!srcByLower.has(rel.toLowerCase())) extra.push(rel);
   }
 
   return {

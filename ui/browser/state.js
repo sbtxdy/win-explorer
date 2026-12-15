@@ -436,8 +436,8 @@ function showToast(text, isError = false, options = null) {
         ) {
           el.toast.animate(
             [
-              { transform: 'translate3d(-50%, 0, 0) scale(0.98)' },
-              { transform: 'translate3d(-50%, 0, 0) scale(1)' },
+              { transform: 'scale(0.98)' },
+              { transform: 'scale(1)' },
             ],
             {
               duration: window.WinExplorerMotion.MOTION_DURATIONS.enterFast,
@@ -687,6 +687,7 @@ const ctxMenu = window.WinExplorerMenu.createContextMenu({
   menuEl: el.ctxMenu,
   scrollContainer: el.listContainer,
   rowSelector: '.file-row, .root-chip',
+  onTeardown: rpc.onTeardown,
 });
 
 const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {

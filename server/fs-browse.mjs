@@ -543,7 +543,7 @@ async function collectRecursiveMatches(
         return;
       }
       const name = dirent.name;
-      if (!showHidden && isHiddenName(name)) continue;
+      if (!showHidden && isHiddenName(name, dir)) continue;
       const fullPath = normalizePathValue(path.join(dir, name));
       const rel = path.relative(rootDir, fullPath);
       if (name.toLowerCase().includes(normalizedQuery) || rel.toLowerCase().includes(normalizedQuery)) {
@@ -656,7 +656,7 @@ export async function readDirectoryEntries(dirPath, options = {}) {
     const dirents = await readDirentsOrThrow(resolvedDir, ioTimeoutMs, bypassRemoteCache);
 
     const visible = dirents.filter(({ name }) =>
-      (showHidden || !isHiddenName(name)) && name.toLowerCase().includes(normalizedQuery)
+      (showHidden || !isHiddenName(name, resolvedDir)) && name.toLowerCase().includes(normalizedQuery)
     );
     const readMeta = createMetaReader();
     const needsMetaForSort = sortBy === 'mtime' || sortBy === 'size';
@@ -732,25 +732,28 @@ export function createBrowserService({
 }) {
   let cachedRoots = null;
   let cachedRootsAt = 0;
-  let cachedStateVersion = -1;
+  let cachedRootsSig = null;
 
   const readKnownDrives = () => (typeof getCachedDrives === 'function' ? getCachedDrives() : []);
+  const computeRootsSig = (state) => JSON.stringify([state?.pinnedPaths || [], state?.recentDirs || []]);
 
   async function getQuickRoots(forceRefresh = false) {
     const now = Date.now();
-    const stateVersion = stateStore.getVersion();
+    // Call getState() first so external state.json edits trigger mtime/size reload before checking cache signature.
+    const initialState = stateStore.getState();
+    const initialRootsSig = computeRootsSig(initialState);
     if (
       !forceRefresh &&
       cachedRoots &&
-      cachedStateVersion === stateVersion &&
+      cachedRootsSig === initialRootsSig &&
       now - cachedRootsAt < 10000
     ) {
       return cachedRoots;
     }
 
     const drives = typeof getDrives === 'function' ? await getDrives(forceRefresh) : [];
-    const versionRead = stateStore.getVersion();
     const appState = stateStore.getState();
+    const rootsSig = computeRootsSig(appState);
     const { home, brainDir, cwd, recentDirs } = collectDefaultDirEntries(appState, {
       excludeHomeCwd: true,
     });
@@ -834,11 +837,11 @@ export function createBrowserService({
     if (!drives?.partial) {
       cachedRoots = roots;
       cachedRootsAt = Date.now();
-      cachedStateVersion = versionRead;
+      cachedRootsSig = rootsSig;
     } else {
       cachedRoots = null;
       cachedRootsAt = 0;
-      cachedStateVersion = -1;
+      cachedRootsSig = null;
     }
     return roots;
   }
@@ -867,6 +870,8 @@ export function createBrowserService({
         });
       }
       cachedRoots = null;
+      cachedRootsAt = 0;
+      cachedRootsSig = null;
       return removed;
     },
     async readDefaultDirectory(requestedPath, options) {

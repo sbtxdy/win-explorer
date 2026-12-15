@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { collectRecentArtifacts } from '../server/artifacts.mjs';
 import {
@@ -15,8 +16,9 @@ import {
 import { buildInlineItems, normalizeStatusBadge } from '../server/inline-card.mjs';
 import { resetRemoteProbeState, samePath } from '../server/paths.mjs';
 import { createStateStore } from '../server/state.mjs';
-import { handleUpdateBrowserPrefs } from '../server/tools/browser-tools.mjs';
-import { resolveDrivesForPaths } from '../server/tools/common.mjs';
+import { BROWSER_TOOLS, handleUpdateBrowserPrefs } from '../server/tools/browser-tools.mjs';
+import { resolveBatchExistingPaths, resolveDrivesForPaths } from '../server/tools/common.mjs';
+import { SHELL_TOOLS } from '../server/tools/shell-tools.mjs';
 import { makeTempDir, useTempDir } from './helpers/fixtures.mjs';
 
 test('resolveExplicitPath throws on missing path and highlights file path', async (t) => {
@@ -812,4 +814,219 @@ test('collectRecentArtifacts runs fully asynchronously without sync stat/readdir
   assert.equal(syncHits.length, 0);
   assert.equal(res.totalConversations, 1);
   assert.equal(res.items.length, 2);
+});
+
+test('readDirectoryEntries keeps src/recovery visible in non-root directories in both flat and recursive listing', async (t) => {
+  const dir = useTempDir(t, 'win-explorer-recovery-');
+  const srcRecovery = path.join(dir, 'src', 'recovery');
+  fs.mkdirSync(srcRecovery, { recursive: true });
+  fs.writeFileSync(path.join(srcRecovery, 'restore.mjs'), 'export {}\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'src', 'desktop.ini'), '[.ShellClassInfo]\n', 'utf8');
+
+  const srcListing = await readDirectoryEntries(path.join(dir, 'src'), { showHidden: false });
+  assert.deepEqual(srcListing.entries.map((e) => e.name), ['recovery']);
+
+  const recursiveListing = await readDirectoryEntries(dir, {
+    query: 'restore',
+    recursive: true,
+    showHidden: false,
+  });
+  assert.equal(recursiveListing.entries.length, 1);
+  assert.equal(recursiveListing.entries[0].name, 'restore.mjs');
+});
+
+test('getQuickRoots hits cache across lastPath and UI pref updates, and invalidates on pinnedPaths or recentDirs changes', async (t) => {
+  const dir = useTempDir(t, 'win-explorer-roots-cache-');
+  const subA = path.join(dir, 'sub-a');
+  const subB = path.join(dir, 'sub-b');
+  fs.mkdirSync(subA);
+  fs.mkdirSync(subB);
+
+  const stateStore = createStateStore(path.join(dir, 'state.json'));
+  let driveCalls = 0;
+  const browserService = createBrowserService({
+    stateStore,
+    getDrives: async () => {
+      driveCalls += 1;
+      return [{ letter: 'C', path: 'C:\\', driveType: 'fixed' }];
+    },
+  });
+
+  const first = await browserService.getQuickRoots(false);
+  assert.equal(driveCalls, 1);
+
+  stateStore.setLastPath(subA);
+  stateStore.mutate((draft) => {
+    draft.showHidden = true;
+    draft.sortBy = 'mtime';
+    draft.diffWrap = false;
+    return true;
+  });
+
+  const cached = await browserService.getQuickRoots(false);
+  assert.equal(driveCalls, 1, 'lastPath and UI pref updates must not bust getQuickRoots cache');
+  assert.equal(cached, first);
+
+  stateStore.mutate((draft) => {
+    draft.pinnedPaths = [subA];
+    return true;
+  });
+  const afterPin = await browserService.getQuickRoots(false);
+  assert.equal(driveCalls, 2, 'pinnedPaths change must invalidate getQuickRoots cache');
+  assert.ok(afterPin.some((r) => samePath(r.path, subA) && r.category === 'pinned'));
+
+  await stateStore.recordRecentDir(subB, { verified: true });
+  const afterRecent = await browserService.getQuickRoots(false);
+  assert.equal(driveCalls, 3, 'recentDirs change must invalidate getQuickRoots cache');
+  assert.ok(afterRecent.some((r) => samePath(r.path, subB) && r.category === 'recent-dir'));
+});
+
+test('rename_entry guards TOCTOU access errors and NTFS case-sensitive collisions without blocking normal case-only rename', async (t) => {
+  const dir = useTempDir(t, 'win-explorer-rename-safety-');
+  const src = path.join(dir, 'foo.txt');
+  fs.writeFileSync(src, 'original', 'utf8');
+  const renameTool = BROWSER_TOOLS.find((tool) => tool.schema.name === 'rename_entry');
+  const shell = { getDrives: async () => [{ letter: path.parse(dir).root[0], path: path.parse(dir).root, driveType: 'fixed' }] };
+
+  // 1) Access error during target existence check must fail cleanly and never invoke fs.promises.rename.
+  const lockedTarget = path.join(dir, 'locked.txt');
+  let renameCalled = false;
+  const origLstat = fs.promises.lstat;
+  const origRename = fs.promises.rename;
+  t.mock.method(fs.promises, 'lstat', (target, ...rest) => {
+    if (samePath(String(target), lockedTarget)) {
+      return Promise.reject(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+    }
+    return origLstat(target, ...rest);
+  });
+  t.mock.method(fs.promises, 'rename', (...args) => {
+    renameCalled = true;
+    return origRename(...args);
+  });
+
+  const busyRes = await renameTool.handler({ path: src, newName: 'locked.txt' }, { shell });
+  assert.equal(busyRes.isError, true);
+  assert.match(busyRes.content[0].text, /占用/);
+  assert.equal(renameCalled, false);
+
+  // 2) Case-only rename in a case-sensitive NTFS directory where both foo.txt and FOO.txt exist must be blocked.
+  const origReaddir = fs.promises.readdir;
+  const readdirMock = t.mock.method(fs.promises, 'readdir', (target, ...rest) => {
+    if (samePath(String(target), dir)) {
+      return Promise.resolve(['foo.txt', 'FOO.txt']);
+    }
+    return origReaddir(target, ...rest);
+  });
+  const collisionRes = await renameTool.handler({ path: src, newName: 'FOO.txt' }, { shell });
+  assert.equal(collisionRes.isError, true);
+  assert.match(collisionRes.content[0].text, /目标名称已存在/);
+  assert.equal(renameCalled, false);
+  readdirMock.mock.restore();
+
+  // 3) Normal single-file case-only rename foo.txt -> Foo.txt succeeds.
+  const normalCaseRes = await renameTool.handler({ path: src, newName: 'Foo.txt' }, { shell });
+  assert.equal(normalCaseRes.isError, undefined);
+  assert.equal(renameCalled, true);
+  assert.equal(normalCaseRes.structuredContent.name, 'Foo.txt');
+});
+
+test('trash_entries enforces MAX_TRASH_BATCH and blocks protected system/user root dirs while allowing child files', async (t) => {
+  const dir = useTempDir(t, 'win-explorer-trash-safety-');
+  const childFile = path.join(dir, 'disposable.txt');
+  fs.writeFileSync(childFile, 'bye', 'utf8');
+  const trashTool = BROWSER_TOOLS.find((tool) => tool.schema.name === 'trash_entries');
+  let recycled = [];
+  const shell = {
+    getDrives: async () => [{ letter: 'C', path: 'C:\\', driveType: 'fixed' }, { letter: 'D', path: 'D:\\', driveType: 'fixed' }],
+    moveToRecycleBin: async (paths) => {
+      recycled = paths;
+      return { count: paths.length, paths, skipped: 0 };
+    },
+  };
+
+  // Batch > 200 rejected before recycle bin call.
+  const oversized = Array.from({ length: 201 }, (_, i) => path.join(dir, `f-${i}.txt`));
+  const batchRes = await trashTool.handler({ paths: oversized }, { shell });
+  assert.equal(batchRes.isError, true);
+  assert.match(batchRes.content[0].text, /200/);
+  assert.equal(recycled.length, 0);
+
+  // Protected roots blocked.
+  const protectedSamples = [
+    os.homedir(),
+    path.join(os.homedir(), '.gemini'),
+    process.env.SystemRoot || 'C:\\Windows',
+    process.env.ProgramFiles || 'C:\\Program Files',
+    process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)',
+    process.env.ProgramData || 'C:\\ProgramData',
+  ];
+  for (const rootPath of protectedSamples) {
+    const blocked = await trashTool.handler({ paths: [rootPath] }, { shell });
+    assert.equal(blocked.isError, true, `trash_entries must block protected root: ${rootPath}`);
+    assert.equal(recycled.length, 0);
+  }
+
+  // Regular child file under temp dir (inside homedir on Windows) is still allowed.
+  const okRes = await trashTool.handler({ paths: [childFile] }, { shell });
+  assert.equal(okRes.isError, undefined);
+  assert.equal(recycled.length, 1);
+  assert.equal(samePath(recycled[0], childFile), true);
+});
+
+test('resolveBatchExistingPaths and copy_file_to_clipboard skip broken symlinks only when requested, and read-only tools declare annotations', async (t) => {
+  const dir = useTempDir(t, 'win-explorer-broken-link-');
+  const validFile = path.join(dir, 'ok.txt');
+  const brokenLink = path.join(dir, 'dangling.link');
+  fs.writeFileSync(validFile, 'ok', 'utf8');
+
+  const origLstat = fs.promises.lstat;
+  const origStat = fs.promises.stat;
+  t.mock.method(fs.promises, 'lstat', (target, ...rest) => {
+    if (samePath(String(target), brokenLink)) {
+      return Promise.resolve({ isSymbolicLink: () => true, isDirectory: () => false, size: 0, mtimeMs: 100 });
+    }
+    return origLstat(target, ...rest);
+  });
+  t.mock.method(fs.promises, 'stat', (target, ...rest) => {
+    if (samePath(String(target), brokenLink)) {
+      return Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+    }
+    return origStat(target, ...rest);
+  });
+
+  // Default (used by trash_entries): broken symlinks stay resolvable so users can delete them.
+  const keepBroken = await resolveBatchExistingPaths({ paths: [validFile, brokenLink] }, { knownDrives: [], literalOnly: true });
+  assert.equal(keepBroken.ok, true);
+  assert.equal(keepBroken.paths.length, 2);
+  assert.equal(keepBroken.skipped, 0);
+
+  // skipBrokenLinks: true (used by copy_file_to_clipboard): skips broken symlinks.
+  const copiedPaths = [];
+  const copyTool = SHELL_TOOLS.find((tool) => tool.schema.name === 'copy_file_to_clipboard');
+  const shell = {
+    getDrives: async () => [],
+    copyFilesToSystemClipboard: async (paths) => {
+      copiedPaths.push(...paths);
+      return { paths, count: paths.length, skipped: 0 };
+    },
+  };
+  const mixedCopy = await copyTool.handler({ paths: [validFile, brokenLink] }, { shell });
+  assert.equal(mixedCopy.isError, undefined);
+  assert.deepEqual(copiedPaths.map((p) => path.basename(p)), ['ok.txt']);
+  assert.equal(mixedCopy.structuredContent.skipped, 1);
+
+  const onlyBrokenCopy = await copyTool.handler({ paths: [brokenLink] }, { shell });
+  assert.equal(onlyBrokenCopy.isError, true);
+
+  // Read-only annotations present on open_explorer_browser and reveal_in_explorer.
+  const expectedAnnotations = {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  };
+  const openBrowserTool = BROWSER_TOOLS.find((tool) => tool.schema.name === 'open_explorer_browser');
+  const revealTool = SHELL_TOOLS.find((tool) => tool.schema.name === 'reveal_in_explorer');
+  assert.deepEqual(openBrowserTool?.schema.annotations, expectedAnnotations);
+  assert.deepEqual(revealTool?.schema.annotations, expectedAnnotations);
 });

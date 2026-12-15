@@ -67,28 +67,33 @@ export const TARGETS = [
   },
 ];
 
-function readText(relPath) {
-  return fs.readFileSync(path.join(ROOT, relPath), 'utf8').replace(/\r\n/g, '\n');
+function readText(relPath, rootDir = ROOT) {
+  return fs.readFileSync(path.join(rootDir, relPath), 'utf8').replace(/\r\n/g, '\n');
 }
 
-export function getSyncedVersion() {
-  const pluginMeta = JSON.parse(readText('plugin.json'));
-  const pkgMeta = JSON.parse(readText('package.json'));
+export function getSyncedVersion(rootDir = ROOT) {
+  const pluginMeta = JSON.parse(readText('plugin.json', rootDir));
+  const pkgMeta = JSON.parse(readText('package.json', rootDir));
   const pluginVer = typeof pluginMeta.version === 'string' ? pluginMeta.version.trim() : '';
   const pkgVer = typeof pkgMeta.version === 'string' ? pkgMeta.version.trim() : '';
 
   if (!pluginVer) {
     throw new Error('plugin.json is missing a valid "version" field');
   }
-  if (pkgVer && pkgVer !== pluginVer) {
-    throw new Error(`Version mismatch: plugin.json (${pluginVer}) !== package.json (${pkgVer})`);
+  if (!pkgVer || pkgVer !== pluginVer) {
+    throw new Error(
+      !pkgVer
+        ? 'package.json is missing a valid "version" field'
+        : `Version mismatch: plugin.json (${pluginVer}) !== package.json (${pkgVer})`
+    );
   }
   return pluginVer;
 }
 
 export function extractTemplateIds(templateHtml) {
+  const stripped = String(templateHtml).replace(/<!--[\s\S]*?-->/g, '');
   const ids = new Set();
-  for (const m of templateHtml.matchAll(/\bid="([^"]+)"/g)) {
+  for (const m of stripped.matchAll(/\bid="([^"]+)"/g)) {
     ids.add(m[1]);
   }
   return ids;
@@ -160,7 +165,7 @@ export function validateSharedExports(sharedEntries, pageEntries, label) {
   const errors = [];
 
   for (const { relPath, code } of [...sharedEntries, ...pageEntries]) {
-    for (const m of code.matchAll(/const\s*\{([^}]+)\}\s*=\s*window\.(WinExplorer[A-Za-z0-9_]+)/g)) {
+    for (const m of code.matchAll(/const\s*\{([^}]+)\}\s*=\s*window(?:\?\.|\.)(WinExplorer[A-Za-z0-9_]+)/g)) {
       const ns = m[2];
       const known = exportsMap.get(ns);
       if (!known) {
@@ -176,7 +181,7 @@ export function validateSharedExports(sharedEntries, pageEntries, label) {
         }
       }
     }
-    for (const m of code.matchAll(/window\.(WinExplorer[A-Za-z0-9_]+)\.([A-Za-z_$][A-Za-z0-9_$]*)/g)) {
+    for (const m of code.matchAll(/window(?:\?\.|\.)(WinExplorer[A-Za-z0-9_]+)(?:\?\.|\.)([A-Za-z_$][A-Za-z0-9_$]*)/g)) {
       const ns = m[1];
       const prop = m[2];
       const known = exportsMap.get(ns);
@@ -197,10 +202,16 @@ export function validateAppToolCalls(entries, tools = TOOLS) {
   const callable = new Set(tools
     .filter((tool) => !tool._meta?.ui?.visibility || tool._meta.ui.visibility.includes('app'))
     .map((tool) => tool.name));
+  const patterns = [
+    /\bcallServerTool\s*\(\s*(['"`])([^'"`]+)\1/g,
+    /\brunQuickLookToolCall\s*\(\s*(?:[^,();]|\([^()]*\))+,\s*(?:[^,();]|\([^()]*\))+,\s*(['"`])([^'"`]+)\1/g,
+  ];
   for (const { relPath, code } of entries) {
-    for (const match of code.matchAll(/\bcallServerTool\s*\(\s*(['"`])([^'"`]+)\1/g)) {
-      if (!callable.has(match[2])) {
-        throw new Error(`${relPath}: tool "${match[2]}" is unknown or unavailable to the app`);
+    for (const pattern of patterns) {
+      for (const match of code.matchAll(pattern)) {
+        if (!callable.has(match[2])) {
+          throw new Error(`${relPath}: tool "${match[2]}" is unknown or unavailable to the app`);
+        }
       }
     }
   }
@@ -227,17 +238,42 @@ function insertGeneratedBanner(html) {
   return `${GENERATED_BANNER}\n${html}`;
 }
 
-function assembleHtml({ template, sharedCss, pageCss, sharedScripts, pageScripts, version }) {
-  const templateHtml = readText(template);
-  const sharedCssText = readText(sharedCss).trim();
-  const pageCssText = readText(pageCss).trim();
-  const sharedEntries = sharedScripts.map((relPath) => ({ relPath, code: readText(relPath).trim() }));
-  const pageEntries = pageScripts.map((relPath) => ({ relPath, code: readText(relPath).trim() }));
+const REQUIRED_BLOCK_PLACEHOLDERS = [
+  '/*__SHARED_CSS__*/',
+  '/*__PAGE_CSS__*/',
+  '/*__SHARED_JS__*/',
+  '/*__PAGE_JS__*/',
+];
+const KNOWN_BLOCK_PLACEHOLDERS = new Set(REQUIRED_BLOCK_PLACEHOLDERS);
+
+export function assembleHtml({ template, sharedCss, pageCss, sharedScripts, pageScripts, version, rootDir = ROOT }) {
+  const templateHtml = readText(template, rootDir);
+  const sharedCssText = readText(sharedCss, rootDir).trim();
+  const pageCssText = readText(pageCss, rootDir).trim();
+  const sharedEntries = sharedScripts.map((relPath) => ({ relPath, code: readText(relPath, rootDir).trim() }));
+  const pageEntries = pageScripts.map((relPath) => ({ relPath, code: readText(relPath, rootDir).trim() }));
 
   const allEntries = [...sharedEntries, ...pageEntries];
   validateDomIds(templateHtml, allEntries, template);
   validateAppToolCalls(allEntries);
   validateSharedExports(sharedEntries, pageEntries, template);
+
+  for (const [cssRel, cssText] of [[sharedCss, sharedCssText], [pageCss, pageCssText]]) {
+    if (/<\/style(?=[\s/>])/i.test(cssText)) {
+      throw new Error(`${cssRel}: CSS asset must not contain closing </style> tag`);
+    }
+  }
+  for (const { relPath, code } of allEntries) {
+    if (/<\/script(?=[\s/>])/i.test(code)) {
+      throw new Error(`${relPath}: JS asset must not contain closing </script> tag`);
+    }
+  }
+
+  for (const m of templateHtml.matchAll(/\/\*__[A-Z_]+__\*\//g)) {
+    if (!KNOWN_BLOCK_PLACEHOLDERS.has(m[0])) {
+      throw new Error(`Unreplaced build placeholder ${m[0]} in ${template}`);
+    }
+  }
 
   const sharedJsText = sharedEntries
     .map(({ relPath, code }) => wrapIife(relPath, code))
@@ -247,40 +283,87 @@ function assembleHtml({ template, sharedCss, pageCss, sharedScripts, pageScripts
     .join('\n\n');
   const pageJsText = `(function () {\n${pageJsJoined}\n})();`;
 
-  let html = insertGeneratedBanner(templateHtml);
-  const replacements = [
-    ['/*__SHARED_CSS__*/', sharedCssText],
-    ['/*__PAGE_CSS__*/', pageCssText],
-    ['/*__SHARED_JS__*/', sharedJsText],
-    ['/*__PAGE_JS__*/', pageJsText],
-  ];
-
-  for (const [token, value] of replacements) {
-    if (!html.includes(token)) {
-      throw new Error(`Missing placeholder ${token} in ${template}`);
+  const replaceVersion = (text) => text.replace(/__APP_VERSION__/g, () => version);
+  const placeholderValues = {
+    '/*__SHARED_CSS__*/': replaceVersion(sharedCssText),
+    '/*__PAGE_CSS__*/': replaceVersion(pageCssText),
+    '/*__SHARED_JS__*/': replaceVersion(sharedJsText),
+    '/*__PAGE_JS__*/': replaceVersion(pageJsText),
+    '__APP_VERSION__': version,
+  };
+  const seen = new Set();
+  const html = insertGeneratedBanner(templateHtml).replace(
+    /\/\*__(?:SHARED_CSS|PAGE_CSS|SHARED_JS|PAGE_JS)__\*\/|__APP_VERSION__/g,
+    (token) => {
+      seen.add(token);
+      return placeholderValues[token];
     }
-    html = html.replace(token, () => value);
+  );
+
+  for (const required of REQUIRED_BLOCK_PLACEHOLDERS) {
+    if (!seen.has(required)) {
+      throw new Error(`Missing placeholder ${required} in ${template}`);
+    }
   }
-
-  html = html.replaceAll('__APP_VERSION__', version);
-
-  const leftover = html.match(/\/\*__[A-Z_]+__\*\/|__APP_VERSION__/);
-  if (leftover) {
-    throw new Error(`Unreplaced build placeholder ${leftover[0]} in ${template}`);
+  if (html.includes('__APP_VERSION__')) {
+    throw new Error(`Unreplaced build placeholder __APP_VERSION__ in ${template}`);
   }
   return `${html.trimEnd()}\n`;
 }
 
-export function buildAll({ checkOnly = false } = {}) {
-  const version = getSyncedVersion();
-  validateUiSourceCoverage();
-  const results = [];
-  for (const target of TARGETS) {
-    const html = assembleHtml({ ...target, version });
-    validateInlineScripts(html, target.outPath);
-    const absOut = path.join(ROOT, target.outPath);
+function findExtraDistEntries(rootDir, targets) {
+  const distDir = path.join(rootDir, 'dist');
+  if (!fs.existsSync(distDir)) return [];
+  const expectedFiles = new Set(
+    targets.map((target) => path.relative(distDir, path.resolve(rootDir, target.outPath)).replace(/\\/g, '/'))
+  );
+  const expectedDirs = new Set();
+  for (const rel of expectedFiles) {
+    let dir = path.dirname(rel);
+    while (dir && dir !== '.' && dir !== '/') {
+      expectedDirs.add(dir);
+      dir = path.dirname(dir);
+    }
+  }
+  const extras = [];
+  const walk = (absDir, relPrefix) => {
+    for (const ent of fs.readdirSync(absDir, { withFileTypes: true })) {
+      const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
+      const abs = path.join(absDir, ent.name);
+      if (ent.isDirectory()) {
+        if (!expectedDirs.has(rel)) {
+          extras.push({ rel: `dist/${rel}`, abs });
+        } else {
+          walk(abs, rel);
+        }
+      } else if (!expectedFiles.has(rel)) {
+        extras.push({ rel: `dist/${rel}`, abs });
+      }
+    }
+  };
+  walk(distDir, '');
+  return extras;
+}
 
-    if (checkOnly) {
+export function buildAll({ checkOnly = false, rootDir = ROOT, targets = TARGETS } = {}) {
+  const version = getSyncedVersion(rootDir);
+  validateUiSourceCoverage(rootDir, targets);
+  const assembled = [];
+  for (const target of targets) {
+    const html = assembleHtml({ ...target, version, rootDir });
+    validateInlineScripts(html, target.outPath);
+    assembled.push({ target, html });
+  }
+  const extras = findExtraDistEntries(rootDir, targets);
+  if (checkOnly) {
+    if (extras.length > 0) {
+      throw new Error(
+        `Extra artifact(s) in dist/ not listed in TARGETS: ${extras.map((e) => e.rel).join(', ')} (run "npm run build")`
+      );
+    }
+    const results = [];
+    for (const { target, html } of assembled) {
+      const absOut = path.join(rootDir, target.outPath);
       if (!fs.existsSync(absOut)) {
         throw new Error(`Missing built artifact: ${target.outPath}`);
       }
@@ -288,11 +371,19 @@ export function buildAll({ checkOnly = false } = {}) {
       if (existing !== html) {
         throw new Error(`Out-of-date artifact: ${target.outPath} (run "npm run build")`);
       }
-    } else {
-      fs.mkdirSync(path.dirname(absOut), { recursive: true });
-      fs.writeFileSync(absOut, html, 'utf8');
+      results.push({ outPath: target.outPath, bytes: Buffer.byteLength(html, 'utf8'), version });
     }
+    return results;
+  }
 
+  for (const extra of extras) {
+    fs.rmSync(extra.abs, { recursive: true, force: true });
+  }
+  const results = [];
+  for (const { target, html } of assembled) {
+    const absOut = path.join(rootDir, target.outPath);
+    fs.mkdirSync(path.dirname(absOut), { recursive: true });
+    fs.writeFileSync(absOut, html, 'utf8');
     results.push({ outPath: target.outPath, bytes: Buffer.byteLength(html, 'utf8'), version });
   }
   return results;

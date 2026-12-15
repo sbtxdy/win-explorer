@@ -11,9 +11,11 @@ $code = @'
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
 [ComImport]
@@ -186,6 +188,25 @@ public static class WinExplorerNative {
     public static extern uint GetFileAttributesW(string lpFileName);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern uint GetShortPathNameW(
+        string lpszLongPath,
+        StringBuilder lpszShortPath,
+        uint cchBuffer
+    );
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool SetThreadErrorMode(uint dwNewMode, out uint lpOldMode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, int dwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern SafeFileHandle CreateFileW(
         string lpFileName,
         uint dwDesiredAccess,
@@ -240,10 +261,59 @@ public static class WinExplorerNative {
 
     public const uint INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF;
     public const uint FILE_ATTRIBUTE_DIRECTORY = 0x10;
+    public const uint FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400;
+    public const uint FILE_ATTRIBUTE_OFFLINE = 0x00001000;
+    public const uint FILE_ATTRIBUTE_RECALL_ON_OPEN = 0x00040000;
+    public const uint FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS = 0x00400000;
     private const uint GENERIC_READ = 0x80000000;
-    private const uint FILE_SHARE_READ_WRITE = 0x00000003;
+    private const uint FILE_SHARE_READ_WRITE_DELETE = 0x00000007;
     private const uint OPEN_EXISTING = 3;
     private const uint FILE_ATTRIBUTE_NORMAL = 0x80;
+    public const uint SEM_FAILCRITICALERRORS = 0x0001;
+    public const uint SEM_NOOPENFILEERRORBOX = 0x8000;
+    private const uint SYNCHRONIZE = 0x00100000;
+    private const uint INFINITE = 0xFFFFFFFF;
+    private const uint WAIT_OBJECT_0 = 0x00000000;
+
+    public static bool SuppressCriticalErrorDialogs() {
+        uint oldMode;
+        return SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, out oldMode);
+    }
+
+    public static void StartParentWatchdog(int parentPid) {
+        if (parentPid <= 0) return;
+        int curPid = Process.GetCurrentProcess().Id;
+        if (parentPid == curPid) return;
+        Thread watchdog = new Thread(() => {
+            IntPtr hParent = OpenProcess(SYNCHRONIZE, false, parentPid);
+            if (hParent != IntPtr.Zero) {
+                try {
+                    if (WaitForSingleObject(hParent, INFINITE) == WAIT_OBJECT_0) {
+                        Environment.Exit(0);
+                    }
+                } finally {
+                    CloseHandle(hParent);
+                }
+                return;
+            }
+            int err = Marshal.GetLastWin32Error();
+            // ERROR_ACCESS_DENIED (5): parent exists at higher privilege; do not false-exit.
+            if (err == 5) return;
+            try {
+                using (Process p = Process.GetProcessById(parentPid)) {
+                    if (p.HasExited) {
+                        Environment.Exit(0);
+                    }
+                }
+            } catch (ArgumentException) {
+                Environment.Exit(0);
+            } catch {
+                // Ignore permission or transient lookup errors to avoid false-exit.
+            }
+        });
+        watchdog.IsBackground = true;
+        watchdog.Start();
+    }
 
     public static bool IsExtendedDeviceOnlyPath(string rawPath) {
         if (string.IsNullOrWhiteSpace(rawPath)) return false;
@@ -295,15 +365,39 @@ public static class WinExplorerNative {
         return root.EndsWith("\\") ? (root + joined) : (root + "\\" + joined);
     }
 
+    private static string StripExtendedPrefix(string path) {
+        if (string.IsNullOrEmpty(path)) return "";
+        if (path.StartsWith("\\\\?\\UNC\\", StringComparison.OrdinalIgnoreCase)) {
+            return "\\\\" + path.Substring(8).TrimStart('\\');
+        }
+        if (path.Length >= 6 && path.StartsWith("\\\\?\\", StringComparison.OrdinalIgnoreCase) && char.IsLetter(path[4]) && path[5] == ':') {
+            string stripped = path.Substring(4);
+            return stripped.Length == 2 ? stripped + "\\" : stripped;
+        }
+        return path;
+    }
+
+    private static string TryToShortPath(string path) {
+        string extPath = ToExtendedPath(path);
+        if (string.IsNullOrEmpty(extPath)) return path;
+        uint needed = GetShortPathNameW(extPath, null, 0);
+        if (needed == 0 || needed > 32768) return path;
+        StringBuilder sb = new StringBuilder((int)needed + 1);
+        uint written = GetShortPathNameW(extPath, sb, (uint)sb.Capacity);
+        if (written == 0 || written >= sb.Capacity) return path;
+        string candidate = StripExtendedPrefix(sb.ToString());
+        if (candidate.Length >= 2 && char.IsLetter(candidate[0]) && candidate[1] == ':') {
+            candidate = char.ToUpperInvariant(candidate[0]) + candidate.Substring(1);
+        }
+        if (candidate.Length > 3 && candidate.EndsWith("\\") && !IsExtendedDeviceOnlyPath(candidate)) {
+            candidate = candidate.TrimEnd('\\');
+        }
+        return (candidate.Length > 0 && candidate.Length < 260) ? candidate : path;
+    }
+
     public static string ToShellPath(string rawPath) {
         if (string.IsNullOrWhiteSpace(rawPath)) return "";
-        string s = rawPath.Trim().Replace('/', '\\');
-        if (s.StartsWith("\\\\?\\UNC\\", StringComparison.OrdinalIgnoreCase)) {
-            s = "\\\\" + s.Substring(8).TrimStart('\\');
-        } else if (s.Length >= 6 && s.StartsWith("\\\\?\\", StringComparison.OrdinalIgnoreCase) && char.IsLetter(s[4]) && s[5] == ':') {
-            s = s.Substring(4);
-            if (s.Length == 2) s += "\\";
-        }
+        string s = StripExtendedPrefix(rawPath.Trim().Replace('/', '\\'));
         if (!IsExtendedDeviceOnlyPath(s)) {
             try {
                 s = Path.GetFullPath(s);
@@ -316,6 +410,9 @@ public static class WinExplorerNative {
         }
         if (s.Length > 3 && s.EndsWith("\\") && !IsExtendedDeviceOnlyPath(s)) {
             s = s.TrimEnd('\\');
+        }
+        if (s.Length >= 260 && !IsExtendedDeviceOnlyPath(s) && !IsNetworkLikePath(s)) {
+            s = TryToShortPath(s);
         }
         return s;
     }
@@ -404,9 +501,24 @@ public static class WinExplorerNative {
         return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
     }
 
+    public static bool IsCloudPlaceholderAttributes(uint attr) {
+        if (attr == INVALID_FILE_ATTRIBUTES) return false;
+        if ((attr & (FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)) != 0) {
+            return true;
+        }
+        return (attr & FILE_ATTRIBUTE_OFFLINE) != 0 && (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    }
+
+    public static bool IsCloudPlaceholder(string path) {
+        return IsCloudPlaceholderAttributes(GetAttributesSafe(path));
+    }
+
     public static FileStream OpenFileRead(string path) {
+        if (IsCloudPlaceholder(path)) {
+            throw new IOException("CLOUD_PLACEHOLDER: \u8be5\u6587\u4ef6\u4e3a OneDrive \u4ec5\u8054\u673a\u5360\u4f4d\u6587\u4ef6\uff0c\u672a\u4e0b\u8f7d\u5230\u672c\u5730");
+        }
         try {
-            return File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            return File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         } catch (PathTooLongException) {
             // Fall through to Win32 CreateFileW with \\?\ prefix.
         } catch (DirectoryNotFoundException) {
@@ -417,7 +529,7 @@ public static class WinExplorerNative {
         SafeFileHandle handle = CreateFileW(
             ToExtendedPath(path),
             GENERIC_READ,
-            FILE_SHARE_READ_WRITE,
+            FILE_SHARE_READ_WRITE_DELETE,
             IntPtr.Zero,
             OPEN_EXISTING,
             FILE_ATTRIBUTE_NORMAL,
@@ -756,6 +868,22 @@ public static class WinExplorerNative {
 
 Add-Type -TypeDefinition $code -Language CSharp
 
+try {
+    [void][WinExplorerNative]::SuppressCriticalErrorDialogs()
+} catch {
+    # Ignore on older environments if SetThreadErrorMode is unavailable.
+}
+
+$script:ParentWatchPid = 0
+if (
+    $env:WIN_EXPLORER_PARENT_PID -and
+    [int]::TryParse($env:WIN_EXPLORER_PARENT_PID, [ref]$script:ParentWatchPid) -and
+    $script:ParentWatchPid -gt 0 -and
+    $script:ParentWatchPid -ne $PID
+) {
+    [WinExplorerNative]::StartParentWatchdog($script:ParentWatchPid)
+}
+
 function Release-ComObj($obj) {
     if ($null -ne $obj -and [System.Runtime.InteropServices.Marshal]::IsComObject($obj)) {
         try {
@@ -958,11 +1086,50 @@ function Read-ClipboardSnapshot([string]$imageDir, [bool]$preferText = $false) {
     return @{ kind = 'empty' }
 }
 
-function New-ClipboardPngPath([string]$imageDir) {
+function Get-ClipboardPngHash12([byte[]]$pngBytes) {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hashBytes = $sha.ComputeHash($pngBytes)
+        return ([System.BitConverter]::ToString($hashBytes, 0, 6)).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+function Save-ClipboardPngBytes([string]$imageDir, [byte[]]$pngBytes) {
     [void][System.IO.Directory]::CreateDirectory($imageDir)
-    $stamp = [DateTime]::Now.ToString('yyyyMMdd-HHmmss')
-    $suffix = [Guid]::NewGuid().ToString('N').Substring(0, 6)
-    return [System.IO.Path]::Combine($imageDir, ('clipboard-' + $stamp + '-' + $suffix + '.png'))
+    $hash12 = Get-ClipboardPngHash12 $pngBytes
+    $outPath = [System.IO.Path]::Combine($imageDir, ('clipboard-' + $hash12 + '.png'))
+    if ([System.IO.File]::Exists($outPath)) {
+        try {
+            [System.IO.File]::SetLastWriteTimeUtc($outPath, [DateTime]::UtcNow)
+        } catch {
+            # Non-fatal if existing file attributes cannot be updated while read.
+        }
+        return $outPath
+    }
+    $tmpPath = [System.IO.Path]::Combine($imageDir, ('.clipboard-' + $hash12 + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 6) + '.tmp'))
+    try {
+        [System.IO.File]::WriteAllBytes($tmpPath, $pngBytes)
+        try {
+            [System.IO.File]::Move($tmpPath, $outPath)
+        } catch [System.IO.IOException] {
+            if ([System.IO.File]::Exists($outPath)) {
+                try {
+                    [System.IO.File]::SetLastWriteTimeUtc($outPath, [DateTime]::UtcNow)
+                } catch {
+                    # Non-fatal if existing file attributes cannot be updated.
+                }
+                return $outPath
+            }
+            throw
+        }
+    } finally {
+        if ([System.IO.File]::Exists($tmpPath)) {
+            try { [System.IO.File]::Delete($tmpPath) } catch {}
+        }
+    }
+    return $outPath
 }
 
 function Find-GitBashExe {
@@ -1579,12 +1746,12 @@ while ($true) {
             } elseif ($snapshot.kind -eq 'png_bytes' -and $null -ne $snapshot.bytes) {
                 $pngBytes = [byte[]]$snapshot.bytes
                 if ($pngBytes.Length -gt $MaxClipboardImageBytes) { throw 'Clipboard image exceeds 32 MB limit' }
-                $outFile = New-ClipboardPngPath $imageDir
-                [System.IO.File]::WriteAllBytes($outFile, $pngBytes)
+                $outFile = Save-ClipboardPngBytes $imageDir $pngBytes
                 $result.kind = 'image'
                 $result.paths = @($outFile)
             } elseif ($snapshot.kind -eq 'image' -and $null -ne $snapshot.image) {
                 $img = $snapshot.image
+                $pngMs = $null
                 try {
                     $maxClipPixels = $MaxClipboardImagePixels
                     $maxClipBytes = $MaxClipboardImageBytes
@@ -1593,16 +1760,17 @@ while ($true) {
                     if ($imgW -le 0 -or $imgH -le 0 -or ($imgW * $imgH) -gt $maxClipPixels) {
                         throw ('Clipboard image dimensions exceed safety limit: ' + $imgW + 'x' + $imgH)
                     }
-                    $outFile = New-ClipboardPngPath $imageDir
-                    $img.Save($outFile, [System.Drawing.Imaging.ImageFormat]::Png)
-                    $savedLen = (New-Object System.IO.FileInfo($outFile)).Length
-                    if ($savedLen -gt $maxClipBytes) {
-                        try { [System.IO.File]::Delete($outFile) } catch {}
+                    $pngMs = New-Object System.IO.MemoryStream
+                    $img.Save($pngMs, [System.Drawing.Imaging.ImageFormat]::Png)
+                    $pngBytes = $pngMs.ToArray()
+                    if ($pngBytes.Length -gt $maxClipBytes) {
                         throw 'Clipboard image exceeds 32 MB limit'
                     }
+                    $outFile = Save-ClipboardPngBytes $imageDir $pngBytes
                     $result.kind = 'image'
                     $result.paths = @($outFile)
                 } finally {
+                    if ($null -ne $pngMs) { $pngMs.Dispose() }
                     $img.Dispose()
                 }
             } elseif ($snapshot.kind -eq 'text') {
@@ -1617,6 +1785,10 @@ while ($true) {
 
         Write-B64Response @{ id = $reqId; ok = $false; error = "Unknown action: $action" }
     } catch {
-        Write-B64Response @{ id = $reqId; ok = $false; error = $_.Exception.Message }
+        $errMsg = $_.Exception.Message
+        if ($null -ne $_.Exception.InnerException -and $null -ne $_.Exception.InnerException.Message -and $_.Exception.InnerException.Message.StartsWith('CLOUD_PLACEHOLDER:')) {
+            $errMsg = $_.Exception.InnerException.Message
+        }
+        Write-B64Response @{ id = $reqId; ok = $false; error = $errMsg }
     }
 }

@@ -15,12 +15,13 @@ export const TOOLS = TOOL_DEFINITIONS.map((def) => def.schema);
 const TOOL_HANDLERS = new Map(TOOL_DEFINITIONS.map((def) => [def.schema.name, def.handler]));
 
 export function createToolHandler(deps) {
-  return async function handleToolCall(name, args = {}) {
+  return async function handleToolCall(name, args = {}, options = {}) {
     const handler = TOOL_HANDLERS.get(name);
     if (!handler) {
       return errorResult(`未知工具：${name}`);
     }
     const safeArgs = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
-    return handler(safeArgs, deps);
+    const { signal } = options && typeof options === 'object' ? options : {};
+    return handler(safeArgs, { ...deps, signal });
   };
 }

@@ -150,10 +150,19 @@ elClearFilter.addEventListener('click', () => {
   }
 });
 
-window.addEventListener('keydown', (e) => {
+const keydownController = typeof AbortController === 'function' ? new AbortController() : null;
+
+function handleWindowKeydown(e) {
+  if (isImeComposing(e)) return;
   if (ctxMenu.handleKeydown(e)) return;
 
   const target = e.target;
+  const inDiffBody = Boolean(
+    target && (
+      (typeof target.closest === 'function' && target.closest('.diff-body')) ||
+      (target.parentElement && typeof target.parentElement.closest === 'function' && target.parentElement.closest('.diff-body'))
+    )
+  );
   const tag = ((target && target.tagName) || '').toUpperCase();
   const isTextInput =
     tag === 'TEXTAREA' ||
@@ -185,7 +194,6 @@ window.addEventListener('keydown', (e) => {
   }
 
   if (isTextInput) {
-    if (isImeComposing(e)) return;
     if (target === elFilterInput && e.key === 'Escape') {
       if (state.filterQuery) {
         e.preventDefault();
@@ -193,7 +201,13 @@ window.addEventListener('keydown', (e) => {
         render();
       } else {
         e.preventDefault();
-        focusIfAvailable(elList);
+        if (state.forceShowFilter && state.items.length <= 8) {
+          state.forceShowFilter = false;
+          focusIfAvailable(elList);
+          render();
+        } else {
+          focusIfAvailable(elList);
+        }
       }
     }
     return;
@@ -207,9 +221,15 @@ window.addEventListener('keydown', (e) => {
     }
     if (state.diffs.size > 0) {
       const { renderedItems } = computeViewState();
-      const selectedDiffItem = state.selectedPath
-        ? renderedItems.find((it) => samePath(it.path, state.selectedPath) && canShowDiff(it) && state.diffs.has(diffKey(it)))
+      const targetPanel =
+        target && typeof target.closest === 'function' ? target.closest('.diff-panel') : null;
+      const targetDiffKey = normalizeUiPath(targetPanel?.dataset?.diffFor);
+      const targetDiffItem = targetDiffKey
+        ? renderedItems.find((it) => diffKey(it) === targetDiffKey && canShowDiff(it) && state.diffs.has(targetDiffKey))
         : null;
+      const selectedDiffItem = targetDiffItem || (state.selectedPath
+        ? renderedItems.find((it) => samePath(it.path, state.selectedPath) && canShowDiff(it) && state.diffs.has(diffKey(it)))
+        : null);
       const openKeys = Array.from(state.diffs.keys());
       let fallbackDiffItem = selectedDiffItem;
       if (!fallbackDiffItem) {
@@ -232,6 +252,12 @@ window.addEventListener('keydown', (e) => {
       resetInlineFilters();
       render();
       announceAria('已清除筛选条件');
+      return;
+    }
+    if (state.forceShowFilter && state.items.length <= 8) {
+      e.preventDefault();
+      state.forceShowFilter = false;
+      render();
       return;
     }
   }
@@ -276,7 +302,7 @@ window.addEventListener('keydown', (e) => {
 
   if (!visibleItems.length) return;
 
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+  if (!inDiffBody && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a') {
     e.preventDefault();
     const allChecked = visibleItems.every((it) => state.checkedPaths.has(normalizeUiPath(it.path)));
     if (allChecked) {
@@ -291,7 +317,7 @@ window.addEventListener('keydown', (e) => {
 
   if (!renderedItems.length) return;
 
-  if (!e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+  if (!inDiffBody && !e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
     e.preventDefault();
     const next = e.key === 'ArrowDown'
       ? (curIdx < 0 ? 0 : Math.min(renderedItems.length - 1, curIdx + 1))
@@ -332,20 +358,26 @@ window.addEventListener('keydown', (e) => {
   }
 
   if (e.key === 'Enter') {
-    if (isInteractiveControlTarget(target, { includeInput: true, includeAnchors: true })) return;
+    if (inDiffBody || isInteractiveControlTarget(target, { includeInput: true, includeAnchors: true })) return;
     e.preventDefault();
     openItemDefault(selectedItem, selectedRow, actions, { onUnreachable: () => showStatus('文件与所在目录均不存在', true) });
     return;
   }
 
   if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-    if (isInteractiveControlTarget(target, { includeInput: true, includeAnchors: false })) return;
+    if (inDiffBody || isInteractiveControlTarget(target, { includeInput: true, includeAnchors: false })) return;
     e.preventDefault();
     toggleCheckedPath(selectedItem.path);
     syncInlineCheckedUi();
     return;
   }
-});
+}
+
+window.addEventListener(
+  'keydown',
+  handleWindowKeydown,
+  keydownController ? { signal: keydownController.signal } : undefined
+);
 
 function announceInlineRowSelection(item, index, total) {
   if (!item) return;
@@ -363,6 +395,8 @@ rpc.onTeardown(() => {
   state.disposed = true;
   inlineConnectSeq += 1;
   refreshGeneration += 1;
+  keydownController?.abort();
+  window.removeEventListener('keydown', handleWindowKeydown);
   showStatus.clear();
   refreshSpinner.stop();
 });

@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { spawn, spawnSync } from 'node:child_process';
 import { checkPowerShellHelper } from '../scripts/doctor.mjs';
 import { IS_WIN, PLUGIN_ROOT } from '../server/paths.mjs';
-import { WinShellWorker } from '../server/shell.mjs';
+import { WinShellWorker, pickLocalFiles } from '../server/shell.mjs';
 import { ONE_PX_PNG, makeTempDir } from './helpers/fixtures.mjs';
 
 const SKIP_PS_SPAWN = !IS_WIN || process.env.WIN_EXPLORER_FAST === '1';
@@ -97,6 +98,11 @@ test('win-shell-helper.ps1 is strictly pure ASCII for Windows PowerShell 5.1 loc
     true,
     'Start-WtInDir must constrain Get-Command to Application'
   );
+  assert.equal(ps1.includes('SetThreadErrorMode'), true, 'must suppress critical error dialogs on STA startup');
+  assert.equal(ps1.includes('StartParentWatchdog'), true, 'must support parent-process exit watchdog');
+  assert.equal(ps1.includes('IsCloudPlaceholder'), true, 'must guard OneDrive cloud-only placeholders before opening files');
+  assert.equal(ps1.includes('FileShare.Delete'), true, 'OpenFileRead must include FileShare.Delete');
+  assert.equal(ps1.includes('GetShortPathNameW'), true, 'ToShellPath must support 8.3 short-path fallback for >=260 paths');
 });
 
 test('RecycleOnlyProgressSink aborts permanent deletion in live Win32 IFileOperation without deleting target file', { skip: SKIP_PS_SPAWN }, () => {
@@ -460,12 +466,16 @@ test('win-shell-helper.ps1 parses cleanly and responds to ping, get_drives, make
     assert.equal(longCopy.ok, true);
     assert.equal(longCopy.count, 1);
     assert.equal(longCopy.skipped, 0);
-    assert.equal(longCopy.paths[0].toLowerCase(), longPng.toLowerCase());
+    const copiedLongPath = longCopy.paths[0];
+    const resolvedLongCopy = fs.realpathSync
+      .native(copiedLongPath.length >= 260 ? `\\\\?\\${copiedLongPath}` : copiedLongPath)
+      .replace(/^\\\\\?\\/, '');
+    assert.equal(resolvedLongCopy.toLowerCase(), longPng.toLowerCase());
 
     const longClip = await worker.send('get_clipboard_files', { imageDir: '' });
     assert.equal(longClip.ok, true);
     assert.equal(longClip.kind, 'files');
-    assert.equal(longClip.paths[0].toLowerCase(), longPng.toLowerCase());
+    assert.equal(longClip.paths[0].toLowerCase(), copiedLongPath.toLowerCase());
 
     // Multi-file copy_file with Unicode filename and copy_text / empty clear round-trips.
     const unicodeFile = path.join(tmpDir, '测试文件.txt');
@@ -832,5 +842,246 @@ test('get_clipboard_files enforces CF_HDROP 100-item cap and case-insensitive de
   } finally {
     worker.dispose();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('WinExplorerNative covers OneDrive placeholder bitmask, FileShare.Delete, ToShellPath 8.3 fallback, and SHA-256 clipboard dedup', { skip: SKIP_PS_SPAWN }, () => {
+  const ps1 = fs.readFileSync(path.join(PLUGIN_ROOT, 'server', 'win-shell-helper.ps1'), 'utf8');
+  const codeMatch = ps1.match(/\$code = @'\r?\n([\s\S]*?)\r?\n'@/);
+  const hashFnMatch = ps1.match(/function Get-ClipboardPngHash12\([\s\S]*?\n\}/);
+  const saveFnMatch = ps1.match(/function Save-ClipboardPngBytes\([\s\S]*?\n\}/);
+  assert.ok(codeMatch && hashFnMatch && saveFnMatch, 'helper C# and clipboard dedup functions must exist');
+
+  const tmpDir = fs.realpathSync.native(makeTempDir('win-explorer-native-wp2a-'));
+  const shareTarget = path.join(tmpDir, 'share-delete.txt');
+  const shareRenamed = path.join(tmpDir, 'share-delete-renamed.txt');
+  fs.writeFileSync(shareTarget, 'hello-share-delete', 'utf8');
+
+  const seg = 'shortseg_'.repeat(10);
+  const deepDir = path.join(tmpDir, seg, seg, seg);
+  fs.mkdirSync(`\\\\?\\${deepDir}`, { recursive: true });
+  const longFile = path.join(deepDir, 'long-doc.txt');
+  fs.writeFileSync(`\\\\?\\${longFile}`, 'long-content', 'utf8');
+  assert.ok(longFile.length >= 260);
+  const missingLongFile = path.join(deepDir, 'does-not-exist-long-doc.txt');
+  assert.ok(missingLongFile.length >= 260);
+
+  const clipDir = path.join(tmpDir, 'clip-dedup');
+  const expectedHash12 = crypto.createHash('sha256').update(ONE_PX_PNG).digest('hex').slice(0, 12);
+  const pngB64 = ONE_PX_PNG.toString('base64');
+  const altPng = makeSolid1BitPng(2, 2);
+  const altHash12 = crypto.createHash('sha256').update(altPng).digest('hex').slice(0, 12);
+  const altPngB64 = altPng.toString('base64');
+
+  // Also verify pickLocalFiles inline PowerShell script parses cleanly with 0 AST errors.
+  let pickerScript = '';
+  pickLocalFiles({
+    spawnImpl: (_cmd, args) => {
+      const idx = args.indexOf('-EncodedCommand');
+      pickerScript = Buffer.from(args[idx + 1], 'base64').toString('utf16le');
+      const child = {
+        stdout: { on() {} },
+        stderr: { on() {} },
+        on() {},
+        killed: false,
+        kill() {
+          this.killed = true;
+        },
+      };
+      return child;
+    },
+    timeoutMs: 50,
+  }).catch(() => {});
+
+  try {
+    const probeScript = [
+      "$ErrorActionPreference = 'Stop'",
+      '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+      `$code = @'\n${codeMatch[1]}\n'@`,
+      'Add-Type -TypeDefinition $code -Language CSharp',
+      hashFnMatch[0],
+      saveFnMatch[0],
+      '$errModeOk = [WinExplorerNative]::SuppressCriticalErrorDialogs()',
+      // 1) OneDrive placeholder attribute matrix.
+      '$attrResults = @{',
+      '  invalid = [WinExplorerNative]::IsCloudPlaceholderAttributes([WinExplorerNative]::INVALID_FILE_ATTRIBUTES)',
+      '  normal = [WinExplorerNative]::IsCloudPlaceholderAttributes([uint32]0x20)',
+      '  offlineOnly = [WinExplorerNative]::IsCloudPlaceholderAttributes([WinExplorerNative]::FILE_ATTRIBUTE_OFFLINE)',
+      '  reparseOnly = [WinExplorerNative]::IsCloudPlaceholderAttributes([WinExplorerNative]::FILE_ATTRIBUTE_REPARSE_POINT)',
+      '  offlineAndReparse = [WinExplorerNative]::IsCloudPlaceholderAttributes([WinExplorerNative]::FILE_ATTRIBUTE_OFFLINE -bor [WinExplorerNative]::FILE_ATTRIBUTE_REPARSE_POINT)',
+      '  recallOnOpen = [WinExplorerNative]::IsCloudPlaceholderAttributes([WinExplorerNative]::FILE_ATTRIBUTE_RECALL_ON_OPEN)',
+      '  recallOnDataAccess = [WinExplorerNative]::IsCloudPlaceholderAttributes([WinExplorerNative]::FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)',
+      '}',
+      // 2) FileShare.Delete allows atomic rename while OpenFileRead holds the stream open.
+      '$openStream = [WinExplorerNative]::OpenFileRead($env:SHARE_TARGET)',
+      'try {',
+      '  [System.IO.File]::Move($env:SHARE_TARGET, $env:SHARE_RENAMED)',
+      '  $renameWhileOpenOk = [System.IO.File]::Exists($env:SHARE_RENAMED)',
+      '} finally {',
+      '  $openStream.Dispose()',
+      '}',
+      // 3) ToShellPath >=260 existing path, non-existent >=260 fallback, device-only untouched, short path unchanged.
+      '$shellLong = [WinExplorerNative]::ToShellPath("\\\\?\\" + $env:LONG_FILE)',
+      '$shellLongExists = [WinExplorerNative]::FileExists($shellLong)',
+      '$shellMissingLong = [WinExplorerNative]::ToShellPath("\\\\?\\" + $env:MISSING_LONG_FILE)',
+      '$shellVolume = [WinExplorerNative]::ToShellPath("\\\\?\\Volume{12345678-1234-1234-1234-1234567890ab}\\demo.txt")',
+      '$shellNormal = [WinExplorerNative]::ToShellPath($env:SHARE_RENAMED)',
+      // 4) Clipboard PNG SHA-256 dedup & mtime refresh while open for reading.
+      `$pngBytes = [Convert]::FromBase64String('${pngB64}')`,
+      `$altBytes = [Convert]::FromBase64String('${altPngB64}')`,
+      '$clip1 = Save-ClipboardPngBytes $env:CLIP_DIR $pngBytes',
+      '$oldUtc = [DateTime]::SpecifyKind([DateTime]::Parse("2020-01-01T00:00:00Z"), [DateTimeKind]::Utc)',
+      '[System.IO.File]::SetLastWriteTimeUtc($clip1, $oldUtc)',
+      '$reader = [WinExplorerNative]::OpenFileRead($clip1)',
+      'try {',
+      '  $clip2 = Save-ClipboardPngBytes $env:CLIP_DIR $pngBytes',
+      '} finally {',
+      '  $reader.Dispose()',
+      '}',
+      '$mtimeAfter = [System.IO.File]::GetLastWriteTimeUtc($clip2).Year',
+      '$clipAlt = Save-ClipboardPngBytes $env:CLIP_DIR $altBytes',
+      '$clipFiles = @([System.IO.Directory]::GetFiles($env:CLIP_DIR) | ForEach-Object { [System.IO.Path]::GetFileName($_) })',
+      // 5) Parse pickLocalFiles inline script AST.
+      '$parseErrors = $null; $parseTokens = $null',
+      '[void][System.Management.Automation.Language.Parser]::ParseInput($env:PICKER_SCRIPT, [ref]$parseTokens, [ref]$parseErrors)',
+      '@{',
+      '  errModeOk = $errModeOk',
+      '  attrResults = $attrResults',
+      '  renameWhileOpenOk = $renameWhileOpenOk',
+      '  shellLong = $shellLong',
+      '  shellLongExists = $shellLongExists',
+      '  shellMissingLong = $shellMissingLong',
+      '  shellVolume = $shellVolume',
+      '  shellNormal = $shellNormal',
+      '  clip1 = $clip1',
+      '  clip2 = $clip2',
+      '  clipAlt = $clipAlt',
+      '  mtimeAfter = $mtimeAfter',
+      '  clipFiles = $clipFiles',
+      '  pickerAstErrorCount = $parseErrors.Count',
+      '} | ConvertTo-Json -Compress -Depth 5',
+    ].join('\n');
+
+    const probeFile = path.join(tmpDir, 'wp2a-probe.ps1');
+    fs.writeFileSync(probeFile, probeScript, 'utf8');
+    const res = spawnSync(
+      'powershell.exe',
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', probeFile],
+      {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 20000,
+        env: {
+          ...process.env,
+          SHARE_TARGET: shareTarget,
+          SHARE_RENAMED: shareRenamed,
+          LONG_FILE: longFile,
+          MISSING_LONG_FILE: missingLongFile,
+          CLIP_DIR: clipDir,
+          PICKER_SCRIPT: pickerScript,
+        },
+      }
+    );
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    const parsed = JSON.parse(res.stdout.trim());
+
+    assert.equal(parsed.errModeOk, true);
+    assert.deepEqual(parsed.attrResults, {
+      invalid: false,
+      normal: false,
+      offlineOnly: false,
+      reparseOnly: false,
+      offlineAndReparse: true,
+      recallOnOpen: true,
+      recallOnDataAccess: true,
+    });
+    assert.equal(parsed.renameWhileOpenOk, true, 'OpenFileRead must include FileShare.Delete so rename succeeds while open');
+
+    assert.equal(parsed.shellLongExists, true);
+    const resolvedShellLong = fs.realpathSync
+      .native(parsed.shellLong.length >= 260 ? `\\\\?\\${parsed.shellLong}` : parsed.shellLong)
+      .replace(/^\\\\\?\\/, '');
+    assert.equal(resolvedShellLong.toLowerCase(), longFile.toLowerCase());
+    assert.equal(parsed.shellMissingLong.toLowerCase(), missingLongFile.toLowerCase());
+    assert.equal(parsed.shellVolume, '\\\\?\\Volume{12345678-1234-1234-1234-1234567890ab}\\demo.txt');
+    assert.equal(parsed.shellNormal.toLowerCase(), shareRenamed.toLowerCase());
+
+    assert.equal(path.basename(parsed.clip1), `clipboard-${expectedHash12}.png`);
+    assert.equal(parsed.clip2, parsed.clip1, 'duplicate screenshot must reuse identical SHA-256 path');
+    assert.ok(parsed.mtimeAfter >= 2025, `duplicate reuse must refresh mtime, got year ${parsed.mtimeAfter}`);
+    assert.equal(path.basename(parsed.clipAlt), `clipboard-${altHash12}.png`);
+    assert.notEqual(parsed.clipAlt, parsed.clip1);
+    assert.equal(parsed.clipFiles.length, 2, 'only two distinct SHA-256 PNGs should exist on disk');
+    assert.equal(parsed.pickerAstErrorCount, 0, 'pickLocalFiles inline PS script must parse with 0 AST errors');
+  } finally {
+    fs.rmSync(`\\\\?\\${tmpDir}`, { recursive: true, force: true });
+  }
+});
+
+test('win-shell-helper.ps1 self-terminates when WIN_EXPLORER_PARENT_PID exits even with stdin still open', { skip: SKIP_PS_SPAWN }, async () => {
+  const helperPath = path.join(PLUGIN_ROOT, 'server', 'win-shell-helper.ps1');
+  const dummyParent = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], {
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  let helper = null;
+  try {
+    assert.ok(Number.isInteger(dummyParent.pid) && dummyParent.pid > 0);
+    helper = spawn(
+      'powershell.exe',
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', helperPath],
+      {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+        env: { ...process.env, WIN_EXPLORER_PARENT_PID: String(dummyParent.pid) },
+      }
+    );
+
+    // Wait for helper ready signal.
+    await new Promise((resolve, reject) => {
+      let buf = '';
+      const timer = setTimeout(() => reject(new Error('helper did not emit ready')), 15000);
+      helper.stdout.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        const lines = buf.split(/\r?\n/);
+        buf = lines.pop() || '';
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          try {
+            const msg = JSON.parse(Buffer.from(line.trim(), 'base64').toString('utf8'));
+            if (msg.ready) {
+              clearTimeout(timer);
+              resolve();
+              return;
+            }
+          } catch {
+            // Ignore non-JSON lines.
+          }
+        }
+      });
+      helper.once('exit', (code) => {
+        clearTimeout(timer);
+        reject(new Error(`helper exited early with code ${code}`));
+      });
+    });
+
+    // Kill dummy parent while keeping helper.stdin open -> watchdog must terminate helper promptly.
+    const exitPromise = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('watchdog did not terminate orphan helper in time')), 8000);
+      helper.once('exit', (code) => {
+        clearTimeout(timer);
+        resolve(code);
+      });
+    });
+    dummyParent.kill();
+    const exitCode = await exitPromise;
+    assert.equal(exitCode, 0, 'parent watchdog should terminate orphan helper cleanly with exit code 0');
+  } finally {
+    if (!dummyParent.killed) {
+      try { dummyParent.kill(); } catch {}
+    }
+    if (helper && !helper.killed) {
+      try { helper.kill(); } catch {}
+    }
   }
 });

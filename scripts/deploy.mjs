@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PLUGIN_ROOT } from '../server/paths.mjs';
@@ -22,21 +23,162 @@ function parseCliArgs(argv) {
 }
 
 const sharingErrors = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const removeRetryErrors = new Set(['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY']);
+const RETRY_DELAYS_MS = [20, 40, 80, 160, 320, 480, 640, 800]; // 8 retries (~2.54s total)
+
+function sleepSync(ms) {
+  const wait = new Int32Array(new SharedArrayBuffer(4));
+  Atomics.wait(wait, 0, 0, ms);
+}
 
 function renameWithRetry(from, to) {
-  const wait = new Int32Array(new SharedArrayBuffer(4));
-  for (let attempt = 0; ; attempt++) {
+  for (let attempt = 0; ; attempt += 1) {
     try {
       fs.renameSync(from, to);
       return;
     } catch (err) {
-      if (attempt >= 4 || !sharingErrors.has(err.code)) throw err;
-      Atomics.wait(wait, 0, 0, 40 * (attempt + 1));
+      if (attempt >= RETRY_DELAYS_MS.length || !sharingErrors.has(err.code)) throw err;
+      sleepSync(RETRY_DELAYS_MS[attempt]);
     }
   }
 }
 
-function activateStage(target, stage, previous, old, move) {
+function removeWithRetry(targetPath) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      fs.rmSync(targetPath, { recursive: true, force: true });
+      return;
+    } catch (err) {
+      if (attempt >= RETRY_DELAYS_MS.length || !removeRetryErrors.has(err.code)) throw err;
+      sleepSync(RETRY_DELAYS_MS[attempt]);
+    }
+  }
+}
+
+function writeDeployLock(lockFile, phase, startedAt) {
+  fs.writeFileSync(
+    lockFile,
+    JSON.stringify({ pid: process.pid, startedAt, phase }),
+    'utf8'
+  );
+}
+
+function tryReadDeployLock(lockFile) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(lockFile, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function isProcessDead(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (err) {
+    return Boolean(err && err.code === 'ESRCH');
+  }
+}
+
+function acquireTransactionDir(transaction, lockFile) {
+  try {
+    fs.mkdirSync(transaction);
+    return;
+  } catch (err) {
+    if (err.code !== 'EEXIST') throw err;
+    const lock = tryReadDeployLock(lockFile);
+    const canAutoClean =
+      lock?.phase === 'committed' ||
+      (lock?.phase === 'staging' && isProcessDead(lock.pid));
+    if (!canAutoClean) {
+      throw new Error(`Deployment in progress or interrupted; inspect ${transaction} before retrying`);
+    }
+    process.stdout.write(`[INFO] Cleaning stale deployment transaction (${lock.phase}) at ${transaction}\n`);
+    removeWithRetry(transaction);
+    try {
+      fs.mkdirSync(transaction);
+    } catch (retryErr) {
+      if (retryErr.code === 'EEXIST') {
+        throw new Error(`Deployment in progress or interrupted; inspect ${transaction} before retrying`);
+      }
+      throw retryErr;
+    }
+  }
+}
+
+export function smokeTestStagedServer(stageDir, { timeoutMs = 3000, dataDir = null } = {}) {
+  const entryPath = path.join(stageDir, 'server', 'index.mjs');
+  const ownedDataDir = dataDir ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-smoke-'));
+  const resolvedDataDir = dataDir || ownedDataDir;
+  const input =
+    [
+      JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } }),
+      JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+      JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'resources/list', params: {} }),
+    ].join('\n') + '\n';
+
+  try {
+    const res = spawnSync(process.execPath, [entryPath, `--data_dir=${resolvedDataDir}`], {
+      cwd: stageDir,
+      input,
+      encoding: 'utf8',
+      timeout: timeoutMs,
+    });
+    if (res.error) {
+      if (res.error.code === 'ETIMEDOUT') {
+        throw new Error(`Staged server smoke test timed out after ${timeoutMs}ms`);
+      }
+      throw new Error(`Staged server smoke test failed to spawn: ${res.error.message}`);
+    }
+    if (res.status !== 0) {
+      const detail = String(res.stderr || res.stdout || '').trim();
+      throw new Error(`Staged server smoke test exited with code ${res.status}${detail ? `: ${detail}` : ''}`);
+    }
+    const responses = new Map();
+    for (const rawLine of String(res.stdout || '').split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(line);
+      } catch (err) {
+        throw new Error(`Staged server smoke test emitted invalid JSON-RPC output: ${err.message}`);
+      }
+      if (parsed && parsed.id !== undefined) {
+        responses.set(parsed.id, parsed);
+      }
+    }
+    const initRes = responses.get(1);
+    const toolsRes = responses.get(2);
+    const resourcesRes = responses.get(3);
+    if (!initRes || initRes.error || !initRes.result?.serverInfo?.name) {
+      throw new Error('Staged server smoke test failed initialize handshake');
+    }
+    if (!toolsRes || toolsRes.error || !Array.isArray(toolsRes.result?.tools) || toolsRes.result.tools.length === 0) {
+      throw new Error('Staged server smoke test returned invalid tools/list response');
+    }
+    if (!resourcesRes || resourcesRes.error || !Array.isArray(resourcesRes.result?.resources) || resourcesRes.result.resources.length === 0) {
+      throw new Error('Staged server smoke test returned invalid resources/list response');
+    }
+    return {
+      serverInfo: initRes.result.serverInfo,
+      toolCount: toolsRes.result.tools.length,
+      resourceCount: resourcesRes.result.resources.length,
+    };
+  } finally {
+    if (ownedDataDir) {
+      try {
+        fs.rmSync(ownedDataDir, { recursive: true, force: true });
+      } catch {
+        // Ignore temp cleanup failure.
+      }
+    }
+  }
+}
+
+export function activateStage(target, stage, previous, old, move) {
   if (old) {
     try {
       move(target, previous);
@@ -45,15 +187,27 @@ function activateStage(target, stage, previous, old, move) {
           !stage || !fs.lstatSync(stage).isDirectory()) throw err;
       // A running host can pin both the plugin and server directories as working directories.
       fs.mkdirSync(previous);
-      const installed = new Set(fs.readdirSync(target));
-      const staged = new Set(fs.readdirSync(stage));
-      const entries = new Set([...staged, ...installed]);
-      if (entries.delete('plugin.json')) entries.add('plugin.json');
-      for (const name of entries) {
-        const dest = path.join(target, name);
-        const replacement = staged.has(name) ? path.join(stage, name) : null;
-        const original = installed.has(name) ? fs.lstatSync(dest) : null;
-        activateStage(dest, replacement, path.join(previous, name), original, move);
+      const installedByLower = new Map(fs.readdirSync(target).map((name) => [name.toLowerCase(), name]));
+      const stagedByLower = new Map(fs.readdirSync(stage).map((name) => [name.toLowerCase(), name]));
+      const lowerKeys = new Set([...stagedByLower.keys(), ...installedByLower.keys()]);
+      if (lowerKeys.delete('plugin.json')) lowerKeys.add('plugin.json');
+      for (const lower of lowerKeys) {
+        const oldName = installedByLower.get(lower) || null;
+        const newName = stagedByLower.get(lower) || null;
+        if (oldName && newName && oldName !== newName) {
+          // Case-only rename on NTFS: move old casing out to previous first, then move new casing in.
+          const oldPath = path.join(target, oldName);
+          const newPath = path.join(target, newName);
+          const origStat = fs.lstatSync(oldPath);
+          activateStage(oldPath, null, path.join(previous, oldName), origStat, move);
+          activateStage(newPath, path.join(stage, newName), path.join(previous, newName), null, move);
+        } else {
+          const name = newName || oldName;
+          const dest = path.join(target, name);
+          const replacement = newName ? path.join(stage, newName) : null;
+          const original = oldName ? fs.lstatSync(dest) : null;
+          activateStage(dest, replacement, path.join(previous, name), original, move);
+        }
       }
       process.stdout.write(`[OK] Updated entries in locked directory ${target}\n`);
       return;
@@ -62,7 +216,7 @@ function activateStage(target, stage, previous, old, move) {
   if (stage) move(stage, target);
 }
 
-function installRuntime(destDir, pluginName, skipPs, skipBuildCheck = false) {
+function installRuntime(destDir, pluginName, skipPs, skipBuildCheck = false, { skipSmoke = false, move: customMove = null } = {}) {
   const parent = path.dirname(destDir);
   fs.mkdirSync(parent, { recursive: true });
   const target = path.join(fs.realpathSync(parent), path.basename(destDir));
@@ -85,21 +239,20 @@ function installRuntime(destDir, pluginName, skipPs, skipBuildCheck = false) {
 
   // One transaction per destination. Keep the original reachable if rollback itself fails.
   const transaction = path.join(path.dirname(target), '.' + path.basename(target) + '.deploy');
-  try {
-    fs.mkdirSync(transaction);
-  } catch (err) {
-    if (err.code === 'EEXIST') throw new Error(`Deployment in progress or interrupted; inspect ${transaction} before retrying`);
-    throw err;
-  }
+  const lockFile = path.join(transaction, '.lock.json');
+  const startedAt = new Date().toISOString();
+  acquireTransactionDir(transaction, lockFile);
   const stage = path.join(transaction, 'new');
   const previous = path.join(transaction, 'previous');
   const moves = [];
+  const renameEntry = typeof customMove === 'function' ? customMove : renameWithRetry;
   function move(from, to) {
-    renameWithRetry(from, to);
+    renameEntry(from, to);
     moves.push({ from, to });
   }
   let keepBackup = false;
   try {
+    writeDeployLock(lockFile, 'staging', startedAt);
     fs.mkdirSync(stage);
     for (const rel of RUNTIME_ENTRIES) {
       fs.cpSync(path.join(PLUGIN_ROOT, rel), path.join(stage, rel), { recursive: true });
@@ -107,9 +260,14 @@ function installRuntime(destDir, pluginName, skipPs, skipBuildCheck = false) {
     fs.accessSync(path.join(stage, 'server', 'index.mjs'));
     const report = runDoctor({ strict: true, skipPs, skipBuildCheck, destDirOverride: stage });
     if (!report.ok) throw new Error(`Staged plugin verification failed: ${report.errors.join('; ')}`);
+    if (!skipSmoke) {
+      smokeTestStagedServer(stage, { dataDir: path.join(transaction, 'smoke-data') });
+    }
 
+    writeDeployLock(lockFile, 'activating', startedAt);
     activateStage(target, stage, previous, old, move);
     if (!diffRuntimeSync(PLUGIN_ROOT, target).inSync) throw new Error('Installed plugin failed hash verification');
+    writeDeployLock(lockFile, 'committed', startedAt);
   } catch (err) {
     const restoreErrors = [];
     for (const { from, to } of moves.reverse()) {
@@ -128,7 +286,7 @@ function installRuntime(destDir, pluginName, skipPs, skipBuildCheck = false) {
   } finally {
     if (!keepBackup) {
       try {
-        fs.rmSync(transaction, { recursive: true, force: true, maxRetries: 3 });
+        removeWithRetry(transaction);
       } catch (err) {
         process.stderr.write(`[WARN] Deployment cleanup pending at ${transaction}: ${err.message}\n`);
       }
@@ -171,7 +329,9 @@ export async function deployPlugin({
   skipBuild = false,
   runTests = false,
   skipPs = null,
+  skipSmoke = false,
   destDirOverride = null,
+  move = null,
 } = {}) {
   const pluginMeta = readPluginMeta();
   const resolvedName = pluginMeta.name || 'win-explorer';
@@ -200,7 +360,14 @@ export async function deployPlugin({
     throw new Error('Invalid plugin directory name');
   }
   const destDir = path.resolve(destDirOverride || getDefaultPluginDir(resolvedName));
-  installRuntime(destDir, pluginMeta.name, typeof skipPs === 'boolean' ? skipPs : runTests, !skipBuild || runTests);
+  const shouldSkipSmoke = Boolean(skipSmoke || typeof move === 'function');
+  installRuntime(
+    destDir,
+    pluginMeta.name,
+    typeof skipPs === 'boolean' ? skipPs : runTests,
+    !skipBuild || runTests,
+    { skipSmoke: shouldSkipSmoke, move }
+  );
 
   process.stdout.write(`[OK] Installed ${resolvedName} v${version} to ${destDir}\n`);
   if (!destDirOverride) {

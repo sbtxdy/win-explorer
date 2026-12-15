@@ -3,7 +3,20 @@ import { win32 as path } from 'node:path';
 import { isRemoteOrNetworkPath } from './fs-browse.mjs';
 import { SYMLINK_TARGET_TIMEOUT_MS, TIMEOUT_SENTINEL, runRemoteIo } from './paths.mjs';
 
+function createOptionalDecoder(label, options) {
+  try {
+    return new TextDecoder(label, options);
+  } catch {
+    return null;
+  }
+}
+
 const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+const UTF8_FATAL_IGNORE_BOM_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const UTF8_LENIENT_DECODER = new TextDecoder('utf-8', { fatal: false });
+const UTF8_LENIENT_IGNORE_BOM_DECODER = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true });
+const GB18030_DECODER = createOptionalDecoder('gb18030');
+const GB18030_IGNORE_BOM_DECODER = createOptionalDecoder('gb18030', { ignoreBOM: true });
 export const BINARY_EXTS = new Set([
   '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.odt', '.ods', '.odp', '.epub', '.mobi', '.chm',
   '.zip', '.7z', '.rar', '.gz', '.tgz', '.bz2', '.xz', '.zst', '.lz4', '.tar', '.cab', '.iso', '.dmg',
@@ -236,46 +249,121 @@ function trimIncompleteTrailingGb18030(slice) {
   return slice;
 }
 
+function countUtf8Signals(text) {
+  let validMultiByte = 0;
+  let replacement = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code === 0xfffd) {
+      replacement += 1;
+      continue;
+    }
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const low = text.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        validMultiByte += 1;
+        i += 1;
+        continue;
+      }
+    }
+    // Count 3-byte+ UTF-8 codepoints (CJK, punctuation, symbols) while excluding
+    // 2-byte U+0080..U+07FF to avoid accidental GBK byte-pair collisions.
+    if (code >= 0x0800) {
+      validMultiByte += 1;
+    }
+  }
+  return { validMultiByte, replacement };
+}
+
+function isLikelyMixedUtf8(lenientText) {
+  const { validMultiByte, replacement } = countUtf8Signals(lenientText);
+  return validMultiByte >= 3 && replacement > 0 && replacement / (validMultiByte + replacement) <= 0.35;
+}
+
+function decodeMixedUtf8ByLine(bytes, offset) {
+  const parts = [];
+  let lineStart = 0;
+  while (lineStart < bytes.length) {
+    const nlIdx = bytes.indexOf(0x0a, lineStart);
+    const lineEnd = nlIdx === -1 ? bytes.length : nlIdx + 1;
+    const lineBytes = bytes.subarray(lineStart, lineEnd);
+    const atFileStart = offset === 0 && lineStart === 0;
+    const fatalDecoder = atFileStart ? UTF8_FATAL_DECODER : UTF8_FATAL_IGNORE_BOM_DECODER;
+    try {
+      parts.push(fatalDecoder.decode(lineBytes));
+    } catch {
+      const lenientDecoder = atFileStart ? UTF8_LENIENT_DECODER : UTF8_LENIENT_IGNORE_BOM_DECODER;
+      const lineLenient = lenientDecoder.decode(lineBytes);
+      const lineSig = countUtf8Signals(lineLenient);
+      // Preserve valid UTF-8 CJK on lines with a stray corrupt byte instead of turning the line into GB18030 mojibake.
+      const keepLenientUtf8 =
+        lineSig.validMultiByte >= 2 &&
+        lineSig.replacement > 0 &&
+        lineSig.replacement / (lineSig.validMultiByte + lineSig.replacement) <= 0.25;
+      if (keepLenientUtf8) {
+        parts.push(lineLenient);
+      } else {
+        const gbDecoder = atFileStart ? GB18030_DECODER : GB18030_IGNORE_BOM_DECODER;
+        parts.push(gbDecoder ? gbDecoder.decode(lineBytes) : lineLenient);
+      }
+    }
+    lineStart = lineEnd;
+  }
+  return parts.join('');
+}
+
 export function decodeTextChunk(
   slice,
   encoding,
   offset = 0,
   more = false,
-  { trimCr = true, maxBinaryCheckBytes = slice.length } = {}
+  { trimCr = true, maxBinaryCheckBytes = Math.min(slice.length, 8192) } = {}
 ) {
   if (encoding === 'utf-16le' || encoding === 'utf-16be') {
     return decodeUtf16Chunk(slice, encoding, offset, more && trimCr);
   }
   if (looksBinaryBuffer(slice, maxBinaryCheckBytes)) return null;
   const maybeTrimCr = (bytes) => (more && trimCr && bytes.at(-1) === 13 ? bytes.subarray(0, -1) : bytes);
-  const decoderOpts = { ignoreBOM: offset !== 0 };
+  const fatalUtf8 = offset === 0 ? UTF8_FATAL_DECODER : UTF8_FATAL_IGNORE_BOM_DECODER;
+  const lenientUtf8 = offset === 0 ? UTF8_LENIENT_DECODER : UTF8_LENIENT_IGNORE_BOM_DECODER;
+  const gb18030 = offset === 0 ? GB18030_DECODER : GB18030_IGNORE_BOM_DECODER;
   const hasUtf8Bom =
     encoding === 'utf-8-bom' ||
     (offset === 0 && slice.length >= 3 && slice[0] === 0xef && slice[1] === 0xbb && slice[2] === 0xbf);
   if (encoding !== 'gb18030') {
     const bytes = maybeTrimCr(more ? trimIncompleteTrailingUtf8(slice) : slice);
     try {
-      const decoder = offset === 0 ? UTF8_FATAL_DECODER : new TextDecoder('utf-8', { fatal: true, ...decoderOpts });
       return {
         encoding: hasUtf8Bom ? 'utf-8-bom' : 'utf-8',
         consumed: bytes.length,
-        text: decoder.decode(bytes),
+        text: fatalUtf8.decode(bytes),
       };
     } catch {
       if (hasUtf8Bom) {
         return {
           encoding: 'utf-8-bom',
           consumed: bytes.length,
-          text: new TextDecoder('utf-8', { fatal: false, ...decoderOpts }).decode(bytes),
+          text: lenientUtf8.decode(bytes),
+        };
+      }
+      const lenientText = lenientUtf8.decode(bytes);
+      if (isLikelyMixedUtf8(lenientText)) {
+        return {
+          encoding: 'utf-8',
+          consumed: bytes.length,
+          text: decodeMixedUtf8ByLine(bytes, offset),
         };
       }
       // A file whose first segment is ASCII can still turn out to be GB18030.
     }
   }
   const bytes = maybeTrimCr(more ? trimIncompleteTrailingGb18030(slice) : slice);
-  try {
-    return { encoding: 'gb18030', consumed: bytes.length, text: new TextDecoder('gb18030', decoderOpts).decode(bytes) };
-  } catch {
-    return { encoding: 'utf-8', consumed: bytes.length, text: bytes.toString('utf8') };
+  if (gb18030) {
+    try {
+      return { encoding: 'gb18030', consumed: bytes.length, text: gb18030.decode(bytes) };
+    } catch {
+      // Fall through to UTF-8 fallback.
+    }
   }
+  return { encoding: 'utf-8', consumed: bytes.length, text: bytes.toString('utf8') };
 }

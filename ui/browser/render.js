@@ -625,12 +625,15 @@ function renderQuickLookBody(preview, item, seq) {
 
   el.qlBody.replaceChildren();
   cleanupQuickLookZoomPan();
+  let mountedImg = null;
   if (preview.kind === 'image' && preview.dataUrl) {
-    activeQuickLookZoomPan = mountZoomableImage(el.qlBody, {
+    const mounted = mountZoomableImage(el.qlBody, {
       src: preview.dataUrl,
       alt: meta.name || '图片预览',
       wrapClass: 'ql-img-wrap ql-content-enter',
-    }).controller;
+    });
+    activeQuickLookZoomPan = mounted.controller;
+    mountedImg = mounted.img;
   } else if (preview.kind === 'text') {
     renderQuickLookText(el.qlBody, preview, item, seq);
   } else {
@@ -644,6 +647,22 @@ function renderQuickLookBody(preview, item, seq) {
 
   const extraParts = preview.width && preview.height ? [`${preview.width}×${preview.height}`] : [];
   renderQuickLookMeta(meta, extraParts);
+  if (mountedImg && (preview.width == null || preview.height == null)) {
+    const applyNaturalDimensions = () => {
+      if (seq !== quickLookReqSeq || state.quickLookItem !== item || !el.quickLookDialog.open) return;
+      if (mountedImg.isConnected === false) return;
+      const w = Number(mountedImg.naturalWidth);
+      const h = Number(mountedImg.naturalHeight);
+      if (w > 0 && h > 0) {
+        renderQuickLookMeta(meta, [`${w}×${h}`]);
+      }
+    };
+    if (mountedImg.complete && mountedImg.naturalWidth > 0 && mountedImg.naturalHeight > 0) {
+      applyNaturalDimensions();
+    } else {
+      mountedImg.addEventListener('load', applyNaturalDimensions, { once: true });
+    }
+  }
   consumeQuickLookDirEnter();
 }
 

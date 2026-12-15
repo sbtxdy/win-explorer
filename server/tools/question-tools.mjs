@@ -372,13 +372,20 @@ async function handleGetImagePreview(args, { shell } = {}) {
   };
 }
 
-async function handlePickLocalFiles(args, { shell } = {}) {
+async function handlePickLocalFiles(args, { shell, signal } = {}) {
   if (!shell || typeof shell.pickLocalFiles !== 'function') {
     return errorResult('当前环境不支持原生文件选择弹窗');
   }
   const res = await shell.pickLocalFiles({
     multiple: args.multiple !== false,
+    ...(signal ? { signal } : {}),
   });
+  if (signal?.aborted) {
+    return {
+      content: [{ type: 'text', text: '已取消文件选择' }],
+      structuredContent: { cancelled: true, items: [] },
+    };
+  }
   const rawPaths = !res?.cancelled && Array.isArray(res?.paths) ? res.paths : [];
   if (res?.cancelled || rawPaths.length === 0) {
     return {
@@ -442,6 +449,7 @@ export const QUESTION_TOOLS = [
                       value: { type: 'string' },
                       label: { type: 'string' },
                       hint: { type: 'string' },
+                      recommended: { type: 'boolean', description: '设为推荐项' },
                     },
                     required: ['label'],
                   },
@@ -464,6 +472,7 @@ export const QUESTION_TOOLS = [
               type: 'object',
               properties: {
                 path: { type: 'string' },
+                line: { type: 'integer', description: '起始行号' },
                 note: { type: 'string' },
               },
               required: ['path'],

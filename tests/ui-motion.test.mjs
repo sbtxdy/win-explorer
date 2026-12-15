@@ -778,3 +778,29 @@ test('CSS regression guards preserve reduced-motion, exit fade, segmented grid, 
   assert.match(browserCss, /@starting-style\s*\{[\s\S]*\.toast:is\(:popover-open,\s*\.show\)/);
   assert.match(browserCss, /\.toast\s*\{[^}]*translate:\s*-50%\s+0;/, '.toast must decouple horizontal centering via standalone translate so FLIP transform never jumps');
 });
+
+test('Liquid Glass SVG refraction engine is removed while pure CSS glass tokens remain intact', () => {
+  const { dom, motion } = loadMotionModule();
+  assert.equal(motion.initLiquidGlass, undefined);
+  assert.equal(motion.registerLiquidGlass, undefined);
+  assert.equal(dom.document.querySelector('svg[data-win-liquid-glass="1"]'), null);
+
+  const vp = dom.document.createElement('div');
+  vp.clientWidth = 400;
+  vp.clientHeight = 300;
+  vp.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 300 });
+  const img = dom.document.createElement('img');
+  vp.appendChild(img);
+  const ctrl = motion.attachZoomPanSurface(vp, img, { showHud: true });
+  const hud = vp.querySelector('.zoom-hud');
+  assert.ok(hud);
+  assert.equal(hud.dataset.liquidGlass, undefined);
+  ctrl.destroy();
+
+  const themeCss = fs.readFileSync(path.join(ROOT, 'ui/shared/theme.css'), 'utf8');
+  assert.equal(themeCss.includes('url("#win-liquid-glass")'), false, 'theme.css must not reference SVG displacement filter');
+  assert.equal(themeCss.includes('data-glass-refract'), false, 'theme.css must not keep dead refraction selectors');
+  assert.match(themeCss, /--glass-blur\s*:/);
+  assert.match(themeCss, /--glass-specular-rim\s*:/);
+  assert.match(themeCss, /backdrop-filter:\s*var\(--glass-blur\)/);
+});

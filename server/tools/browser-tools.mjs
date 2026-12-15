@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import { win32 as path } from 'node:path';
 import { readQuickLookPreview, validateWindowsEntryName } from '../file-preview.mjs';
 import { MAX_PDF_RENDER_BYTES, inspectPdfFile } from '../pdf-inspect.mjs';
@@ -285,12 +286,14 @@ export async function handleUpdateBrowserPrefs(args, { stateStore, shell, browse
 }
 
 async function writeNewEntryWithTimeout({ checkPath, ioPath, ioTimeoutMs, write, timeoutText, existsText, failPrefix }) {
-  if (checkPath) {
-    const existsRes = await runRemoteIo(checkPath, ioTimeoutMs, () => pathExistsAsync(checkPath));
-    if (existsRes === TIMEOUT_SENTINEL) return errorResult(timeoutText);
-    if (existsRes) return errorResult(existsText);
-  }
   try {
+    if (checkPath) {
+      const existsRes = await runRemoteIo(checkPath, ioTimeoutMs, () =>
+        pathExistsAsync(checkPath, { throwOnAccessError: true })
+      );
+      if (existsRes === TIMEOUT_SENTINEL) return errorResult(timeoutText);
+      if (existsRes) return errorResult(existsText);
+    }
     const res = await runRemoteIo(ioPath, ioTimeoutMs, write);
     if (res === TIMEOUT_SENTINEL) return errorResult(timeoutText);
   } catch (err) {
@@ -355,6 +358,30 @@ async function handleRenameEntry(args, { shell, remoteTimeoutMs = REMOTE_ACTION_
   }
   const ioTimeoutMs = getRemoteProbeTimeoutMs(check.targetPath, initialDrives, remoteTimeoutMs);
   const caseOnlyChange = samePath(check.targetPath, nextPath);
+  if (caseOnlyChange) {
+    const sourceName = path.basename(check.targetPath);
+    let siblingNames;
+    try {
+      siblingNames = await runRemoteIo(parentDir, ioTimeoutMs, () => fs.promises.readdir(parentDir));
+    } catch (err) {
+      return errorResult(`重命名失败：${formatFsError(err)}`);
+    }
+    if (siblingNames === TIMEOUT_SENTINEL) {
+      return errorResult(`重命名超时（网络路径暂不可达）：${nameCheck.name}`);
+    }
+    if (Array.isArray(siblingNames)) {
+      const hasExactTarget = siblingNames.some(
+        (entryName) => entryName === nameCheck.name && entryName !== sourceName
+      );
+      const hasExactSource = siblingNames.includes(sourceName);
+      const matchingCaseInsensitive = siblingNames.filter(
+        (entryName) => entryName.toLowerCase() === nameCheck.name.toLowerCase()
+      );
+      if (hasExactTarget && (hasExactSource || matchingCaseInsensitive.length > 1)) {
+        return errorResult(`目标名称已存在：${nameCheck.name}`);
+      }
+    }
+  }
   const writeError = await writeNewEntryWithTimeout({
     checkPath: caseOnlyChange ? null : nextPath,
     ioPath: check.targetPath,
@@ -371,6 +398,26 @@ async function handleRenameEntry(args, { shell, remoteTimeoutMs = REMOTE_ACTION_
   };
 }
 
+const MAX_TRASH_BATCH = 200;
+
+function getProtectedTrashRoots() {
+  const home = os.homedir();
+  const sysDrive = (process.env.SystemDrive || 'C:').replace(/[\\/]+$/, '');
+  const candidates = [
+    home,
+    home ? path.join(home, '.gemini') : '',
+    process.env.SystemRoot || `${sysDrive}\\Windows`,
+    process.env.ProgramFiles || `${sysDrive}\\Program Files`,
+    process.env['ProgramFiles(x86)'] || `${sysDrive}\\Program Files (x86)`,
+    process.env.ProgramData || `${sysDrive}\\ProgramData`,
+  ];
+  return candidates.map((p) => normalizePathValue(p)).filter(Boolean);
+}
+
+function isProtectedTrashRoot(targetPath, protectedRoots) {
+  return protectedRoots.some((rootPath) => samePath(targetPath, rootPath));
+}
+
 function getUnsupportedRecycleReason(targetPath, knownDrives = []) {
   if (isRemoteOrNetworkPath(targetPath, knownDrives)) {
     return `网络路径不支持安全移入回收站（为防止永久删除已拦截）：${targetPath}`;
@@ -384,9 +431,16 @@ function getUnsupportedRecycleReason(targetPath, knownDrives = []) {
 
 async function handleTrashEntries(args, { shell }) {
   const rawCandidates = collectRawInputPaths(args);
+  if (rawCandidates.length > MAX_TRASH_BATCH) {
+    return errorResult(`单次移入回收站最多支持 ${MAX_TRASH_BATCH} 项，请分批操作`);
+  }
+  const protectedRoots = getProtectedTrashRoots();
   const knownDrives = await resolveDrivesForPaths(rawCandidates, shell);
   for (const raw of rawCandidates) {
     const parsed = parsePathReferenceLexical(raw).literal || raw;
+    if (isProtectedTrashRoot(parsed, protectedRoots)) {
+      return errorResult(`拒绝将受保护的系统或用户根目录移入回收站：${parsed}`);
+    }
     const blocked = getUnsupportedRecycleReason(parsed, knownDrives);
     if (blocked) {
       return errorResult(blocked);
@@ -397,6 +451,9 @@ async function handleTrashEntries(args, { shell }) {
   for (const p of check.paths) {
     if (isFsRoot(p)) {
       return errorResult(`拒绝将磁盘根目录移入回收站：${p}`);
+    }
+    if (isProtectedTrashRoot(p, protectedRoots)) {
+      return errorResult(`拒绝将受保护的系统或用户根目录移入回收站：${p}`);
     }
     const blocked = getUnsupportedRecycleReason(p, knownDrives);
     if (blocked) {
@@ -761,6 +818,12 @@ export const BROWSER_TOOLS = [
             description: '可选：视图模式（directory 目录浏览，artifacts 最近产出）',
           },
         },
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
       },
       _meta: {
         ui: { resourceUri: APP_URI },

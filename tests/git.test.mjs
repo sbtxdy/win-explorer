@@ -498,3 +498,306 @@ test('git handles real merge conflicts (@@@ combined diff), Chinese/bracket file
   assert.equal(overflowDiff.sections[1].truncated, true);
   assert.deepEqual(overflowDiff.sections[1].hunks, []);
 });
+
+test('parseUnifiedDiff preserves combined diff prefixes/oldNo and empty context lines, and parsePorcelainV2 drops truncated tails', () => {
+  // 1. Standard unified diff with bare empty line "" inside hunk must not truncate following lines.
+  const unifiedWithBlank = [
+    'diff --git a/a.txt b/a.txt',
+    '--- a/a.txt',
+    '+++ b/a.txt',
+    '@@ -1,4 +1,4 @@',
+    ' line1',
+    '',
+    '-old3',
+    '+new3',
+    ' line4',
+    '',
+  ].join('\n');
+  const unified = parseUnifiedDiff(unifiedWithBlank);
+  assert.equal(unified.hunks.length, 1);
+  assert.deepEqual(
+    unified.hunks[0].lines.map((l) => [l.t, l.o ?? null, l.n ?? null, l.s]),
+    [
+      [' ', 1, 1, 'line1'],
+      [' ', 2, 2, ''],
+      ['-', 3, null, 'old3'],
+      ['+', null, 3, 'new3'],
+      [' ', 4, 4, 'line4'],
+    ]
+  );
+
+  // 2. Combined diff (@@@, width=2): preserve full column prefix `p`, do not increment oldNo on parent-2 delete ` -`,
+  //    advance oldNo on parent-1 kept line ` +`, and keep parsing across empty context lines `""`.
+  const combinedText = [
+    'diff --cc f.txt',
+    '@@@ -1,5 -1,5 +1,6 @@@',
+    '  ctx1',
+    '',
+    '- delP1',
+    ' -delP2',
+    '--delBoth',
+    ' +fromP1',
+    '+ fromP2',
+    '++marker',
+    '  after',
+    '',
+  ].join('\n');
+  const combined = parseUnifiedDiff(combinedText);
+  assert.equal(combined.hunks.length, 1);
+  assert.deepEqual(
+    combined.hunks[0].lines.map((l) => [l.t, l.p, l.o ?? null, l.n ?? null, l.s]),
+    [
+      [' ', '  ', 1, 1, 'ctx1'],
+      [' ', '  ', 2, 2, ''],
+      ['-', '- ', 3, null, 'delP1'],
+      ['-', ' -', null, null, 'delP2'],
+      ['-', '--', 4, null, 'delBoth'],
+      ['+', ' +', 5, 3, 'fromP1'],
+      ['+', '+ ', null, 4, 'fromP2'],
+      ['+', '++', null, 5, 'marker'],
+      [' ', '  ', 6, 6, 'after'],
+    ]
+  );
+
+  // 3. Truncated porcelain v2 and numstat -z outputs discard incomplete trailing records and incomplete rename pairs.
+  const truncStatus = parsePorcelainV2(
+    ['# branch.head main', '1 .M N... 100644 100644 100644 a b ok.js', '? partial-no-nul'].join('\0'),
+    { truncated: true }
+  );
+  assert.equal(truncStatus.branch, 'main');
+  assert.deepEqual(truncStatus.entries.map((e) => e.rel), ['ok.js']);
+
+  const truncRenamePair = parsePorcelainV2(
+    ['1 .M N... 100644 100644 100644 a b ok.js', '2 R. N... 100644 100644 100644 a b R100 new.js', ''].join('\0'),
+    { truncated: true }
+  );
+  assert.deepEqual(truncRenamePair.entries.map((e) => e.rel), ['ok.js']);
+
+  const truncNumstat = parseNumstat(['3\t1\tok.js', '5\t2\tpartial'].join('\0'), { truncated: true });
+  assert.deepEqual(truncNumstat.get('ok.js'), { added: 3, deleted: 1, binary: false });
+  assert.equal(truncNumstat.has('partial'), false);
+});
+
+test('git handles truncated UTF-8 Chinese diffs without mojibake, UTF-16 untracked files, Chinese LANG binary diffs, and ..env root files', {
+  skip: !hasGit && 'git not installed',
+}, async (t) => {
+  const dir = useTempDir(t, 'win-explorer-git-wp3-');
+  const git = createTestRepo(dir);
+
+  // 1. Root-level ..env / ..notes.md filenames must not be rejected by toRel.
+  const dotDotEnv = path.join(dir, '..env');
+  const dotDotNotes = path.join(dir, '..notes.md');
+  const cleanFile = path.join(dir, 'clean.txt');
+  const cnBinFile = path.join(dir, '图片测试.bin');
+  const trackedBigFile = path.join(dir, 'big-cn-tracked.txt');
+  fs.writeFileSync(dotDotEnv, 'API=1\n', 'utf8');
+  fs.writeFileSync(cleanFile, 'same\n', 'utf8');
+  fs.writeFileSync(cnBinFile, Buffer.from([0x00, 0x01, 0x02, 0x03]));
+  fs.writeFileSync(trackedBigFile, '标题\n', 'utf8');
+  git('add', '.');
+  git('commit', '-qm', 'init');
+
+  fs.writeFileSync(dotDotEnv, 'API=2\n', 'utf8');
+  fs.writeFileSync(dotDotNotes, 'note1\nnote2\n', 'utf8');
+
+  const dotEnvList = await listGitChanges(dotDotEnv);
+  assert.equal(dotEnvList.items.length, 1);
+  assert.equal(dotEnvList.items[0].git.rel, '..env');
+
+  const dotEnvDiff = await readGitDiff({ path: dotDotEnv });
+  assert.equal(dotEnvDiff.rel, '..env');
+  assert.equal(dotEnvDiff.clean, false);
+  assert.ok(dotEnvDiff.sections[0].hunks[0].lines.some((l) => l.t === '+' && l.s === 'API=2'));
+
+  const dotAnnotated = await annotateItemsWithGit([{ path: dotDotEnv }, { path: dotDotNotes }]);
+  assert.equal(dotAnnotated[0].git?.rel, '..env');
+  assert.equal(dotAnnotated[1].git?.rel, '..notes.md');
+  assert.equal(dotAnnotated[1].git?.added, 2);
+
+  // 2. readGitDiff must not blind-fallback to changes[0] when target path is clean but oldPath is modified.
+  const cleanWithModifiedOld = await readGitDiff({ path: cleanFile, oldPath: dotDotEnv });
+  assert.equal(cleanWithModifiedOld.clean, true);
+  assert.deepEqual(cleanWithModifiedOld.sections, []);
+
+  // 3. UTF-16LE & UTF-16BE untracked files must be decoded as text (line counts + diff), while real binary stays binary.
+  const utf16LePath = path.join(dir, 'utf16le.txt');
+  const utf16BePath = path.join(dir, 'utf16be.txt');
+  const realBinUntracked = path.join(dir, 'raw.bin');
+  fs.writeFileSync(
+    utf16LePath,
+    Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('第一行\r\n第二行\r\n第三行\r\n', 'utf16le')])
+  );
+  const beBody = Buffer.from('甲行\n乙行\n', 'utf16le').swap16();
+  fs.writeFileSync(utf16BePath, Buffer.concat([Buffer.from([0xfe, 0xff]), beBody]));
+  fs.writeFileSync(realBinUntracked, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02]));
+
+  const utf16List = await listGitChanges(dir);
+  const byRel = Object.fromEntries(utf16List.items.map((it) => [it.git.rel, it]));
+  assert.equal(byRel['utf16le.txt'].git.binary, undefined);
+  assert.equal(byRel['utf16le.txt'].git.added, 3);
+  assert.equal(byRel['utf16be.txt'].git.binary, undefined);
+  assert.equal(byRel['utf16be.txt'].git.added, 2);
+  assert.equal(byRel['raw.bin'].git.binary, true);
+
+  const utf16LeDiff = await readGitDiff({ path: utf16LePath });
+  assert.equal(utf16LeDiff.sections[0].binary, false);
+  assert.deepEqual(utf16LeDiff.sections[0].hunks[0].lines.map((l) => l.s), ['第一行', '第二行', '第三行']);
+
+  const utf16BeDiff = await readGitDiff({ path: utf16BePath });
+  assert.equal(utf16BeDiff.sections[0].binary, false);
+  assert.deepEqual(utf16BeDiff.sections[0].hunks[0].lines.map((l) => l.s), ['甲行', '乙行']);
+
+  const rawBinDiff = await readGitDiff({ path: realBinUntracked });
+  assert.equal(rawBinDiff.sections[0].binary, true);
+
+  // 4. Truncated 1 MiB UTF-8 Chinese untracked file (cut mid-3-byte char) must stay valid UTF-8, not GB18030 mojibake.
+  const untrackedBigPath = path.join(dir, 'big-cn-untracked.txt');
+  const untrackedPrefix = Buffer.from('首行中文校验!\n', 'utf8'); // 20 bytes -> (1 MiB - 20) % 3 === 2, cutting mid-'中'
+  const untrackedRepeat = Buffer.from('中'.repeat(350000), 'utf8');
+  const untrackedBuf = Buffer.concat([untrackedPrefix, untrackedRepeat]);
+  assert.equal(untrackedBuf[1024 * 1024] & 0xc0, 0x80, '1 MiB cut must split a multi-byte UTF-8 char');
+  fs.writeFileSync(untrackedBigPath, untrackedBuf);
+
+  const bigUntrackedDiff = await readGitDiff({ path: untrackedBigPath });
+  assert.equal(bigUntrackedDiff.sections[0].binary, false);
+  assert.equal(bigUntrackedDiff.sections[0].truncated, true);
+  assert.equal(bigUntrackedDiff.sections[0].hunks[0].lines[0].s, '首行中文校验!');
+  assert.ok(bigUntrackedDiff.sections[0].hunks[0].lines[1].s.startsWith('中'.repeat(100)));
+
+  // 5. Truncated 2 MiB UTF-8 Chinese tracked git diff (cut mid-3-byte char) must stay valid UTF-8.
+  const payloadTail = '中'.repeat(720000); // > 2 MiB
+  let splitMidChar = false;
+  for (let pad = 0; pad < 3; pad += 1) {
+    fs.writeFileSync(trackedBigFile, `标题\n中文头部校验${'x'.repeat(pad)}\n${payloadTail}\n`, 'utf8');
+    const rawDiffBuf = execFileSync(
+      'git',
+      ['-c', 'core.quotepath=false', '-c', 'color.ui=false', 'diff', '--no-color', '--no-ext-diff', '-M', '-U3', '--', 'big-cn-tracked.txt'],
+      { cwd: dir, stdio: 'pipe', windowsHide: true, maxBuffer: 4 * 1024 * 1024 }
+    );
+    if (rawDiffBuf.length > 2 * 1024 * 1024 && (rawDiffBuf[2 * 1024 * 1024] & 0xc0) === 0x80) {
+      splitMidChar = true;
+      break;
+    }
+  }
+  assert.equal(splitMidChar, true, '2 MiB diff cut must split a multi-byte UTF-8 char');
+  const bigTrackedDiff = await readGitDiff({ path: trackedBigFile });
+  assert.equal(bigTrackedDiff.sections[0].binary, false);
+  assert.equal(bigTrackedDiff.sections[0].truncated, true);
+  const trackedLines = bigTrackedDiff.sections[0].hunks[0].lines.map((l) => l.s);
+  assert.ok(trackedLines.some((s) => s.startsWith('中文头部校验')), 'tracked diff must decode as UTF-8, not GB18030');
+  assert.ok(trackedLines.some((s) => s.startsWith('中'.repeat(100))));
+
+  // 6. Chinese LANG/LANGUAGE env vars must not break binary diff detection or Chinese filenames.
+  fs.writeFileSync(cnBinFile, Buffer.from([0x00, 0x01, 0x02, 0x04, 0x05]));
+  const prevLang = process.env.LANG;
+  const prevLanguage = process.env.LANGUAGE;
+  process.env.LANG = 'zh_CN.UTF-8';
+  process.env.LANGUAGE = 'zh_CN';
+  try {
+    const cnBinList = await listGitChanges(cnBinFile);
+    assert.equal(cnBinList.items.length, 1);
+    assert.equal(cnBinList.items[0].name, '图片测试.bin');
+    assert.equal(cnBinList.items[0].git.binary, true);
+
+    const cnBinDiff = await readGitDiff({ path: cnBinFile });
+    assert.equal(cnBinDiff.clean, false);
+    assert.equal(cnBinDiff.sections.length, 1);
+    assert.equal(cnBinDiff.sections[0].binary, true);
+  } finally {
+    if (prevLang === undefined) delete process.env.LANG;
+    else process.env.LANG = prevLang;
+    if (prevLanguage === undefined) delete process.env.LANGUAGE;
+    else process.env.LANGUAGE = prevLanguage;
+  }
+});
+
+test('git prioritizes conflicts before 200-item cap, counts untracked lines only for displayed entries, and supports single-file git cards & branch refresh', {
+  skip: !hasGit && 'git not installed',
+}, async (t) => {
+  const dir = useTempDir(t, 'win-explorer-git-priority-');
+  const git = createTestRepo(dir);
+  const conflictFile = path.join(dir, 'zzz-conflict.txt');
+  const siblingFile = path.join(dir, 'other.txt');
+  fs.writeFileSync(conflictFile, 'base\n', 'utf8');
+  fs.writeFileSync(siblingFile, 'seed\n', 'utf8');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+
+  git('checkout', '-qb', 'feat');
+  fs.writeFileSync(conflictFile, 'feat-side\n', 'utf8');
+  git('commit', '-aqm', 'feat');
+
+  git('checkout', '-q', '-');
+  fs.writeFileSync(conflictFile, 'main-side\n', 'utf8');
+  git('commit', '-aqm', 'main');
+
+  let mergeFailed = false;
+  try {
+    git('merge', 'feat');
+  } catch {
+    mergeFailed = true;
+  }
+  assert.equal(mergeFailed, true);
+
+  // Add 205 untracked files alphabetically before zzz-conflict.txt.
+  for (let i = 0; i < 205; i += 1) {
+    fs.writeFileSync(path.join(dir, `a-${String(i).padStart(3, '0')}.txt`), `line-${i}\n`, 'utf8');
+  }
+
+  const origReadFile = fsPromises.readFile;
+  const readTargets = [];
+  const readMock = t.mock.method(fsPromises, 'readFile', (p, ...rest) => {
+    readTargets.push(String(p));
+    return origReadFile.call(fsPromises, p, ...rest);
+  });
+
+  const listed = await listGitChanges(dir);
+  readMock.mock.restore();
+
+  assert.equal(listed.totalCount, 206);
+  assert.equal(listed.items.length, 200);
+  assert.equal(listed.omittedCount, 6);
+  assert.equal(listed.items[0].git.rel, 'zzz-conflict.txt');
+  assert.equal(listed.items[0].status.key, 'conflict');
+  assert.equal(listed.items[1].git.added, 1);
+  // Untracked line counting must only read the 199 displayed untracked files, never all 205.
+  assert.equal(readTargets.length, 199);
+
+  // annotateItemsWithGit still counts lines only for matched untracked entries.
+  const annTargets = [];
+  const annReadMock = t.mock.method(fsPromises, 'readFile', (p, ...rest) => {
+    annTargets.push(String(p));
+    return origReadFile.call(fsPromises, p, ...rest);
+  });
+  const targetA = path.join(dir, 'a-000.txt');
+  const targetB = path.join(dir, 'a-204.txt');
+  const annotated = await annotateItemsWithGit([{ path: targetA }, { path: targetB }]);
+  annReadMock.mock.restore();
+  assert.equal(annotated[0].git?.added, 1);
+  assert.equal(annotated[1].git?.added, 1);
+  assert.equal(annTargets.length, 2);
+
+  // Resolve conflict so we can test single-file buildInlineItems({ git: singleFile }) + recentDirs + branch refresh.
+  git('merge', '--abort');
+  fs.writeFileSync(siblingFile, 'changed-sibling\n', 'utf8');
+  const recordedDirs = [];
+  const fakeStore = {
+    getState: () => ({ diffWrap: true }),
+    recordRecentDir: async (d) => { recordedDirs.push(d); },
+  };
+  const singleFileCard = await buildInlineItems({ git: siblingFile }, fakeStore);
+  assert.equal(singleFileCard.sourceMode, 'git');
+  assert.equal(singleFileCard.items.length, 1);
+  assert.equal(singleFileCard.items[0].git.rel, 'other.txt');
+  assert.equal(singleFileCard.git.scope.toLowerCase(), siblingFile.toLowerCase());
+  assert.equal(recordedDirs.length, 1);
+  assert.equal(recordedDirs[0].toLowerCase(), dir.toLowerCase());
+
+  // refresh_inline_files(mode: 'git') returns updated git.branch after branch switch.
+  const handler = createToolHandler({ stateStore: fakeStore });
+  git('checkout', '-qb', 'branch-refresh-test');
+  const refreshed = await handler('refresh_inline_files', { mode: 'git', git: siblingFile });
+  assert.equal(refreshed.structuredContent.mode, 'git');
+  assert.equal(refreshed.structuredContent.git.branch, 'branch-refresh-test');
+  assert.equal(refreshed.structuredContent.items.length, 1);
+});

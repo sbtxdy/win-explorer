@@ -332,6 +332,16 @@
   font-weight: var(--fw-medium);
 }
 
+.file-chip-loc {
+  flex-shrink: 0;
+  font-family: var(--font-mono-ui);
+  font-size: var(--fs-caption);
+  letter-spacing: var(--ls-caption);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
 .file-chip-note {
   flex: 0 1 auto;
   min-width: 0;
@@ -951,7 +961,8 @@
 }
 
 .qcard[data-height-constrained] .q-body {
-  min-height: min(88px, 28vh);
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 @container question-card (max-width: 420px) {
@@ -1129,6 +1140,8 @@
 /* Image Lightbox Dialog */
 .img-lightbox {
   width: min(640px, calc(100vw - var(--space-6)));
+  max-height: calc(100vh - var(--space-6));
+  flex-direction: column;
 }
 
 .img-lightbox-head {
@@ -1152,6 +1165,8 @@
 
 .img-lightbox-body {
   position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1162,8 +1177,10 @@
 }
 
 .img-lightbox-img {
+  flex: 0 1 auto;
+  min-height: 0;
   max-width: 100%;
-  max-height: max(48px, calc(100vh - 130px));
+  max-height: 100%;
   object-fit: contain;
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-sm);
@@ -1171,6 +1188,7 @@
 }
 
 .img-lightbox-loading {
+  flex-shrink: 0;
   font-size: var(--fs-caption);
   letter-spacing: var(--ls-caption);
   color: var(--text-secondary);

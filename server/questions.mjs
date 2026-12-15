@@ -61,10 +61,12 @@ export async function resolveFileListWithMeta(
   }
   const candidates = [];
   for (const entry of rawList) {
-    const rawPath = typeof entry === 'string' ? entry : entry && typeof entry === 'object' ? entry.path : '';
-    const note = entry && typeof entry === 'object' ? entry.note : null;
+    const isObj = entry && typeof entry === 'object';
+    const rawPath = typeof entry === 'string' ? entry : isObj ? entry.path : '';
+    const note = isObj ? entry.note : null;
+    const line = !literalOnly && isObj && Number.isSafeInteger(entry.line) && entry.line > 0 ? entry.line : null;
     if (typeof rawPath !== 'string' || !rawPath.trim()) continue;
-    candidates.push({ rawPath, note });
+    candidates.push({ rawPath, note, line });
   }
   if (candidates.length === 0) {
     return { items: [], truncated: false, omittedCount: 0 };
@@ -79,6 +81,7 @@ export async function resolveFileListWithMeta(
     getRawPath: (candidate) => candidate.rawPath,
     mapItem: (meta, resolvedEntry) => ({
       ...meta,
+      location: resolvedEntry.location || (resolvedEntry.entry.line ? `L${resolvedEntry.entry.line}` : null),
       note: clipText(resolvedEntry.entry.note, 120) || null,
     }),
   });
@@ -93,7 +96,7 @@ export async function resolveFileList(rawList, options = {}) {
 function normalizeOptions(rawOptions, qPath, issues) {
   if (!Array.isArray(rawOptions) || rawOptions.length < 2 || rawOptions.length > MAX_OPTIONS) {
     issues.push(`${qPath}.options: 请提供 2-${MAX_OPTIONS} 个选项`);
-    return [];
+    return { options: [], optionRecommended: [] };
   }
 
   const allocateValue = createUniqueKeyAllocator(rawOptions, 'o', (entry) =>
@@ -103,6 +106,7 @@ function normalizeOptions(rawOptions, qPath, issues) {
   );
 
   const options = [];
+  const optionRecommended = [];
   rawOptions.forEach((entry, idx) => {
     const isObj = entry && typeof entry === 'object' && !Array.isArray(entry);
     const label = clipText(isObj ? entry.label : entry, 100);
@@ -118,21 +122,30 @@ function normalizeOptions(rawOptions, qPath, issues) {
     }
     const hint = clipText(isObj ? entry.hint : '', 160);
     options.push(hint ? { value: val, label, hint } : { value: val, label });
+    if (isObj && entry.recommended === true) {
+      optionRecommended.push(val);
+    }
   });
 
-  return options;
+  return { options, optionRecommended };
 }
 
-function matchRecommended(rawRec, options, type) {
-  if (rawRec === undefined || rawRec === null || rawRec === '') return null;
-  const list = Array.isArray(rawRec) ? rawRec : [rawRec];
+function matchRecommended(rawRec, options, type, optionRecommended = []) {
   const matched = [];
-  for (const item of list) {
-    const needle = clipText(item, 100);
-    if (!needle) continue;
-    const hit = options.find((opt) => opt.value === needle || opt.label === needle);
-    if (hit && !matched.includes(hit.value)) {
-      matched.push(hit.value);
+  if (rawRec !== undefined && rawRec !== null && rawRec !== '') {
+    const list = Array.isArray(rawRec) ? rawRec : [rawRec];
+    for (const item of list) {
+      const needle = clipText(item, 100);
+      if (!needle) continue;
+      const hit = options.find((opt) => opt.value === needle || opt.label === needle);
+      if (hit && !matched.includes(hit.value)) {
+        matched.push(hit.value);
+      }
+    }
+  }
+  for (const val of optionRecommended || []) {
+    if (val && !matched.includes(val)) {
+      matched.push(val);
     }
   }
   if (matched.length === 0) return null;
@@ -211,10 +224,10 @@ export async function normalizeQuestionCardInput(args = {}, { knownDrives = [], 
         issues.push(`${qPath}.options: text 题型不需要 options`);
       }
     } else {
-      const options = normalizeOptions(rawQ.options, qPath, issues);
+      const { options, optionRecommended } = normalizeOptions(rawQ.options, qPath, issues);
       question.options = options;
       question.allowCustom = rawQ.allowCustom !== false;
-      const rec = matchRecommended(rawQ.recommended, options, type);
+      const rec = matchRecommended(rawQ.recommended, options, type, optionRecommended);
       if (rec !== null) question.recommended = rec;
     }
 
@@ -245,6 +258,7 @@ export async function normalizeQuestionCardInput(args = {}, { knownDrives = [], 
       files,
       questions,
       limits: {
+        maxAnswerLen: MAX_ANSWER_LEN,
         maxAttachmentsPerQ: MAX_ATTACHMENTS_PER_Q,
         maxCardAttachments: MAX_CARD_ATTACHMENTS,
       },
@@ -286,7 +300,10 @@ async function normalizeAnswerSet(
   for (const q of card.questions) {
     const raw = inputMap[q.id];
     const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
-    const files = await resolveAttachments(obj && Array.isArray(obj.files) ? obj.files : [], MAX_ATTACHMENTS_PER_Q);
+    const allowFiles = q.type === 'text' || q.allowCustom !== false;
+    const files = allowFiles
+      ? await resolveAttachments(obj && Array.isArray(obj.files) ? obj.files : [], MAX_ATTACHMENTS_PER_Q)
+      : [];
     const result = normalizeQuestion(q, raw, obj, files);
     if (result.error) return { ok: false, error: result.error };
     if (result.answer) answers[q.id] = result.answer;
@@ -339,7 +356,9 @@ function normalizeSubmittedAnswer(q, raw, obj, files) {
   if (selRes.error) return { error: selRes.error };
   const { selected } = selRes;
 
-  const custom = q.allowCustom !== false && obj ? trimAnswerText(obj.custom) : '';
+  const allowCustom = q.allowCustom !== false;
+  const custom = allowCustom && obj ? trimAnswerText(obj.custom) : '';
+  const allowedFiles = allowCustom ? files : [];
   if (custom.length > MAX_ANSWER_LEN) {
     return {
       error: `问题「${q.prompt}」自定义输入过长（${custom.length}/${MAX_ANSWER_LEN} 字），请精简或改为附带文件`,
@@ -350,14 +369,14 @@ function normalizeSubmittedAnswer(q, raw, obj, files) {
     selected.length = 0;
   }
 
-  const hasAnswer = selected.length > 0 || Boolean(custom) || files.length > 0;
+  const hasAnswer = selected.length > 0 || Boolean(custom) || allowedFiles.length > 0;
   if (!hasAnswer) return requiredError();
 
   return {
     answer: {
       selected,
       custom,
-      files,
+      files: allowedFiles,
     },
   };
 }

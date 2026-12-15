@@ -209,6 +209,7 @@ const ctxMenu = window.WinExplorerMenu.createContextMenu({
   getMaxHeight: sizeReporter.getMaxHeight,
   onExpandHeight: sizeReporter.expandForMenu,
   onClose: sizeReporter.resetMenuHeight,
+  onTeardown: rpc.onTeardown,
 });
 
 function getInlinePayloadSignature(sc) {
@@ -566,6 +567,38 @@ function getRescanCapabilities() {
   };
 }
 
+function syncDefaultGitTitleBranch(currentTitle, nextGit) {
+  const prefix = 'Git 改动：';
+  if (typeof currentTitle !== 'string' || !currentTitle.startsWith(prefix)) return currentTitle;
+  if (
+    state.lastToolInputArgs &&
+    typeof state.lastToolInputArgs.title === 'string' &&
+    state.lastToolInputArgs.title.trim() === currentTitle
+  ) {
+    return currentTitle;
+  }
+  if (!nextGit || typeof nextGit !== 'object' || !Object.prototype.hasOwnProperty.call(nextGit, 'branch')) {
+    return currentTitle;
+  }
+  const rawBranch = typeof nextGit.branch === 'string' ? nextGit.branch.trim() : '';
+  const branchSuffix = rawBranch && rawBranch !== '(detached)' ? `@${rawBranch}` : '';
+  const body = currentTitle.slice(prefix.length);
+  const baseMatch = body.match(/(（对比 [\s\S]+）)$/);
+  const baseSuffix = baseMatch ? baseMatch[1] : '';
+  const labelPart = baseMatch ? body.slice(0, -baseSuffix.length) : body;
+  const rootNorm = typeof nextGit.root === 'string' ? nextGit.root.replace(/[\\/]+$/, '') : '';
+  const rootBase = rootNorm ? rootNorm.split(/[\\/]/).pop() : '';
+  let repoName = '';
+  if (rootBase && (labelPart === rootBase || labelPart.startsWith(`${rootBase}@`))) {
+    repoName = rootBase;
+  } else {
+    const atIdx = labelPart.indexOf('@');
+    repoName = atIdx >= 0 ? labelPart.slice(0, atIdx) : labelPart;
+  }
+  if (!repoName) return currentTitle;
+  return `${prefix}${repoName}${branchSuffix}${baseSuffix}`;
+}
+
 async function refreshFiles() {
   const { canRescanDir, canRescanArtifacts, canRescanGit } = getRescanCapabilities();
   if (elBtnRefresh.disabled || (!state.items.length && !canRescanDir && !canRescanArtifacts && !canRescanGit)) return;
@@ -597,7 +630,10 @@ async function refreshFiles() {
       if (canRescanArtifacts && rescanSc?.sourceDir) {
         state.sourceDir = rescanSc.sourceDir;
       }
-      if (canRescanGit && rescanSc?.git) state.git = rescanSc.git;
+      if (canRescanGit && rescanSc?.git) {
+        state.git = rescanSc.git;
+        state.title = syncDefaultGitTitleBranch(state.title, rescanSc.git);
+      }
       state.items = updates;
       if (updates.length === 0) state.forceShowFilter = false;
       state.truncated = Boolean(rescanSc?.truncated);
@@ -619,8 +655,7 @@ async function refreshFiles() {
       }
       pruneCollapsedGroups(state.items);
       reconcileStatusFilter();
-      render();
-      reloadOpenDiffs();
+      reloadOpenDiffs({ alwaysRender: true });
       if (canRescanGit) {
         showStatus(`已重新读取 git 改动（共 ${state.totalCount ?? updates.length} 项）`);
       } else if (canRescanArtifacts) {
@@ -641,8 +676,7 @@ async function refreshFiles() {
       return update ? mergeRefreshedItem(item, update) : item;
     });
     reconcileStatusFilter();
-    render();
-    reloadOpenDiffs();
+    reloadOpenDiffs({ alwaysRender: true });
     showStatus(`已刷新 ${updates.length} 项文件信息`);
   } catch (err) {
     if (generation === refreshGeneration && !state.disposed) showStatus(`刷新失败：${err.message}`, true);
@@ -753,12 +787,30 @@ function toggleDiffWrap({ notifyStatus = false } = {}) {
 function beginDiffLoadingEntry(item) {
   const key = diffKey(item);
   const token = ++diffToken;
-  const entry = { status: 'loading', token };
+  const entry = { status: 'loading', token, refreshing: false };
   state.diffs.set(key, entry);
   return { key, token, entry };
 }
 
-async function fetchDiffForToken(item, key, token) {
+function beginDiffRefreshEntry(item, prevEntry = null) {
+  const key = diffKey(item);
+  const existing = prevEntry || state.diffs.get(key);
+  const token = ++diffToken;
+  const entry = existing && existing.status === 'ready' && existing.data
+    ? {
+        ...existing,
+        status: 'ready',
+        token,
+        dataToken: existing.dataToken ?? existing.token,
+        refreshing: true,
+        stale: false,
+      }
+    : { status: 'loading', token, refreshing: true, stale: false };
+  state.diffs.set(key, entry);
+  return { key, token, entry };
+}
+
+async function fetchDiffForToken(item, key, token, { isRefresh = false } = {}) {
   const isCurrent = () => state.diffs.get(key)?.token === token;
   try {
     const res = await rpc.callServerTool('get_git_diff', {
@@ -769,24 +821,33 @@ async function fetchDiffForToken(item, key, token) {
     if (!isCurrent()) return;
     const data = res?.structuredContent;
     if (!data || !Array.isArray(data.sections)) throw new Error('缺少差异数据');
+    const prevEntry = state.diffs.get(key);
+    const hadReadyData = Boolean(prevEntry && prevEntry.status === 'ready' && prevEntry.data);
     const readyRects = captureInlineListRects();
-    state.diffs.set(key, { status: 'ready', token, data });
-    pendingDiffMotion = { prevRects: readyRects, revealKey: key, isClosing: false };
+    state.diffs.set(key, { status: 'ready', token, dataToken: token, data, refreshing: false });
+    pendingDiffMotion = {
+      prevRects: readyRects,
+      revealKey: isRefresh && hadReadyData ? null : key,
+      isClosing: false,
+    };
   } catch (err) {
     if (!isCurrent()) return;
     const errRects = captureInlineListRects();
-    state.diffs.set(key, { status: 'error', token, error: err.message });
-    pendingDiffMotion = { prevRects: errRects, revealKey: key, isClosing: false };
+    state.diffs.set(key, { status: 'error', token, error: err.message, refreshing: false });
+    pendingDiffMotion = { prevRects: errRects, revealKey: isRefresh ? null : key, isClosing: false };
   }
   render();
 }
 
-async function loadDiff(item) {
+async function loadDiff(item, { preserveData = false } = {}) {
   const prevRects = captureInlineListRects();
-  const { key, token } = beginDiffLoadingEntry(item);
-  pendingDiffMotion = { prevRects, revealKey: key, isClosing: false };
+  const key = diffKey(item);
+  const prevEntry = state.diffs.get(key);
+  const keepReady = Boolean(preserveData && prevEntry && prevEntry.status === 'ready' && prevEntry.data);
+  const { token } = keepReady ? beginDiffRefreshEntry(item, prevEntry) : beginDiffLoadingEntry(item);
+  pendingDiffMotion = { prevRects, revealKey: keepReady ? null : key, isClosing: false };
   render();
-  return fetchDiffForToken(item, key, token);
+  return fetchDiffForToken(item, key, token, { isRefresh: preserveData });
 }
 
 function toggleDiff(item) {
@@ -817,21 +878,32 @@ function toggleDiff(item) {
   loadDiff(item);
 }
 
-function reloadOpenDiffs() {
+function reloadOpenDiffs({ alwaysRender = false } = {}) {
   const { renderedItems } = computeViewState();
   const visibleByKey = new Map(renderedItems.map((it) => [diffKey(it), it]));
+  const pending = [];
+  let mutated = false;
   for (const [key, entry] of [...state.diffs.entries()]) {
     const item = state.items.find((it) => diffKey(it) === key);
     if (!canShowDiff(item)) {
       state.diffs.delete(key);
+      mutated = true;
       continue;
     }
     const visibleItem = visibleByKey.get(key);
     if (visibleItem) {
-      loadDiff(visibleItem);
+      const { token } = beginDiffRefreshEntry(visibleItem, entry);
+      mutated = true;
+      pending.push({ item: visibleItem, key, token });
     } else {
       // Bump token to cancel any pre-refresh in-flight diff load and defer refresh until visible again.
-      state.diffs.set(key, { ...entry, token: ++diffToken, stale: true });
+      state.diffs.set(key, { ...entry, token: ++diffToken, stale: true, refreshing: false });
     }
+  }
+  if (alwaysRender || mutated) {
+    render();
+  }
+  for (const req of pending) {
+    fetchDiffForToken(req.item, req.key, req.token, { isRefresh: true });
   }
 }

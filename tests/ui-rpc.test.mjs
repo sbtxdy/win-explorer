@@ -352,6 +352,7 @@ test('context-menu quick-action bar, on-demand short-card expansion, focus scrol
   env.sandbox.window.innerHeight = 240;
   menu.open(10, 10, sampleEntries);
   assert.equal(expandCalls, 0);
+  assert.match(env.elements.get('menu').style.maxHeight, /^calc\(100vh - \d+px\)$/);
   menu.close();
 
   // Short viewport (< naturalH + 12) expands iframe height on demand so items are not clipped.
@@ -361,7 +362,7 @@ test('context-menu quick-action bar, on-demand short-card expansion, focus scrol
   assert.equal(expandCalls, 1);
   assert.ok(expandedTo >= 196);
   assert.equal(env.elements.get('menu').querySelectorAll('.ctx-bar-btn').length, 2);
-  assert.match(env.elements.get('menu').style.maxHeight, /^calc\(100vh - \d+px\)$/);
+  assert.match(env.elements.get('menu').style.maxHeight, /^\d+px$/);
 
   // Reopening while already expanded must NOT invoke onClose/resetMenuHeight before the new menu settles.
   env.sandbox.window.innerHeight = expandedTo;
@@ -1604,4 +1605,228 @@ test('ui-host reply() rejects extra error argument to prevent silent misuse inst
     () => reply({ emitWindowMessage() {} }, 1, null, { message: 'boom' }),
     /replyError/
   );
+});
+
+test('rpc bridge disposes idempotently on pagehide, cleans listeners, and tags TIMEOUT/DISPOSED error codes', async () => {
+  const env = createBrowserSandbox();
+  const clock = installManualTimers(env);
+  let disconnects = 0;
+  env.sandbox.ResizeObserver = class {
+    observe() {}
+    disconnect() { disconnects += 1; }
+  };
+  env.loadScript('ui/shared/rpc.js');
+
+  const rpc = env.sandbox.window.WinExplorerRpc.createBridge({ maxConcurrentToolCalls: 1 });
+  let teardownCount = 0;
+  rpc.onTeardown(() => {
+    teardownCount += 1;
+  });
+
+  const conn = rpc.connect();
+  reply(env, env.posted[0].id, { hostCapabilities: { message: {} } });
+  await conn;
+
+  // 1) Timeout errors expose err.code === 'TIMEOUT' while preserving the Chinese user-facing message.
+  const msgTimeoutP = rpc.sendRequest('ui/message', { role: 'user', content: [] }, { timeoutMs: 2500 });
+  const msgTimer = clock.active().find((t) => t.ms === 2500);
+  assert.ok(msgTimer);
+  clock.runNext((t) => t === msgTimer);
+  await assert.rejects(msgTimeoutP, (err) => {
+    assert.equal(err.code, 'TIMEOUT');
+    assert.equal(err.message, '发送消息响应超时，请稍后重试');
+    return true;
+  });
+
+  const toolTimeoutP = rpc.callServerTool('list_directory', {}, { timeoutMs: 3000 });
+  const toolTimer = clock.active().find((t) => t.ms === 3000);
+  assert.ok(toolTimer);
+  clock.runNext((t) => t === toolTimer);
+  await assert.rejects(toolTimeoutP, (err) => {
+    assert.equal(err.code, 'TIMEOUT');
+    assert.equal(err.message, '操作响应超时，请稍后重试');
+    return true;
+  });
+
+  // 2) pagehide invokes idempotent dispose(), disconnects observers, removes message/pagehide listeners,
+  // and rejects in-flight + queued + late requests with err.code === 'DISPOSED'.
+  rpc.createSizeReporter({ observeEl: env.sandbox.document.body });
+  const activeCall = rpc.callServerTool('first');
+  const queuedCall = rpc.callServerTool('queued');
+
+  const postedBeforeHide = env.posted.length;
+  env.emitWindowEvent('pagehide');
+  assert.equal(rpc.isConnected(), false);
+  assert.equal(teardownCount, 1);
+  assert.equal(disconnects, 1);
+  assert.equal(clock.active().length, 0);
+
+  for (const p of [activeCall, queuedCall]) {
+    await assert.rejects(p, (err) => {
+      assert.equal(err.code, 'DISPOSED');
+      assert.equal(err.message, '界面资源已卸载');
+      return true;
+    });
+  }
+  await assert.rejects(rpc.callServerTool('late'), (err) => {
+    assert.equal(err.code, 'DISPOSED');
+    assert.equal(err.message, '界面资源已卸载');
+    return true;
+  });
+
+  // Repeated pagehide and subsequent message-driven teardown must be complete no-ops (listeners removed).
+  env.emitWindowEvent('pagehide');
+  env.emitWindowMessage({ jsonrpc: '2.0', id: 777, method: 'ui/resource-teardown', params: {} });
+  assert.equal(teardownCount, 1);
+  assert.equal(disconnects, 1);
+  assert.equal(env.posted.length, postedBeforeHide);
+
+  // 3) Notification-style ui/resource-teardown (without id) also runs dispose() cleanly without posting a reply.
+  const envNotif = createBrowserSandbox();
+  envNotif.loadScript('ui/shared/rpc.js');
+  const rpcNotif = envNotif.sandbox.window.WinExplorerRpc.createBridge();
+  let notifTeardowns = 0;
+  rpcNotif.onTeardown(() => {
+    notifTeardowns += 1;
+  });
+  const connNotif = rpcNotif.connect();
+  reply(envNotif, envNotif.posted[0].id, {});
+  await connNotif;
+  const postedBeforeNotif = envNotif.posted.length;
+  envNotif.emitWindowMessage({ jsonrpc: '2.0', method: 'ui/resource-teardown', params: {} });
+  envNotif.emitWindowEvent('pagehide');
+  assert.equal(rpcNotif.isConnected(), false);
+  assert.equal(notifTeardowns, 1);
+  assert.equal(envNotif.posted.length, postedBeforeNotif);
+});
+
+test('rpc bridge latches targetOrigin from first valid ui/initialize response and falls back to "*" for opaque null origin', async () => {
+  const createOriginEnv = () => {
+    const env = createBrowserSandbox();
+    const postCalls = [];
+    const origPost = env.parentWin.postMessage.bind(env.parentWin);
+    env.parentWin.postMessage = (payload, targetOrigin) => {
+      postCalls.push({ payload, targetOrigin });
+      return origPost(payload, targetOrigin);
+    };
+    env.loadScript('ui/shared/rpc.js');
+    return { env, postCalls };
+  };
+
+  // 1) Concrete origin is latched on first valid ui/initialize response; forged sources cannot latch it.
+  const { env: envHost, postCalls: hostPosts } = createOriginEnv();
+  const rpcHost = envHost.sandbox.window.WinExplorerRpc.createBridge();
+  const connHost = rpcHost.connect();
+  assert.equal(hostPosts[0].payload.method, 'ui/initialize');
+  assert.equal(hostPosts[0].targetOrigin, '*');
+
+  const initId = hostPosts[0].payload.id;
+  envHost.emitWindowEvent('message', {
+    data: { jsonrpc: '2.0', id: initId, result: {} },
+    source: {},
+    origin: 'https://evil.invalid',
+  });
+  assert.equal(rpcHost.isConnected(), false);
+
+  envHost.emitWindowEvent('message', {
+    data: { jsonrpc: '2.0', id: initId, result: { hostCapabilities: { message: {} } } },
+    source: envHost.parentWin,
+    origin: 'https://antigravity.local',
+  });
+  await connHost;
+
+  const initNotif = hostPosts.find((c) => c.payload.method === 'ui/notifications/initialized');
+  assert.ok(initNotif);
+  assert.equal(initNotif.targetOrigin, 'https://antigravity.local');
+
+  const toolP = rpcHost.callServerTool('list_directory', { path: 'D:\\repo' });
+  const toolPost = hostPosts.find((c) => c.payload.method === 'tools/call');
+  assert.equal(toolPost.targetOrigin, 'https://antigravity.local');
+
+  // Messages from a mismatched origin are ignored after targetOrigin is latched.
+  envHost.emitWindowEvent('message', {
+    data: { jsonrpc: '2.0', id: toolPost.payload.id, result: { structuredContent: { spoofed: true } } },
+    source: envHost.parentWin,
+    origin: 'https://other.invalid',
+  });
+  envHost.emitWindowEvent('message', {
+    data: { jsonrpc: '2.0', id: toolPost.payload.id, result: { structuredContent: { ok: true } } },
+    source: envHost.parentWin,
+    origin: 'https://antigravity.local',
+  });
+  assert.equal((await toolP).structuredContent.ok, true);
+
+  // Teardown ack also targets the latched origin.
+  envHost.emitWindowEvent('message', {
+    data: { jsonrpc: '2.0', id: 501, method: 'ui/resource-teardown', params: {} },
+    source: envHost.parentWin,
+    origin: 'https://antigravity.local',
+  });
+  const teardownAck = hostPosts.find((c) => c.payload.id === 501 && c.payload.result);
+  assert.ok(teardownAck);
+  assert.equal(teardownAck.targetOrigin, 'https://antigravity.local');
+
+  // 2) Sandboxed opaque origin ("null") continues falling back to "*".
+  const { env: envOpaque, postCalls: opaquePosts } = createOriginEnv();
+  const rpcOpaque = envOpaque.sandbox.window.WinExplorerRpc.createBridge();
+  const connOpaque = rpcOpaque.connect();
+  envOpaque.emitWindowEvent('message', {
+    data: { jsonrpc: '2.0', id: opaquePosts[0].payload.id, result: {} },
+    source: envOpaque.parentWin,
+    origin: 'null',
+  });
+  await connOpaque;
+  const opaqueNotif = opaquePosts.find((c) => c.payload.method === 'ui/notifications/initialized');
+  assert.equal(opaqueNotif.targetOrigin, '*');
+  const opaqueTool = rpcOpaque.callServerTool('list_directory', {});
+  const opaqueCallPost = opaquePosts.find((c) => c.payload.method === 'tools/call');
+  assert.equal(opaqueCallPost.targetOrigin, '*');
+  envOpaque.emitWindowEvent('message', {
+    data: { jsonrpc: '2.0', id: opaqueCallPost.payload.id, result: { structuredContent: {} } },
+    source: envOpaque.parentWin,
+    origin: 'null',
+  });
+  await opaqueTool;
+});
+
+test('createSizeReporter.expandForMenu overwrites menuMinHeight so switching from tall to short menu does not stay monotonically locked', async () => {
+  const env = createBrowserSandbox();
+  env.loadScript('ui/shared/rpc.js');
+
+  const rpc = env.sandbox.window.WinExplorerRpc.createBridge();
+  const conn = rpc.connect();
+  reply(env, env.posted[0].id, {
+    hostContext: { containerDimensions: { maxHeight: 600 } },
+  });
+  await conn;
+
+  const cardEl = env.sandbox.document.createElement('div');
+  cardEl.scrollHeight = 140;
+  cardEl.getBoundingClientRect = () => ({ width: 360, height: 140, left: 0, top: 0, bottom: 140 });
+
+  const reporter = rpc.createSizeReporter({
+    observeEl: cardEl,
+    minHeight: 96,
+    fallbackMaxHeight: 800,
+  });
+  const heights = () =>
+    env.posted.filter((m) => m.method === 'ui/notifications/size-changed').map((m) => m.params.height);
+
+  reporter.report();
+  assert.deepEqual(heights(), [140]);
+
+  // Expand for a tall menu/lightbox first.
+  assert.equal(reporter.expandForMenu(460), 460);
+  assert.deepEqual(heights(), [140, 460]);
+
+  // Directly switch to a shorter menu without resetMenuHeight(): must shrink cleanly instead of locking at 460.
+  assert.equal(reporter.expandForMenu(220.4), 221);
+  assert.deepEqual(heights(), [140, 460, 221]);
+
+  // Values above maxHeight clamp to maxH; negative/zero values clamp to 0 and restore natural card height.
+  assert.equal(reporter.expandForMenu(950), 600);
+  assert.deepEqual(heights(), [140, 460, 221, 600]);
+
+  assert.equal(reporter.expandForMenu(-20), 0);
+  assert.deepEqual(heights(), [140, 460, 221, 600, 140]);
 });

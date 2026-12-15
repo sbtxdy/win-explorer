@@ -6,6 +6,7 @@ function buildChipSig(fileItem, { removable = false, onRemove = null } = {}) {
     exists ? '1' : '0',
     fileItem?.isBrokenLink ? '1' : '0',
     fileItem?.fileUri || '',
+    fileItem?.location || '',
     fileItem?.note || '',
     fileItem?.relativePath || fileItem?.name || '',
     removable && typeof onRemove === 'function' ? '1' : '0',
@@ -22,9 +23,10 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
   chip.dataset.chipSig = buildChipSig(fileItem, { removable, onRemove });
   fileChipItems.set(chip, fileItem);
   const liveItem = () => fileChipItems.get(chip) || fileItem;
+  const pathDisplay = fileItem.location ? `${fileItem.path}#${fileItem.location}` : fileItem.path;
   chip.title = isImg
-    ? `${fileItem.path}\n点击预览放大查看 · 双击在资源管理器定位 · 右键更多操作`
-    : `${fileItem.path}\n双击在资源管理器定位 · 右键更多操作`;
+    ? `${pathDisplay}\n点击预览放大查看 · 双击在资源管理器定位 · 右键更多操作`
+    : `${pathDisplay}\n双击在资源管理器定位 · 右键更多操作`;
 
   if (isImg) {
     const thumbBtn = document.createElement('button');
@@ -61,6 +63,13 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
   nameSpan.className = 'file-chip-name';
   nameSpan.textContent = fileItem.relativePath || fileItem.name;
   chip.appendChild(nameSpan);
+
+  if (fileItem.location) {
+    const locSpan = document.createElement('span');
+    locSpan.className = 'file-chip-loc';
+    locSpan.textContent = `:${fileItem.location}`;
+    chip.appendChild(locSpan);
+  }
 
   if (fileItem.note) {
     const noteSpan = document.createElement('span');
@@ -170,7 +179,7 @@ function focusAfterChipRemove({ questionId = null, removedIdx = 0, scroll = fals
 function buildFileListKey(files, canPreview) {
   if (!Array.isArray(files) || files.length === 0) return '';
   return `${canPreview ? '1' : '0'}|${files
-    .map((f) => `${normalizeUiPath(f?.path || '')}:${f?.exists === false ? '0' : '1'}:${f?.isBrokenLink ? '1' : '0'}:${f?.fileUri || ''}:${f?.note || ''}`)
+    .map((f) => `${normalizeUiPath(f?.path || '')}:${f?.exists === false ? '0' : '1'}:${f?.isBrokenLink ? '1' : '0'}:${f?.fileUri || ''}:${f?.location || ''}:${f?.note || ''}`)
     .join('\n')}`;
 }
 
@@ -350,7 +359,7 @@ function openTextareaContextMenu(ta, questionId, clientX, clientY, options) {
       hint: 'Ctrl+V',
       action: () => {
         if (notifyIfAttachBusy()) return;
-        pasteClipboardFiles({ questionId, textareaEl: ta, parseTextPaths: true });
+        pasteClipboardFiles({ questionId, textareaEl: ta, parseTextPaths: true, preferText: true });
       },
     },
   ];
@@ -454,7 +463,7 @@ function renderInputBox({ questionId, label, promptText, value, placeholder, fil
       if (state.disposed || state.submission || state.submitting || !state.card) return;
       if (ta.isConnected === false || ta.value !== prevValue) return;
       if (notifyIfAttachBusy()) return;
-      pasteClipboardFiles({ questionId, textareaEl: ta, parseTextPaths: true });
+      pasteClipboardFiles({ questionId, textareaEl: ta, parseTextPaths: true, preferText: true });
     });
   });
   ta.addEventListener('paste', (e) => {
@@ -469,7 +478,7 @@ function renderInputBox({ questionId, label, promptText, value, placeholder, fil
       return;
     }
     e.preventDefault();
-    pasteClipboardFiles({ questionId, textareaEl: ta, parseTextPaths: true, fallbackText: text });
+    pasteClipboardFiles({ questionId, textareaEl: ta, parseTextPaths: true, preferText: true, fallbackText: text });
   });
   ta.addEventListener('contextmenu', (e) => {
     if (state.submission || state.submitting || !state.card) return;
@@ -1117,6 +1126,7 @@ function render() {
   const settled = Boolean(state.submission);
   const channel = state.submission?.deliveredVia;
   const sent = channel === 'message';
+  const isUnconfirmed = Boolean(state.submission?.messageUnconfirmed);
   const showUnsaved = Boolean(state.unsavedReceipt && !state.submitting);
   const receiptLabels = {
     message: '已发送', context: '已引用到对话 · 待发送', clipboard: '已复制 · 待粘贴发送',
@@ -1124,9 +1134,9 @@ function render() {
   };
   let cardClass = 'qcard';
   if (settled) {
-    if (channel === 'failed') {
+    if (channel === 'failed' && !isUnconfirmed) {
       cardClass = 'qcard receipt-failed';
-    } else if (sent && !showUnsaved && !state.submission.messageUnconfirmed) {
+    } else if (sent && !showUnsaved && !isUnconfirmed) {
       cardClass = 'qcard settled';
     } else {
       cardClass = 'qcard receipt-warning';
@@ -1134,7 +1144,9 @@ function render() {
   }
   elCard.className = cardClass;
   elKindBadge.textContent = settled
-    ? receiptLabels[channel] || '历史回执 · 发送未核实'
+    ? (channel === 'failed' && isUnconfirmed
+        ? '发送结果待确认'
+        : (receiptLabels[channel] || '历史回执 · 发送未核实'))
     : (state.isEditingResubmit ? '修改中' : '提问');
   const showCancelEdit = !settled && state.isEditingResubmit && Boolean(state.savedSubmission);
   const showRestoreEdit =
@@ -1198,12 +1210,12 @@ function render() {
       Boolean(state.submission.messageUnconfirmed) || channel === 'pending' || channel === 'send';
     if (showUnsaved || needsUnconfirmedNotice || channel === 'failed') {
       const notice = document.createElement('div');
-      notice.className = channel === 'failed' ? 'q-empty q-notice danger' : 'q-empty q-notice';
+      notice.className = (channel === 'failed' && !needsUnconfirmedNotice) ? 'q-empty q-notice danger' : 'q-empty q-notice';
       notice.dataset.iconStart = 'warn';
       if (showUnsaved) {
         notice.textContent = '投递结果尚未保存。点击「重试保存回执」可保存这次结果。';
       } else if (needsUnconfirmedNotice) {
-        notice.textContent = '宿主未确认是否收到消息。重试发送前请先查看对话记录。';
+        notice.textContent = '宿主未确认是否收到消息。重试发送前请先查看对话记录，或点击「复制回答」手动发送。';
       } else {
         notice.textContent = '未能自动投递回答。可点击上方「重试发送」重试，或点击「复制回答」手动发送。';
       }

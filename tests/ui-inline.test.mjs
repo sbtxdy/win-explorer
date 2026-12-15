@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createPageSandbox } from './helpers/dom-sandbox.mjs';
+import { createBrowserSandbox, createPageSandbox } from './helpers/dom-sandbox.mjs';
 import { answerInitialize, createTimedPageSandbox, emitHostContext, emitToolResult, emitToolResultParams, flush, getTarget, reply } from './helpers/ui-host.mjs';
 
 test('inline card updates header labels, pushes stateless context, and preserves empty-filter UI invariants', async () => {
@@ -2225,4 +2225,549 @@ test('inline card groups multi-directory files with collapsible tree, tri-state 
 
   el('list').querySelectorAll('.dir-group').find((g) => g.dataset.groupKey === 'server').querySelector('.dir-group-toggle').click();
   assert.equal(env.posted.filter((m) => m.params?.name === 'get_git_diff').length, diffCountBeforeRefresh + 1, 'expanding collapsed group reloads stale diff');
+});
+
+test('inline card preserves .diff-body scroll positions and diff panel button focus across rerenders', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  const items = [
+    {
+      name: 'a.js',
+      path: 'D:\\repo\\a.js',
+      exists: true,
+      isDirectory: false,
+      size: 120,
+      ext: '.js',
+      status: { key: 'modified', label: '修改' },
+      git: { added: 3, deleted: 1, binary: false },
+    },
+    {
+      name: 'b.js',
+      path: 'D:\\repo\\b.js',
+      exists: true,
+      isDirectory: false,
+      size: 140,
+      ext: '.js',
+      status: { key: 'modified', label: '修改' },
+      git: { added: 2, deleted: 0, binary: false },
+    },
+  ];
+  emitToolResult(env, {
+    title: 'Diff 滚动与焦点回归',
+    sourceMode: 'git',
+    git: { root: 'D:\\repo', scope: 'D:\\repo', branch: 'main' },
+    maxVisible: 5,
+    items,
+  });
+
+  const listEl = el('list');
+  listEl.querySelectorAll('.row')[0].querySelector('.mini-btn.diff').click();
+  const reqA = env.posted.filter((m) => m.params?.name === 'get_git_diff').at(-1);
+  reply(env, reqA.id, {
+    structuredContent: {
+      sections: [
+        {
+          label: '已暂存',
+          added: 2,
+          deleted: 0,
+          binary: false,
+          hunks: [{ header: '@@ -1 +1,2 @@', lines: [{ t: '+', o: null, n: 1, s: 'stagedLine()' }] }],
+        },
+        {
+          label: '未暂存',
+          added: 1,
+          deleted: 1,
+          binary: false,
+          hunks: [{ header: '@@ -5 +5 @@', lines: [{ t: '+', o: null, n: 5, s: 'unstagedLine()' }] }],
+        },
+      ],
+    },
+  });
+  await flush();
+
+  const findPanel = (targetPath) =>
+    Array.from(listEl.querySelectorAll('.diff-panel')).find((p) => p.dataset?.diffFor === targetPath);
+
+  const panelA = findPanel('D:\\repo\\a.js');
+  assert.ok(panelA);
+  const bodiesBefore = panelA.querySelectorAll('.diff-body');
+  assert.equal(bodiesBefore.length, 2);
+  bodiesBefore[0].scrollTop = 120;
+  bodiesBefore[0].scrollLeft = 24;
+  bodiesBefore[1].scrollTop = 64;
+  bodiesBefore[1].scrollLeft = 10;
+
+  // Focus .diff-wrap-btn, trigger rerender by opening b.js diff -> scroll positions and wrap button focus survive.
+  const wrapBtnBefore = panelA.querySelector('.diff-wrap-btn');
+  assert.ok(wrapBtnBefore);
+  wrapBtnBefore.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, wrapBtnBefore);
+
+  listEl.querySelectorAll('.row')[1].querySelector('.mini-btn.diff').click();
+  const panelAAfterOpenB = findPanel('D:\\repo\\a.js');
+  const bodiesAfterOpenB = panelAAfterOpenB.querySelectorAll('.diff-body');
+  assert.equal(bodiesAfterOpenB[0].scrollTop, 120);
+  assert.equal(bodiesAfterOpenB[0].scrollLeft, 24);
+  assert.equal(bodiesAfterOpenB[1].scrollTop, 64);
+  assert.equal(bodiesAfterOpenB[1].scrollLeft, 10);
+  assert.strictEqual(env.sandbox.document.activeElement, panelAAfterOpenB.querySelector('.diff-wrap-btn'));
+
+  // Focus .diff-close-btn, let b.js diff fail (rerender) -> close button focus and a.js scroll positions survive.
+  const closeBtnA = panelAAfterOpenB.querySelector('.diff-close-btn');
+  closeBtnA.focus();
+  const reqB = env.posted.filter((m) => m.params?.name === 'get_git_diff').at(-1);
+  reply(env, reqB.id, { isError: true, content: [{ type: 'text', text: 'git 忙' }] });
+  await flush();
+
+  const panelAAfterErr = findPanel('D:\\repo\\a.js');
+  assert.strictEqual(env.sandbox.document.activeElement, panelAAfterErr.querySelector('.diff-close-btn'));
+  assert.equal(panelAAfterErr.querySelectorAll('.diff-body')[0].scrollTop, 120);
+  assert.equal(panelAAfterErr.querySelectorAll('.diff-body')[1].scrollTop, 64);
+
+  // Focus .diff-retry-btn on b.js error panel, close a.js diff (rerender) -> retry button keeps focus instead of dropping to #list.
+  const panelB = findPanel('D:\\repo\\b.js');
+  const retryBtnB = panelB?.querySelector('.diff-retry-btn');
+  assert.ok(retryBtnB, 'error diff panel retry button must carry .diff-retry-btn');
+  retryBtnB.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, retryBtnB);
+
+  panelAAfterErr.querySelector('.diff-close-btn').click();
+  const freshRetryBtnB = findPanel('D:\\repo\\b.js')?.querySelector('.diff-retry-btn');
+  assert.ok(freshRetryBtnB);
+  assert.strictEqual(
+    env.sandbox.document.activeElement,
+    freshRetryBtnB,
+    'focus on .diff-retry-btn must be restored across rerenders rather than falling back to #list'
+  );
+});
+
+test('inline card refresh reloads open diffs in one render without collapsing height and syncs default git branch title', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  const items = [
+    {
+      name: 'a.js',
+      path: 'D:\\work\\my-repo\\a.js',
+      exists: true,
+      isDirectory: false,
+      size: 100,
+      ext: '.js',
+      status: { key: 'modified', label: '修改' },
+      git: { added: 2, deleted: 1, binary: false, base: 'HEAD~2' },
+    },
+    {
+      name: 'b.js',
+      path: 'D:\\work\\my-repo\\b.js',
+      exists: true,
+      isDirectory: false,
+      size: 150,
+      ext: '.js',
+      status: { key: 'modified', label: '修改' },
+      git: { added: 4, deleted: 2, binary: false, base: 'HEAD~2' },
+    },
+  ];
+  emitToolResult(env, {
+    title: 'Git 改动：my-repo@main（对比 HEAD~2）',
+    sourceMode: 'git',
+    git: { root: 'D:\\work\\my-repo', scope: 'D:\\work\\my-repo', base: 'HEAD~2', branch: 'main' },
+    maxVisible: 5,
+    items,
+  });
+
+  const listEl = el('list');
+  const findPanel = (targetPath) =>
+    Array.from(listEl.querySelectorAll('.diff-panel')).find((p) => p.dataset?.diffFor === targetPath);
+
+  // Open both diffs and populate ready content.
+  listEl.querySelectorAll('.row')[0].querySelector('.mini-btn.diff').click();
+  const reqA1 = env.posted.filter((m) => m.params?.name === 'get_git_diff').at(-1);
+  reply(env, reqA1.id, {
+    structuredContent: {
+      sections: [{ label: '未暂存', added: 2, deleted: 1, binary: false, hunks: [{ header: '@@ -1 +1 @@', lines: [{ t: '+', o: null, n: 1, s: 'old-a' }] }] }],
+    },
+  });
+  await flush();
+
+  listEl.querySelectorAll('.row')[1].querySelector('.mini-btn.diff').click();
+  const reqB1 = env.posted.filter((m) => m.params?.name === 'get_git_diff').at(-1);
+  reply(env, reqB1.id, {
+    structuredContent: {
+      sections: [{ label: '未暂存', added: 4, deleted: 2, binary: false, hunks: [{ header: '@@ -1 +1 @@', lines: [{ t: '+', o: null, n: 1, s: 'old-b' }] }] }],
+    },
+  });
+  await flush();
+
+  findPanel('D:\\work\\my-repo\\a.js').querySelector('.diff-body').scrollTop = 44;
+  const bodyB = findPanel('D:\\work\\my-repo\\b.js').querySelector('.diff-body');
+  bodyB.scrollTop = 88;
+  bodyB.scrollLeft = 12;
+
+  // Instrument replaceChildren to ensure refresh + reloadOpenDiffs merges into 1 render (not N+1).
+  let replaceCount = 0;
+  const origReplace = listEl.replaceChildren.bind(listEl);
+  listEl.replaceChildren = (...nodes) => {
+    replaceCount += 1;
+    return origReplace(...nodes);
+  };
+
+  const diffCountBefore = env.posted.filter((m) => m.params?.name === 'get_git_diff').length;
+  el('btn-refresh').click();
+  const refreshReq1 = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
+  reply(env, refreshReq1.id, {
+    structuredContent: {
+      mode: 'git',
+      git: { root: 'D:\\work\\my-repo', scope: 'D:\\work\\my-repo', base: 'HEAD~2', branch: 'feat/p0-fix' },
+      items,
+    },
+  });
+  await flush();
+
+  assert.equal(replaceCount, 1, 'refreshFiles + reloadOpenDiffs must merge into a single render without N+1 storm');
+  assert.equal(el('title').textContent, 'Git 改动：my-repo@feat/p0-fix（对比 HEAD~2）');
+
+  // While get_git_diff is in flight, both panels retain previous diff content and mark .is-refreshing instead of collapsing to loading note.
+  const panelARefreshing = findPanel('D:\\work\\my-repo\\a.js');
+  const panelBRefreshing = findPanel('D:\\work\\my-repo\\b.js');
+  assert.ok(panelARefreshing && panelBRefreshing);
+  assert.equal(panelARefreshing.classList.contains('is-refreshing'), true);
+  assert.equal(panelBRefreshing.classList.contains('is-refreshing'), true);
+  assert.match(panelARefreshing.textContent, /old-a/);
+  assert.match(panelBRefreshing.textContent, /old-b/);
+  assert.equal(panelARefreshing.textContent.includes('正在读取差异'), false);
+  assert.equal(panelBRefreshing.textContent.includes('正在读取差异'), false);
+  assert.equal(panelARefreshing.querySelector('.diff-body').scrollTop, 44);
+  assert.equal(panelBRefreshing.querySelector('.diff-body').scrollTop, 88);
+  assert.equal(panelBRefreshing.querySelector('.diff-body').scrollLeft, 12);
+
+  const parallelDiffReqs = env.posted.filter((m) => m.params?.name === 'get_git_diff').slice(diffCountBefore);
+  assert.equal(parallelDiffReqs.length, 2, 'all visible open diffs must issue get_git_diff in parallel');
+
+  // Resolve only a.js -> a.js updates and keeps scrollTop, while b.js stays refreshing with its scroll preserved.
+  const reqA2 = parallelDiffReqs.find((m) => m.params.arguments.path === 'D:\\work\\my-repo\\a.js');
+  const reqB2 = parallelDiffReqs.find((m) => m.params.arguments.path === 'D:\\work\\my-repo\\b.js');
+  reply(env, reqA2.id, {
+    structuredContent: {
+      sections: [{ label: '未暂存', added: 3, deleted: 1, binary: false, hunks: [{ header: '@@ -1 +1 @@', lines: [{ t: '+', o: null, n: 1, s: 'fresh-a' }] }] }],
+    },
+  });
+  await flush();
+
+  assert.equal(findPanel('D:\\work\\my-repo\\a.js').classList.contains('is-refreshing'), false);
+  assert.match(findPanel('D:\\work\\my-repo\\a.js').textContent, /fresh-a/);
+  assert.equal(findPanel('D:\\work\\my-repo\\a.js').querySelector('.diff-body').scrollTop, 44);
+  assert.equal(findPanel('D:\\work\\my-repo\\b.js').classList.contains('is-refreshing'), true);
+  assert.equal(findPanel('D:\\work\\my-repo\\b.js').querySelector('.diff-body').scrollTop, 88);
+  assert.equal(findPanel('D:\\work\\my-repo\\b.js').querySelector('.diff-body').scrollLeft, 12);
+
+  reply(env, reqB2.id, {
+    structuredContent: {
+      sections: [{ label: '未暂存', added: 5, deleted: 2, binary: false, hunks: [{ header: '@@ -1 +1 @@', lines: [{ t: '+', o: null, n: 1, s: 'fresh-b' }] }] }],
+    },
+  });
+  await flush();
+  assert.equal(findPanel('D:\\work\\my-repo\\b.js').classList.contains('is-refreshing'), false);
+  assert.match(findPanel('D:\\work\\my-repo\\b.js').textContent, /fresh-b/);
+  assert.equal(findPanel('D:\\work\\my-repo\\b.js').querySelector('.diff-body').scrollTop, 88);
+
+  // Detached HEAD strips @branch cleanly from default title.
+  el('btn-refresh').click();
+  const refreshReq2 = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
+  reply(env, refreshReq2.id, {
+    structuredContent: {
+      mode: 'git',
+      git: { root: 'D:\\work\\my-repo', scope: 'D:\\work\\my-repo', base: 'HEAD~2', branch: '(detached)' },
+      items,
+    },
+  });
+  await flush();
+  assert.equal(el('title').textContent, 'Git 改动：my-repo（对比 HEAD~2）');
+
+  // Custom non-default title must never be overwritten on git refresh.
+  emitToolResult(env, {
+    title: '自定义审查列表',
+    sourceMode: 'git',
+    git: { root: 'D:\\work\\my-repo', scope: 'D:\\work\\my-repo', branch: 'main' },
+    maxVisible: 5,
+    items,
+  });
+  el('btn-refresh').click();
+  const refreshReq3 = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
+  reply(env, refreshReq3.id, {
+    structuredContent: {
+      mode: 'git',
+      git: { root: 'D:\\work\\my-repo', scope: 'D:\\work\\my-repo', branch: 'other-branch' },
+      items,
+    },
+  });
+  await flush();
+  assert.equal(el('title').textContent, '自定义审查列表');
+});
+
+test('inline card passes through .diff-body keys, guards IME single keys, and closes <=8 forceShowFilter on Escape', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  const items = [
+    {
+      name: 'a.js',
+      path: 'D:\\repo\\src\\a.js',
+      relativePath: 'src\\a.js',
+      exists: true,
+      isDirectory: false,
+      size: 100,
+      ext: '.js',
+      git: { added: 2, deleted: 0, binary: false },
+    },
+    {
+      name: 'b.js',
+      path: 'D:\\repo\\lib\\b.js',
+      relativePath: 'lib\\b.js',
+      exists: true,
+      isDirectory: false,
+      size: 110,
+      ext: '.js',
+    },
+    {
+      name: 'c.js',
+      path: 'D:\\repo\\src\\c.js',
+      relativePath: 'src\\c.js',
+      exists: true,
+      isDirectory: false,
+      size: 120,
+      ext: '.js',
+    },
+    {
+      name: 'd.js',
+      path: 'D:\\repo\\lib\\d.js',
+      relativePath: 'lib\\d.js',
+      exists: true,
+      isDirectory: false,
+      size: 130,
+      ext: '.js',
+    },
+  ];
+  emitToolResult(env, {
+    title: '快捷键与搜索框退出回归',
+    sourceDir: 'D:\\repo',
+    sourceMode: 'git',
+    git: { root: 'D:\\repo', scope: 'D:\\repo', branch: 'main' },
+    maxVisible: 5,
+    items,
+  });
+
+  const listEl = el('list');
+  const filterBar = el('filter-bar');
+  const filterInput = el('filter-input');
+
+  // Select row 0 and open its diff panel.
+  listEl.querySelectorAll('.row')[0].dispatch('click');
+  listEl.querySelectorAll('.row')[0].querySelector('.mini-btn.diff').click();
+  const diffReq = env.posted.filter((m) => m.params?.name === 'get_git_diff').at(-1);
+  reply(env, diffReq.id, {
+    structuredContent: {
+      sections: [{ label: '未暂存', added: 2, deleted: 0, binary: false, hunks: [{ header: '@@ -1 +1 @@', lines: [{ t: '+', o: null, n: 1, s: 'const x = 1;' }] }] }],
+    },
+  });
+  await flush();
+
+  const diffCode = listEl.querySelector('.diff-body .diff-code');
+  assert.ok(diffCode);
+
+  // Inside .diff-body: Ctrl+A, ArrowDown, ArrowUp, Space, Enter must pass through untouched.
+  for (const keyEvt of [
+    { key: 'a', ctrlKey: true },
+    { key: 'ArrowDown' },
+    { key: 'ArrowUp' },
+    { key: ' ' },
+    { key: 'Enter' },
+  ]) {
+    let prevented = false;
+    env.emitWindowEvent('keydown', {
+      ...keyEvt,
+      target: diffCode,
+      preventDefault() { prevented = true; },
+    });
+    assert.equal(prevented, false, `${keyEvt.key} inside .diff-body must not be hijacked`);
+  }
+  assert.equal(listEl.querySelectorAll('.row-check').some((c) => c.checked), false);
+  assert.equal(listEl.querySelector('.row.selected')?.dataset.path, 'D:\\repo\\src\\a.js');
+  assert.equal(env.posted.some((m) => m.params?.name === 'reveal_in_explorer'), false);
+
+  // Ctrl+Shift+A on #list must not hijack multi-select either.
+  let shiftAPrevented = false;
+  env.emitWindowEvent('keydown', {
+    key: 'a',
+    ctrlKey: true,
+    shiftKey: true,
+    target: listEl,
+    preventDefault() { shiftAPrevented = true; },
+  });
+  assert.equal(shiftAPrevented, false);
+
+  // Inside .diff-body: W and Escape still work as non-conflicting shortcuts.
+  let wPrevented = false;
+  env.emitWindowEvent('keydown', { key: 'w', target: diffCode, preventDefault() { wPrevented = true; } });
+  assert.equal(wPrevented, true);
+  assert.equal(listEl.querySelector('.diff-panel').classList.contains('is-wrap'), false);
+
+  // IME composing must guard single-key shortcuts g / w / d / Space globally.
+  for (const imeEvt of [
+    { key: 'g', isComposing: true },
+    { key: 'w', isComposing: true },
+    { key: 'd', keyCode: 229 },
+    { key: ' ', isComposing: true },
+  ]) {
+    let prevented = false;
+    env.emitWindowEvent('keydown', {
+      ...imeEvt,
+      target: listEl,
+      preventDefault() { prevented = true; },
+    });
+    assert.equal(prevented, false, `IME composing must block ${imeEvt.key}`);
+  }
+  assert.equal(el('btn-group-dir').getAttribute('aria-pressed'), 'false');
+  assert.equal(listEl.querySelector('.diff-panel').classList.contains('is-wrap'), false);
+  assert.ok(listEl.querySelector('.diff-panel'));
+  assert.equal(listEl.querySelectorAll('.row-check').some((c) => c.checked), false);
+
+  let escDiffPrevented = false;
+  env.emitWindowEvent('keydown', { key: 'Escape', target: diffCode, preventDefault() { escDiffPrevented = true; } });
+  assert.equal(escDiffPrevented, true);
+  assert.equal(listEl.querySelector('.diff-panel'), null);
+
+  // For <= 8 items: Ctrl+F opens filter bar, first Escape clears query, second Escape on empty input closes forceShowFilter.
+  assert.equal(filterBar.style.display, 'none');
+  env.emitWindowEvent('keydown', { key: 'f', ctrlKey: true, target: listEl });
+  assert.equal(filterBar.style.display, 'flex');
+  assert.strictEqual(env.sandbox.document.activeElement, filterInput);
+
+  filterInput.value = 'a';
+  filterInput.dispatch('input');
+  env.emitWindowEvent('keydown', { key: 'Escape', target: filterInput });
+  assert.equal(filterInput.value, '');
+  assert.equal(filterBar.style.display, 'flex', 'clearing non-empty query keeps filter bar open');
+  assert.strictEqual(env.sandbox.document.activeElement, filterInput);
+
+  env.emitWindowEvent('keydown', { key: 'Escape', target: filterInput });
+  assert.equal(filterBar.style.display, 'none', 'Escape on empty filter input closes forceShowFilter when items <= 8');
+  assert.strictEqual(env.sandbox.document.activeElement, listEl);
+
+  // Re-open with Ctrl+F, move focus to #list, and press Escape on #list -> also closes forceShowFilter.
+  env.emitWindowEvent('keydown', { key: 'f', ctrlKey: true, target: listEl });
+  assert.equal(filterBar.style.display, 'flex');
+  listEl.focus();
+  env.emitWindowEvent('keydown', { key: 'Escape', target: listEl });
+  assert.equal(filterBar.style.display, 'none', 'Escape on #list closes empty forceShowFilter when items <= 8');
+});
+
+test('context-menu uses pixel maxHeight on expand, converges height on click/switch, and cleans up listeners on destroy and teardown', async () => {
+  const env = createBrowserSandbox(['menu', 'list']);
+  env.loadScript('ui/shared/rpc.js');
+  env.loadScript('ui/shared/actions.js');
+  env.loadScript('ui/shared/context-menu.js');
+
+  const menuEl = env.elements.get('menu');
+  const listEl = env.elements.get('list');
+  const expandCalls = [];
+  const eventOrder = [];
+  const teardownCbs = [];
+  let closeCalls = 0;
+
+  const menu = env.sandbox.window.WinExplorerMenu.createContextMenu({
+    menuEl,
+    scrollContainer: listEl,
+    rowSelector: '.row',
+    getMaxHeight: () => 500,
+    onExpandHeight: (h) => {
+      expandCalls.push(h);
+      return h;
+    },
+    onClose: () => {
+      closeCalls += 1;
+      eventOrder.push('onClose');
+    },
+    onTeardown: (cb) => teardownCbs.push(cb),
+  });
+
+  assert.equal(teardownCbs.length, 1);
+  assert.equal(env.getDocumentListeners('click').length, 1);
+  assert.equal(env.getDocumentListeners('contextmenu').length, 1);
+
+  // 1) Expanded open sets pixel maxHeight based on target height rather than stale 100vh calc().
+  env.sandbox.window.innerHeight = 96;
+  menuEl.offsetWidth = 210;
+  menuEl.offsetHeight = 220;
+  menuEl.getBoundingClientRect = () => ({ width: 210, height: 220, left: 0, top: 0, bottom: 220 });
+  const entries = [
+    { label: '执行动作', action: () => eventOrder.push('action') },
+  ];
+  menu.open(10, 40, entries);
+  assert.deepEqual(expandCalls, [236]);
+  assert.equal(menuEl.style.maxHeight, '220px');
+
+  // 2) Switching directly to a shorter menu converges height via onExpandHeight instead of locking tall whitespace.
+  env.sandbox.window.innerHeight = 236;
+  menuEl.offsetHeight = 140;
+  menuEl.getBoundingClientRect = () => ({ width: 210, height: 140, left: 0, top: 0, bottom: 140 });
+  menu.open(10, 40, entries);
+  assert.deepEqual(expandCalls, [236, 156]);
+  assert.equal(menuEl.style.maxHeight, '140px');
+
+  // 3) Clicking a menu item calls onClose synchronously BEFORE action() even when CSS exit animations exist.
+  menuEl.getAnimations = () => [{ finished: new Promise(() => {}) }];
+  menuEl.querySelector('.ctx-menuitem').click();
+  assert.deepEqual(eventOrder, ['onClose', 'action']);
+  assert.equal(menu.isOpen(), false);
+
+  // 4) destroy() closes menu, detaches document/window/scroll listeners, and blocks reopening.
+  env.sandbox.window.innerHeight = 96;
+  menu.open(10, 40, entries);
+  assert.equal(menu.isOpen(), true);
+  const closeBeforeDestroy = closeCalls;
+  menu.destroy();
+  menu.destroy(); // idempotent
+  assert.equal(menu.isOpen(), false);
+  assert.equal(closeCalls, closeBeforeDestroy + 1);
+  assert.equal(env.getDocumentListeners('click').length, 0);
+  assert.equal(env.getDocumentListeners('contextmenu').length, 0);
+
+  menu.open(10, 40, entries);
+  assert.equal(menu.isOpen(), false, 'destroyed context menu must ignore subsequent open() calls');
+  env.emitWindowEvent('blur');
+  listEl.dispatch('scroll');
+  env.emitDocumentEvent('click', { target: env.sandbox.document.body });
+  assert.equal(closeCalls, closeBeforeDestroy + 1);
+
+  // 5) Full inline page teardown unbinds both context-menu document listeners and global window keydown listener.
+  const inlineEnv = createPageSandbox(getTarget('inline'));
+  answerInitialize(inlineEnv, { updateModelContext: {} });
+  await flush();
+  emitToolResult(inlineEnv, {
+    title: '卸载清理测试',
+    items: [
+      { name: 'x.js', path: 'D:\\repo\\x.js', exists: true, size: 10, ext: '.js' },
+      { name: 'y.js', path: 'D:\\repo\\y.js', exists: true, size: 20, ext: '.js' },
+    ],
+  });
+  assert.equal(inlineEnv.getDocumentListeners('click').length, 1);
+  assert.equal(inlineEnv.getDocumentListeners('contextmenu').length, 1);
+
+  inlineEnv.emitWindowMessage({ jsonrpc: '2.0', id: 1001, method: 'ui/resource-teardown', params: {} });
+  await flush();
+  assert.equal(inlineEnv.getDocumentListeners('click').length, 0);
+  assert.equal(inlineEnv.getDocumentListeners('contextmenu').length, 0);
+
+  const postedBeforePostTeardownKey = inlineEnv.posted.length;
+  inlineEnv.emitWindowEvent('keydown', { key: 'F5', target: inlineEnv.elements.get('list') });
+  inlineEnv.emitWindowEvent('keydown', { key: 'f', ctrlKey: true, target: inlineEnv.elements.get('list') });
+  assert.equal(inlineEnv.posted.length, postedBeforePostTeardownKey, 'window keydown listener must be detached on teardown');
+  assert.equal(inlineEnv.elements.get('filter-bar').style.display, 'none');
 });

@@ -447,7 +447,24 @@ function createDiffLine(line) {
   return el;
 }
 
+function syncDiffPanelState(panel, entry) {
+  panel.classList.toggle('is-wrap', state.diffWrap);
+  const refreshing = Boolean(entry && entry.refreshing);
+  panel.classList.toggle('is-refreshing', refreshing);
+  panel.style.opacity = refreshing ? '0.72' : '';
+  if (refreshing) panel.setAttribute('aria-busy', 'true');
+  else panel.removeAttribute('aria-busy');
+  const wrapBtn = panel.querySelector('.diff-wrap-btn');
+  if (wrapBtn) {
+    wrapBtn.setAttribute('aria-pressed', String(state.diffWrap));
+    wrapBtn.title = state.diffWrap
+      ? '自动换行已开启（点击改为横向滚动查看）'
+      : '当前为横向滚动（点击开启自动换行）';
+  }
+}
+
 function createDiffPanel(item, entry) {
+  const panelKey = diffKey(item);
   const panel = document.createElement('div');
   panel.className = state.diffWrap ? 'diff-panel is-wrap' : 'diff-panel';
   panel.dataset.diffFor = item.path;
@@ -455,6 +472,7 @@ function createDiffPanel(item, entry) {
   panel.setAttribute('aria-label', `${item.name} 的 git 差异`);
   if (entry.status === 'loading') {
     appendDiffNote(panel, '正在读取差异…');
+    syncDiffPanelState(panel, entry);
     return panel;
   }
   if (entry.status === 'error') {
@@ -464,17 +482,23 @@ function createDiffPanel(item, entry) {
     errText.textContent = `读取差异失败：${entry.error}`;
     const retryBtn = document.createElement('button');
     retryBtn.type = 'button';
-    retryBtn.className = 'mini-btn';
+    retryBtn.className = 'mini-btn diff-retry-btn';
     retryBtn.textContent = '重试';
-    retryBtn.addEventListener('click', () => loadDiff(item));
+    retryBtn.addEventListener('click', () => {
+      const currentItem = state.items.find((it) => diffKey(it) === panelKey) || item;
+      loadDiff(currentItem);
+    });
     errRow.appendChild(errText);
     errRow.appendChild(retryBtn);
     panel.appendChild(errRow);
+    syncDiffPanelState(panel, entry);
     return panel;
   }
+  panel.dataset.diffDataToken = String(entry.dataToken ?? entry.token ?? '');
   const sections = entry.data?.sections || [];
   if (!sections.length) {
     appendDiffNote(panel, '当前没有 git 改动');
+    syncDiffPanelState(panel, entry);
     return panel;
   }
   const hasTextDiff = sections.some((s) => !s.binary && Array.isArray(s.hunks) && s.hunks.length > 0);
@@ -515,7 +539,10 @@ function createDiffPanel(item, entry) {
       closeBtn.className = 'mini-btn diff-close-btn';
       closeBtn.textContent = '收起';
       closeBtn.setAttribute('aria-label', `收起 ${item.name} 的差异`);
-      closeBtn.addEventListener('click', () => toggleDiff(item));
+      closeBtn.addEventListener('click', () => {
+        const currentItem = state.items.find((it) => diffKey(it) === panelKey) || item;
+        toggleDiff(currentItem);
+      });
       headActions.appendChild(closeBtn);
       head.appendChild(headActions);
     }
@@ -543,6 +570,7 @@ function createDiffPanel(item, entry) {
     panel.appendChild(body);
     if (section.truncated) appendDiffNote(panel, '差异过长，仅显示前一部分', 'is-warn');
   });
+  syncDiffPanelState(panel, entry);
   return panel;
 }
 
@@ -911,6 +939,62 @@ function render() {
           ? { kind: 'check', key: activeBeforeRender.closest('.dir-group')?.dataset?.groupKey || '' }
           : null
       : null;
+  const focusedDiffBtn = (() => {
+    if (!activeBeforeRender || !elList.contains(activeBeforeRender) || typeof activeBeforeRender.closest !== 'function') {
+      return null;
+    }
+    const panel = activeBeforeRender.closest('.diff-panel');
+    const key = normalizeUiPath(panel?.dataset?.diffFor);
+    if (!key) return null;
+    if (activeBeforeRender.closest('.diff-wrap-btn')) return { kind: 'diff-btn', key, role: 'wrap' };
+    if (activeBeforeRender.closest('.diff-close-btn')) return { kind: 'diff-btn', key, role: 'close' };
+    if (activeBeforeRender.closest('.diff-retry-btn')) return { kind: 'diff-btn', key, role: 'retry' };
+    return null;
+  })();
+  const diffScrollPositions = new Map();
+  const existingReadyPanels = new Map();
+  if (elList && typeof elList.querySelectorAll === 'function') {
+    for (const panel of elList.querySelectorAll('.diff-panel')) {
+      const key = normalizeUiPath(panel.dataset?.diffFor);
+      if (!key) continue;
+      const bodies = Array.from(panel.querySelectorAll('.diff-body'));
+      if (bodies.length > 0) {
+        diffScrollPositions.set(
+          key,
+          bodies.map((b) => ({
+            scrollTop: typeof b.scrollTop === 'number' ? b.scrollTop : 0,
+            scrollLeft: typeof b.scrollLeft === 'number' ? b.scrollLeft : 0,
+          }))
+        );
+      }
+      if (panel.dataset?.diffDataToken) {
+        existingReadyPanels.set(key, panel);
+      }
+    }
+  }
+  let diffSelectionSnapshot = null;
+  const winSel = typeof window.getSelection === 'function' ? window.getSelection() : null;
+  if (winSel && !winSel.isCollapsed && winSel.anchorNode && winSel.focusNode) {
+    const anchorEl = winSel.anchorNode.nodeType === 3 ? winSel.anchorNode.parentElement : winSel.anchorNode;
+    const focusEl = winSel.focusNode.nodeType === 3 ? winSel.focusNode.parentElement : winSel.focusNode;
+    if (
+      anchorEl &&
+      focusEl &&
+      elList.contains(anchorEl) &&
+      elList.contains(focusEl) &&
+      typeof anchorEl.closest === 'function' &&
+      typeof focusEl.closest === 'function' &&
+      anchorEl.closest('.diff-panel') &&
+      focusEl.closest('.diff-panel')
+    ) {
+      diffSelectionSnapshot = {
+        anchorNode: winSel.anchorNode,
+        anchorOffset: winSel.anchorOffset,
+        focusNode: winSel.focusNode,
+        focusOffset: winSel.focusOffset,
+      };
+    }
+  }
   const listFocusSnapshot = captureListFocus(elList, '.row', { checkClass: 'row-check' });
 
   const viewState = computeViewState();
@@ -1036,13 +1120,29 @@ function render() {
     let diffEntry = state.diffs.get(key);
     if (diffEntry && canShowDiff(item)) {
       if (diffEntry.stale) {
-        // Transition to loading inline before building DOM so revealing stale diffs never re-enters render() synchronously.
-        const started = beginDiffLoadingEntry(item);
+        // Transition inline before building DOM so revealing stale diffs never re-enters render() synchronously.
+        const started = beginDiffRefreshEntry(item, diffEntry);
         diffEntry = started.entry;
-        staleVisibleDiffItems.push({ item, key: started.key, token: started.token });
+        staleVisibleDiffItems.push({
+          item,
+          key: started.key,
+          token: started.token,
+          isRefresh: diffEntry.status === 'ready',
+        });
       }
       row.classList.add('diff-open');
-      const panelEl = createDiffPanel(item, diffEntry);
+      const expectedDataToken =
+        diffEntry.status === 'ready' ? String(diffEntry.dataToken ?? diffEntry.token ?? '') : '';
+      const reusablePanel = expectedDataToken ? existingReadyPanels.get(key) : null;
+      let panelEl;
+      if (reusablePanel && reusablePanel.dataset?.diffDataToken === expectedDataToken) {
+        existingReadyPanels.delete(key);
+        reusablePanel.dataset.diffFor = item.path;
+        syncDiffPanelState(reusablePanel, diffEntry);
+        panelEl = reusablePanel;
+      } else {
+        panelEl = createDiffPanel(item, diffEntry);
+      }
       if (diffMotion && diffMotion.revealKey === key) {
         revealPanelEl = panelEl;
       }
@@ -1064,6 +1164,40 @@ function render() {
   elList.replaceChildren(frag);
   syncInlineRowActionTabIndex(checkedCount > 0);
   elList.scrollTop = prevScrollTop;
+
+  if (diffScrollPositions.size > 0) {
+    for (const panel of elList.querySelectorAll('.diff-panel')) {
+      const key = normalizeUiPath(panel.dataset?.diffFor);
+      const saved = key ? diffScrollPositions.get(key) : null;
+      if (!saved || !saved.length) continue;
+      const bodies = panel.querySelectorAll('.diff-body');
+      for (let i = 0; i < bodies.length && i < saved.length; i += 1) {
+        bodies[i].scrollTop = saved[i].scrollTop;
+        bodies[i].scrollLeft = saved[i].scrollLeft;
+      }
+    }
+  }
+
+  if (
+    diffSelectionSnapshot &&
+    typeof window.getSelection === 'function' &&
+    diffSelectionSnapshot.anchorNode?.isConnected &&
+    diffSelectionSnapshot.focusNode?.isConnected
+  ) {
+    try {
+      const sel = window.getSelection();
+      if (sel && typeof sel.setBaseAndExtent === 'function') {
+        sel.setBaseAndExtent(
+          diffSelectionSnapshot.anchorNode,
+          diffSelectionSnapshot.anchorOffset,
+          diffSelectionSnapshot.focusNode,
+          diffSelectionSnapshot.focusOffset
+        );
+      }
+    } catch {
+      // Ignore selection restoration failures if text offsets changed.
+    }
+  }
 
   if (diffMotion && window.WinExplorerMotion) {
     if (revealPanelEl) {
@@ -1106,6 +1240,19 @@ function render() {
     );
     if (restoreBtn) focusIfAvailable(restoreBtn);
   }
+  if (focusedDiffBtn && focusedDiffBtn.key) {
+    const targetPanel = Array.from(elList.querySelectorAll('.diff-panel')).find(
+      (p) => normalizeUiPath(p.dataset?.diffFor) === focusedDiffBtn.key
+    );
+    const roleSelector =
+      focusedDiffBtn.role === 'wrap'
+        ? '.diff-wrap-btn'
+        : focusedDiffBtn.role === 'close'
+          ? '.diff-close-btn'
+          : '.diff-retry-btn';
+    const restoreBtn = targetPanel?.querySelector(roleSelector);
+    if (restoreBtn) focusIfAvailable(restoreBtn);
+  }
   restoreListFocus(elList, listFocusSnapshot, {
     rowSelector: '.row',
     actionSelector: '.actions button',
@@ -1115,6 +1262,6 @@ function render() {
   });
   reportSize();
   for (const pending of staleVisibleDiffItems) {
-    fetchDiffForToken(pending.item, pending.key, pending.token);
+    fetchDiffForToken(pending.item, pending.key, pending.token, { isRefresh: pending.isRefresh });
   }
 }

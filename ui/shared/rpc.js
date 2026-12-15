@@ -186,11 +186,18 @@ function createBridge(options = {}) {
   let rpcId = 1;
   let connected = false;
   let disposed = false;
+  let disposing = false;
   let hasExplicitTheme = false;
   let hostReady = false;
   let hostReadyTimer = null;
+  let targetOrigin = '*';
+  const beforeTeardownCallbacks = new Set();
   const teardownCallbacks = new Set();
-  const teardownError = () => new Error('界面资源已卸载');
+  const teardownError = () => {
+    const err = new Error('界面资源已卸载');
+    err.code = 'DISPOSED';
+    return err;
+  };
   let hostCapabilities = {};
   let hostContext = {};
   let lastSize = { width: -1, height: -1 };
@@ -227,7 +234,7 @@ function createBridge(options = {}) {
   const lowToolQueue = [];
 
   function postToHost(payload) {
-    window.parent.postMessage(payload, '*');
+    window.parent.postMessage(payload, targetOrigin);
   }
 
   function formatTimeoutError(method) {
@@ -237,6 +244,12 @@ function createBridge(options = {}) {
     if (method === 'com.google.antigravity/toggle-aux-pane') return '侧栏预览响应超时，请稍后重试';
     if (method === 'tools/call') return '操作响应超时，请稍后重试';
     return '请求响应超时，请稍后重试';
+  }
+
+  function createTimeoutError(method) {
+    const err = new Error(formatTimeoutError(method));
+    err.code = 'TIMEOUT';
+    return err;
   }
 
   function sendRequest(method, params, requestOptions = {}) {
@@ -249,9 +262,10 @@ function createBridge(options = {}) {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(id);
-        reject(new Error(formatTimeoutError(method)));
+        reject(createTimeoutError(method));
       }, timeoutMs);
       pending.set(id, {
+        method,
         resolve: (res) => {
           clearTimeout(timer);
           resolve(res);
@@ -330,6 +344,10 @@ function createBridge(options = {}) {
     return fallback;
   }
 
+  function onBeforeTeardown(callback) {
+    if (!disposed && !disposing) beforeTeardownCallbacks.add(callback);
+  }
+
   function onTeardown(callback) {
     if (disposed) callback();
     else teardownCallbacks.add(callback);
@@ -359,8 +377,39 @@ function createBridge(options = {}) {
     return { schedule, cancel };
   }
 
+  function dispose() {
+    if (disposed || disposing) return;
+    disposing = true;
+    for (const before of beforeTeardownCallbacks) {
+      try { before(); } catch (err) { console.error(err); }
+    }
+    beforeTeardownCallbacks.clear();
+    disposed = true;
+    connected = false;
+    const error = teardownError();
+    for (const queue of [highToolQueue, normalToolQueue, lowToolQueue]) {
+      for (const entry of queue.splice(0)) entry.reject(error);
+    }
+    for (const entry of pending.values()) entry.reject(error);
+    pending.clear();
+    window.removeEventListener('message', handleMessage);
+    window.removeEventListener('pagehide', dispose);
+    for (const cleanup of teardownCallbacks) {
+      try { cleanup(); } catch (err) { console.error(err); }
+    }
+    teardownCallbacks.clear();
+  }
+
   function handleMessage(event) {
     if (window.parent && event.source && event.source !== window.parent) return;
+    if (
+      targetOrigin !== '*' &&
+      typeof event.origin === 'string' &&
+      event.origin &&
+      event.origin !== targetOrigin
+    ) {
+      return;
+    }
     const msg = event.data;
     if (!msg || typeof msg !== 'object') return;
     if (msg.jsonrpc !== undefined && msg.jsonrpc !== '2.0') return;
@@ -369,6 +418,16 @@ function createBridge(options = {}) {
     if (msg.id !== undefined && msg.id !== null && !msg.method) {
       const entry = pending.get(msg.id);
       if (entry) {
+        if (
+          entry.method === 'ui/initialize' &&
+          !msg.error &&
+          targetOrigin === '*' &&
+          typeof event.origin === 'string' &&
+          event.origin &&
+          event.origin !== 'null'
+        ) {
+          targetOrigin = event.origin;
+        }
         pending.delete(msg.id);
         if (msg.error) {
           entry.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
@@ -383,19 +442,7 @@ function createBridge(options = {}) {
       if (msg.method === 'ping') {
         postToHost({ jsonrpc: '2.0', id: msg.id, result: {} });
       } else if (msg.method === 'ui/resource-teardown') {
-        disposed = true;
-        connected = false;
-        const error = teardownError();
-        for (const queue of [highToolQueue, normalToolQueue, lowToolQueue]) {
-          for (const entry of queue.splice(0)) entry.reject(error);
-        }
-        for (const entry of pending.values()) entry.reject(error);
-        pending.clear();
-        window.removeEventListener('message', handleMessage);
-        for (const cleanup of teardownCallbacks) {
-          try { cleanup(); } catch (err) { console.error(err); }
-        }
-        teardownCallbacks.clear();
+        dispose();
         postToHost({ jsonrpc: '2.0', id: msg.id, result: {} });
       } else {
         postToHost({
@@ -420,9 +467,12 @@ function createBridge(options = {}) {
       if (onToolResult) onToolResult(msg.params || {});
     } else if (msg.method === 'ui/notifications/tool-cancelled') {
       if (onToolCancelled) onToolCancelled(msg.params || {});
+    } else if (msg.method === 'ui/resource-teardown') {
+      dispose();
     }
   }
   window.addEventListener('message', handleMessage);
+  window.addEventListener('pagehide', dispose);
 
   async function connect() {
     let initRes;
@@ -702,8 +752,8 @@ function createBridge(options = {}) {
       getMaxHeight: () => getMaxInlineHeight(fallbackMaxHeight),
       expandForMenu(neededH) {
         const maxH = getMaxInlineHeight(fallbackMaxHeight);
-        const target = Math.min(maxH, neededH);
-        menuMinHeight = Math.min(maxH, Math.max(menuMinHeight, target));
+        const safeNeeded = Number.isFinite(neededH) ? Math.ceil(neededH) : 0;
+        menuMinHeight = Math.min(maxH, Math.max(0, safeNeeded));
         report();
         return menuMinHeight;
       },
@@ -722,6 +772,7 @@ function createBridge(options = {}) {
     callServerTool,
     createSizeReporter,
     createBootstrapRecovery,
+    onBeforeTeardown,
     onTeardown,
     isConnected: () => connected,
     getHostCapabilities: () => hostCapabilities,

@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { validateDomIds, validateSharedExports, validateAppToolCalls, validateUiSourceCoverage } from '../scripts/build-ui.mjs';
 import { diffRuntimeSync } from '../scripts/check-sync.mjs';
-import { deployPlugin } from '../scripts/deploy.mjs';
+import { activateStage, deployPlugin, smokeTestStagedServer } from '../scripts/deploy.mjs';
 import {
   checkConfigAndRulesConsistency,
   checkMarkdownLinks,
@@ -299,4 +300,122 @@ test('validateUiSourceCoverage, rules lazy-tool signatures, and checkMarkdownLin
   assert.ok(badLinks.issues.some((msg) => msg.includes('./missing.md')));
   assert.ok(badLinks.issues.some((msg) => msg.includes('./missing.png')));
   assert.equal(badLinks.issues.some((msg) => msg.includes('#标题')), false);
+});
+
+test('activateStage preserves NTFS case-only renames in locked dirs and diffRuntimeSync reports case drift as modified instead of missing+extra', (t) => {
+  const root = useTempDir(t, 'win-explorer-ntfs-case-');
+  const target = path.join(root, 'target');
+  const stage = path.join(root, 'stage');
+  const previous = path.join(root, 'previous');
+  fs.mkdirSync(target);
+  fs.mkdirSync(stage);
+  fs.writeFileSync(path.join(target, 'Foo.mjs'), 'old-content', 'utf8');
+  fs.writeFileSync(path.join(target, 'plugin.json'), '{"name":"win-explorer","version":"1"}', 'utf8');
+  fs.writeFileSync(path.join(stage, 'foo.mjs'), 'new-content', 'utf8');
+  fs.writeFileSync(path.join(stage, 'plugin.json'), '{"name":"win-explorer","version":"2"}', 'utf8');
+
+  const move = (from, to) => {
+    if (from === target) {
+      throw Object.assign(new Error('locked target root'), { code: 'EBUSY' });
+    }
+    fs.renameSync(from, to);
+  };
+  activateStage(target, stage, previous, fs.lstatSync(target), move);
+
+  const entriesAfter = fs.readdirSync(target);
+  assert.ok(entriesAfter.includes('foo.mjs'), `expected exact lowercase foo.mjs, got ${entriesAfter.join(', ')}`);
+  assert.equal(fs.readFileSync(path.join(target, 'foo.mjs'), 'utf8'), 'new-content');
+  assert.equal(fs.readFileSync(path.join(previous, 'Foo.mjs'), 'utf8'), 'old-content');
+
+  // diffRuntimeSync must not misreport case-only drift as missing + extra.
+  const srcRoot = path.join(root, 'src');
+  const dstRoot = path.join(root, 'dst');
+  fs.mkdirSync(path.join(srcRoot, 'server'), { recursive: true });
+  fs.mkdirSync(path.join(dstRoot, 'server'), { recursive: true });
+  fs.writeFileSync(path.join(srcRoot, 'plugin.json'), '{"name":"win-explorer"}', 'utf8');
+  fs.writeFileSync(path.join(dstRoot, 'plugin.json'), '{"name":"win-explorer"}', 'utf8');
+  fs.writeFileSync(path.join(srcRoot, 'README.md'), 'same-doc', 'utf8');
+  fs.writeFileSync(path.join(dstRoot, 'readme.md'), 'same-doc', 'utf8');
+  fs.writeFileSync(path.join(srcRoot, 'server', 'index.mjs'), 'same-srv', 'utf8');
+  fs.writeFileSync(path.join(dstRoot, 'server', 'Index.mjs'), 'same-srv', 'utf8');
+
+  const report = diffRuntimeSync(srcRoot, dstRoot);
+  assert.equal(report.inSync, false);
+  assert.deepEqual(report.missing, []);
+  assert.deepEqual(report.extra, []);
+  assert.deepEqual(report.modified.sort(), ['README.md', 'server/index.mjs']);
+});
+
+test('deploy transaction lock self-heals committed and dead-staging remnants, blocks live/activating locks, and retries transient EBUSY', async (t) => {
+  const parent = useTempDir(t, 'win-explorer-lockheal-');
+  const dest = path.join(parent, 'plugin');
+  const txDir = path.join(parent, '.plugin.deploy');
+  const lockFile = path.join(txDir, '.lock.json');
+
+  const deadPid = spawnSync(process.execPath, ['-e', '']).pid;
+  assert.ok(Number.isInteger(deadPid) && deadPid > 0);
+
+  // 1) Live staging lock must block deployment and preserve transaction dir.
+  fs.mkdirSync(txDir, { recursive: true });
+  fs.writeFileSync(lockFile, JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), phase: 'staging' }), 'utf8');
+  await assert.rejects(
+    deployPlugin({ destDirOverride: dest, skipBuild: true, skipPs: true, skipSmoke: true }),
+    /Deployment in progress or interrupted/
+  );
+  assert.equal(fs.existsSync(txDir), true);
+
+  // 2) Activating lock (even with dead PID) must block deployment to protect recovery files.
+  fs.writeFileSync(lockFile, JSON.stringify({ pid: deadPid, startedAt: new Date().toISOString(), phase: 'activating' }), 'utf8');
+  await assert.rejects(
+    deployPlugin({ destDirOverride: dest, skipBuild: true, skipPs: true, skipSmoke: true }),
+    /Deployment in progress or interrupted/
+  );
+  assert.equal(fs.existsSync(txDir), true);
+
+  // 3) Committed lock auto-cleans and deploys cleanly.
+  fs.writeFileSync(lockFile, JSON.stringify({ pid: deadPid, startedAt: new Date().toISOString(), phase: 'committed' }), 'utf8');
+  await deployPlugin({ destDirOverride: dest, skipBuild: true, skipPs: true, skipSmoke: true });
+  assert.equal(fs.existsSync(txDir), false);
+  assert.equal(diffRuntimeSync(PLUGIN_ROOT, dest).inSync, true);
+
+  // 4) Dead staging lock auto-cleans AND transient EBUSY on rename retries and succeeds.
+  fs.mkdirSync(txDir, { recursive: true });
+  fs.writeFileSync(lockFile, JSON.stringify({ pid: deadPid, startedAt: new Date().toISOString(), phase: 'staging' }), 'utf8');
+  const origRename = fs.renameSync;
+  let transientCount = 0;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === dest && transientCount < 2) {
+      transientCount += 1;
+      throw Object.assign(new Error('transient defender lock'), { code: 'EBUSY' });
+    }
+    return origRename(from, to);
+  });
+  await deployPlugin({ destDirOverride: dest, skipBuild: true, skipPs: true, skipSmoke: true });
+  assert.equal(transientCount, 2);
+  assert.equal(fs.existsSync(txDir), false);
+  assert.equal(diffRuntimeSync(PLUGIN_ROOT, dest).inSync, true);
+});
+
+test('smokeTestStagedServer verifies real staged MCP startup and catches missing modules or timeouts', (t) => {
+  const realSmoke = smokeTestStagedServer(PLUGIN_ROOT);
+  assert.equal(realSmoke.serverInfo.name, 'win-explorer');
+  assert.ok(realSmoke.toolCount > 0);
+  assert.equal(realSmoke.resourceCount, 3);
+
+  const tmpRoot = useTempDir(t, 'win-explorer-smoke-fail-');
+  const missingDepStage = path.join(tmpRoot, 'missing-dep');
+  fs.mkdirSync(path.join(missingDepStage, 'server'), { recursive: true });
+  fs.copyFileSync(path.join(PLUGIN_ROOT, 'server', 'index.mjs'), path.join(missingDepStage, 'server', 'index.mjs'));
+  assert.throws(
+    () => smokeTestStagedServer(missingDepStage, { timeoutMs: 2500 }),
+    /exited with code/
+  );
+
+  const hangStage = path.join(tmpRoot, 'hang');
+  fs.mkdirSync(path.join(hangStage, 'server'), { recursive: true });
+  fs.writeFileSync(path.join(hangStage, 'server', 'index.mjs'), 'setTimeout(() => {}, 10000);\n', 'utf8');
+  assert.throws(
+    () => smokeTestStagedServer(hangStage, { timeoutMs: 300 }),
+    /timed out/
+  );
 });

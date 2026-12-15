@@ -33,9 +33,14 @@ const WIN_RESERVED_NAMES = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
 const WIN_ILLEGAL_CHARS = /[<>:"/\\|?*\x00-\x1f]/;
 
 const MAX_TEXT_PREVIEW_BYTES = 128 * 1024;
-const MAX_DIRECT_IMAGE_BYTES = 2 * 1024 * 1024;
 const MAX_DIRECT_THUMB_BYTES = 200 * 1024;
+const MAX_GDI_DIRECT_IMAGE_BYTES = 512 * 1024;
+const MAX_NON_GDI_IMAGE_BYTES = 700 * 1024;
 const MAX_GDI_THUMB_BYTES = 32 * 1024 * 1024;
+const NON_GDI_IMAGE_EXTS = new Set(['.svg', '.gif', '.webp', '.ico']);
+const IMAGE_TOO_LARGE_ERROR = '图片体积过大，请使用侧栏或默认程序查看';
+const CLOUD_PLACEHOLDER_ERROR = '该文件为 OneDrive 仅联机占位文件，未下载到本地，请先在资源管理器中下载后再预览';
+const REMOTE_IMAGE_TIMEOUT_ERROR = '读取网络图片超时，请稍后重试或用默认程序查看';
 
 export function isImageExt(ext) {
   return IMAGE_MIME_MAP.has(String(ext || '').toLowerCase());
@@ -71,6 +76,82 @@ export function validateWindowsEntryName(rawName) {
   return { ok: true, name };
 }
 
+async function readImageFileBounded(
+  ioTarget,
+  mime,
+  {
+    timeoutMs = 0,
+    cap = MAX_NON_GDI_IMAGE_BYTES,
+    sizeExceededError = IMAGE_TOO_LARGE_ERROR,
+    gdiRetryMinBytes = 0,
+  } = {}
+) {
+  let handle = null;
+  let timedOutIo = false;
+  try {
+    const opened = await openReadHandle(ioTarget, timeoutMs);
+    if (opened === TIMEOUT_SENTINEL) {
+      timedOutIo = true;
+      return { ok: false, error: REMOTE_IMAGE_TIMEOUT_ERROR };
+    }
+    handle = opened;
+    const liveStat = timeoutMs > 0
+      ? await runRemoteIo(ioTarget, timeoutMs, () => handle.stat())
+      : await handle.stat();
+    if (liveStat === TIMEOUT_SENTINEL) {
+      timedOutIo = true;
+      return { ok: false, error: REMOTE_IMAGE_TIMEOUT_ERROR };
+    }
+    const liveSize = Number.isFinite(liveStat?.size) ? liveStat.size : 0;
+    if (gdiRetryMinBytes > 0 && liveSize > gdiRetryMinBytes && liveSize <= MAX_GDI_THUMB_BYTES) {
+      return { needGdi: true, liveSize };
+    }
+    if (liveSize > cap) {
+      return { ok: false, error: sizeExceededError };
+    }
+    const buf = Buffer.allocUnsafe(cap + 1);
+    let totalRead = 0;
+    while (totalRead <= cap) {
+      const readRes = await readHandleAt(
+        handle,
+        ioTarget,
+        timeoutMs,
+        buf,
+        totalRead,
+        cap + 1 - totalRead,
+        totalRead
+      );
+      if (readRes === TIMEOUT_SENTINEL) {
+        timedOutIo = true;
+        return { ok: false, error: REMOTE_IMAGE_TIMEOUT_ERROR };
+      }
+      const n = readRes?.bytesRead || 0;
+      if (n <= 0) break;
+      totalRead += n;
+    }
+    if (totalRead > cap) {
+      return { ok: false, error: sizeExceededError };
+    }
+    const imageBuf = buf.subarray(0, totalRead);
+    return {
+      ok: true,
+      dataUrl: `data:${mime};base64,${imageBuf.toString('base64')}`,
+      width: null,
+      height: null,
+      origWidth: null,
+      origHeight: null,
+      size: totalRead,
+    };
+  } catch (err) {
+    if (/CLOUD_PLACEHOLDER/i.test(err?.message || '')) {
+      return { ok: false, error: CLOUD_PLACEHOLDER_ERROR };
+    }
+    return { ok: false, error: `读取图片失败：${err.message}` };
+  } finally {
+    await closeHandle(handle, timedOutIo);
+  }
+}
+
 export async function readImagePreviewDataUrl(
   targetPath,
   { maxDim = 256, shell = null, knownDrives = [], isRemote = null, remoteTimeoutMs = 0, prefetchedMeta = null } = {}
@@ -92,7 +173,7 @@ export async function readImagePreviewDataUrl(
     remoteTimeoutMs,
   });
   if (rp.timedOut) {
-    return { ok: false, error: '读取网络图片超时，请稍后重试或用默认程序查看' };
+    return { ok: false, error: REMOTE_IMAGE_TIMEOUT_ERROR };
   }
   const effectiveRemote = Boolean(remote || rp.isRemote);
   const ioTarget = rp.isSymlink || rp.isRemote ? (rp.realPath || targetPath) : targetPath;
@@ -109,16 +190,15 @@ export async function readImagePreviewDataUrl(
   }
   const clampedMaxDim = Math.max(48, Math.min(1920, Number.isFinite(maxDim) ? Math.round(maxDim) : 256));
   const isThumbRequest = clampedMaxDim <= 320;
-  const directLimit = isThumbRequest ? MAX_DIRECT_THUMB_BYTES : MAX_DIRECT_IMAGE_BYTES;
-  const preferResize = ext === '.bmp' || meta.size > directLimit;
+  const isGdiFormat = !NON_GDI_IMAGE_EXTS.has(ext);
+  const gdiTriggerLimit = isThumbRequest ? MAX_DIRECT_THUMB_BYTES : MAX_GDI_DIRECT_IMAGE_BYTES;
+  const preferResize = isGdiFormat && (ext === '.bmp' || meta.size > gdiTriggerLimit);
   const canUseGdiThumb =
     !effectiveRemote &&
-    meta.size <= MAX_GDI_THUMB_BYTES &&
-    ext !== '.svg' &&
-    ext !== '.gif' &&
-    ext !== '.webp';
+    isGdiFormat &&
+    Boolean(shell && typeof shell.makeImageThumb === 'function');
 
-  if (preferResize && canUseGdiThumb && shell && typeof shell.makeImageThumb === 'function') {
+  const tryGdiThumb = async (reportedSize) => {
     try {
       const thumb = await shell.makeImageThumb(ioTarget, { maxDim: clampedMaxDim });
       if (thumb && thumb.dataUrl) {
@@ -129,41 +209,60 @@ export async function readImagePreviewDataUrl(
           height: thumb.height || null,
           origWidth: thumb.origWidth || null,
           origHeight: thumb.origHeight || null,
-          size: meta.size,
+          size: reportedSize,
         };
       }
+      return null;
     } catch (err) {
-      if (/dimensions exceed safety limit/i.test(err?.message || '')) {
+      const errMsg = err?.message || '';
+      if (/CLOUD_PLACEHOLDER/i.test(errMsg)) {
+        return { ok: false, error: CLOUD_PLACEHOLDER_ERROR };
+      }
+      if (/dimensions exceed safety limit/i.test(errMsg)) {
         return { ok: false, error: '图片分辨率超过 6400 万像素上限，请使用默认程序查看' };
       }
-      // Fall back to direct read if under safety cap.
+      // Fall back to bounded direct read if under safety cap.
+      return null;
     }
+  };
+
+  let gdiAttempted = false;
+  if (preferResize && canUseGdiThumb && meta.size <= MAX_GDI_THUMB_BYTES) {
+    gdiAttempted = true;
+    const gdiRes = await tryGdiThumb(meta.size);
+    if (gdiRes) return gdiRes;
   }
 
-  if (effectiveRemote && isThumbRequest && meta.size > MAX_DIRECT_THUMB_BYTES) {
-    return { ok: false, error: '网络路径图片较大，已跳过缩略图生成' };
-  }
-  if (meta.size > MAX_DIRECT_IMAGE_BYTES) {
-    return { ok: false, error: '图片体积过大，请使用默认程序查看' };
+  const remoteThumbLimited = effectiveRemote && isThumbRequest;
+  const directReadCap = remoteThumbLimited ? MAX_DIRECT_THUMB_BYTES : MAX_NON_GDI_IMAGE_BYTES;
+  const sizeExceededError = remoteThumbLimited
+    ? '网络路径图片较大，已跳过缩略图生成'
+    : IMAGE_TOO_LARGE_ERROR;
+
+  if (meta.size > directReadCap) {
+    return { ok: false, error: sizeExceededError };
   }
 
-  try {
-    const buf = await runRemoteIo(ioTarget, timeoutMs, () => fs.promises.readFile(ioTarget));
-    if (buf === TIMEOUT_SENTINEL) {
-      return { ok: false, error: '读取网络图片超时，请稍后重试或用默认程序查看' };
-    }
-    return {
-      ok: true,
-      dataUrl: `data:${mime};base64,${buf.toString('base64')}`,
-      width: null,
-      height: null,
-      origWidth: null,
-      origHeight: null,
-      size: meta.size,
-    };
-  } catch (err) {
-    return { ok: false, error: `读取图片失败：${err.message}` };
+  const bounded = await readImageFileBounded(ioTarget, mime, {
+    timeoutMs,
+    cap: directReadCap,
+    sizeExceededError,
+    gdiRetryMinBytes: !gdiAttempted && canUseGdiThumb ? gdiTriggerLimit : 0,
+  });
+  if (!bounded.needGdi) {
+    return bounded;
   }
+
+  const gdiRes = await tryGdiThumb(bounded.liveSize);
+  if (gdiRes) return gdiRes;
+  if (bounded.liveSize > directReadCap) {
+    return { ok: false, error: sizeExceededError };
+  }
+  return readImageFileBounded(ioTarget, mime, {
+    timeoutMs,
+    cap: directReadCap,
+    sizeExceededError,
+  });
 }
 
 const previewCursorKey = randomBytes(32);
@@ -294,7 +393,9 @@ export async function readQuickLookPreview(
     }
     const slice = buf.subarray(0, bytesRead);
     const encoding = continuation?.encoding ?? detectUtf16Bom(slice);
-    const chunk = decodeTextChunk(slice, encoding, offset, offset + bytesRead < meta.size);
+    const chunk = decodeTextChunk(slice, encoding, offset, offset + bytesRead < meta.size, {
+      maxBinaryCheckBytes: slice.length,
+    });
     if (!chunk) return binaryPreview(meta, BINARY_FILE_REASON);
     const end = offset + chunk.consumed;
     const truncated = end < meta.size;

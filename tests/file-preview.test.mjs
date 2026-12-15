@@ -566,3 +566,152 @@ test('readImagePreviewDataUrl skips GDI+ thumbnail for local path resolving to r
   readlinkMock.mock.restore();
   lstatMock.mock.restore();
 });
+
+test('readImagePreviewDataUrl prevents TOCTOU over-read, enforces format-specific 1 MiB caps, and blocks OneDrive placeholder fallback', async (t) => {
+  const tmpDir = useTempDir(t, 'win-explorer-img-caps-');
+
+  // 1) .ico is excluded from GDI+ and capped at 700 KiB; .webp/.gif/.svg follow the same 700 KiB cap.
+  let gdiCalls = 0;
+  const mockShell = {
+    makeImageThumb: async () => {
+      gdiCalls += 1;
+      return { dataUrl: 'data:image/jpeg;base64,QUFB', width: 100, height: 100, origWidth: 800, origHeight: 600 };
+    },
+  };
+
+  for (const [ext, mime] of [
+    ['.ico', 'image/x-icon'],
+    ['.webp', 'image/webp'],
+    ['.gif', 'image/gif'],
+    ['.svg', 'image/svg+xml'],
+  ]) {
+    const okFile = path.join(tmpDir, `ok-650k${ext}`);
+    fs.writeFileSync(okFile, Buffer.alloc(650 * 1024, 0x41));
+    const okRes = await readImagePreviewDataUrl(okFile, { maxDim: 1200, shell: mockShell });
+    assert.equal(okRes.ok, true, `${ext} at 650 KiB should succeed via direct read`);
+    assert.ok(okRes.dataUrl.startsWith(`data:${mime};base64,`));
+    assert.ok(okRes.dataUrl.length < 950 * 1024, `${ext} dataUrl must stay below 950 KiB redline`);
+
+    const bigFile = path.join(tmpDir, `big-720k${ext}`);
+    fs.writeFileSync(bigFile, Buffer.alloc(720 * 1024, 0x42));
+    const bigRes = await readImagePreviewDataUrl(bigFile, { maxDim: 1200, shell: mockShell });
+    assert.equal(bigRes.ok, false, `${ext} at 720 KiB must be rejected`);
+    assert.match(bigRes.error, /图片体积过大，请使用侧栏或默认程序查看/);
+  }
+  assert.equal(gdiCalls, 0, '.ico/.webp/.gif/.svg must never be sent to GDI+');
+
+  // 2) GDI+ raster (.png/.jpg) > 512 KiB in full preview (maxDim > 320) prefers GDI+ resize; <= 512 KiB reads directly.
+  const midPng = path.join(tmpDir, 'mid-400k.png');
+  fs.writeFileSync(midPng, Buffer.alloc(400 * 1024, 0x89));
+  const midRes = await readImagePreviewDataUrl(midPng, { maxDim: 1200, shell: mockShell });
+  assert.equal(midRes.ok, true);
+  assert.ok(midRes.dataUrl.startsWith('data:image/png;base64,'));
+  assert.equal(gdiCalls, 0, '400 KiB PNG <= 512 KiB reads directly without GDI+');
+
+  const bigPng = path.join(tmpDir, 'big-600k.png');
+  fs.writeFileSync(bigPng, Buffer.alloc(600 * 1024, 0x89));
+  const bigPngRes = await readImagePreviewDataUrl(bigPng, { maxDim: 1200, shell: mockShell });
+  assert.equal(bigPngRes.ok, true);
+  assert.equal(bigPngRes.dataUrl, 'data:image/jpeg;base64,QUFB');
+  assert.equal(gdiCalls, 1, '600 KiB PNG (> 512 KiB) at maxDim=1200 must use GDI+ resize');
+
+  // 3) TOCTOU: stale prefetchedMeta says 100 B, but live file on disk is 750 KiB -> rejected via handle.stat() without full read.
+  const grownWebp = path.join(tmpDir, 'grown.webp');
+  fs.writeFileSync(grownWebp, Buffer.alloc(750 * 1024, 0x52));
+  const grownRes = await readImagePreviewDataUrl(grownWebp, {
+    maxDim: 1200,
+    prefetchedMeta: { exists: true, isDirectory: false, isBrokenLink: false, isSymlink: false, size: 100 },
+  });
+  assert.equal(grownRes.ok, false);
+  assert.match(grownRes.error, /图片体积过大，请使用侧栏或默认程序查看/);
+
+  // 4) TOCTOU: stale prefetchedMeta says 100 B, live PNG is 600 KiB -> handle.stat() triggers GDI+ resize.
+  const grownPngRes = await readImagePreviewDataUrl(bigPng, {
+    maxDim: 1200,
+    shell: mockShell,
+    prefetchedMeta: { exists: true, isDirectory: false, isBrokenLink: false, isSymlink: false, size: 100 },
+  });
+  assert.equal(grownPngRes.ok, true);
+  assert.equal(gdiCalls, 2, 'live handle.stat() > 512 KiB must reroute to GDI+');
+
+  // 5) TOCTOU during read: handle.stat() lies (100 B) while concurrent writer streams > 700 KiB -> bounded cap+1 stops read immediately.
+  const streamTarget = path.join(tmpDir, 'streaming-grow.webp');
+  fs.writeFileSync(streamTarget, Buffer.alloc(100, 0x52));
+  const origOpen = fs.promises.open;
+  let bytesPulled = 0;
+  let closed = false;
+  const openMock = t.mock.method(fs.promises, 'open', async (p, ...rest) => {
+    if (String(p).toLowerCase() === streamTarget.toLowerCase()) {
+      return {
+        stat: async () => ({ size: 100 }),
+        read: async (buf, offset, length) => {
+          const chunk = Math.min(length, 64 * 1024);
+          buf.fill(0x52, offset, offset + chunk);
+          bytesPulled += chunk;
+          return { bytesRead: chunk, buffer: buf };
+        },
+        close: async () => {
+          closed = true;
+        },
+      };
+    }
+    return origOpen.call(fs.promises, p, ...rest);
+  });
+  const streamRes = await readImagePreviewDataUrl(streamTarget, {
+    maxDim: 1200,
+    prefetchedMeta: { exists: true, isDirectory: false, isBrokenLink: false, isSymlink: false, size: 100 },
+  });
+  openMock.mock.restore();
+  assert.equal(streamRes.ok, false);
+  assert.match(streamRes.error, /图片体积过大，请使用侧栏或默认程序查看/);
+  assert.equal(bytesPulled, 700 * 1024 + 1, 'read loop must stop at cap + 1 bytes without reading unbounded data');
+  assert.equal(closed, true, 'file handle must always be closed after bounded overflow');
+
+  // 6) CLOUD_PLACEHOLDER error from makeImageThumb returns friendly Chinese hint and NEVER falls back to direct file read.
+  let directOpenCount = 0;
+  const openSpy = t.mock.method(fs.promises, 'open', async (p, ...rest) => {
+    if (String(p).toLowerCase() === bigPng.toLowerCase()) {
+      directOpenCount += 1;
+    }
+    return origOpen.call(fs.promises, p, ...rest);
+  });
+  const cloudShell = {
+    makeImageThumb: async () => {
+      throw new Error('CLOUD_PLACEHOLDER: 该文件为 OneDrive 仅联机占位文件，未下载到本地');
+    },
+  };
+  const cloudRes = await readImagePreviewDataUrl(bigPng, { maxDim: 1200, shell: cloudShell });
+  openSpy.mock.restore();
+  assert.equal(cloudRes.ok, false);
+  assert.match(cloudRes.error, /OneDrive.*占位/);
+  assert.equal(directOpenCount, 0, 'CLOUD_PLACEHOLDER must never fall back to direct read and trigger hydration');
+});
+
+test('readQuickLookPreview preserves UTF-8 cursor pagination across stray bad byte and mixed GBK error line', async (t) => {
+  const tmpDir = useTempDir(t, 'win-explorer-preview-mixed-utf8-');
+  const mixedPath = path.join(tmpDir, 'mixed-log.txt');
+  const page1Bytes = Buffer.concat([
+    Buffer.from('第一页正常中文日志条目一\n第二行正常中文日志条目二\n', 'utf8'),
+    Buffer.from([0xb4, 0xed, 0xce, 0xf3, 0x3a, 0x20, 0xbe, 0xdc, 0xbe, 0xf8, 0xb7, 0xc3, 0xce, 0xca, 0x0a]), // GBK "错误: 拒绝访问\n"
+    Buffer.from('坏字节:', 'utf8'),
+    Buffer.from([0xff]),
+    Buffer.from('仍然正常\n', 'utf8'),
+  ]);
+  const page2Bytes = Buffer.from('第二页纯正中文内容保持UTF8游标正常续读\n', 'utf8');
+  fs.writeFileSync(mixedPath, Buffer.concat([page1Bytes, page2Bytes]));
+
+  const p1 = await readQuickLookPreview(mixedPath, { maxBytes: page1Bytes.length });
+  assert.equal(p1.ok, true);
+  assert.equal(p1.preview.kind, 'text');
+  assert.equal(p1.preview.truncated, true);
+  assert.match(p1.preview.nextCursor, /^\d+:utf-8:/, 'cursor must stay utf-8 instead of locking to gb18030');
+  assert.ok(p1.preview.text.includes('第一页正常中文日志条目一'));
+  assert.ok(p1.preview.text.includes('错误: 拒绝访问'));
+  assert.ok(p1.preview.text.includes('坏字节:\uFFFD仍然正常'));
+
+  const p2 = await readQuickLookPreview(mixedPath, { maxBytes: 128, cursor: p1.preview.nextCursor });
+  assert.equal(p2.ok, true);
+  assert.equal(p2.preview.kind, 'text');
+  assert.equal(p2.preview.truncated, false);
+  assert.equal(p2.preview.text, '第二页纯正中文内容保持UTF8游标正常续读\n');
+});

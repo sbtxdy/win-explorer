@@ -337,11 +337,6 @@ html[data-theme="dark"] {
   }
 }
 
-[data-liquid-glass][data-glass-refract="on"] {
-  backdrop-filter: url("#win-liquid-glass") var(--glass-blur-active, var(--glass-blur));
-  -webkit-backdrop-filter: url("#win-liquid-glass") var(--glass-blur-active, var(--glass-blur));
-}
-
 .select-wrap {
   position: relative;
   display: inline-flex;
@@ -786,11 +781,6 @@ html[data-host-ready] body {
     color: var(--text-success);
     border-color: var(--border-success);
     background: var(--bg-success);
-  }
-
-  [data-liquid-glass][data-glass-refract="on"] {
-    backdrop-filter: var(--glass-blur-active, var(--glass-blur));
-    -webkit-backdrop-filter: var(--glass-blur-active, var(--glass-blur));
   }
 
   /* Tactile non-motion press confirmation (theme-aware luminance shift, zero scale) */
@@ -1718,8 +1708,7 @@ dialog.win-modal[open]::backdrop {
     --backdrop-blur: none;
   }
 
-  [data-liquid-glass],
-  [data-liquid-glass][data-glass-refract="on"] {
+  [data-liquid-glass] {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
@@ -1751,8 +1740,7 @@ dialog.win-modal[open]::backdrop {
     --glass-blur-subtle: none;
   }
 
-  [data-liquid-glass],
-  [data-liquid-glass][data-glass-refract="on"] {
+  [data-liquid-glass] {
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
@@ -1800,8 +1788,7 @@ dialog.win-modal[open]::backdrop {
   .ctx-menu,
   dialog.win-modal,
   .zoom-hud,
-  [data-liquid-glass],
-  [data-liquid-glass][data-glass-refract="on"] {
+  [data-liquid-glass] {
     border-color: CanvasText;
     backdrop-filter: none;
     -webkit-backdrop-filter: none;

@@ -5,17 +5,25 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   buildBreadcrumbs,
+  clearRemoteNegativeCache,
   computeCommonDir,
   computeRelativePath,
   dedupePaths,
   inspectFilePathAsync,
+  isFsRoot,
   isHiddenName,
   isInternalArtifactFile,
   normalizePathValue,
+  pathExistsAsync,
+  pathKey,
   probeEntryMetadata,
+  readEntryMetadata,
   resetRemoteProbeState,
   resolvePathAsync,
+  runRemoteIo,
   samePath,
+  TIMEOUT_SENTINEL,
+  toSafeFileUri,
 } from '../server/paths.mjs';
 import { makeTempDir, useTempDir } from './helpers/fixtures.mjs';
 
@@ -656,4 +664,215 @@ test('formatFsError translates common POSIX error codes into actionable Chinese 
   assert.match(formatFsError({ code: 'ENOENT', message: 'ENOENT: no such file' }), /路径不存在或已被移除/);
   assert.match(formatFsError({ code: 'ENOSPC', message: 'ENOSPC: no space left' }), /磁盘空间不足/);
   assert.equal(formatFsError({ message: '自定义错误原因' }), '自定义错误原因');
+});
+
+test('isHiddenName restricts root-only Windows system items to filesystem roots while keeping cross-dir junk hidden', () => {
+  assert.equal(isHiddenName('recovery', 'D:\\repo\\src'), false);
+  assert.equal(isHiddenName('Recovery', 'C:\\'), true);
+  assert.equal(isHiddenName('$RECYCLE.BIN', 'D:\\'), true);
+  assert.equal(isHiddenName('$RECYCLE.BIN', 'D:\\repo'), false);
+  assert.equal(isHiddenName('System Volume Information', 'C:\\'), true);
+  assert.equal(isHiddenName('pagefile.sys', 'C:\\'), true);
+  assert.equal(isHiddenName('hiberfil.sys', 'D:\\repo'), false);
+  assert.equal(isHiddenName('bootmgr', 'C:\\'), true);
+  assert.equal(isHiddenName('bootmgr', 'D:\\repo'), false);
+  assert.equal(isHiddenName('recovery'), false);
+  assert.equal(isHiddenName('desktop.ini', 'D:\\repo\\src'), true);
+  assert.equal(isHiddenName('Thumbs.db', 'D:\\repo\\src'), true);
+});
+
+test('extended >=260 paths, Volume GUID roots, device namespaces, drive-relative paths, and NTFS ADS boundaries', async (t) => {
+  const longSeg = 'a'.repeat(260);
+  const plainLong = `C:\\repo\\${longSeg}\\file.txt`;
+  const extLong = `\\\\?\\C:\\repo\\${longSeg}\\file.txt`;
+  const plainUncLong = `\\\\srv\\share\\proj\\${longSeg}\\file.txt`;
+  const extUncLong = `\\\\?\\UNC\\srv\\share\\proj\\${longSeg}\\file.txt`;
+
+  // normalizePathValue retains \\?\ / \\?\UNC\ for >=260 paths, while logical helpers unify them.
+  assert.equal(normalizePathValue(extLong), extLong);
+  assert.equal(normalizePathValue(extUncLong), extUncLong);
+  assert.equal(pathKey(extLong), pathKey(plainLong));
+  assert.equal(samePath(extLong, plainLong), true);
+  assert.equal(pathKey(extUncLong), pathKey(plainUncLong));
+  assert.equal(samePath(extUncLong, plainUncLong), true);
+
+  const extUri = toSafeFileUri(extLong);
+  assert.ok(extUri && extUri.startsWith('file:///C:/repo/'));
+  const extUncUri = toSafeFileUri(extUncLong);
+  assert.ok(extUncUri && extUncUri.startsWith('file://srv/share/proj/'));
+
+  assert.equal(computeCommonDir([extLong, 'C:\\repo\\short\\x.txt']), 'C:\\repo');
+  assert.equal(computeCommonDir([extUncLong, '\\\\srv\\share\\proj\\short\\x.txt']), '\\\\srv\\share\\proj');
+  assert.equal(computeRelativePath(extLong, 'C:\\repo'), `${longSeg}\\file.txt`);
+  assert.equal(computeRelativePath(extUncLong, '\\\\srv\\share\\proj'), `${longSeg}\\file.txt`);
+
+  // Protect \\?\Volume{GUID}\ trailing backslash from being stripped into a raw volume device.
+  assert.equal(normalizePathValue('\\\\?\\Volume{1234-5678}\\'), '\\\\?\\Volume{1234-5678}\\');
+  assert.equal(normalizePathValue('\\\\?\\Volume{1234-5678}\\sub\\'), '\\\\?\\Volume{1234-5678}\\sub');
+  assert.equal(isFsRoot('\\\\?\\Volume{1234-5678}\\'), true);
+  assert.equal(isFsRoot('\\\\?\\Volume{1234-5678}\\sub'), false);
+
+  // Reject Win32 device namespace and drive-relative paths.
+  for (const bad of ['\\\\.\\pipe\\demo', '\\\\.\\PhysicalDrive0', '//./pipe/demo', 'D:foo', 'd:sub\\a.txt']) {
+    assert.equal(normalizePathValue(bad), '', `normalizePathValue must reject ${bad}`);
+    assert.equal(toSafeFileUri(bad), null, `toSafeFileUri must return null for ${bad}`);
+    const resolved = await resolvePathAsync(bad, 'D:\\repo');
+    assert.equal(resolved.path, '');
+    assert.equal(resolved.exists, false);
+  }
+  assert.equal(samePath('\\\\.\\pipe\\a', '\\\\.\\pipe\\b'), false);
+
+  // Reject NTFS ADS non-drive colons while preserving :line / #L extraction.
+  const dir = useTempDir(t, 'win-explorer-ads-');
+  const file = path.join(dir, 'sample.txt');
+  fs.writeFileSync(file, 'hello', 'utf8');
+
+  for (const ads of [`${file}::$DATA`, `${file}:Zone.Identifier`, `${file}:evil:45`]) {
+    const res = await resolvePathAsync(ads);
+    assert.equal(res.path, '', `ADS must be rejected: ${ads}`);
+    assert.equal(res.exists, false);
+    const resAllowMissing = await resolvePathAsync(ads, null, { allowMissing: true });
+    assert.equal(resAllowMissing.path, '');
+    assert.equal(resAllowMissing.exists, false);
+  }
+  const lineColon = await resolvePathAsync(`${file}:45`);
+  assert.equal(samePath(lineColon.path, file), true);
+  assert.equal(lineColon.location, 'L45');
+  assert.equal(lineColon.exists, true);
+  const lineHash = await resolvePathAsync(`${file}#L10`);
+  assert.equal(samePath(lineHash.path, file), true);
+  assert.equal(lineHash.location, 'L10');
+  assert.equal(lineHash.exists, true);
+  const literalColon = await resolvePathAsync(`${file}:45`, null, { literalOnly: true });
+  assert.equal(literalColon.exists, false);
+});
+
+test('remote probes and local symlink stats share one global slow-I/O cap of 2 and guard bare UNC hosts', async (t) => {
+  resetRemoteProbeState();
+  try {
+    const origLstat = fs.promises.lstat;
+    const origStat = fs.promises.stat;
+    let activeSlowOps = 0;
+    let peakSlowOps = 0;
+    const started = [];
+    const resolvers = [];
+
+    t.mock.method(fs.promises, 'lstat', (target, ...rest) => {
+      const s = String(target);
+      if (s === 'C:\\local\\shared-link-1' || s === 'C:\\local\\shared-link-2') {
+        return Promise.resolve({ isSymbolicLink: () => true, isDirectory: () => false, size: 0, mtimeMs: 1 });
+      }
+      return origLstat(target, ...rest);
+    });
+    t.mock.method(fs.promises, 'stat', (target, ...rest) => {
+      const s = String(target);
+      if (s === 'C:\\local\\shared-link-1' || s === 'C:\\local\\shared-link-2') {
+        started.push(`symlink:${s}`);
+        activeSlowOps += 1;
+        peakSlowOps = Math.max(peakSlowOps, activeSlowOps);
+        return new Promise((resolve) => {
+          resolvers.push(() => {
+            activeSlowOps -= 1;
+            resolve({ isSymbolicLink: () => false, isDirectory: false, size: 1, mtimeMs: 1 });
+          });
+        });
+      }
+      return origStat(target, ...rest);
+    });
+
+    const pRemote1 = runRemoteIo('\\\\nas-shared-1\\share\\a.txt', 80, () => {
+      started.push('remote:1');
+      activeSlowOps += 1;
+      peakSlowOps = Math.max(peakSlowOps, activeSlowOps);
+      return new Promise((resolve) => {
+        resolvers.push(() => {
+          activeSlowOps -= 1;
+          resolve('ok-1');
+        });
+      });
+    });
+    const pLink1 = readEntryMetadata('C:\\local\\shared-link-1', null, { symlinkTimeoutMs: 80 });
+    // Yield so pLink1 finishes lstat and occupies the 2nd shared slow-I/O slot before dispatching more ops.
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(started, ['remote:1', 'symlink:C:\\local\\shared-link-1']);
+
+    const pLink2 = readEntryMetadata('C:\\local\\shared-link-2', null, { symlinkTimeoutMs: 40 });
+    const pRemote2 = runRemoteIo('\\\\nas-shared-2\\share\\b.txt', 40, () => {
+      started.push('remote:2');
+      activeSlowOps += 1;
+      peakSlowOps = Math.max(peakSlowOps, activeSlowOps);
+      return Promise.resolve('ok-2');
+    });
+
+    const [r1, l1, l2, r2] = await Promise.all([pRemote1, pLink1, pLink2, pRemote2]);
+    assert.equal(r1, TIMEOUT_SENTINEL);
+    assert.equal(l1.isBrokenLink, true);
+    assert.equal(l2.isBrokenLink, true);
+    assert.equal(r2, TIMEOUT_SENTINEL);
+    assert.equal(peakSlowOps, 2, `combined remote + symlink slow I/O must stay <= 2, got ${peakSlowOps}`);
+    assert.deepEqual(started, ['remote:1', 'symlink:C:\\local\\shared-link-1']);
+
+    // Release stalled slots and verify nas-shared-2 was not falsely poisoned in negative cache.
+    while (resolvers.length > 0) resolvers.shift()();
+    await new Promise((r) => setImmediate(r));
+    const healthyAfterDrain = await runRemoteIo('\\\\nas-shared-2\\share\\b.txt', 100, () => Promise.resolve('ok-2'));
+    assert.equal(healthyAfterDrain, 'ok-2');
+
+    // Bare UNC host (\\bare-nas) gets unc-host:\\bare-nas per-root gating and negative cache.
+    resetRemoteProbeState();
+    let releaseBare;
+    let bareCalls = 0;
+    const pBare1 = runRemoteIo('\\\\bare-nas', 40, () => {
+      bareCalls += 1;
+      return new Promise((resolve) => { releaseBare = () => resolve('bare-ok'); });
+    });
+    const pBare2 = runRemoteIo('\\\\bare-nas\\', 150, () => {
+      bareCalls += 1;
+      return Promise.resolve('should-not-run');
+    });
+    assert.equal(await pBare1, TIMEOUT_SENTINEL);
+    assert.equal(await pBare2, TIMEOUT_SENTINEL);
+    assert.equal(bareCalls, 1);
+
+    releaseBare();
+    await new Promise((r) => setImmediate(r));
+    // Negative cache still short-circuits until cleared.
+    assert.equal(await runRemoteIo('\\\\bare-nas', 150, () => { bareCalls += 1; return Promise.resolve('cached'); }), TIMEOUT_SENTINEL);
+    assert.equal(bareCalls, 1);
+    clearRemoteNegativeCache('\\\\bare-nas');
+    assert.equal(await runRemoteIo('\\\\bare-nas', 150, () => { bareCalls += 1; return Promise.resolve('recovered'); }), 'recovered');
+    assert.equal(bareCalls, 2);
+  } finally {
+    resetRemoteProbeState();
+  }
+});
+
+test('pathExistsAsync preserves false fallback by default and throws access errors when throwOnAccessError is enabled', async (t) => {
+  const origLstat = fs.promises.lstat;
+  t.mock.method(fs.promises, 'lstat', (target, ...rest) => {
+    const s = String(target);
+    if (s === 'C:\\mock\\enoent.txt') {
+      return Promise.reject(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+    }
+    if (s === 'C:\\mock\\busy.txt') {
+      return Promise.reject(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+    }
+    if (s === 'C:\\mock\\perm.txt') {
+      return Promise.reject(Object.assign(new Error('denied'), { code: 'EPERM' }));
+    }
+    return origLstat(target, ...rest);
+  });
+
+  assert.equal(await pathExistsAsync('C:\\mock\\enoent.txt'), false);
+  assert.equal(await pathExistsAsync('C:\\mock\\busy.txt'), false);
+  assert.equal(await pathExistsAsync('C:\\mock\\perm.txt'), false);
+  assert.equal(await pathExistsAsync('C:\\mock\\enoent.txt', { throwOnAccessError: true }), false);
+  await assert.rejects(
+    () => pathExistsAsync('C:\\mock\\busy.txt', { throwOnAccessError: true }),
+    { code: 'EBUSY' }
+  );
+  await assert.rejects(
+    () => pathExistsAsync('C:\\mock\\perm.txt', { throwOnAccessError: true }),
+    { code: 'EPERM' }
+  );
 });

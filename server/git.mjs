@@ -12,7 +12,14 @@ import {
   pathKey,
   runRemoteIo,
 } from './paths.mjs';
-import { closeHandle, openReadHandle, readHandleAt } from './preview-common.mjs';
+import {
+  closeHandle,
+  decodeTextChunk,
+  detectUtf16Bom,
+  openReadHandle,
+  readHandleAt,
+  trimIncompleteTrailingUtf8,
+} from './preview-common.mjs';
 
 const GIT_TIMEOUT_MS = 8000;
 const GIT_LIST_LIMIT = 200;
@@ -67,8 +74,15 @@ function runGit(args, { cwd, timeoutMs = GIT_TIMEOUT_MS, maxBytes = 8 * 1024 * 1
         stdio: ['ignore', 'pipe', 'pipe'],
         // Pathspecs use explicit magic prefixes (:(icase,literal) on Windows, :(literal) elsewhere)
         // so filenames with * ? [ stay literal while remaining case-insensitive on Windows;
-        // optional locks off so status never rewrites the index behind the user's back.
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' },
+        // optional locks off so status never rewrites the index behind the user's back;
+        // force English diagnostic messages without touching LC_CTYPE (do not set LC_ALL).
+        env: {
+          ...process.env,
+          GIT_OPTIONAL_LOCKS: '0',
+          GIT_TERMINAL_PROMPT: '0',
+          LC_MESSAGES: 'C',
+          LANGUAGE: 'C',
+        },
       });
     } catch (err) {
       finish(reject, toGitError(err));
@@ -122,18 +136,49 @@ function toGitError(err) {
   return new GitError(err?.message || String(err), 'EGIT');
 }
 
-function decodeText(buf) {
-  let text;
-  try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
-  } catch {
+const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+
+function decodeGitText(buf, { truncated = false, allowUtf16 = false } = {}) {
+  if (!buf || buf.length === 0) return { text: '', binary: false };
+  const utf16 = allowUtf16 ? detectUtf16Bom(buf) : null;
+  if (utf16) {
+    const decoded = decodeTextChunk(buf, utf16, 0, truncated);
+    if (!decoded) return { text: '', binary: true };
+    return { text: decoded.text, binary: false };
+  }
+  if (truncated) {
+    const utf8Slice = trimIncompleteTrailingUtf8(buf);
     try {
-      text = new TextDecoder('gb18030').decode(buf);
+      return { text: UTF8_FATAL_DECODER.decode(utf8Slice), binary: false };
     } catch {
-      text = buf.toString('latin1');
+      // Fall through with the untrimmed buffer so GB18030 boundary trimming sees the original tail.
     }
   }
-  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  const decoded = decodeTextChunk(buf, null, 0, truncated, {
+    trimCr: false,
+    maxBinaryCheckBytes: 0,
+  });
+  if (decoded) return { text: decoded.text, binary: false };
+  const fallbackSlice = truncated ? trimIncompleteTrailingUtf8(buf) : buf;
+  return { text: fallbackSlice.toString('utf8'), binary: false };
+}
+
+function trimTruncatedZOutput(buf, truncated) {
+  if (!buf || buf.length === 0) return '';
+  if (!truncated) return buf.toString('utf8');
+  const lastNul = buf.lastIndexOf(0);
+  if (lastNul < 0) return '';
+  return buf.subarray(0, lastNul + 1).toString('utf8');
+}
+
+function countTextLines(text) {
+  if (!text) return 0;
+  let lines = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) lines += 1;
+  }
+  if (text.charCodeAt(text.length - 1) !== 10) lines += 1;
+  return lines;
 }
 
 const repoCache = new Map();
@@ -192,7 +237,7 @@ function toAbs(root, rel) {
 
 function toRel(root, absPath) {
   const rel = path.relative(root, normalizePathValue(absPath));
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return '';
+  if (!rel || rel === '..' || rel.startsWith('..\\') || rel.startsWith('../') || path.isAbsolute(rel)) return '';
   return rel.replace(/\\/g, '/');
 }
 
@@ -211,8 +256,10 @@ function afterFields(record, count) {
   return record.slice(idx + 1);
 }
 
-export function parsePorcelainV2(text) {
-  const records = String(text || '').split('\0');
+export function parsePorcelainV2(text, { truncated = false } = {}) {
+  const raw = String(text || '');
+  const records = raw.split('\0');
+  if (truncated && !raw.endsWith('\0')) records.pop();
   const entries = [];
   let branch = null;
   for (let i = 0; i < records.length; i += 1) {
@@ -223,30 +270,38 @@ export function parsePorcelainV2(text) {
       const match = /^# branch\.head (.+)$/.exec(record);
       if (match) branch = match[1];
     } else if (kind === '?') {
-      entries.push({ type: 'untracked', xy: '??', rel: record.slice(2) });
+      const rel = record.slice(2);
+      if (rel) entries.push({ type: 'untracked', xy: '??', rel });
     } else if (kind === '1') {
-      entries.push({ type: 'changed', xy: record.slice(2, 4), rel: afterFields(record, 8) });
+      const rel = afterFields(record, 8);
+      if (rel) entries.push({ type: 'changed', xy: record.slice(2, 4), rel });
     } else if (kind === '2') {
       const score = record.split(' ')[8] || '';
+      const rel = afterFields(record, 9);
       const oldRel = records[i + 1] || '';
       i += 1;
-      entries.push({
-        type: 'renamed',
-        xy: record.slice(2, 4),
-        rel: afterFields(record, 9),
-        oldRel,
-        copy: score.startsWith('C'),
-      });
+      if (rel && oldRel) {
+        entries.push({
+          type: 'renamed',
+          xy: record.slice(2, 4),
+          rel,
+          oldRel,
+          copy: score.startsWith('C'),
+        });
+      }
     } else if (kind === 'u') {
-      entries.push({ type: 'conflict', xy: record.slice(2, 4), rel: afterFields(record, 10) });
+      const rel = afterFields(record, 10);
+      if (rel) entries.push({ type: 'conflict', xy: record.slice(2, 4), rel });
     }
   }
   return { branch, entries };
 }
 
-export function parseNumstat(text) {
+export function parseNumstat(text, { truncated = false } = {}) {
   const stats = new Map();
-  const records = String(text || '').split('\0');
+  const raw = String(text || '');
+  const records = raw.split('\0');
+  if (truncated && !raw.endsWith('\0')) records.pop();
   for (let i = 0; i < records.length; i += 1) {
     const match = /^(-|\d+)\t(-|\d+)\t([\s\S]*)$/.exec(records[i]);
     if (!match) continue;
@@ -266,22 +321,27 @@ export function parseNumstat(text) {
   return stats;
 }
 
-function parseNameStatus(text) {
-  const records = String(text || '').split('\0');
+function parseNameStatus(text, { truncated = false } = {}) {
+  const raw = String(text || '');
+  const records = raw.split('\0');
+  if (truncated && !raw.endsWith('\0')) records.pop();
   const entries = [];
   for (let i = 0; i < records.length; i += 1) {
     const code = records[i];
     if (!code) continue;
     const letter = code[0];
     if (letter === 'R' || letter === 'C') {
-      entries.push({ letter, oldRel: records[i + 1] || '', rel: records[i + 2] || '' });
+      const oldRel = records[i + 1] || '';
+      const rel = records[i + 2] || '';
       i += 2;
+      if (oldRel && rel) entries.push({ letter, oldRel, rel });
     } else {
-      entries.push({ letter, rel: records[i + 1] || '' });
+      const rel = records[i + 1] || '';
       i += 1;
+      if (rel) entries.push({ letter, rel });
     }
   }
-  return entries.filter((entry) => entry.rel);
+  return entries;
 }
 
 function describeWorkingEntry(entry) {
@@ -326,6 +386,12 @@ async function countFileLines(absPath, timeoutMs = 0) {
       ? await runRemoteIo(absPath, timeoutMs, () => fs.readFile(absPath))
       : await fs.readFile(absPath);
     if (buf === TIMEOUT_SENTINEL) return null;
+    const utf16 = detectUtf16Bom(buf);
+    if (utf16) {
+      const decoded = decodeTextChunk(buf, utf16, 0, false);
+      if (!decoded) return { added: 0, deleted: 0, binary: true };
+      return { added: countTextLines(decoded.text), deleted: 0, binary: false };
+    }
     if (buf.subarray(0, 8000).includes(0)) return { added: 0, deleted: 0, binary: true };
     let lines = 0;
     for (const byte of buf) if (byte === 10) lines += 1;
@@ -334,6 +400,25 @@ async function countFileLines(absPath, timeoutMs = 0) {
   } catch {
     return null;
   }
+}
+
+async function populateUntrackedLineCounts(root, changes, ioTimeoutMs = 0) {
+  const untracked = changes.filter((change) => change.stage === 'untracked');
+  if (!untracked.length) return;
+  await mapWithConcurrency(untracked, 8, async (change) => {
+    const stat = await countFileLines(toAbs(root, change.rel), ioTimeoutMs);
+    if (stat) Object.assign(change, stat);
+  });
+}
+
+function prioritizeConflicts(changes) {
+  const conflicts = [];
+  const others = [];
+  for (const change of changes) {
+    if (change.stage === 'conflict' || change.badge?.key === 'conflict') conflicts.push(change);
+    else others.push(change);
+  }
+  return conflicts.length ? [...conflicts, ...others] : changes;
 }
 
 function formatPathspec(spec) {
@@ -357,15 +442,21 @@ async function collectWorkingChanges(
     runGit(['diff', '--numstat', '-z', ...spec], { cwd: root, timeoutMs }).catch(() => null),
     runGit(['diff', '--cached', '--numstat', '-z', '-M', ...spec], { cwd: root, timeoutMs }).catch(() => null),
   ]);
-  const parsed = parsePorcelainV2(statusRes.stdout.toString('utf8'));
-  const unstaged = parseNumstat(unstagedRes?.stdout.toString('utf8'));
-  const staged = parseNumstat(stagedRes?.stdout.toString('utf8'));
-  const changes = await mapWithConcurrency(parsed.entries, 8, async (entry) => {
+  const parsed = parsePorcelainV2(trimTruncatedZOutput(statusRes.stdout, statusRes.truncated), {
+    truncated: statusRes.truncated,
+  });
+  const unstaged = parseNumstat(
+    unstagedRes ? trimTruncatedZOutput(unstagedRes.stdout, unstagedRes.truncated) : '',
+    { truncated: Boolean(unstagedRes?.truncated) }
+  );
+  const staged = parseNumstat(
+    stagedRes ? trimTruncatedZOutput(stagedRes.stdout, stagedRes.truncated) : '',
+    { truncated: Boolean(stagedRes?.truncated) }
+  );
+  const changes = parsed.entries.map((entry) => {
     const info = describeWorkingEntry(entry);
     let stat = null;
-    if (entry.type === 'untracked') {
-      stat = countUntracked ? await countFileLines(toAbs(root, entry.rel), ioTimeoutMs) : null;
-    } else {
+    if (entry.type !== 'untracked') {
       const relKey = entry.rel.toLowerCase();
       const parts = [staged.get(relKey), unstaged.get(relKey)].filter(Boolean);
       if (parts.length) {
@@ -387,7 +478,10 @@ async function collectWorkingChanges(
       ...(stat || {}),
     };
   });
-  return { branch: parsed.branch, changes };
+  if (countUntracked) {
+    await populateUntrackedLineCounts(root, changes, ioTimeoutMs);
+  }
+  return { branch: parsed.branch, changes, truncated: Boolean(statusRes.truncated) };
 }
 
 async function collectRangeChanges(root, base, { pathspecs = null, timeoutMs = GIT_TIMEOUT_MS } = {}) {
@@ -397,8 +491,13 @@ async function collectRangeChanges(root, base, { pathspecs = null, timeoutMs = G
     runGit(['diff', '--name-status', '-z', '-M', base, '--', ...spec], { cwd: root, timeoutMs }),
     runGit(['diff', '--numstat', '-z', '-M', base, '--', ...spec], { cwd: root, timeoutMs }).catch(() => null),
   ]);
-  const stats = parseNumstat(numRes?.stdout.toString('utf8'));
-  const changes = parseNameStatus(nameRes.stdout.toString('utf8')).map((entry) => {
+  const stats = parseNumstat(
+    numRes ? trimTruncatedZOutput(numRes.stdout, numRes.truncated) : '',
+    { truncated: Boolean(numRes?.truncated) }
+  );
+  const changes = parseNameStatus(trimTruncatedZOutput(nameRes.stdout, nameRes.truncated), {
+    truncated: nameRes.truncated,
+  }).map((entry) => {
     const badge = badgeForLetter(entry.letter);
     return {
       rel: entry.rel,
@@ -411,7 +510,7 @@ async function collectRangeChanges(root, base, { pathspecs = null, timeoutMs = G
       ...(stats.get(entry.rel.toLowerCase()) || {}),
     };
   });
-  return { branch: null, changes };
+  return { branch: null, changes, truncated: Boolean(nameRes.truncated) };
 }
 
 function toGitInfo(root, change, base) {
@@ -432,7 +531,7 @@ function toGitInfo(root, change, base) {
 
 export async function listGitChanges(
   targetPath,
-  { base = '', knownDrives = [], remoteTimeoutMs = 0 } = {}
+  { base = '', knownDrives = [], remoteTimeoutMs = 0, limit = GIT_LIST_LIMIT } = {}
 ) {
   const target = normalizePathValue(targetPath);
   const isRemote = isRemoteOrNetworkPath(target, knownDrives);
@@ -445,11 +544,23 @@ export async function listGitChanges(
   const pathspecs = scope ? [scope] : null;
   const gitTimeoutMs = isRemote ? Math.min(GIT_TIMEOUT_MS, effectiveRemoteTimeoutMs) : GIT_TIMEOUT_MS;
   const ioTimeoutMs = isRemote ? effectiveRemoteTimeoutMs : 0;
+  const effectiveLimit = Number.isInteger(limit) && limit > 0 ? limit : GIT_LIST_LIMIT;
   const result = base
     ? await collectRangeChanges(root, base, { pathspecs, timeoutMs: gitTimeoutMs })
-    : await collectWorkingChanges(root, { pathspecs, branch: true, timeoutMs: gitTimeoutMs, ioTimeoutMs });
+    : await collectWorkingChanges(root, {
+        pathspecs,
+        branch: true,
+        countUntracked: false,
+        timeoutMs: gitTimeoutMs,
+        ioTimeoutMs,
+      });
   const totalCount = result.changes.length;
-  const items = await mapWithConcurrency(result.changes.slice(0, GIT_LIST_LIMIT), 16, async (change) => {
+  const ordered = prioritizeConflicts(result.changes);
+  const selected = ordered.slice(0, effectiveLimit);
+  if (!base) {
+    await populateUntrackedLineCounts(root, selected, ioTimeoutMs);
+  }
+  const items = await mapWithConcurrency(selected, 16, async (change) => {
     const absPath = toAbs(root, change.rel);
     const meta = await inspectFilePathAsync(absPath, { timeoutMs: ioTimeoutMs });
     return {
@@ -471,6 +582,7 @@ export async function listGitChanges(
     items,
     totalCount,
     omittedCount: Math.max(0, totalCount - items.length),
+    ...(result.truncated ? { truncated: true } : {}),
   };
 }
 
@@ -503,11 +615,24 @@ export async function annotateItemsWithGit(items, { base = '', knownDrives = [] 
       try {
         result = base
           ? await collectRangeChanges(root, base, { pathspecs })
-          : await collectWorkingChanges(root, { pathspecs });
+          : await collectWorkingChanges(root, { pathspecs, countUntracked: false });
       } catch {
         return;
       }
       const byRel = new Map(result.changes.map((change) => [change.rel.toLowerCase(), change]));
+      if (!base) {
+        const matchedUntracked = [];
+        const seenUntracked = new Set();
+        for (const { rel } of members) {
+          const key = rel.toLowerCase();
+          const change = byRel.get(key);
+          if (change?.stage === 'untracked' && !seenUntracked.has(key)) {
+            seenUntracked.add(key);
+            matchedUntracked.push(change);
+          }
+        }
+        await populateUntrackedLineCounts(root, matchedUntracked);
+      }
       for (const { item, rel } of members) {
         const change = byRel.get(rel.toLowerCase());
         item.git = change ? toGitInfo(root, change, base) : null;
@@ -554,24 +679,40 @@ export function parseUnifiedDiff(text, { maxLines = DIFF_MAX_LINES } = {}) {
       current.lines.push({ t: '\\', s: raw.slice(2) });
       continue;
     }
-    const prefix = raw.slice(0, width);
+    let prefix;
+    let body;
     let type = null;
-    if (width === 1) type = prefix === '+' ? '+' : prefix === '-' ? '-' : prefix === ' ' ? ' ' : null;
-    else if (/^[ +-]+$/.test(prefix) && prefix.length === width) type = prefix.includes('+') ? '+' : prefix.includes('-') ? '-' : ' ';
+    if (raw === '' || (width > 1 && /^ +$/.test(raw) && raw.length < width)) {
+      prefix = ' '.repeat(width);
+      body = '';
+      type = ' ';
+    } else {
+      prefix = raw.slice(0, width);
+      body = raw.slice(width);
+      if (width === 1) {
+        type = prefix === '+' ? '+' : prefix === '-' ? '-' : prefix === ' ' ? ' ' : null;
+      } else if (prefix.length === width && /^[ +-]+$/.test(prefix)) {
+        type = prefix.includes('+') ? '+' : prefix.includes('-') ? '-' : ' ';
+      }
+    }
     if (!type) {
       current = null;
-      if (/^Binary files .* differ$/.test(raw)) binary = true;
+      if (/^Binary files .* differ$/.test(raw) || raw === 'GIT binary patch') binary = true;
       continue;
     }
     if (count >= maxLines) {
       truncated = true;
       break;
     }
-    const body = raw.slice(width);
     const s = body.length > DIFF_MAX_LINE_CHARS ? `${body.slice(0, DIFF_MAX_LINE_CHARS)}…` : body;
-    if (type === '+') current.lines.push({ t: '+', n: newNo++, s });
-    else if (type === '-') current.lines.push({ t: '-', o: oldNo++, s });
-    else current.lines.push({ t: ' ', o: oldNo++, n: newNo++, s });
+    const inResult = type !== '-';
+    const inParent1 = inResult ? prefix[0] === ' ' : prefix[0] === '-';
+    const line = { t: type };
+    if (width > 1) line.p = prefix;
+    if (inParent1) line.o = oldNo++;
+    if (inResult) line.n = newNo++;
+    line.s = s;
+    current.lines.push(line);
     count += 1;
   }
   return { hunks, binary, truncated, lineCount: count };
@@ -631,10 +772,15 @@ async function readUntrackedSection(absPath, maxLines, timeoutMs = 0) {
   } finally {
     await closeHandle(handle, timedOut);
   }
-  if (buf.subarray(0, 8000).includes(0)) {
+  const utf16 = detectUtf16Bom(buf);
+  if (!utf16 && buf.subarray(0, 8000).includes(0)) {
     return summarizeSection('未跟踪的新文件', { hunks: [], binary: true, truncated: false, lineCount: 0 });
   }
-  const lines = decodeText(buf).split('\n');
+  const decoded = decodeGitText(buf, { truncated, allowUtf16: Boolean(utf16) });
+  if (decoded.binary) {
+    return summarizeSection('未跟踪的新文件', { hunks: [], binary: true, truncated: false, lineCount: 0 });
+  }
+  const lines = decoded.text.split('\n');
   if (lines.at(-1) === '') lines.pop();
   const shown = lines.slice(0, maxLines);
   const hunk = {
@@ -685,7 +831,8 @@ export async function readGitDiff({
     }
     const res = await runGit(args, { cwd: root, timeoutMs: gitTimeoutMs, maxBytes: DIFF_MAX_BYTES });
     if (skipIfEmpty && res.stdout.length === 0) return;
-    const section = summarizeSection(label, parseUnifiedDiff(decodeText(res.stdout), { maxLines: remaining }), res.truncated);
+    const decoded = decodeGitText(res.stdout, { truncated: res.truncated });
+    const section = summarizeSection(label, parseUnifiedDiff(decoded.text, { maxLines: remaining }), res.truncated);
     remaining -= section.lineCount;
     sections.push(section);
   };
@@ -694,13 +841,28 @@ export async function readGitDiff({
     assertGitRef(base);
     await pushGitSection(`对比 ${base}`, [...diffArgs, base, '--', ...formattedSpecs], { skipIfEmpty: true });
   } else {
-    const { changes } = await collectWorkingChanges(root, {
-      pathspecs: specs,
-      countUntracked: false,
-      timeoutMs: gitTimeoutMs,
-      ioTimeoutMs,
+    const statusRes = await runGit(
+      ['status', '--porcelain=v2', '-z', '--untracked-files=all', ...pathspecArgs(specs)],
+      { cwd: root, timeoutMs: gitTimeoutMs }
+    );
+    const parsed = parsePorcelainV2(trimTruncatedZOutput(statusRes.stdout, statusRes.truncated), {
+      truncated: statusRes.truncated,
     });
-    const change = changes.find((c) => c.rel.toLowerCase() === rel.toLowerCase()) || changes[0];
+    const relLower = rel.toLowerCase();
+    const entry = parsed.entries.find(
+      (c) => c.rel.toLowerCase() === relLower || (c.oldRel && c.oldRel.toLowerCase() === relLower)
+    );
+    const change = entry
+      ? { rel: entry.rel, oldRel: entry.oldRel || null, ...describeWorkingEntry(entry) }
+      : null;
+    if (change?.oldRel && !oldRel) {
+      for (const candidate of [change.rel, change.oldRel]) {
+        const formatted = candidate ? formatPathspec(candidate) : '';
+        if (formatted && !formattedSpecs.includes(formatted)) {
+          formattedSpecs.push(formatted);
+        }
+      }
+    }
     if (change?.stage === 'untracked') {
       sections.push(await readUntrackedSection(absPath, remaining, ioTimeoutMs));
     } else if (change?.stage === 'conflict') {

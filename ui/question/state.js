@@ -57,6 +57,7 @@ let lightboxClosing = false;
 let lightboxStatusTimer = null;
 let lightboxZoomPan = null;
 let textareaPasteFallbackTimer = null;
+let globalPasteFallbackTimer = null;
 let lastAnsweredCount = null;
 let lastRenderedView = null;
 
@@ -71,6 +72,21 @@ function scheduleTextareaPasteFallback(callback, delayMs = 35) {
   clearTextareaPasteFallbackTimer();
   textareaPasteFallbackTimer = setTimeout(() => {
     textareaPasteFallbackTimer = null;
+    callback();
+  }, delayMs);
+}
+
+function clearGlobalPasteFallbackTimer() {
+  if (globalPasteFallbackTimer) {
+    clearTimeout(globalPasteFallbackTimer);
+    globalPasteFallbackTimer = null;
+  }
+}
+
+function scheduleGlobalPasteFallback(callback, delayMs = 35) {
+  clearGlobalPasteFallbackTimer();
+  globalPasteFallbackTimer = setTimeout(() => {
+    globalPasteFallbackTimer = null;
     callback();
   }, delayMs);
 }
@@ -258,6 +274,7 @@ rpc.onTeardown(() => {
   cancelDraftSave();
   clearLightboxStatus();
   clearTextareaPasteFallbackTimer();
+  clearGlobalPasteFallbackTimer();
   if (lightboxZoomPan) {
     lightboxZoomPan.destroy();
     lightboxZoomPan = null;
@@ -320,6 +337,7 @@ const ctxMenu = window.WinExplorerMenu.createContextMenu({
   rowSelector: '.file-chip, .q-textarea',
   getMaxHeight: sizeReporter.getMaxHeight,
   onExpandHeight: sizeReporter.expandForMenu,
+  onTeardown: rpc.onTeardown,
   onClose: () => {
     if (!elLightbox.open && !lightboxClosing) sizeReporter.resetMenuHeight();
   },
@@ -374,7 +392,7 @@ function collectDraftPayload({ includeCustomOpen = false } = {}) {
     if (q.type === 'text') {
       answers[q.id] = { text: d.text || '', files: (d.files || []).map((f) => f.path) };
     } else {
-      const customOpen = Boolean(d.customOpen);
+      const customOpen = q.allowCustom !== false && Boolean(d.customOpen);
       const entry = {
         selected: Array.isArray(d.selected) ? d.selected : [],
         custom: customOpen ? (d.custom || '') : '',
@@ -445,6 +463,14 @@ function flushDraftSave(targetCard) {
     });
 }
 
+function flushPendingDraftSave() {
+  if (!draftSaveTimer) return;
+  const targetCard = state.card;
+  clearTimeout(draftSaveTimer);
+  draftSaveTimer = null;
+  flushDraftSave(targetCard);
+}
+
 function collectEditReferenceFiles() {
   const paths = [];
   const seen = new Set();
@@ -489,7 +515,7 @@ function syncEditAttachmentRefs({ force = false } = {}) {
   if (!hasEditSource && !force) return;
   const targetCard = state.card;
   const extraFiles = collectEditReferenceFiles();
-  const nextKey = computeEditRefKey(targetCard.cardId, extraFiles);
+  const nextKey = extraFiles.length > 0 ? computeEditRefKey(targetCard.cardId, extraFiles) : '';
   if (!force && nextKey === lastSyncedEditRefKey) return;
   if (!hasEditSource && extraFiles.length === 0 && !lastSyncedEditRefKey) return;
   lastSyncedEditRefKey = extraFiles.length > 0 ? nextKey : '';
@@ -729,14 +755,22 @@ function restoreDraftsFromSubmission(card, submission) {
     const ans = answers[q.id];
     const draft = state.drafts[q.id];
     if (!ans || !draft) continue;
-    draft.files = Array.isArray(ans.files) ? [...ans.files] : [];
-    seedThumbCache(draft.files);
     if (q.type === 'text') {
       draft.text = ans.text || '';
+      draft.files = Array.isArray(ans.files) ? [...ans.files] : [];
+      seedThumbCache(draft.files);
     } else {
       draft.selected = Array.isArray(ans.selected) ? [...ans.selected] : [];
-      draft.custom = ans.custom || '';
-      draft.customOpen = Boolean(draft.custom || draft.files.length > 0);
+      if (q.allowCustom === false) {
+        draft.custom = '';
+        draft.files = [];
+        draft.customOpen = false;
+      } else {
+        draft.custom = ans.custom || '';
+        draft.files = Array.isArray(ans.files) ? [...ans.files] : [];
+        seedThumbCache(draft.files);
+        draft.customOpen = Boolean(draft.custom || draft.files.length > 0);
+      }
     }
   }
   state.extraFiles = Array.isArray(submission && submission.extraFiles) ? [...submission.extraFiles] : [];
@@ -1180,6 +1214,7 @@ async function pasteClipboardFiles({
   questionId = null,
   textareaEl = null,
   parseTextPaths = false,
+  preferText = false,
   fallbackText = '',
 } = {}) {
   if (state.submission || state.submitting || state.pasting || state.picking || !state.card) return;
@@ -1234,7 +1269,7 @@ async function pasteClipboardFiles({
   try {
     const clipboardArgs = {};
     if (parseTextPaths) clipboardArgs.parseTextPaths = true;
-    if (textareaEl) clipboardArgs.preferText = true;
+    if (preferText) clipboardArgs.preferText = true;
     const res = await rpc.callServerTool('read_clipboard_files', clipboardArgs);
     if (!targetGuard.isActive()) return;
     const sc = (res && res.structuredContent) || {};

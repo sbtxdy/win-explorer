@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { TARGETS } from '../scripts/build-ui.mjs';
 import { createPageSandbox } from './helpers/dom-sandbox.mjs';
-import { flush, reply } from './helpers/ui-host.mjs';
+import { flush, installManualTimers, reply } from './helpers/ui-host.mjs';
 import { createQuestionStore, normalizeQuestionCardInput } from '../server/questions.mjs';
 import { handleGetQuestionState, handleSubmitQuestionAnswer } from '../server/tools/question-tools.mjs';
 
@@ -116,7 +116,7 @@ test('rejected context falls back to clipboard and exposes failed copying for a 
     respond(lastTool('submit_question_answer'), { structuredContent: { submission, formattedText: '回答' } });
     await flush();
     const message = env.posted.find((m) => m.method === 'ui/message');
-    env.emitWindowMessage({ id: message.id, error: { message: '请求超时: ui/message' } });
+    respond(message, { isError: true });
     await flush();
     respond(env.posted.find((m) => m.method === 'ui/update-model-context'), { isError: true });
     await flush();
@@ -125,13 +125,119 @@ test('rejected context falls back to clipboard and exposes failed copying for a 
     const commit = lastTool('submit_question_answer');
     const channel = copied ? 'clipboard' : 'failed';
     assert.equal(commit.params.arguments.deliveredVia, channel);
-    assert.equal(commit.params.arguments.messageUnconfirmed, true);
-    respond(commit, { structuredContent: { submission: { ...submission, deliveredVia: channel, messageUnconfirmed: true } } });
+    assert.equal(commit.params.arguments.messageUnconfirmed, false);
+    respond(commit, { structuredContent: { submission: { ...submission, deliveredVia: channel, messageUnconfirmed: false } } });
     await flush();
     assert.equal(env.elements.get('qcard').classList.contains('settled'), false);
     assert.equal(env.elements.get('btn-retry-delivery').style.display, 'inline-flex');
+    if (channel === 'failed') {
+      assert.match(env.elements.get('q-body').querySelector('.q-empty').textContent, /未能自动投递/);
+    }
+  }
+});
+
+test('unconfirmed ui/message timeout skips auto context fallback to prevent double delivery', async () => {
+  for (const mode of ['code-timeout', 'legacy-msg-timeout']) {
+    const { card } = await normalizeQuestionCardInput(cardInput);
+    const env = createPageSandbox(TARGETS.find((t) => t.name === 'question'));
+    const { timers } = installManualTimers(env);
+    const respond = (request, result) => env.emitWindowMessage({ id: request.id, result });
+    const lastTool = (name) => env.posted.filter((m) => m.params?.name === name).at(-1);
+    const submission = {
+      deliveryId: `unconfirmed-${mode}`,
+      deliveredVia: 'pending',
+      formattedText: '回答',
+      answers: { q1: { text: '分支' } },
+      extraFiles: [],
+    };
+    respond(env.posted[0], { hostCapabilities: { message: {}, updateModelContext: {} } });
+    env.emitWindowMessage({ method: 'ui/notifications/tool-result', params: { structuredContent: { card } } });
+    respond(lastTool('get_question_state'), { structuredContent: { submission: null } });
+    await flush();
+
+    env.elements.get('btn-submit').click();
+    respond(lastTool('submit_question_answer'), { structuredContent: { submission, formattedText: '回答' } });
+    await flush();
+
+    const message = env.posted.find((m) => m.method === 'ui/message');
+    assert.ok(message);
+    if (mode === 'code-timeout') {
+      // Trigger the real 15000ms RPC timeout which attaches err.code = 'TIMEOUT'.
+      const msgTimer = timers.findLast((t) => t.ms === 15000 && !t.cleared);
+      assert.ok(msgTimer, 'ui/message must register a 15s timeout timer');
+      msgTimer.fn();
+    } else {
+      env.emitWindowMessage({ id: message.id, error: { message: '请求超时: ui/message' } });
+    }
+    await flush();
+
+    assert.equal(
+      env.posted.filter((m) => m.method === 'ui/update-model-context').length,
+      0,
+      'unconfirmed ui/message must NEVER auto-fallback to ui/update-model-context'
+    );
+    assert.equal(
+      env.posted.filter((m) => m.params?.name === 'copy_text_to_clipboard').length,
+      0,
+      'unconfirmed ui/message must not silently overwrite clipboard'
+    );
+    const commit = lastTool('submit_question_answer');
+    assert.equal(commit.params.arguments.phase, 'commit');
+    assert.equal(commit.params.arguments.deliveredVia, 'failed');
+    assert.equal(commit.params.arguments.messageUnconfirmed, true);
+    respond(commit, {
+      structuredContent: { submission: { ...submission, deliveredVia: 'failed', messageUnconfirmed: true } },
+    });
+    await flush();
+
+    assert.equal(env.elements.get('qcard').classList.contains('settled'), false);
+    assert.equal(env.elements.get('qcard').classList.contains('receipt-warning'), true);
+    assert.equal(env.elements.get('q-kind-badge').textContent, '发送结果待确认');
+    assert.equal(env.elements.get('btn-retry-delivery').style.display, 'inline-flex');
     assert.match(env.elements.get('q-body').querySelector('.q-empty').textContent, /查看对话记录/);
   }
+});
+
+test('question UI waits for commit settlement before showing green settled badge', async () => {
+  const questionStore = createQuestionStore();
+  const { card } = await normalizeQuestionCardInput(cardInput);
+  questionStore.saveCard(card);
+  const env = createPageSandbox(TARGETS.find((t) => t.name === 'question'));
+  const respond = (request, result) => reply(env, request.id, result);
+  const lastTool = (name) => env.posted.filter((m) => m.params?.name === name).at(-1);
+  const lastHost = (method) => env.posted.filter((m) => m.method === method).at(-1);
+
+  respond(env.posted[0], { hostCapabilities: { message: {} } });
+  env.emitWindowMessage({ method: 'ui/notifications/tool-result', params: { structuredContent: { card } } });
+  respond(lastTool('get_question_state'), { structuredContent: { submission: null } });
+  await flush();
+
+  env.elements.get('btn-submit').click();
+  const prepReq = lastTool('submit_question_answer');
+  respond(prepReq, await handleSubmitQuestionAnswer(prepReq.params.arguments, { questionStore }));
+  await flush();
+  respond(lastHost('ui/message'), {});
+  await flush();
+
+  // Commit is in flight: card must NOT flash green settled badge prematurely.
+  assert.equal(env.elements.get('qcard').classList.contains('settled'), false);
+  assert.notEqual(env.elements.get('q-kind-badge').textContent, '已发送');
+
+  // Transient commit failure lands directly on warning state without ever flashing settled.
+  const commit1 = lastTool('submit_question_answer');
+  respond(commit1, { isError: true, content: [{ type: 'text', text: '保存超时' }] });
+  await flush();
+  assert.equal(env.elements.get('qcard').classList.contains('settled'), false);
+  assert.equal(env.elements.get('qcard').classList.contains('receipt-warning'), true);
+  assert.equal(env.elements.get('btn-retry-delivery').textContent, '重试保存回执');
+
+  // Retry commit succeeds -> now card transitions to green settled badge.
+  env.elements.get('btn-retry-delivery').click();
+  const commit2 = lastTool('submit_question_answer');
+  respond(commit2, await handleSubmitQuestionAnswer(commit2.params.arguments, { questionStore }));
+  await flush();
+  assert.equal(env.elements.get('qcard').classList.contains('settled'), true);
+  assert.equal(env.elements.get('q-kind-badge').textContent, '已发送');
 });
 
 test('legacy receipts remain editable and optional Other can be deselected', async () => {

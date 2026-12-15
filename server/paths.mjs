@@ -16,10 +16,13 @@ export const QUESTION_URI = 'ui://win-explorer/question.html';
 export const APP_MIME_TYPE = 'text/html;profile=mcp-app';
 
 const WIN_HIDDEN_EXACT = new Set([
-  '$recycle.bin',
-  'system volume information',
   'desktop.ini',
   'thumbs.db',
+]);
+
+const WIN_ROOT_ONLY_HIDDEN = new Set([
+  '$recycle.bin',
+  'system volume information',
   'pagefile.sys',
   'hiberfil.sys',
   'swapfile.sys',
@@ -61,6 +64,27 @@ export function parseArgs(argv) {
 }
 
 const WIN32_MAX_PATH = 260;
+const DEVICE_NAMESPACE_RE = /^(?:\\\\|\/\/)\.(?:[\\/]|$)/;
+const DRIVE_RELATIVE_RE = /^[a-zA-Z]:(?![\\/]|$)/;
+const EXTENDED_DRIVE_RELATIVE_RE = /^(?:\\\\|\/\/)\?[\\/][a-zA-Z]:(?![\\/]|$)/;
+const VOLUME_GUID_ROOT_RE = /^\\\\\?\\Volume\{[^\\/}]+\}$/i;
+const VOLUME_GUID_ROOT_WITH_SLASH_RE = /^\\\\\?\\Volume\{[^\\/}]+\}\\$/i;
+
+function isRejectedWindowsPath(input) {
+  if (!input || typeof input !== 'string') return false;
+  const trimmed = input.trim();
+  return (
+    DEVICE_NAMESPACE_RE.test(trimmed) ||
+    DRIVE_RELATIVE_RE.test(trimmed) ||
+    EXTENDED_DRIVE_RELATIVE_RE.test(trimmed)
+  );
+}
+
+function hasNonDriveColon(resolvedPath) {
+  if (!resolvedPath || typeof resolvedPath !== 'string') return false;
+  const body = resolvedPath.replace(/^(?:\\\\\?\\)?[a-zA-Z]:/, '');
+  return body.includes(':');
+}
 
 function stripExtendedPathPrefix(input) {
   const uncMatch = /^(?:\\\\|\/\/)\?[\\/]UNC[\\/](.+)$/i.exec(input);
@@ -84,6 +108,7 @@ function stripExtendedPathPrefix(input) {
 export function normalizePathValue(p) {
   if (!p) return '';
   let input = String(p);
+  if (isRejectedWindowsPath(input)) return '';
   const { stripped, value } = stripExtendedPathPrefix(input);
   if (stripped) {
     const resolvedCandidate = path.win32.resolve(value);
@@ -92,6 +117,7 @@ export function normalizePathValue(p) {
     }
   }
   let resolved = path.win32.resolve(input);
+  if (isRejectedWindowsPath(resolved)) return '';
   if (/^[a-z]:/.test(resolved)) {
     resolved = resolved[0].toUpperCase() + resolved.slice(1);
   } else if (/^\\\\\?\\[a-z]:/.test(resolved)) {
@@ -99,19 +125,42 @@ export function normalizePathValue(p) {
   } else if (/^\\\\\?\\unc\\/i.test(resolved)) {
     resolved = `\\\\?\\UNC\\${resolved.slice(8)}`;
   }
-  if (resolved.length > 3 && resolved.endsWith('\\')) {
+  if (VOLUME_GUID_ROOT_RE.test(resolved)) {
+    resolved = `${resolved}\\`;
+  } else if (
+    resolved.length > 3 &&
+    resolved.endsWith('\\') &&
+    !VOLUME_GUID_ROOT_WITH_SLASH_RE.test(resolved)
+  ) {
     resolved = resolved.replace(/\\+$/, '');
   }
   return resolved;
 }
 
+function toLogicalPath(p) {
+  const normalized = normalizePathValue(p);
+  if (!normalized) return '';
+  const { stripped, value } = stripExtendedPathPrefix(normalized);
+  if (!stripped) return normalized;
+  let logical = path.win32.resolve(value);
+  if (/^[a-z]:/.test(logical)) {
+    logical = logical[0].toUpperCase() + logical.slice(1);
+  }
+  if (logical.length > 3 && logical.endsWith('\\')) {
+    logical = logical.replace(/\\+$/, '');
+  }
+  return logical;
+}
+
 export function pathKey(p) {
-  return normalizePathValue(p).toLowerCase();
+  return toLogicalPath(p).toLowerCase();
 }
 
 export function samePath(a, b) {
   if (!a || !b) return false;
-  return pathKey(a) === pathKey(b);
+  const keyA = pathKey(a);
+  const keyB = pathKey(b);
+  return Boolean(keyA && keyA === keyB);
 }
 
 const FS_ERROR_MESSAGES = {
@@ -139,13 +188,16 @@ export function formatFsError(err) {
 
 export function isFsRoot(p) {
   if (!p) return true;
-  const resolved = normalizePathValue(p);
-  return pathKey(path.win32.parse(resolved).root) === pathKey(resolved);
+  const logical = toLogicalPath(p);
+  if (!logical) return false;
+  return pathKey(path.win32.parse(logical).root) === pathKey(logical);
 }
 
 export function toSafeFileUri(targetPath) {
+  const logical = toLogicalPath(targetPath);
+  if (!logical) return null;
   try {
-    return pathToFileURL(normalizePathValue(targetPath)).href;
+    return pathToFileURL(logical).href;
   } catch {
     return null;
   }
@@ -158,6 +210,7 @@ export function dedupePaths(list, maxLen = 50) {
   for (const item of list) {
     if (typeof item !== 'string' || !item.trim()) continue;
     const norm = normalizePathValue(item);
+    if (!norm) continue;
     const key = pathKey(norm);
     if (!seen.has(key)) {
       seen.add(key);
@@ -233,12 +286,15 @@ function resolveLiteralPath(trimmed, baseDir) {
   const home = os.homedir();
   if (trimmed === '~') return normalizePathValue(home);
   if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
-    return normalizePathValue(path.win32.join(home, trimmed.slice(2)));
+    const homeResolved = normalizePathValue(path.win32.join(home, trimmed.slice(2)));
+    return hasNonDriveColon(homeResolved) ? '' : homeResolved;
   }
 
   if (/^[a-zA-Z]:$/.test(trimmed)) {
     return `${trimmed[0].toUpperCase()}:\\`;
   }
+
+  if (isRejectedWindowsPath(trimmed)) return '';
 
   let resolved;
   if (baseDir && typeof baseDir === 'string' && !path.win32.isAbsolute(trimmed)) {
@@ -250,22 +306,32 @@ function resolveLiteralPath(trimmed, baseDir) {
   if (!resolved) {
     resolved = normalizePathValue(trimmed);
   }
+  if (!resolved || hasNonDriveColon(resolved)) return '';
 
   return resolved;
 }
 
 export function parsePathReferenceLexical(inputPath, baseDir = null) {
   const input = unquotePath(inputPath);
-  const literal = resolveLiteralPath(input, baseDir);
   const match = /^(.*?)(#L\d+(?:-L?\d+)?|:\d+(?::\d+|-\d+)?)$/i.exec(input);
-  if (!match) return { literal, stripped: null, location: null, uriFragment: false };
+  if (!match) {
+    return { literal: resolveLiteralPath(input, baseDir), stripped: null, location: null, uriFragment: false };
+  }
   const [, name, suffix] = match;
   if (!name || (suffix.startsWith(':') && /^[a-z]$/i.test(name))) {
-    return { literal, stripped: null, location: null, uriFragment: false };
+    return { literal: resolveLiteralPath(input, baseDir), stripped: null, location: null, uriFragment: false };
   }
   // A raw #fragment on a file URI is metadata. A literal '#' in a URI filename is %23.
   const uriFragment = /^file:\/\//i.test(input) && suffix.startsWith('#');
   const stripped = resolveLiteralPath(name, baseDir);
+  if (!stripped) {
+    return { literal: resolveLiteralPath(input, baseDir), stripped: null, location: null, uriFragment: false };
+  }
+  let literal = resolveLiteralPath(input, baseDir);
+  if (!literal && suffix.startsWith(':')) {
+    // Keep non-ADS line-ref literal string for literalOnly display while probes reject non-drive colons.
+    literal = `${stripped}${suffix}`;
+  }
   const digits = suffix.replace(/^(#L|:)/i, '').replace(/-L?/i, '-L');
   return { literal, stripped, location: 'L' + digits, uriFragment };
 }
@@ -274,9 +340,8 @@ export const TIMEOUT_SENTINEL = Symbol('timeout');
 export const SYMLINK_TARGET_TIMEOUT_MS = 1000;
 const REMOTE_NEGATIVE_CACHE_TTL_MS = 6000;
 
-const REMOTE_GLOBAL_MAX_CONCURRENCY = 2;
+const SLOW_IO_GLOBAL_MAX_CONCURRENCY = 2;
 const REMOTE_PER_ROOT_MAX_CONCURRENCY = 1;
-const SYMLINK_STAT_MAX_CONCURRENCY = 2;
 
 function createBoundedSlotGate({ maxConcurrent, maxPerKey = Infinity, shouldRejectWaiter = null }) {
   let inFlight = 0;
@@ -379,14 +444,12 @@ function createBoundedSlotGate({ maxConcurrent, maxPerKey = Infinity, shouldReje
 }
 
 const remoteNegativeCache = new Map();
-const remoteSlotGate = createBoundedSlotGate({
-  maxConcurrent: REMOTE_GLOBAL_MAX_CONCURRENCY,
+// Share one global cap across remote probes and local symlink target stats so at least 2 of 4 libuv threads stay free.
+const slowIoSlotGate = createBoundedSlotGate({
+  maxConcurrent: SLOW_IO_GLOBAL_MAX_CONCURRENCY,
   maxPerKey: REMOTE_PER_ROOT_MAX_CONCURRENCY,
   shouldRejectWaiter: (waiter, now) =>
     Boolean(waiter.key && !waiter.meta?.bypassRemoteCache && (remoteNegativeCache.get(waiter.key) || 0) > now),
-});
-const symlinkStatGate = createBoundedSlotGate({
-  maxConcurrent: SYMLINK_STAT_MAX_CONCURRENCY,
 });
 
 export function extractDriveLetter(targetPath) {
@@ -402,8 +465,12 @@ function getRemoteRootKey(targetPath) {
   if (!trimmed) return null;
   const plain = stripExtendedPathPrefix(trimmed).value;
   const unc = /^(?:\\\\|\/\/)([^\\/?]+)[\\/]([^\\/]+)/.exec(plain);
-  if (unc) {
+  if (unc && unc[1] !== '.') {
     return `unc:\\\\${unc[1].toLowerCase()}\\${unc[2].toLowerCase()}`;
+  }
+  const uncHost = /^(?:\\\\|\/\/)([^\\/?]+)[\\/]*$/.exec(plain);
+  if (uncHost && uncHost[1] !== '.') {
+    return `unc-host:\\\\${uncHost[1].toLowerCase()}`;
   }
   const letter = extractDriveLetter(plain);
   if (letter) {
@@ -422,13 +489,12 @@ export function clearRemoteNegativeCache(targetPaths) {
 
 export function resetRemoteProbeState() {
   remoteNegativeCache.clear();
-  remoteSlotGate.reset();
-  symlinkStatGate.reset();
+  slowIoSlotGate.reset();
 }
 
 function failWaitersForRoot(rootKey) {
   if (!rootKey) return;
-  remoteSlotGate.failWaiters((waiter) => waiter.key === rootKey && !waiter.meta?.bypassRemoteCache);
+  slowIoSlotGate.failWaiters((waiter) => waiter.key === rootKey && !waiter.meta?.bypassRemoteCache);
 }
 
 async function runBoundedSymlinkStat(fullPath, timeoutMs) {
@@ -436,7 +502,7 @@ async function runBoundedSymlinkStat(fullPath, timeoutMs) {
     return fs.promises.stat(fullPath);
   }
   const deadline = Date.now() + timeoutMs;
-  const release = await symlinkStatGate.acquire({ waitMs: timeoutMs });
+  const release = await slowIoSlotGate.acquire({ waitMs: timeoutMs });
   if (!release) return TIMEOUT_SENTINEL;
 
   const remaining = deadline - Date.now();
@@ -482,7 +548,7 @@ export async function runRemoteIo(
   }
 
   const deadline = now + timeoutMs;
-  const releaseSlot = await remoteSlotGate.acquire({
+  const releaseSlot = await slowIoSlotGate.acquire({
     key: rootKey,
     waitMs: timeoutMs,
     meta: { bypassRemoteCache },
@@ -491,7 +557,7 @@ export async function runRemoteIo(
     if (
       recordNegativeCache &&
       rootKey &&
-      remoteSlotGate.getKeyActive(rootKey) >= REMOTE_PER_ROOT_MAX_CONCURRENCY
+      slowIoSlotGate.getKeyActive(rootKey) >= REMOTE_PER_ROOT_MAX_CONCURRENCY
     ) {
       remoteNegativeCache.set(rootKey, Date.now() + REMOTE_NEGATIVE_CACHE_TTL_MS);
       failWaitersForRoot(rootKey);
@@ -614,7 +680,7 @@ export async function resolveParsedPathAsync(
   if (literalOnly || !parsed.stripped) {
     return resolvedAs(parsed.literal, null, await probePathAsync(parsed.literal, timeoutMs, { bypassRemoteCache }));
   }
-  if (!parsed.uriFragment) {
+  if (!parsed.uriFragment && !hasNonDriveColon(parsed.literal)) {
     const literalProbe = await probePathAsync(parsed.literal, timeoutMs, { bypassRemoteCache });
     if (literalProbe.exists) {
       return resolvedAs(parsed.literal, null, literalProbe);
@@ -640,18 +706,21 @@ export function getBrainDir() {
   return path.join(getAppDataDir(), 'brain');
 }
 
-export async function pathExistsAsync(targetPath) {
-  if (!targetPath) return false;
+export async function pathExistsAsync(targetPath, { throwOnAccessError = false } = {}) {
+  if (!targetPath || isRejectedWindowsPath(targetPath) || hasNonDriveColon(targetPath)) return false;
   try {
     await fs.promises.lstat(targetPath);
     return true;
-  } catch {
+  } catch (err) {
+    if (throwOnAccessError && err?.code !== 'ENOENT') {
+      throw err;
+    }
     return false;
   }
 }
 
 export async function isDirectoryPathAsync(targetPath) {
-  if (!targetPath) return false;
+  if (!targetPath || isRejectedWindowsPath(targetPath) || hasNonDriveColon(targetPath)) return false;
   try {
     return (await fs.promises.stat(targetPath)).isDirectory();
   } catch {
@@ -699,7 +768,7 @@ export async function probeEntryMetadata(
     recordNegativeCache = true,
   } = {}
 ) {
-  if (!fullPath) {
+  if (!fullPath || isRejectedWindowsPath(fullPath) || hasNonDriveColon(fullPath)) {
     return { metadata: pathMetadata(null, null, dirent), timedOut: false, errorCode: null };
   }
   const useRemoteGuard = ioTimeoutMs > 0 && Boolean(isRemote);
@@ -766,6 +835,9 @@ export async function inspectFilePathAsync(
   { timeoutMs = 0, timedOut: presetTimedOut = false, bypassRemoteCache = false } = {}
 ) {
   const resolved = normalizePathValue(resolvedPath);
+  if (!resolved) {
+    return formatFileMeta('', pathMetadata(null, null), '', false);
+  }
   const parentDir = normalizePathValue(path.win32.dirname(resolved));
   if (presetTimedOut) {
     return formatFileMeta(resolved, pathMetadata(null, null), parentDir, false);
@@ -783,12 +855,13 @@ export async function inspectFilePathAsync(
   return formatFileMeta(resolved, metadata, parentDir, parentExists);
 }
 
-export function isHiddenName(name) {
+export function isHiddenName(name, parentDir = null) {
   if (!name) return false;
   if (name.startsWith('.')) return true;
   const lower = name.toLowerCase();
   if (WIN_HIDDEN_EXACT.has(lower)) return true;
   if (lower.startsWith('ntuser.') || lower.startsWith('~$')) return true;
+  if (parentDir && WIN_ROOT_ONLY_HIDDEN.has(lower) && isFsRoot(parentDir)) return true;
   return false;
 }
 
@@ -804,6 +877,7 @@ export function isInternalArtifactFile(name) {
 export function buildBreadcrumbs(dirPath) {
   const parts = [];
   let current = normalizePathValue(dirPath);
+  if (!current) return parts;
   while (true) {
     const parent = normalizePathValue(path.win32.dirname(current));
     const name = path.win32.basename(current) || current;
@@ -818,7 +892,9 @@ export function computeCommonDir(dirCandidates) {
   const dirs = [];
   for (const raw of dirCandidates) {
     if (!raw) continue;
-    dirs.push(normalizePathValue(raw));
+    const logical = toLogicalPath(raw);
+    if (!logical) continue;
+    dirs.push(logical);
   }
   if (dirs.length === 0) return null;
   if (dirs.length === 1) return dirs[0];
@@ -845,7 +921,7 @@ export function computeCommonDir(dirCandidates) {
     commonSegs.push(seg);
   }
 
-  const candidate = normalizePathValue(path.win32.join(firstRoot, ...commonSegs));
+  const candidate = toLogicalPath(path.win32.join(firstRoot, ...commonSegs));
   if (
     commonSegs.length === 0 &&
     isFsRoot(candidate) &&
@@ -858,8 +934,9 @@ export function computeCommonDir(dirCandidates) {
 
 export function computeRelativePath(targetPath, baseDir) {
   if (!targetPath || !baseDir) return null;
-  const normTarget = normalizePathValue(targetPath);
-  const normBase = normalizePathValue(baseDir);
+  const normTarget = toLogicalPath(targetPath);
+  const normBase = toLogicalPath(baseDir);
+  if (!normTarget || !normBase) return null;
   if (samePath(normTarget, normBase)) return path.win32.basename(normTarget) || normTarget;
   const rel = path.win32.relative(normBase, normTarget);
   if (!rel || rel === '..' || rel.startsWith('..\\') || rel.startsWith('../') || path.win32.isAbsolute(rel)) {

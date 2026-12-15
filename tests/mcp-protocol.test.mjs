@@ -41,7 +41,11 @@ function startServer(dataDir) {
     });
   }
 
-  return { child, rl, request };
+  function notify(method, params = {}) {
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
+  }
+
+  return { child, rl, request, notify, waiters };
 }
 
 test('MCP stdio server handles handshake, tools, resources, validation, and drains in-flight work on EOF', async () => {
@@ -66,21 +70,33 @@ test('MCP stdio server handles handshake, tools, resources, validation, and drai
     const askCardFields = askCard.inputSchema.properties;
     assert.deepEqual(askCardFields.questions.items.properties.options.items, {
       type: 'object',
-      properties: { value: { type: 'string' }, label: { type: 'string' }, hint: { type: 'string' } },
+      properties: {
+        value: { type: 'string' },
+        label: { type: 'string' },
+        hint: { type: 'string' },
+        recommended: { type: 'boolean', description: '设为推荐项' },
+      },
       required: ['label'],
     });
     assert.equal(askCardFields.questions.items.properties.recommended.type, 'string');
     assert.deepEqual(askCardFields.files.items, {
       type: 'object',
-      properties: { path: { type: 'string' }, note: { type: 'string' } },
+      properties: {
+        path: { type: 'string' },
+        note: { type: 'string' },
+        line: { type: 'integer', description: '起始行号' },
+      },
       required: ['path'],
     });
     const openBrowser = toolsRes.result.tools.find((tool) => tool.name === 'open_explorer_browser');
     assert.ok(openBrowser);
+    assert.equal(openBrowser.annotations?.readOnlyHint, true);
     assert.deepEqual(openBrowser._meta['com.google.antigravity/ui'].entrypoints, [
       { type: 'aux_pane', title: '文件浏览器', hideFloatingComposer: true },
       { type: 'global', title: '文件浏览器' },
     ]);
+    const revealTool = toolsRes.result.tools.find((tool) => tool.name === 'reveal_in_explorer');
+    assert.equal(revealTool?.annotations?.readOnlyHint, true);
     assert.ok(toolNames.includes('open_terminal'));
 
     const resList = await srv.request('resources/list');
@@ -141,6 +157,64 @@ test('MCP stdio server handles handshake, tools, resources, validation, and drai
 
     const exitCode = await exitPromise;
     assert.equal(exitCode, 0);
+  } finally {
+    srv.rl.close();
+    if (!srv.child.killed) srv.child.kill();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('MCP stdio server guards outbound payloads under 1 MiB and honors notifications/cancelled', async () => {
+  const tmpDir = makeTempDir('win-explorer-mcp-guard-');
+  const dataDir = path.join(tmpDir, 'data');
+  const bigDir = path.join(tmpDir, 'd_' + '目'.repeat(40));
+  fs.mkdirSync(bigDir, { recursive: true });
+  // 1000 entries with UTF-8 CJK names (~1.1 MiB raw JSON within list_directory's default limit) -> triggers 850 KiB guard.
+  const pad = '测'.repeat(120);
+  for (let i = 0; i < 1000; i += 1) {
+    fs.writeFileSync(path.join(bigDir, `f_${String(i).padStart(4, '0')}_${pad}.txt`), '');
+  }
+
+  const srv = startServer(dataDir);
+  try {
+    await srv.request('initialize', { protocolVersion: '2025-03-26' });
+
+    // 1) Oversized list_directory response (> 1 MiB raw) must be trimmed under 950 KiB with truncation metadata.
+    const bigRes = await srv.request('tools/call', {
+      name: 'list_directory',
+      arguments: { path: bigDir },
+    });
+    assert.equal(bigRes.result.isError, undefined);
+    const wireBytes = Buffer.byteLength(JSON.stringify(bigRes), 'utf8');
+    assert.ok(wireBytes <= 950 * 1024, `guarded response must fit under 950 KiB (got ${wireBytes})`);
+    const listing = bigRes.result.structuredContent?.listing;
+    assert.ok(listing, 'listing must remain intact after outbound trim');
+    assert.equal(listing.truncated, true);
+    assert.ok(listing.omittedCount > 0 && listing.entries.length < 1000);
+
+    // 2) notifications/cancelled aborts an in-flight request without emitting a response, while later requests succeed.
+    const cancelId = 9001;
+    let cancelledResponse = null;
+    srv.waiters.set(cancelId, (msg) => {
+      cancelledResponse = msg;
+    });
+    srv.child.stdin.write(
+      `${JSON.stringify({
+        jsonrpc: '2.0',
+        id: cancelId,
+        method: 'tools/call',
+        params: {
+          name: 'show_files_inline',
+          arguments: { paths: ['\\\\192.0.2.1\\offline-cancel-probe\\sample.txt'] },
+        },
+      })}\n`
+    );
+    srv.notify('notifications/cancelled', { requestId: cancelId, reason: 'user-cancelled' });
+
+    const pong = await srv.request('ping');
+    assert.deepEqual(pong.result, {});
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(cancelledResponse, null, 'cancelled in-flight tools/call must not emit a JSON-RPC response');
   } finally {
     srv.rl.close();
     if (!srv.child.killed) srv.child.kill();

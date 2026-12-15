@@ -784,7 +784,7 @@ test('CF_HDROP clipboard files and all TOOLS path-probing tools stay async and b
   assert.equal(submitRes.isError, undefined);
   assert.equal(submitRes.structuredContent.submission.extraFiles.length, 2);
   assert.ok(
-    Date.now() - cardsStarted < 4500,
+    Date.now() - cardsStarted < 7000,
     'show_files_inline / refresh_inline_files / ask_card / submit_question_answer must bound hanging remote probes'
   );
 
@@ -2257,7 +2257,8 @@ test('get_git_diff and refresh_inline_files (git mode) handle case-mismatched Wi
   fs.writeFileSync(demoFile, 'line1\nline2-edited\nline3\n', 'utf8');
   fs.writeFileSync(untrackedFile, 'hello-case\n', 'utf8');
 
-  const h = createToolHarness(repoDir, { drives: SAMPLE_DRIVES });
+  const dataDir = useTempDir(t, 'win-explorer-git-case-data-');
+  const h = createToolHarness(dataDir, { drives: SAMPLE_DRIVES });
   const flippedDemo = flipAsciiCase(demoFile);
   const flippedUntracked = flipAsciiCase(untrackedFile);
   const flippedSubDir = flipAsciiCase(subDir);

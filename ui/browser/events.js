@@ -551,7 +551,7 @@ function bindToolbarEvents() {
     }
   });
   el.quickLookDialog.addEventListener('close', () => {
-    quickLookReqSeq += 1;
+    const closeSeq = ++quickLookReqSeq;
     pendingQuickLookDir = null;
     lastQlNavIndex = null;
     cleanupActiveMediaPreview();
@@ -561,6 +561,30 @@ function bindToolbarEvents() {
     state.quickLookItem = null;
     resetPdfQuickLookState();
     resetArchiveQuickLookState();
+    const clearClosedQuickLookDom = () => {
+      if (closeSeq !== quickLookReqSeq || el.quickLookDialog.open) return;
+      el.qlBody.replaceChildren();
+      el.qlMeta.replaceChildren();
+    };
+    const anims = typeof el.quickLookDialog.getAnimations === 'function'
+      ? el.quickLookDialog.getAnimations().filter((a) => a && a.playState !== 'finished')
+      : [];
+    if (anims.length > 0) {
+      let failsafeTimer = null;
+      const failsafeMs = (window.WinExplorerMotion?.MOTION_DURATIONS?.exitModal || 175) + 45;
+      const failsafe = new Promise((resolve) => {
+        failsafeTimer = setTimeout(resolve, failsafeMs);
+      });
+      Promise.race([
+        Promise.allSettled(anims.map((a) => a.finished)),
+        failsafe,
+      ]).then(() => {
+        clearTimeout(failsafeTimer);
+        clearClosedQuickLookDom();
+      });
+    } else {
+      clearClosedQuickLookDom();
+    }
   });
 
   // Action dialog (New Folder / Trash confirm) events.

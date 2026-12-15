@@ -2,9 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { TARGETS, buildAll, getSyncedVersion } from '../scripts/build-ui.mjs';
+import {
+  TARGETS,
+  assembleHtml,
+  buildAll,
+  extractTemplateIds,
+  getSyncedVersion,
+  validateAppToolCalls,
+  validateDomIds,
+  validateSharedExports,
+} from '../scripts/build-ui.mjs';
 import { PLUGIN_ROOT, readPluginVersion } from '../server/paths.mjs';
 import { createPageSandbox } from './helpers/dom-sandbox.mjs';
+import { useTempDir } from './helpers/fixtures.mjs';
 import { emitToolResult, flush, reply } from './helpers/ui-host.mjs';
 
 function walkJsFiles(dir) {
@@ -414,4 +424,124 @@ test('theme tokens meet WCAG contrast, avoid IACVT light-dark() values, and temp
     const body = css.match(sel)?.[1] || '';
     assert.equal(/\bopacity\s*:\s*0\.[0-8]/.test(body), false, `${label} must not reduce contrast via opacity`);
   }
+});
+
+test('build-ui enforces single-pass substitution, closing-tag guards, comment stripping, optional-chain exports, Quick Look tool calls, synced pkg version, and dist cleanup', (t) => {
+  // 1) extractTemplateIds ignores IDs inside HTML comments.
+  const ids = extractTemplateIds('<!-- <div id="commented-only"></div> --><div id="real-id"></div>');
+  assert.equal(ids.has('real-id'), true);
+  assert.equal(ids.has('commented-only'), false);
+  assert.throws(
+    () => validateDomIds(
+      '<!-- <div id="commented-only"></div> --><div id="real-id"></div>',
+      [{ relPath: 'ui/test.js', code: "document.getElementById('commented-only');" }],
+      'ui/test.html'
+    ),
+    /missing DOM id "#commented-only"/
+  );
+
+  // 2) validateSharedExports catches optional-chained calls to non-exported members.
+  const shared = [{ relPath: 'ui/shared/foo.js', code: 'window.WinExplorerFoo = { ok() {} };' }];
+  validateSharedExports(shared, [{ relPath: 'ui/page.js', code: 'window.WinExplorerFoo?.ok?.();' }], 'page');
+  assert.throws(
+    () => validateSharedExports(shared, [{ relPath: 'ui/page.js', code: 'window.WinExplorerFoo?.ghost?.();' }], 'page'),
+    /WinExplorerFoo\.ghost is not exported/
+  );
+
+  // 3) validateAppToolCalls checks runQuickLookToolCall (single-line and multi-line).
+  const tools = [
+    { name: 'allowed_tool', _meta: { ui: { visibility: ['app'] } } },
+    { name: 'model_only_tool', _meta: { ui: { visibility: ['model'] } } },
+  ];
+  validateAppToolCalls(
+    [{ relPath: 'ui/browser/state.js', code: "runQuickLookToolCall(item, seq, 'allowed_tool', { path: item.path });" }],
+    tools
+  );
+  assert.throws(
+    () => validateAppToolCalls(
+      [{ relPath: 'ui/browser/state.js', code: "runQuickLookToolCall(item, seq, 'missing_ql_tool', {});" }],
+      tools
+    ),
+    /missing_ql_tool/
+  );
+  assert.throws(
+    () => validateAppToolCalls(
+      [{ relPath: 'ui/browser/media.js', code: "runQuickLookToolCall(\n  item,\n  seq,\n  'model_only_tool',\n  {}\n);" }],
+      tools
+    ),
+    /model_only_tool/
+  );
+
+  // 4) Isolated temp workspace: missing pkgVer, single-pass non-injection, $ safety, closing-tag guard, and dist cleanup.
+  const tmpRoot = useTempDir(t, 'win-explorer-buildui-');
+  fs.mkdirSync(path.join(tmpRoot, 'ui', 'shared'), { recursive: true });
+  fs.mkdirSync(path.join(tmpRoot, 'ui', 'demo'), { recursive: true });
+  fs.writeFileSync(path.join(tmpRoot, 'plugin.json'), JSON.stringify({ name: 'win-explorer', version: '2.0.0-$&' }), 'utf8');
+  fs.writeFileSync(path.join(tmpRoot, 'package.json'), JSON.stringify({ name: 'win-explorer' }), 'utf8');
+
+  assert.throws(() => getSyncedVersion(tmpRoot), /package\.json is missing a valid "version"/);
+
+  fs.writeFileSync(path.join(tmpRoot, 'package.json'), JSON.stringify({ name: 'win-explorer', version: '2.0.0-$&' }), 'utf8');
+  assert.equal(getSyncedVersion(tmpRoot), '2.0.0-$&');
+
+  const tplRel = 'ui/demo/template.html';
+  const sharedCssRel = 'ui/shared/theme.css';
+  const pageCssRel = 'ui/demo/demo.css';
+  const sharedJsRel = 'ui/shared/mod.js';
+  const pageJsRel = 'ui/demo/app.js';
+  fs.writeFileSync(
+    path.join(tmpRoot, tplRel),
+    '<!DOCTYPE html>\n<html><head><style>\n/*__SHARED_CSS__*/\n/*__PAGE_CSS__*/\n</style></head><body><div id="root"></div><script>\n/*__SHARED_JS__*/\n/*__PAGE_JS__*/\n</script></body></html>\n',
+    'utf8'
+  );
+  // Shared CSS embeds literal /*__PAGE_CSS__*/ to verify single-pass substitution does not cross-inject.
+  fs.writeFileSync(path.join(tmpRoot, sharedCssRel), '/* literal /*__PAGE_CSS__*/ marker */\n.a { color: red; }\n', 'utf8');
+  fs.writeFileSync(path.join(tmpRoot, pageCssRel), '.b { content: "$$"; }\n', 'utf8');
+  fs.writeFileSync(path.join(tmpRoot, sharedJsRel), "window.WinExplorerDemo = { ver: '__APP_VERSION__' };\n", 'utf8');
+  fs.writeFileSync(path.join(tmpRoot, pageJsRel), "const root = document.getElementById('root'); const dollar = '$&$$';\n", 'utf8');
+
+  const target = {
+    name: 'demo',
+    outPath: 'dist/demo.html',
+    template: tplRel,
+    sharedCss: sharedCssRel,
+    pageCss: pageCssRel,
+    sharedScripts: [sharedJsRel],
+    pageScripts: [pageJsRel],
+  };
+
+  const assembled = assembleHtml({ ...target, version: '2.0.0-$&', rootDir: tmpRoot });
+  const pageCssOccurrences = assembled.split('.b { content: "$$"; }').length - 1;
+  assert.equal(pageCssOccurrences, 1, '/*__PAGE_CSS__*/ inside shared CSS must NOT be expanded');
+  assert.ok(assembled.includes("ver: '2.0.0-$&'"), 'version replacement must not trigger $-pattern expansion');
+  assert.ok(assembled.includes("const dollar = '$&$$';"));
+
+  // Closing </style> in CSS and </script> in JS must fail before substitution.
+  fs.writeFileSync(path.join(tmpRoot, pageCssRel), '.b { content: "</STYLE >"; }\n', 'utf8');
+  assert.throws(() => assembleHtml({ ...target, version: '2.0.0-$&', rootDir: tmpRoot }), /closing <\/style>/i);
+  fs.writeFileSync(path.join(tmpRoot, pageCssRel), '.b { content: "$$"; }\n', 'utf8');
+
+  fs.writeFileSync(path.join(tmpRoot, pageJsRel), "const s = '</script/>';\n", 'utf8');
+  assert.throws(() => assembleHtml({ ...target, version: '2.0.0-$&', rootDir: tmpRoot }), /closing <\/script>/i);
+  fs.writeFileSync(path.join(tmpRoot, pageJsRel), "const root = document.getElementById('root'); const dollar = '$&$$';\n", 'utf8');
+
+  // buildAll({ checkOnly: false }) cleans stale dist files; checkOnly: true rejects them.
+  fs.mkdirSync(path.join(tmpRoot, 'dist', 'old-sub'), { recursive: true });
+  fs.writeFileSync(path.join(tmpRoot, 'dist', 'stale.html'), 'old', 'utf8');
+  fs.writeFileSync(path.join(tmpRoot, 'dist', 'old-sub', 'orphan.html'), 'old', 'utf8');
+  assert.throws(
+    () => buildAll({ checkOnly: true, rootDir: tmpRoot, targets: [target] }),
+    /Extra artifact\(s\) in dist\//
+  );
+  buildAll({ checkOnly: false, rootDir: tmpRoot, targets: [target] });
+  assert.equal(fs.existsSync(path.join(tmpRoot, 'dist', 'stale.html')), false);
+  assert.equal(fs.existsSync(path.join(tmpRoot, 'dist', 'old-sub')), false);
+  assert.equal(fs.existsSync(path.join(tmpRoot, 'dist', 'demo.html')), true);
+  assert.equal(buildAll({ checkOnly: true, rootDir: tmpRoot, targets: [target] }).length, 1);
+
+  fs.writeFileSync(path.join(tmpRoot, 'dist', 'leftover.html'), 'extra', 'utf8');
+  assert.throws(
+    () => buildAll({ checkOnly: true, rootDir: tmpRoot, targets: [target] }),
+    /leftover\.html/
+  );
 });

@@ -5,9 +5,11 @@ import path from 'node:path';
 import { TIMEOUT_SENTINEL, resetRemoteProbeState, runRemoteIo } from '../server/paths.mjs';
 import {
   decodeTextChunk,
+  detectUtf16Bom,
   isBinaryExt,
   looksBinaryBuffer,
   resolveRealPathSafe,
+  trimIncompleteTrailingUtf8,
 } from '../server/preview-common.mjs';
 import { useTempDir } from './helpers/fixtures.mjs';
 import { SAMPLE_DRIVES } from './helpers/tool-harness.mjs';
@@ -260,4 +262,64 @@ test('isBinaryExt and looksBinaryBuffer classify binary extensions, control rati
   const lateNul = Buffer.concat([Buffer.alloc(10250, 0x41), Buffer.from([0x00]), Buffer.from('tail')]);
   assert.equal(looksBinaryBuffer(lateNul), true, 'default full scan must detect NUL past 8 KiB');
   assert.equal(looksBinaryBuffer(lateNul, 8192), false, 'explicit 8 KiB cap ignores bytes beyond 8 KiB');
+
+  // decodeTextChunk defaults maxBinaryCheckBytes to Math.min(slice.length, 8192) to avoid scanning multi-MB buffers.
+  const defaultDecoded = decodeTextChunk(lateNul, null, 0, false);
+  assert.ok(defaultDecoded, 'default decodeTextChunk caps binary probe at 8 KiB');
+  const fullScanDecoded = decodeTextChunk(lateNul, null, 0, false, { maxBinaryCheckBytes: lateNul.length });
+  assert.equal(fullScanDecoded, null, 'explicit full-length maxBinaryCheckBytes detects post-8KiB NUL');
+});
+
+test('decodeTextChunk keeps no-BOM UTF-8 on isolated bad bytes or mixed GBK lines without misclassifying pure GB18030', () => {
+  assert.equal(typeof trimIncompleteTrailingUtf8, 'function');
+  assert.equal(typeof detectUtf16Bom, 'function');
+  assert.equal(typeof decodeTextChunk, 'function');
+
+  // 1. No-BOM UTF-8 with an isolated corrupt byte stays utf-8 (no GB18030 mojibake collapse).
+  const singleBadByte = Buffer.concat([
+    Buffer.from('第一行中文日志正常输出\n第二行包含坏字节:', 'utf8'),
+    Buffer.from([0xff]),
+    Buffer.from('后续正常中文\n第三行完成\n', 'utf8'),
+  ]);
+  const badByteRes = decodeTextChunk(singleBadByte, null, 0, false);
+  assert.ok(badByteRes);
+  assert.equal(badByteRes.encoding, 'utf-8');
+  assert.equal(badByteRes.consumed, singleBadByte.length);
+  assert.equal(badByteRes.text, '第一行中文日志正常输出\n第二行包含坏字节:\uFFFD后续正常中文\n第三行完成\n');
+
+  // 2. No-BOM UTF-8 log mixed with 1 GBK Windows error line decodes UTF-8 lines as UTF-8 and only the GBK line as GB18030.
+  // GBK bytes for "错误: 拒绝访问\r\n"
+  const gbkErrLine = Buffer.from([
+    0xb4, 0xed, 0xce, 0xf3, 0x3a, 0x20, 0xbe, 0xdc, 0xbe, 0xf8, 0xb7, 0xc3, 0xce, 0xca, 0x0d, 0x0a,
+  ]);
+  const mixedLog = Buffer.concat([
+    Buffer.from('2026-01-01 INFO 服务启动成功，开始监听请求\r\n', 'utf8'),
+    Buffer.from('2026-01-01 INFO 加载本地配置文件完成\r\n', 'utf8'),
+    gbkErrLine,
+    Buffer.from('2026-01-01 INFO 重试后恢复正常服务\r\n', 'utf8'),
+  ]);
+  const mixedRes = decodeTextChunk(mixedLog, null, 0, false);
+  assert.ok(mixedRes);
+  assert.equal(mixedRes.encoding, 'utf-8');
+  assert.equal(mixedRes.consumed, mixedLog.length);
+  assert.equal(
+    mixedRes.text,
+    '2026-01-01 INFO 服务启动成功，开始监听请求\r\n' +
+    '2026-01-01 INFO 加载本地配置文件完成\r\n' +
+    '错误: 拒绝访问\r\n' +
+    '2026-01-01 INFO 重试后恢复正常服务\r\n'
+  );
+
+  // 3. Large pure GB18030 file (repeated Level-1 + 4-byte GB18030 bytes) must still classify as gb18030.
+  const gbLine = Buffer.from([
+    0xd6, 0xd0, 0xce, 0xc4, 0xb2, 0xe2, 0xca, 0xd4, // "中文测试"
+    0xbe, 0xdc, 0xbe, 0xf8, 0xb7, 0xc3, 0xce, 0xca, // "拒绝访问"
+    0x95, 0x32, 0x82, 0x36, // U+20000
+    0x0d, 0x0a,
+  ]);
+  const largeGb = Buffer.concat(Array.from({ length: 200 }, () => gbLine));
+  const largeGbRes = decodeTextChunk(largeGb, null, 0, false);
+  assert.ok(largeGbRes);
+  assert.equal(largeGbRes.encoding, 'gb18030');
+  assert.equal(largeGbRes.text, new TextDecoder('gb18030').decode(largeGb));
 });

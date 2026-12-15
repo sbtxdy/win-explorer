@@ -49,19 +49,28 @@ function applyGitDefaults(items) {
   return items;
 }
 
-async function buildGitInlineItems(args, explicitBaseDir, { knownDrives, directoryTimeoutMs, maxVisible, diffWrap }) {
+async function buildGitInlineItems(
+  args,
+  explicitBaseDir,
+  stateStore,
+  { knownDrives, directoryTimeoutMs, maxVisible, diffWrap }
+) {
   const rawTarget = args.git.trim();
-  const { dirPath } = await resolveExplicitPath(rawTarget, {
+  const { dirPath, highlightPath } = await resolveExplicitPath(rawTarget, {
     baseDir: explicitBaseDir,
     knownDrives,
     remoteTimeoutMs: directoryTimeoutMs,
   });
+  const target = highlightPath || dirPath;
   const base = typeof args.gitBase === 'string' ? args.gitBase.trim() : '';
-  const result = await listGitChanges(dirPath, {
+  const result = await listGitChanges(target, {
     base,
     knownDrives,
     remoteTimeoutMs: directoryTimeoutMs,
   });
+  if (result.root) {
+    await recordInlineRecentDir(stateStore, result.root, knownDrives);
+  }
   const repoName = path.basename(result.root) || result.root;
   const label = `${repoName}${result.branch && result.branch !== '(detached)' ? `@${result.branch}` : ''}`;
   return {
@@ -73,6 +82,7 @@ async function buildGitInlineItems(args, explicitBaseDir, { knownDrives, directo
     items: result.items,
     git: { root: result.root, scope: result.scope, base: result.base, branch: result.branch },
     totalCount: result.totalCount,
+    ...(result.truncated ? { truncated: true } : {}),
     ...(result.omittedCount > 0 ? { omittedCount: result.omittedCount } : {}),
   };
 }
@@ -144,7 +154,12 @@ export async function buildInlineItems(
   const diffWrap = stateStore?.getState?.()?.diffWrap !== false;
 
   if (hasGit && richEntries.length === 0) {
-    return buildGitInlineItems(args, explicitBaseDir, { knownDrives, directoryTimeoutMs, maxVisible, diffWrap });
+    return buildGitInlineItems(args, explicitBaseDir, stateStore, {
+      knownDrives,
+      directoryTimeoutMs,
+      maxVisible,
+      diffWrap,
+    });
   }
 
   if (richEntries.length > 0 || (hasExplicitList && !hasDirectory)) {

@@ -1061,6 +1061,7 @@ export function classifyExtractedEntry(buf, entryPath) {
   const truncated = buf.length > MAX_TEXT_PREVIEW_BYTES;
   const chunk = decodeTextChunk(sample, detectUtf16Bom(sample), 0, truncated, {
     trimCr: false,
+    maxBinaryCheckBytes: sample.length,
   });
   if (chunk) {
     const { text } = chunk;

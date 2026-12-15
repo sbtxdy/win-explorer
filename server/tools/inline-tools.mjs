@@ -69,6 +69,7 @@ async function refreshInlineFiles({ paths, directory, mode, git, gitBase }, { sh
         items: data.items,
         git: data.git,
         totalCount: data.totalCount,
+        ...(data.truncated ? { truncated: true } : {}),
         ...(data.omittedCount > 0 ? { omittedCount: data.omittedCount } : {}),
       },
     };
@@ -112,7 +113,7 @@ async function refreshInlineFiles({ paths, directory, mode, git, gitBase }, { sh
   const knownDrives = await resolveDrivesForPaths(deduped, shell);
   clearRemoteNegativeCache(deduped);
   const items = await mapWithConcurrency(deduped, 16, (p) => {
-    const timeoutMs = getRemoteProbeTimeoutMs(p, knownDrives, REMOTE_PROBE_TIMEOUT_MS);
+    const timeoutMs = getRemoteProbeTimeoutMs(p, knownDrives, REMOTE_ACTION_TIMEOUT_MS);
     return inspectFilePathAsync(p, { timeoutMs });
   });
   await annotateItemsWithGit(items, { base: typeof gitBase === 'string' ? gitBase.trim() : '', knownDrives });

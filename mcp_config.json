@@ -6,6 +6,9 @@
         "${PLUGIN_ROOT}/server/index.mjs",
         "--data_dir=${PLUGIN_DATA}"
       ],
+      "env": {
+        "UV_THREADPOOL_SIZE": "8"
+      },
       "tools": {
         "show_files_inline": {
           "eager": true

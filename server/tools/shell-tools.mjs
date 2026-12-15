@@ -54,7 +54,7 @@ async function handleOpenTerminal(args, { shell, stateStore }) {
 }
 
 async function handleCopyFileToClipboard(args, { shell }) {
-  const check = await resolveBatchExistingPaths(args, { shell, literalOnly: true });
+  const check = await resolveBatchExistingPaths(args, { shell, literalOnly: true, skipBrokenLinks: true });
   if (!check.ok) return check.error;
   const meta = await shell.copyFilesToSystemClipboard(check.paths);
   const paths = meta.paths || check.paths;
@@ -98,6 +98,12 @@ export const SHELL_TOOLS = [
           path: { type: 'string', description: '文件或目录绝对路径' },
         },
         required: ['path'],
+      },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
       },
       _meta: { ui: { visibility: ['model', 'app'] } },
     },
