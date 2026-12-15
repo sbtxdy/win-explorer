@@ -101,7 +101,7 @@ async function handleAskCard(args, { shell, questionStore }) {
     content: [
       {
         type: 'text',
-        text: `已在消息中展示提问卡片（${parsed.card.title}，共 ${parsed.card.questions.length} 题${refHint}）。${filesTruncatedNotice}${missingNotice}请等待用户在卡片上作答提交，勿在卡片下方重复列出选项或长篇追问；若随后触发 enter_plan_mode 切回计划模式并直接收口，须在最终回复末尾按原参数补调一次。`,
+        text: `已在消息中展示提问卡片（${parsed.card.title}，共 ${parsed.card.questions.length} 题${refHint}）。${filesTruncatedNotice}${missingNotice}请直接结束回复等待用户作答，勿在卡片下方补话或重复列出选项；若随后触发 enter_plan_mode 切回计划模式并直接收口，须在最终回复末尾按原参数补调一次。`,
       },
     ],
     structuredContent: {

@@ -138,7 +138,8 @@ test('show_files_inline warns in model text for unexpected missing paths and res
   assert.equal(res.isError, undefined);
   assert.ok(res.content[0].text.includes('1 个路径不存在'));
   assert.ok(res.content[0].text.includes('typo.mjs'));
-  assert.ok(res.content[0].text.includes('勿在卡片下方重复长篇汇报'));
+  assert.ok(res.content[0].text.includes('直接结束回复'));
+  assert.equal(res.content[0].text.includes('简短一句收尾'), false);
   assert.ok(res.content[0].text.includes('enter_plan_mode'));
   assert.equal(res.content[0].text.includes('双击'), false);
   assert.equal(res.content[0].text.includes('old.mjs'), false);
@@ -454,6 +455,7 @@ test('ask_card warns on missing ref files, supports allowOverwrite resubmit, and
   assert.equal(askRes.isError, undefined);
   assert.ok(askRes.content[0].text.includes('1 个参考路径不存在'));
   assert.ok(askRes.content[0].text.includes('missing-ref.md'));
+  assert.ok(askRes.content[0].text.includes('直接结束回复'));
   assert.ok(askRes.content[0].text.includes('enter_plan_mode'));
   const cardId = askRes.structuredContent.card.cardId;
 
@@ -624,6 +626,8 @@ test('eager MCP tool schemas and agent instruction files stay within context byt
   const rulesText = fs.readFileSync(path.join(PLUGIN_ROOT, 'rules', 'AGENTS.md'), 'utf8');
   const rulesBytes = Buffer.byteLength(rulesText, 'utf8');
   assert.ok(rulesBytes <= 1100, `rules/AGENTS.md grew to ${rulesBytes} bytes (budget <= 1100)`);
+  assert.ok(rulesText.includes('直接结束'));
+  assert.equal(rulesText.includes('一句收尾'), false);
   assert.ok(rulesText.includes('`enter_plan_mode`'));
 
   const agentsBytes = Buffer.byteLength(fs.readFileSync(path.join(PLUGIN_ROOT, 'AGENTS.md'), 'utf8'), 'utf8');

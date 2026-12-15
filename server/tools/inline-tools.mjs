@@ -46,7 +46,7 @@ async function handleShowFilesInline(args, { stateStore, shell }) {
     content: [
       {
         type: 'text',
-        text: `已在消息中展示 ${inlineData.items.length} 个文件（${inlineData.title}）。${gitNotice}${truncatedNotice}${missingNotice}（卡片已渲染在当前位置，请仅用简短一句收尾，勿在卡片下方重复长篇汇报；若随后触发 enter_plan_mode 切回计划模式并直接收口，须在最终回复末尾按原参数补调一次）`,
+        text: `已在消息中展示 ${inlineData.items.length} 个文件（${inlineData.title}）。${gitNotice}${truncatedNotice}${missingNotice}（卡片已渲染在当前位置，如无新增说明请直接结束回复，勿在卡片下方补收尾话或重复汇报；若随后触发 enter_plan_mode 切回计划模式并直接收口，须在最终回复末尾按原参数补调一次）`,
       },
     ],
     structuredContent: inlineData,
