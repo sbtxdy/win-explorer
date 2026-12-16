@@ -62,7 +62,7 @@ async function handleShowFilesInline(args, { stateStore, shell, resourceLinkStor
     content: [
       {
         type: 'text',
-        text: `已在消息中展示 ${inlineData.items.length} 个文件（${inlineData.title}）。${gitNotice}${truncatedNotice}${missingNotice}（卡片已渲染，如无新增说明请直接结束回复、勿补话；若触发 enter_plan_mode 切回计划模式直接收口，末尾按原参数补调一次）`,
+        text: `已在消息中展示 ${inlineData.items.length} 个文件（${inlineData.title}）。${gitNotice}${truncatedNotice}${missingNotice}（卡片已渲染，请仅回复极短一句收口如“文件见上方卡片。”，勿留空触发宿主报错，亦勿复述前文；若触发 enter_plan_mode 切回计划模式直接收口，末尾按原参数补调一次）`,
       },
     ],
     structuredContent: linkedData,
