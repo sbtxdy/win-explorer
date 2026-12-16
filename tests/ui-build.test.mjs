@@ -443,13 +443,24 @@ test('theme tokens meet WCAG contrast, avoid IACVT light-dark() values, and temp
   const hcPrim = parseHcToken('--text-primary');
   const hcSec = parseHcToken('--text-secondary');
   const hcTert = parseHcToken('--text-tertiary');
-  assert.ok(hcPrim && hcSec && hcTert, 'prefers-contrast: more must define AAA text hierarchy');
+  const hcThumb = parseHcToken('--scrollbar-thumb');
+  const syntaxKw = parseColorToken('--text-syntax-keyword');
+  assert.ok(hcPrim && hcSec && hcTert && hcThumb, 'prefers-contrast: more must define AAA text and scrollbar hierarchy');
+  assert.ok(syntaxKw, '--text-syntax-keyword token must be defined');
   for (const mode of ['light', 'dark']) {
     const pRatio = contrastRatio(hcPrim[mode], bgPrimary[mode]);
     const sRatio = contrastRatio(hcSec[mode], bgPrimary[mode]);
     const tRatio = contrastRatio(hcTert[mode], bgSecondary[mode]);
     assert.ok(pRatio > sRatio && sRatio > tRatio, `${mode} prefers-contrast: more hierarchy inverted`);
     assert.ok(tRatio >= 7.0, `${mode} prefers-contrast: more --text-tertiary vs --bg-secondary (${tRatio.toFixed(2)}) < 7.0:1`);
+    assert.ok(
+      contrastRatio(hcThumb[mode], bgSecondary[mode]) >= 7.0,
+      `${mode} prefers-contrast: more --scrollbar-thumb vs --bg-secondary < 7.0:1`
+    );
+    assert.ok(
+      contrastRatio(syntaxKw[mode], bgPrimary[mode]) >= 4.5,
+      `${mode} --text-syntax-keyword vs --bg-primary < 4.5:1`
+    );
   }
 
   for (const [name, css] of [
@@ -476,10 +487,28 @@ test('theme tokens meet WCAG contrast, avoid IACVT light-dark() values, and temp
     ['.diff-ln', inlineCss, /\.diff-ln\s*\{([^}]*)\}/],
     ['#hint-text', browserCss, /#hint-text\s*\{([^}]*)\}/],
     ['.root-chip.active .root-badge', browserCss, /\.root-chip\.active\s+\.root-badge\s*\{([^}]*)\}/],
+    ['.ql-code-line::before', browserCss, /\.ql-code-line::before\s*\{([^}]*)\}/],
   ]) {
     const body = css.match(sel)?.[1] || '';
     assert.equal(/\bopacity\s*:\s*0\.[0-8]/.test(body), false, `${label} must not reduce contrast via opacity`);
   }
+
+  // Step 2 visual & IA regression guards: no scattered color-mix outside :root, valid hit targets, contrast-safe word diffs, zero duplicate OCR rules.
+  for (const [name, css] of [
+    ['inline.css', inlineCss],
+    ['browser.css', browserCss],
+    ['question.css', questionCss],
+  ]) {
+    assert.equal(/\bcolor-mix\(/.test(css), false, `${name} must use semantic :root tokens instead of inline color-mix()`);
+  }
+  assert.equal(/var\(--fw-normal\)/.test(browserCss), false, 'browser.css must not reference undefined --fw-normal');
+  const pinRule = browserCss.match(/\.artifact-group-pin\s*\{([^}]*)\}/)?.[1] || '';
+  assert.equal(/\b(?:width|height)\s*:\s*(?:1\d|2[0-7])px\b/.test(pinRule), false, '.artifact-group-pin must not shrink hit target below 28px');
+  const wordDiffRule = inlineCss.match(/\.diff-word-add\s*,\s*\.diff-word-del\s*\{([^}]*)\}/)?.[1] || '';
+  assert.match(wordDiffRule, /color\s*:\s*var\(--text-primary\)/, 'word-level diff marks must use --text-primary for AA/AAA contrast');
+  const ocrPanelMatches = questionCss.match(/\.img-lightbox-ocr-panel\s*\{/g) || [];
+  assert.equal(ocrPanelMatches.length, 1, 'question.css must not duplicate .img-lightbox-ocr-panel rules');
+  assert.equal(/--ls-body:\s*0(?:em)?;/.test(rootBlock), true, 'body letter-spacing must stay natural (0em)');
 });
 
 test('build-ui enforces single-pass substitution, closing-tag guards, comment stripping, optional-chain exports, Quick Look tool calls, synced pkg version, and dist cleanup', (t) => {

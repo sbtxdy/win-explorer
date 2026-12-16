@@ -79,13 +79,14 @@
   --bg-menu: var(--color-background-secondary, light-dark(#ffffff, #242426));
   --bg-menu-hover: var(--color-background-tertiary, light-dark(#ececf1, #2e2e32));
   --input-bg: var(--color-background-primary, light-dark(#ffffff, #141416));
-  --surface-grouped-bg: light-dark(var(--bg-secondary), color-mix(in oklab, var(--bg-primary) 72%, black 28%));
+  --surface-grouped-bg: light-dark(var(--bg-secondary), var(--bg-primary));
   --surface-grouped-card: light-dark(var(--bg-primary), var(--bg-secondary));
   --surface-elevated: light-dark(var(--bg-primary), color-mix(in oklab, var(--bg-secondary) 86%, var(--text-primary) 14%));
   --surface-field-recessed: color-mix(in oklab, var(--text-primary) 4.8%, var(--bg-primary));
   --surface-pill: color-mix(in oklab, var(--text-primary) 5.5%, transparent);
   --surface-pill-hover: color-mix(in oklab, var(--text-primary) 9.5%, transparent);
   --surface-stage: light-dark(#efeff4, #0d0d0f);
+  --grid-stage-bg: light-dark(var(--surface-stage), color-mix(in oklab, var(--bg-primary) 78%, var(--bg-secondary) 22%));
   --surface-backdrop: light-dark(rgba(0, 0, 0, 0.28), rgba(0, 0, 0, 0.58));
   --surface-backdrop-clear: rgba(0, 0, 0, 0);
   --scrollbar-thumb: light-dark(#86868b, #7c7c82);
@@ -120,6 +121,7 @@
   --border-hairline: var(--color-border-secondary, light-dark(rgba(0, 0, 0, 0.068), rgba(255, 255, 255, 0.08)));
   --border-control-strong: var(--color-border-strong, light-dark(#86868b, #8e8e93));
   --border-menu: light-dark(rgba(0, 0, 0, 0.12), rgba(255, 255, 255, 0.15));
+  --border-info: color-mix(in oklab, var(--text-info) 24%, transparent);
   --border-success: color-mix(in oklab, var(--text-success) 35%, transparent);
   --border-warning: color-mix(in oklab, var(--text-warning) 26%, transparent);
   --border-danger: color-mix(in oklab, var(--text-danger) 30%, transparent);
@@ -134,6 +136,11 @@
   --surface-input-foot: color-mix(in oklab, var(--surface-grouped-bg) 55%, var(--surface-grouped-card));
   --diff-bg-add: color-mix(in oklab, var(--bg-success) 72%, var(--bg-primary));
   --diff-bg-del: color-mix(in oklab, var(--bg-danger) 72%, var(--bg-primary));
+  --diff-word-add-bg: color-mix(in oklab, var(--bg-success) 68%, var(--text-success) 32%);
+  --diff-word-del-bg: color-mix(in oklab, var(--bg-danger) 68%, var(--text-danger) 32%);
+  --surface-group-checked: color-mix(in oklab, var(--bg-secondary) 84%, var(--ring-primary) 16%);
+  --flash-ok-start: color-mix(in oklab, var(--bg-success) 78%, transparent);
+  --text-syntax-keyword: light-dark(#5856d6, #a5a2ff);
   --surface-hover: color-mix(in oklab, var(--text-primary) 4.8%, transparent);
   --surface-active: color-mix(in oklab, var(--text-primary) 9%, transparent);
   --surface-selected: color-mix(in oklab, var(--ring-primary) 11%, transparent);
@@ -191,11 +198,14 @@
   --space-2: 8px;
   --space-2-5: 10px;
   --space-3: 12px;
+  --space-3-5: 14px;
   --space-4: 16px;
   --space-5: 20px;
   --space-6: 24px;
+  --space-12: 48px;
 
   /* 11. Concentric radius scale (inner ~= outer - padding) */
+  --radius-3xs: 2px;
   --radius-2xs: 5px;
   --radius-xs: 6px;
   --radius-sm: 8px;
@@ -214,11 +224,11 @@
   --fs-title: 1rem;
   --ls-title: -0.02em;
   --lh-title: 1.28;
-  --fs-heading: 0.875rem;
+  --fs-heading: 0.90625rem;
   --ls-heading: -0.012em;
   --lh-heading: 1.35;
   --fs-body: 0.84375rem;
-  --ls-body: -0.004em;
+  --ls-body: 0em;
   --lh-body: 1.45;
   --fs-sub: 0.78125rem;
   --ls-sub: 0em;
@@ -229,14 +239,17 @@
   --fs-micro: 0.6875rem;
   --ls-micro: 0.014em;
   --lh-micro: 1.25;
+  --ls-overline: 0.04em;
   --lh-none: 1;
   --lh-snug: 1.2;
   --lh-compact: 1.35;
   --lh-code: 1.55;
+  --lh-prose: 1.6;
   --ls-mono: 0em;
   --fw-regular: 400;
   --fw-medium: 500;
   --fw-semibold: 600;
+  --fw-bold: 700;
 
   /* 13. Interactive sizing & hit-target tokens (Desktop >= 28px, Touch >= 44px) */
   --target-min: 28px;
@@ -334,7 +347,7 @@ html[data-theme="dark"] {
 }
 
 @supports (corner-shape: squircle) {
-  :where(.card, .qcard, .ctx-menu, .batch-bar, dialog.win-modal) {
+  :where(.card, .qcard, .ctx-menu, .inline-more-menu, .batch-more-menu, .batch-bar, dialog.win-modal) {
     corner-shape: squircle;
   }
 }
@@ -371,7 +384,7 @@ html[data-theme="dark"] {
   box-sizing: border-box;
 }
 
-:where(html, body, .list, .list-container, .q-body, .ctx-menu, .win-modal-body, .diff-body, .prefs-bar, .ref-files-bar, .extra-files-bar) {
+:where(html, body, .list, .list-container, .q-body, .ctx-menu, .inline-more-menu, .batch-more-menu, .win-modal-body, .diff-body, .prefs-bar, .ref-files-bar, .extra-files-bar) {
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb) transparent;
 }
@@ -597,7 +610,7 @@ html[data-host-ready] body {
 }
 
 @keyframes flashOk {
-  0% { background: color-mix(in oklab, var(--bg-success) 78%, transparent); }
+  0% { background: var(--flash-ok-start); }
   22% { background: var(--bg-success); }
   100% { background: transparent; }
 }
@@ -1236,6 +1249,100 @@ html[data-host-ready] body {
   border-top: 1px solid var(--border-hairline);
 }
 
+/* Shared Floating Action Popover Menu (Inline & Browser Batch More — matches .ctx-menu 14/6/8 concentric geometry) */
+:where(.inline-more-menu, .batch-more-menu) {
+  position: fixed;
+  margin: 0;
+  inset: auto;
+  display: none;
+  flex-direction: column;
+  gap: var(--space-0-5);
+  padding: var(--space-1-5);
+  border-radius: var(--radius-menu);
+  --glass-blur-active: var(--glass-blur);
+  background: var(--glass-bg-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--glass-border);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--shadow-menu), var(--glass-specular-rim);
+  overflow-y: auto;
+  opacity: 0;
+  pointer-events: none;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: var(--motion-dur-exit-fast);
+  transition-timing-function: var(--motion-ease-exit);
+  transition-behavior: allow-discrete;
+}
+
+:where(.inline-more-menu, .batch-more-menu):focus,
+:where(.inline-more-menu, .batch-more-menu):focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-menu), var(--glass-specular-rim);
+}
+
+:where(.inline-more-menu, .batch-more-menu):is(:popover-open, .open) {
+  display: flex;
+  opacity: 1;
+  pointer-events: auto;
+  transition-duration:
+    var(--motion-dur-enter-fast),
+    var(--motion-dur-spring-snappy),
+    var(--motion-dur-enter-fast),
+    var(--motion-dur-enter-fast);
+  transition-timing-function:
+    var(--motion-ease-out),
+    var(--motion-ease-spring-snappy),
+    var(--motion-ease-out),
+    var(--motion-ease-out);
+}
+
+@starting-style {
+  :where(.inline-more-menu, .batch-more-menu):is(:popover-open, .open) {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :where(.inline-more-menu, .batch-more-menu) {
+    transform: scale(0.96) translateY(-4px);
+  }
+
+  .batch-more-menu {
+    transform: scale(0.96) translateY(4px);
+  }
+
+  :where(.inline-more-menu, .batch-more-menu):is(:popover-open, .open) {
+    transform: scale(1) translateY(0);
+  }
+
+  @starting-style {
+    :where(.inline-more-menu, .batch-more-menu):is(:popover-open, .open) {
+      transform: scale(0.96) translateY(-4px);
+    }
+
+    .batch-more-menu:is(:popover-open, .open) {
+      transform: scale(0.96) translateY(4px);
+    }
+  }
+}
+
+:where(.inline-more-menu .more-menu-item, .batch-more-menu .batch-menu-item) {
+  border-radius: var(--radius-item);
+}
+
+:where(.inline-more-menu .more-menu-item, .batch-more-menu .batch-menu-item):hover:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--bg-menu-hover);
+  color: var(--text-primary);
+}
+
+:where(.inline-more-menu .more-menu-item, .batch-more-menu .batch-menu-item):focus-visible {
+  background: var(--bg-menu-hover);
+  color: var(--text-primary);
+  outline: 2px solid var(--ring-primary);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+
 /* Native Modal Dialog — Concentric Sheet + Trigger-Origin Projection + Frosted Backdrop */
 dialog.win-modal {
   flex-direction: column;
@@ -1671,8 +1778,13 @@ dialog.win-modal[open]::backdrop {
     --backdrop-blur: none;
   }
 
-  [data-liquid-glass] {
+  [data-liquid-glass],
+  .list-container.is-grid-view .row-actions {
     backdrop-filter: none;
+  }
+
+  .list-container.is-grid-view .row-actions {
+    background: var(--bg-menu);
   }
 }
 
@@ -1686,11 +1798,18 @@ dialog.win-modal[open]::backdrop {
     --text-danger: light-dark(#a60000, #ff8a80);
     --text-success: light-dark(#0c5e33, #5ce67e);
     --text-warning: light-dark(#803d00, #ffb84d);
+    --text-syntax-keyword: light-dark(#3b38b5, #c4c2ff);
     --ring-primary: light-dark(#004499, #70b8ff);
     --bg-primary-solid: light-dark(#004ca3, #0055b8);
     --bg-primary-solid-hover: light-dark(#003a80, #0066cc);
     --bg-danger-solid: light-dark(#a60000, #a80f0f);
     --bg-danger-solid-hover: light-dark(#8a0000, #c21818);
+    --scrollbar-thumb: light-dark(#3a3a3c, #d1d1d6);
+    --dot-added: light-dark(#0c5e33, #5ce67e);
+    --dot-modified: light-dark(#803d00, #ffb84d);
+    --dot-generated: light-dark(#3b38b5, #c4c2ff);
+    --dot-deleted: light-dark(#a60000, #ff8a80);
+    --dot-renamed: light-dark(#004499, #70b8ff);
     --border-primary: light-dark(rgba(0, 0, 0, 0.42), rgba(255, 255, 255, 0.46));
     --border-hairline: light-dark(rgba(0, 0, 0, 0.28), rgba(255, 255, 255, 0.30));
     --border-control-strong: light-dark(#48484a, #b8b8be);
@@ -1702,15 +1821,26 @@ dialog.win-modal[open]::backdrop {
     --glass-blur-subtle: none;
   }
 
-  [data-liquid-glass] {
+  [data-liquid-glass],
+  .list-container.is-grid-view .row-actions {
     backdrop-filter: none;
+  }
+
+  .list-container.is-grid-view .row-actions {
+    background: var(--bg-menu);
   }
 
   .search-field-input,
   .hdr-btn,
   .mini-btn,
   .pill-btn,
-  .file-chip {
+  .q-btn,
+  .icon-btn,
+  .root-chip,
+  .filter-chip,
+  .q-nav-pill,
+  .file-chip,
+  .ql-encoding-select {
     border-color: var(--border-primary);
   }
 }
@@ -1747,10 +1877,17 @@ dialog.win-modal[open]::backdrop {
   }
 
   .ctx-menu,
+  .inline-more-menu,
+  .batch-more-menu,
   dialog.win-modal,
-  [data-liquid-glass] {
+  [data-liquid-glass],
+  .list-container.is-grid-view .row-actions {
     border-color: CanvasText;
     backdrop-filter: none;
+  }
+
+  .list-container.is-grid-view .row-actions {
+    background: Canvas;
   }
 
   .ctx-sep {

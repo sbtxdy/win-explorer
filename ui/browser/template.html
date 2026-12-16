@@ -23,7 +23,8 @@
         <button class="pill-btn" id="btn-new-file" type="button" data-icon-start="file" title="在当前目录新建空白文件">新建文件</button>
         <button class="pill-btn" id="btn-new-folder" type="button" data-icon-start="plus" title="在当前目录新建文件夹">新建文件夹</button>
         <button class="pill-btn" id="btn-paste" type="button" data-icon-start="clip" title="从剪贴板粘贴文件、文件夹或图片到当前目录 (Ctrl+V)">粘贴</button>
-        <button class="pill-btn primary" id="btn-open-current" type="button" data-icon-start="folder" title="在资源管理器中打开当前目录">打开当前目录</button>
+        <span class="header-sep" aria-hidden="true"></span>
+        <button class="pill-btn primary" id="btn-open-current" type="button" data-icon-start="folder" title="在资源管理器中打开当前目录">打开目录</button>
         <button class="icon-btn ui-icon" id="btn-toggle-preview-pane" type="button" data-icon="pane" aria-pressed="true" title="切换右侧预览窗格" aria-label="切换右侧预览窗格" style="display:none;"></button>
         <button class="icon-btn ui-icon" id="btn-refresh" type="button" data-icon="refresh" title="刷新列表 (F5)" aria-label="刷新列表"></button>
         <button class="icon-btn ui-icon" id="btn-prefs" type="button" data-icon="settings" title="偏好设置" aria-label="偏好设置" aria-expanded="false" aria-controls="prefs-bar"></button>
@@ -33,60 +34,73 @@
     <div class="roots-bar" id="roots-bar"></div>
 
     <div class="prefs-bar" id="prefs-bar">
-      <label class="prefs-label" id="wrap-hidden" for="chk-hidden">
-        <input type="checkbox" id="chk-hidden" />
-        显示隐藏/系统文件
-      </label>
-      <label class="prefs-label" id="wrap-folder-dbl" for="sel-folder-dbl">
-        双击文件夹：
-        <span class="select-wrap">
-          <select class="select-sort" id="sel-folder-dbl">
-            <option value="enter">进入目录</option>
-            <option value="reveal">在资源管理器定位</option>
-          </select>
-        </span>
-      </label>
-      <label class="prefs-label" for="sel-terminal-app">
-        终端引擎：
-        <span class="select-wrap">
-          <select class="select-sort" id="sel-terminal-app">
-            <option value="auto">自动</option>
-            <option value="wt">Windows Terminal</option>
-            <option value="pwsh">PowerShell 7</option>
-            <option value="gitbash">Git Bash</option>
-            <option value="powershell">Windows PowerShell</option>
-          </select>
-        </span>
-      </label>
-      <label class="prefs-label" id="wrap-wt-mode" for="sel-wt-mode">
-        Terminal 窗口：
-        <span class="select-wrap">
-          <select class="select-sort" id="sel-wt-mode">
-            <option value="new_tab">复用窗口新建标签页</option>
-            <option value="new_window">新建独立窗口</option>
-          </select>
-        </span>
-      </label>
-      <label class="prefs-label" for="sel-editor-app">
-        外部编辑器：
-        <span class="select-wrap">
-          <select class="select-sort" id="sel-editor-app">
-            <option value="auto">自动探测</option>
-            <option value="vscode">VS Code</option>
-            <option value="cursor">Cursor</option>
-            <option value="notepadpp">Notepad++</option>
-            <option value="default">系统默认</option>
-          </select>
-        </span>
-      </label>
-      <div class="prefs-maintenance">
-        <button class="pill-btn" id="btn-clear-invalid-pins" style="display:none;" type="button"></button>
-        <button class="pill-btn" id="btn-clean-cache" type="button" title="清理未被任何提问记录或草稿引用的临时截图">清理截图缓存</button>
+      <div class="prefs-group">
+        <div class="prefs-group-title">显示与浏览</div>
+        <div class="prefs-group-items">
+          <label class="prefs-label" id="wrap-hidden" for="chk-hidden">
+            <input type="checkbox" id="chk-hidden" />
+            显示隐藏/系统文件
+          </label>
+          <label class="prefs-label" id="wrap-internal" for="chk-internal" style="display:none;">
+            <input type="checkbox" id="chk-internal" />
+            包含内部元数据文件
+          </label>
+          <label class="prefs-label" id="wrap-folder-dbl" for="sel-folder-dbl">
+            <span>双击文件夹</span>
+            <span class="select-wrap">
+              <select class="select-sort" id="sel-folder-dbl">
+                <option value="enter">进入目录</option>
+                <option value="reveal">在资源管理器定位</option>
+              </select>
+            </span>
+          </label>
+        </div>
       </div>
-      <label class="prefs-label" id="wrap-internal" for="chk-internal" style="display:none;">
-        <input type="checkbox" id="chk-internal" />
-        包含内部元数据文件
-      </label>
+      <div class="prefs-group">
+        <div class="prefs-group-title">外部工具</div>
+        <div class="prefs-group-items">
+          <label class="prefs-label" for="sel-terminal-app">
+            <span>终端引擎</span>
+            <span class="select-wrap">
+              <select class="select-sort" id="sel-terminal-app">
+                <option value="auto">自动</option>
+                <option value="wt">Windows Terminal</option>
+                <option value="pwsh">PowerShell 7</option>
+                <option value="gitbash">Git Bash</option>
+                <option value="powershell">Windows PowerShell</option>
+              </select>
+            </span>
+          </label>
+          <label class="prefs-label" id="wrap-wt-mode" for="sel-wt-mode">
+            <span>Terminal 窗口</span>
+            <span class="select-wrap">
+              <select class="select-sort" id="sel-wt-mode">
+                <option value="new_tab">复用窗口新建标签页</option>
+                <option value="new_window">新建独立窗口</option>
+              </select>
+            </span>
+          </label>
+          <label class="prefs-label" for="sel-editor-app">
+            <span>外部编辑器</span>
+            <span class="select-wrap">
+              <select class="select-sort" id="sel-editor-app">
+                <option value="auto">自动探测</option>
+                <option value="vscode">VS Code</option>
+                <option value="cursor">Cursor</option>
+                <option value="notepadpp">Notepad++</option>
+                <option value="default">系统默认</option>
+              </select>
+            </span>
+          </label>
+        </div>
+      </div>
+      <div class="prefs-group prefs-group-maintenance">
+        <div class="prefs-group-title">维护</div>
+        <div class="prefs-maintenance">
+          <button class="pill-btn" id="btn-clear-invalid-pins" style="display:none;" type="button"></button>
+          <button class="pill-btn" id="btn-clean-cache" type="button" title="清理未被任何提问记录或草稿引用的临时截图">清理截图缓存</button>
+        </div>
+      </div>
     </div>
 
     <div class="toolbar">
