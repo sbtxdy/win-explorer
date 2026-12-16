@@ -621,9 +621,7 @@ async function handleMessage(msg) {
 
   // Notifications have no id and expect no response.
   if (id === undefined || id === null) {
-    if (method === 'notifications/initialized') {
-      winShell.warmUp();
-    } else if (method === 'notifications/cancelled') {
+    if (method === 'notifications/cancelled') {
       const requestId = params?.requestId;
       if (requestId !== undefined && requestId !== null) {
         const controller = inFlightRequests.get(String(requestId));
@@ -646,7 +644,6 @@ async function handleMessage(msg) {
         },
         serverInfo: SERVER_INFO,
       });
-      winShell.warmUp();
       return;
     }
 

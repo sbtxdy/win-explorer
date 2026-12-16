@@ -102,8 +102,8 @@ npm run deploy:test
 - **统一原生视觉与克制动效体系**：
   - 统一 Apple HIG 语义设计 Token、浮层 Liquid Glass 材质与全套 1.45px 单色 CSS SVG 图标引擎，深度贴合 Antigravity 浅色/深色主题与 Windows 强制高对比度模式。
   - 统一缓动与高阻尼弹簧动效 Token、顶层 `<dialog>` / `popover` 右键菜单 `@starting-style` + `transition-behavior: allow-discrete` 过渡、**CSS Anchor Positioning（`anchor-name` / `position-anchor`）滑动胶囊/筛选指示条**（带特性降级）与 160ms 防闪烁加载进度条；仅动合成层属性，800 项长目录满帧运行，完整尊重系统「减少动态效果」。
-- **Win32 Shell API 静默预热常驻引擎**：
-  - 初始化即后台异步预热 `-STA` PowerShell Helper，JS 侧串行队列防超时误杀、区分崩溃重建（`recycle`）与彻底关闭（`dispose`），采用**单行 ASCII JSON 通信协议**（非 ASCII 字符 `\uXXXX` 转义）及**按需启停的独立 `-MTA` 缩略图/OCR Worker（空闲 60 秒自动退出）**，COM 对象全量显式释放；回收站操作基于原生 `IFileOperation` 静默无弹窗且绝不静默永久删除。
+- **Win32 Shell API 按需启停引擎**：
+  - 主 `-STA` PowerShell Helper 仅在调用文件卡片/浏览器或系统 Shell 操作时按需懒启动（空闲 180 秒自动退出），JS 侧串行队列防超时误杀、区分崩溃重建（`recycle`）与彻底关闭（`dispose`），采用**单行 ASCII JSON 通信协议**（非 ASCII 字符 `\uXXXX` 转义）及**按需启停的独立 `-MTA` 缩略图/OCR Worker（空闲 60 秒自动退出）**，COM 对象全量显式释放；回收站操作基于原生 `IFileOperation` 静默无弹窗且绝不静默永久删除。
 
 ## 快捷键（文件浏览器面板）
 

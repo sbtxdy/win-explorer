@@ -2242,3 +2242,50 @@ test('Get-WinRtClipboardHistory and get_clipboard_files enforce shared 64 KiB te
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('STA WinShellWorker auto-exits cleanly on idle timeout and respawns on demand', { skip: SKIP_PS_SPAWN }, async () => {
+  checkPowerShellHelper({ parseAst: true });
+  const tmpDir = makeTempDir('win-explorer-sta-idle-');
+  const cacheDir = path.join(tmpDir, 'cache');
+  const staWorker = new WinShellWorker({
+    idleTimeoutMs: 1200,
+    cacheDir,
+  });
+  assert.equal(staWorker.apartment, 'STA');
+  assert.ok(staWorker.args.includes('-STA'));
+  assert.equal(staWorker.proc, null, 'STA worker must stay cold until first send()');
+
+  try {
+    const ping1 = await staWorker.send('ping');
+    assert.equal(ping1.ok, true);
+    assert.equal(ping1.mode, 'shell');
+
+    const procRef = staWorker.proc;
+    assert.ok(procRef, 'STA worker must hold a live child process immediately after send()');
+    const idleExitCode = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('STA worker did not auto-exit after idle timeout')), 5000);
+      procRef.once('exit', (code) => {
+        clearTimeout(timer);
+        resolve(code);
+      });
+    });
+    assert.equal(idleExitCode, 0, 'STA worker must auto-exit cleanly with exit code 0 on idle timeout');
+    assert.equal(staWorker.proc, null);
+    assert.equal(staWorker.isReady, false);
+
+    const ping2 = await staWorker.send('ping');
+    assert.equal(ping2.ok, true);
+    assert.equal(ping2.mode, 'shell');
+    assert.ok(staWorker.proc && staWorker.proc !== procRef, 'next send() after idle exit must respawn a fresh STA worker');
+  } finally {
+    await disposeWorkerAndWaitExit(staWorker);
+    for (let i = 0; i < 15; i += 1) {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 80));
+      }
+    }
+  }
+});

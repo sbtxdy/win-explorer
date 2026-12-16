@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { PLUGIN_ROOT, readPluginVersion } from '../server/paths.mjs';
 import { makeTempDir } from './helpers/fixtures.mjs';
 
@@ -290,3 +290,53 @@ test('MCP stdio server guards outbound payloads under 1 MiB and honors notificat
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
+
+test(
+  'MCP stdio server stays lazy without spawning PowerShell during handshake or plain ask_card',
+  { skip: process.platform !== 'win32' || process.env.WIN_EXPLORER_FAST === '1' },
+  async () => {
+    const tmpDir = makeTempDir('win-explorer-mcp-lazy-');
+    const srv = startServer(tmpDir);
+    try {
+      const init = await srv.request('initialize', { protocolVersion: '2025-03-26' });
+      assert.equal(init.result.serverInfo.name, 'win-explorer');
+      srv.notify('notifications/initialized', {});
+      const pong = await srv.request('ping');
+      assert.deepEqual(pong.result, {});
+      await srv.request('tools/list');
+      await srv.request('resources/list');
+      const ask = await srv.request('tools/call', {
+        name: 'ask_card',
+        arguments: {
+          title: '懒启动验证',
+          questions: [{ prompt: '选择一项', options: [{ label: 'A' }, { label: 'B' }] }],
+        },
+      });
+      assert.equal(ask.result.isError, undefined);
+
+      // Give any accidental eager spawn time to appear in the process table.
+      await new Promise((r) => setTimeout(r, 250));
+      const check = spawnSync(
+        'powershell.exe',
+        [
+          '-NoLogo',
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `$kids = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = ${srv.child.pid}" | Select-Object -ExpandProperty Name); if ($kids.Count -gt 0) { $kids -join ',' }`,
+        ],
+        { encoding: 'utf8', timeout: 10000 }
+      );
+      assert.equal(check.status, 0, check.stderr || 'child process query failed');
+      assert.equal(
+        String(check.stdout || '').trim(),
+        '',
+        `expected zero child processes during idle handshake/plain ask_card, found: ${String(check.stdout || '').trim()}`
+      );
+    } finally {
+      srv.rl.close();
+      if (!srv.child.killed) srv.child.kill();
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  }
+);

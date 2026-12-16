@@ -2409,6 +2409,12 @@ test('ask_card omits title from required schema with default fallback and resolv
   assert.equal(noTitleAsk.structuredContent.card.title, '方案确认');
   assert.equal(noTitleAsk.structuredContent.card.questions[0].type, 'single');
   assert.ok(noTitleAsk.content[0].text.includes('方案确认'));
+  assert.equal(
+    h.calls.some(([name]) => name === 'warmUp'),
+    false,
+    'plain ask_card without files must not eagerly warm up winShell'
+  );
+  assert.equal(h.getShellDriveQueries(), 0, 'plain ask_card without files must not probe drives');
 
   // Direct resolveDrivesForPaths check: { filePath } and { file } must trigger drive probing for mapped network drives.
   const queriesBeforeDirect = h.getShellDriveQueries();
@@ -3395,4 +3401,55 @@ test('copy_image_to_clipboard and ocr_image resolve symlinks before cloud placeh
   assert.equal(ocrUnc.isError, undefined);
   assert.equal(cloudChecked.length, cloudCountBeforeUnc);
   assert.equal(samePath(ocrCalls[1], uncTarget), true);
+});
+
+test('set_browser_target wakes waiting consume_browser_target immediately, reports delivered state, and honors abort', async (t) => {
+  const tmpDir = useTempDir(t);
+  const h = createToolHarness(tmpDir, { drives: SAMPLE_DRIVES });
+  const fileA = path.join(tmpDir, 'alpha.txt');
+  const fileB = path.join(tmpDir, 'beta.txt');
+  fs.writeFileSync(fileA, 'a\n', 'utf8');
+  fs.writeFileSync(fileB, 'b\n', 'utf8');
+
+  // 1) No active browser panel listener -> delivered: false, target stays queued.
+  const noListenerRes = await h.handle('set_browser_target', { path: fileA });
+  assert.equal(noListenerRes.isError, undefined);
+  assert.equal(noListenerRes.structuredContent.ok, true);
+  assert.equal(noListenerRes.structuredContent.delivered, false);
+  const consumedQueued = await h.handle('consume_browser_target', { afterSeq: 0 });
+  assert.equal(consumedQueued.structuredContent.hasTarget, true);
+  const seqAfterFirst = consumedQueued.structuredContent.target.seq;
+
+  // 2) Active long-poll waiter -> set_browser_target wakes it immediately and reports delivered: true.
+  const waitPromise = h.handle('consume_browser_target', { afterSeq: seqAfterFirst, waitMs: 5000 });
+  const liveSetRes = await h.handle('set_browser_target', { path: fileB });
+  const wokenRes = await waitPromise;
+  assert.equal(liveSetRes.structuredContent.delivered, true);
+  assert.match(liveSetRes.content[0].text, /已在文件浏览器中定位/);
+  assert.equal(wokenRes.structuredContent.hasTarget, true);
+  assert.equal(samePath(wokenRes.structuredContent.target.highlightPath, fileB), true);
+  const afterWake = await h.handle('consume_browser_target', { afterSeq: 0 });
+  assert.equal(afterWake.structuredContent.hasTarget, false);
+
+  // 3) Reconnect grace window between long-poll cycles delivers when next consume arrives within 250ms.
+  const seqAfterSecond = wokenRes.structuredContent.target.seq;
+  const graceSetPromise = h.handle('set_browser_target', { path: fileA });
+  await new Promise((r) => setTimeout(r, 20));
+  const graceConsumeRes = await h.handle('consume_browser_target', { afterSeq: seqAfterSecond, waitMs: 5000 });
+  const graceSetRes = await graceSetPromise;
+  assert.equal(graceSetRes.structuredContent.delivered, true);
+  assert.equal(graceConsumeRes.structuredContent.hasTarget, true);
+  assert.equal(samePath(graceConsumeRes.structuredContent.target.highlightPath, fileA), true);
+
+  // 4) AbortSignal cancels an active long-poll cleanly without leaking listeners.
+  const ac = new AbortController();
+  const abortedPromise = h.handle(
+    'consume_browser_target',
+    { afterSeq: graceConsumeRes.structuredContent.target.seq, waitMs: 5000 },
+    { signal: ac.signal }
+  );
+  ac.abort();
+  const abortedRes = await abortedPromise;
+  assert.equal(abortedRes.structuredContent.hasTarget, false);
+  assert.equal(abortedRes.structuredContent.target, null);
 });

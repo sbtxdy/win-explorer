@@ -6,6 +6,8 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { PLUGIN_ROOT } from '../server/paths.mjs';
 import {
+  WIN_SHELL_IDLE_TIMEOUT_MS,
+  WIN_THUMB_IDLE_TIMEOUT_MS,
   WinShellWorker,
   appendFriendlyWin32Hint,
   captureScreenClip,
@@ -694,11 +696,67 @@ test('getWindowsDrivesFast skips busy winShell sendQueue and clipboard actions l
   }
 });
 
-test('server/shell.mjs depends directly on win-shell-helper.ps1 (-STA) with no non-PS fallback chain', () => {
+test('server/shell.mjs depends directly on win-shell-helper.ps1 (-STA) with lazy start and idle recycle', async () => {
   const defaultWorker = new WinShellWorker();
   assert.equal(defaultWorker.command, 'powershell.exe');
   assert.ok(defaultWorker.args.includes('-STA'), 'WinShellWorker must launch Windows PowerShell in -STA mode');
   assert.equal(path.basename(defaultWorker.scriptPath), 'win-shell-helper.ps1');
+
+  // Shared winShell singleton configures 180s idle recycle (+5s PS safety net) and stays cold at import.
+  assert.equal(winShell.apartment, 'STA');
+  assert.ok(winShell.args.includes('-STA'));
+  assert.equal(winShell.idleTimeoutMs, WIN_SHELL_IDLE_TIMEOUT_MS);
+  assert.equal(WIN_SHELL_IDLE_TIMEOUT_MS, 180000);
+  const shellIdleIdx = winShell.args.indexOf('-IdleTimeoutMs');
+  assert.ok(shellIdleIdx >= 0 && winShell.args[shellIdleIdx + 1] === String(WIN_SHELL_IDLE_TIMEOUT_MS + 5000));
+  assert.equal(winThumbWorker.idleTimeoutMs, WIN_THUMB_IDLE_TIMEOUT_MS);
+
+  // Idle recycle waits until in-flight sends complete, gracefully closes stdin, and respawns on demand.
+  const children = [];
+  const worker = new WinShellWorker('mock.ps1', {
+    idleTimeoutMs: 60,
+    spawnImpl: () => {
+      const idx = children.length;
+      const child = createFakeChild({
+        autoRespond: true,
+        delayByAction: { slow_op: 110 },
+      });
+      child.stdinEnded = false;
+      const origEnd = child.stdin.end.bind(child.stdin);
+      child.stdin.end = (...args) => {
+        child.stdinEnded = true;
+        const ret = origEnd(...args);
+        queueMicrotask(() => child.emit('exit', 0, null));
+        return ret;
+      };
+      children.push(child);
+      queueMicrotask(() => {
+        child.stdout.write(encodeMsg({ ready: true, pid: 4000 + idx }));
+      });
+      return child;
+    },
+  });
+
+  try {
+    // 1) In-flight send exceeding idleTimeoutMs must NOT be recycled mid-request.
+    const slowRes = await worker.send('slow_op', {}, 1000);
+    assert.equal(slowRes.ok, true);
+    assert.equal(children.length, 1);
+    assert.equal(children[0].stdinEnded, false);
+
+    // 2) Once idle for > idleTimeoutMs, worker gracefully closes stdin and clears proc/isReady.
+    await new Promise((resolve) => setTimeout(resolve, 110));
+    assert.equal(children[0].stdinEnded, true, 'idle recycle must gracefully close child stdin');
+    assert.equal(worker.proc, null);
+    assert.equal(worker.isReady, false);
+
+    // 3) Next send transparently respawns a fresh worker.
+    const respawnRes = await worker.send('ping', {}, 1000);
+    assert.equal(respawnRes.ok, true);
+    assert.equal(children.length, 2, 'send after idle recycle must spawn a fresh child');
+  } finally {
+    worker.dispose();
+  }
 
   const shellSrc = fs.readFileSync(path.join(PLUGIN_ROOT, 'server', 'shell.mjs'), 'utf8');
   assert.equal(

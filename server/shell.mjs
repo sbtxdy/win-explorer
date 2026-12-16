@@ -403,7 +403,11 @@ export function getCachedWindowsDrives() {
   return Array.isArray(cachedDrives) ? cachedDrives : [];
 }
 
+export const WIN_SHELL_IDLE_TIMEOUT_MS = 180000;
+export const WIN_THUMB_IDLE_TIMEOUT_MS = 60000;
+
 export const winShell = new WinShellWorker(WIN_HELPER_SCRIPT, {
+  idleTimeoutMs: WIN_SHELL_IDLE_TIMEOUT_MS,
   onReady: () => {
     if (cachedDrivesSource === 'fallback') {
       // Expire the fallback TTL without erasing cachedDrives so synchronous lookups never drop to [].
@@ -415,7 +419,7 @@ export const winShell = new WinShellWorker(WIN_HELPER_SCRIPT, {
 export const winThumbWorker = new WinShellWorker(WIN_HELPER_SCRIPT, {
   apartment: 'MTA',
   extraArgs: ['-ThumbWorker'],
-  idleTimeoutMs: 60000,
+  idleTimeoutMs: WIN_THUMB_IDLE_TIMEOUT_MS,
 });
 
 export async function probeDriveAsync(letter, timeoutMs = 250, statImpl = fs.promises.stat) {

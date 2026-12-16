@@ -78,7 +78,6 @@ async function normalizeCardWithDrives(cardArgs, shell) {
 }
 
 async function handleAskCard(args, { shell, questionStore }) {
-  shell.warmUp();
   const parsed = await normalizeCardWithDrives(args, shell);
   if (!parsed.ok) {
     return errorResult(`提问卡片参数校验失败：\n- ${parsed.issues.join('\n- ')}`);
