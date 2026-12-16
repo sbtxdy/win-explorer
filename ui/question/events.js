@@ -742,8 +742,12 @@ function openFileQuickLook(item, triggerEl = null, { initialMode = 'content' } =
   if (elBtnFileQlPreview) {
     elBtnFileQlPreview.style.display = rpc.canPreview() && item.fileUri ? 'inline-flex' : 'none';
   }
+  state.fileQuickLookMode = initialMode === 'diff' ? 'diff' : 'content';
+  syncFileQlTabsUi();
   sizeReporter.expandForMenu(540);
   openModalDialog(elFileQuickLook, triggerEl);
+  const activeTab = state.fileQuickLookMode === 'diff' ? elBtnFileQlTabDiff : elBtnFileQlTabContent;
+  focusIfAvailable(activeTab);
   loadFileQuickLookBody(initialMode);
 }
 

@@ -1564,6 +1564,18 @@ button.diffstat.is-clickable[aria-expanded="true"] {
   --icon-style-size: 13px;
 }
 
+@media (prefers-contrast: more) {
+  .filter-chip {
+    padding-inline: var(--space-1-5);
+    border: 1px solid var(--border-primary);
+    border-radius: var(--radius-xs);
+  }
+
+  .dir-group-head {
+    border: 1px solid var(--border-primary);
+  }
+}
+
 @media (forced-colors: active) {
   .status-dot,
   .status-badge::before {

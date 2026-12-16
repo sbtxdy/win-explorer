@@ -933,7 +933,7 @@
   padding: 1px var(--space-1-5);
   border-radius: var(--radius-xs);
   background: var(--surface-pill);
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
   letter-spacing: var(--ls-micro);
@@ -1116,7 +1116,7 @@
   padding: 1px var(--space-1-5);
   border-radius: var(--radius-xs);
   background: var(--surface-pill);
-  color: var(--text-tertiary);
+  color: var(--text-secondary);
   font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
   letter-spacing: var(--ls-micro);
@@ -1788,11 +1788,26 @@
   color: var(--text-secondary);
 }
 
+.file-ql-tabs .hdr-btn:hover:not([aria-selected="true"]):not(:disabled) {
+  background: transparent;
+  color: var(--text-primary);
+}
+
 .file-ql-tabs .hdr-btn[aria-selected="true"] {
   background: var(--surface-elevated);
   color: var(--text-primary);
   font-weight: var(--fw-semibold);
   box-shadow: var(--shadow-xs);
+}
+
+.file-ql-tabs .hdr-btn[aria-selected="true"]:hover:not(:disabled) {
+  background: var(--surface-elevated);
+  color: var(--text-primary);
+}
+
+.file-ql-tabs .hdr-btn:focus-visible {
+  outline-offset: -2px;
+  box-shadow: none;
 }
 
 .file-ql-body {
@@ -1899,10 +1914,10 @@
 }
 
 .file-ql-shortcut {
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-4);
   display: flex;
   flex-direction: column;
-  gap: var(--space-2-5);
+  gap: var(--space-3);
 }
 
 .file-ql-shortcut-head {
@@ -1915,16 +1930,16 @@
 .file-ql-shortcut-title {
   display: inline-flex;
   align-items: center;
-  font-size: var(--fs-sub);
+  font-size: var(--fs-heading);
   font-weight: var(--fw-semibold);
   color: var(--text-primary);
   overflow-wrap: anywhere;
-  --icon-style-size: 13px;
+  --icon-style-size: 15px;
   --icon-style-spacing: 6px;
 }
 
 .file-ql-shortcut-badge {
-  padding: 0 var(--space-1-5);
+  padding: var(--space-0-5) var(--space-2);
   border-radius: var(--radius-pill);
   font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
@@ -1947,12 +1962,17 @@
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   gap: var(--space-1-5) var(--space-3);
-  font-size: var(--fs-caption);
-  line-height: var(--lh-caption);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-secondary);
+  font-size: var(--fs-sub);
+  line-height: var(--lh-sub);
 }
 
 .file-ql-shortcut-kv dt {
   color: var(--text-tertiary);
+  font-weight: var(--fw-medium);
   white-space: nowrap;
 }
 
@@ -1960,16 +1980,19 @@
   margin: 0;
   color: var(--text-primary);
   overflow-wrap: anywhere;
+  user-select: text;
 }
 
 .file-ql-shortcut-kv dd.is-mono {
   font-family: var(--font-mono-ui);
+  font-size: var(--fs-caption);
 }
 
 .file-ql-shortcut-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-1-5);
+  align-items: center;
+  gap: var(--space-2);
 }
 
 .file-ql-foot {
@@ -2024,4 +2047,18 @@
 
 .file-ql-actions .hdr-btn {
   --icon-style-size: 13px;
+}
+
+@media (prefers-contrast: more) {
+  .q-btn,
+  .q-btn.subtle,
+  .q-nav-pill,
+  .q-nav-pill.is-answered,
+  .file-chip {
+    border-color: var(--border-primary);
+  }
+
+  .file-ql-tabs {
+    border: 1px solid var(--border-primary);
+  }
 }

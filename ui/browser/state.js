@@ -2191,7 +2191,8 @@ function syncQuickLookFooterActions(item, preview = null) {
   }
   if (el.btnQlOpen) {
     el.btnQlOpen.style.display = isMissingOrBroken ? 'none' : 'inline-flex';
-    el.btnQlOpen.textContent = isDir ? '打开文件夹' : '默认程序打开';
+    el.btnQlOpen.textContent = isDir ? '打开文件夹' : '默认打开';
+    el.btnQlOpen.title = isDir ? '在资源管理器中打开文件夹' : '使用系统默认程序打开';
   }
 }
 

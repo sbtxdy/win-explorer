@@ -509,6 +509,35 @@ test('theme tokens meet WCAG contrast, avoid IACVT light-dark() values, and temp
   const ocrPanelMatches = questionCss.match(/\.img-lightbox-ocr-panel\s*\{/g) || [];
   assert.equal(ocrPanelMatches.length, 1, 'question.css must not duplicate .img-lightbox-ocr-panel rules');
   assert.equal(/--ls-body:\s*0(?:em)?;/.test(rootBlock), true, 'body letter-spacing must stay natural (0em)');
+
+  // Step 2 audit follow-up guards: prevent cascade overrides on page a11y rules, keep menu item specificity above .hdr-btn, bridge host solid hover tokens, and align Question shortcut card.
+  const themeA11yTail = themeCss.slice(themeCss.indexOf('@media (prefers-reduced-transparency: reduce)'));
+  for (const leakedSel of ['.pill-btn', '.icon-btn', '.root-chip', '.filter-chip', '.q-btn', '.q-nav-pill', '.file-chip', '.list-container.is-grid-view .row-actions']) {
+    assert.equal(
+      themeA11yTail.includes(leakedSel),
+      false,
+      `theme.css a11y media blocks must not target page-owned "${leakedSel}" (later page CSS overrides equal-specificity rules)`
+    );
+  }
+  for (const [name, css] of [
+    ['browser.css', browserCss],
+    ['inline.css', inlineCss],
+    ['question.css', questionCss],
+  ]) {
+    assert.match(css, /@media\s*\(prefers-contrast:\s*more\)/, `${name} must declare its own prefers-contrast: more overrides`);
+  }
+  assert.match(
+    themeCss,
+    /:is\(\.inline-more-menu\s+\.more-menu-item,\s*\.batch-more-menu\s+\.batch-menu-item\):hover/,
+    'popover menu item hover rule must use :is() so .hdr-btn:hover cannot override it'
+  );
+  assert.match(
+    rootBlock,
+    /--bg-primary-solid-hover:\s*var\(--color-accent-solid-hover,\s*var\(--_accent-hover-derived,/,
+    '--bg-primary-solid-hover must bridge host --color-accent-solid overrides'
+  );
+  const qShortcutKv = questionCss.match(/\.file-ql-shortcut-kv\s*\{([^}]*)\}/)?.[1] || '';
+  assert.match(qShortcutKv, /background:\s*var\(--bg-secondary\)/, 'Question shortcut kv card must match Browser grouped surface');
 });
 
 test('build-ui enforces single-pass substitution, closing-tag guards, comment stripping, optional-chain exports, Quick Look tool calls, synced pkg version, and dist cleanup', (t) => {

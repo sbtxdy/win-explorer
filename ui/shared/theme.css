@@ -85,11 +85,12 @@
   --surface-field-recessed: color-mix(in oklab, var(--text-primary) 4.8%, var(--bg-primary));
   --surface-pill: color-mix(in oklab, var(--text-primary) 5.5%, transparent);
   --surface-pill-hover: color-mix(in oklab, var(--text-primary) 9.5%, transparent);
-  --surface-stage: light-dark(#efeff4, #0d0d0f);
+  --surface-stage: var(--color-background-stage, var(--_stage-derived, light-dark(#efeff4, #0d0d0f)));
+  --_stage-derived: color-mix(in oklab, var(--color-background-primary) 94%, #000000 6%);
   --grid-stage-bg: light-dark(var(--surface-stage), color-mix(in oklab, var(--bg-primary) 78%, var(--bg-secondary) 22%));
   --surface-backdrop: light-dark(rgba(0, 0, 0, 0.28), rgba(0, 0, 0, 0.58));
   --surface-backdrop-clear: rgba(0, 0, 0, 0);
-  --scrollbar-thumb: light-dark(#86868b, #7c7c82);
+  --scrollbar-thumb: var(--color-scrollbar-thumb, light-dark(#86868b, #7c7c82));
 
   /* 3. Semantic tint surfaces (reserved strictly for status/alerts/accent) */
   --bg-info: var(--color-background-info, light-dark(#ebf3fe, #14263d));
@@ -110,9 +111,11 @@
   --text-warning: var(--color-text-warning, light-dark(#ad5700, #ff9f0a));
   --ring-primary: var(--color-ring-primary, light-dark(#0071e3, #2997ff));
   --bg-primary-solid: var(--color-accent-solid, light-dark(#0071e3, #0066cc));
-  --bg-primary-solid-hover: light-dark(#005ec4, #0071e3);
+  --_accent-hover-derived: color-mix(in oklab, var(--color-accent-solid) 84%, light-dark(#000000, #ffffff) 16%);
+  --bg-primary-solid-hover: var(--color-accent-solid-hover, var(--_accent-hover-derived, light-dark(#005ec4, #0071e3)));
   --bg-danger-solid: var(--color-danger-solid, light-dark(#d70015, #c81e2b));
-  --bg-danger-solid-hover: light-dark(#b80012, #dc2635);
+  --_danger-hover-derived: color-mix(in oklab, var(--color-danger-solid) 86%, light-dark(#000000, #ffffff) 14%);
+  --bg-danger-solid-hover: var(--color-danger-solid-hover, var(--_danger-hover-derived, light-dark(#b80012, #dc2635)));
   --focus-ring-halo: color-mix(in oklab, var(--ring-primary) 22%, transparent);
   --focus-ring-danger: color-mix(in oklab, var(--text-danger) 15%, transparent);
 
@@ -376,6 +379,10 @@ html[data-theme="dark"] {
   mask: var(--icon-chevron-d) no-repeat center / contain;
   pointer-events: none;
   forced-color-adjust: none;
+}
+
+.select-wrap:has(> select:disabled)::after {
+  opacity: 0.45;
 }
 
 *,
@@ -1303,7 +1310,7 @@ html[data-host-ready] body {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  :where(.inline-more-menu, .batch-more-menu) {
+  :is(.inline-more-menu, .batch-more-menu) {
     transform: scale(0.96) translateY(-4px);
   }
 
@@ -1311,12 +1318,12 @@ html[data-host-ready] body {
     transform: scale(0.96) translateY(4px);
   }
 
-  :where(.inline-more-menu, .batch-more-menu):is(:popover-open, .open) {
+  :is(.inline-more-menu, .batch-more-menu):is(:popover-open, .open) {
     transform: scale(1) translateY(0);
   }
 
   @starting-style {
-    :where(.inline-more-menu, .batch-more-menu):is(:popover-open, .open) {
+    :is(.inline-more-menu, .batch-more-menu):is(:popover-open, .open) {
       transform: scale(0.96) translateY(-4px);
     }
 
@@ -1326,16 +1333,16 @@ html[data-host-ready] body {
   }
 }
 
-:where(.inline-more-menu .more-menu-item, .batch-more-menu .batch-menu-item) {
+:is(.inline-more-menu .more-menu-item, .batch-more-menu .batch-menu-item) {
   border-radius: var(--radius-item);
 }
 
-:where(.inline-more-menu .more-menu-item, .batch-more-menu .batch-menu-item):hover:not(:disabled):not([aria-disabled="true"]) {
+:is(.inline-more-menu .more-menu-item, .batch-more-menu .batch-menu-item):hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--bg-menu-hover);
   color: var(--text-primary);
 }
 
-:where(.inline-more-menu .more-menu-item, .batch-more-menu .batch-menu-item):focus-visible {
+:is(.inline-more-menu .more-menu-item, .batch-more-menu .batch-menu-item):focus-visible {
   background: var(--bg-menu-hover);
   color: var(--text-primary);
   outline: 2px solid var(--ring-primary);
@@ -1778,13 +1785,8 @@ dialog.win-modal[open]::backdrop {
     --backdrop-blur: none;
   }
 
-  [data-liquid-glass],
-  .list-container.is-grid-view .row-actions {
+  [data-liquid-glass] {
     backdrop-filter: none;
-  }
-
-  .list-container.is-grid-view .row-actions {
-    background: var(--bg-menu);
   }
 }
 
@@ -1821,26 +1823,13 @@ dialog.win-modal[open]::backdrop {
     --glass-blur-subtle: none;
   }
 
-  [data-liquid-glass],
-  .list-container.is-grid-view .row-actions {
+  [data-liquid-glass] {
     backdrop-filter: none;
-  }
-
-  .list-container.is-grid-view .row-actions {
-    background: var(--bg-menu);
   }
 
   .search-field-input,
   .hdr-btn,
-  .mini-btn,
-  .pill-btn,
-  .q-btn,
-  .icon-btn,
-  .root-chip,
-  .filter-chip,
-  .q-nav-pill,
-  .file-chip,
-  .ql-encoding-select {
+  .mini-btn {
     border-color: var(--border-primary);
   }
 }
@@ -1880,14 +1869,9 @@ dialog.win-modal[open]::backdrop {
   .inline-more-menu,
   .batch-more-menu,
   dialog.win-modal,
-  [data-liquid-glass],
-  .list-container.is-grid-view .row-actions {
+  [data-liquid-glass] {
     border-color: CanvasText;
     backdrop-filter: none;
-  }
-
-  .list-container.is-grid-view .row-actions {
-    background: Canvas;
   }
 
   .ctx-sep {
