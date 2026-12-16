@@ -327,6 +327,13 @@ html, body {
     transition-timing-function: var(--motion-ease-press);
   }
 
+  .artifact-group-header:active {
+    transform: scale(0.99);
+    background: var(--surface-active);
+    transition-duration: var(--motion-dur-press);
+    transition-timing-function: var(--motion-ease-press);
+  }
+
   #btn-prefs::before {
     transition: transform var(--motion-dur-exit-base) var(--motion-ease-exit);
   }
@@ -343,7 +350,11 @@ html, body {
     transition: opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
   }
 
-  :where(.icon-btn, .pill-btn, .tab-btn, .root-chip:not(.invalid), .crumb-btn, .ql-doc-tab, .toast-action):active:not(:disabled) {
+  .artifact-group-arrow {
+    transition: none;
+  }
+
+  :where(.icon-btn, .pill-btn, .tab-btn, .root-chip:not(.invalid), .crumb-btn, .ql-doc-tab, .toast-action, .artifact-group-header):active:not(:disabled) {
     filter: var(--reduced-press-filter);
   }
 }
@@ -448,10 +459,15 @@ html, body {
   color: var(--text-secondary);
   flex-shrink: 0;
   --pill-bg: var(--surface-elevated);
+  opacity: 0;
+  transition:
+    opacity var(--motion-dur-enter-fast) var(--motion-ease-out),
+    transform var(--motion-dur-enter-base) var(--motion-ease-spring-crisp);
 }
 
 .prefs-bar.open {
   display: grid;
+  opacity: 1;
   flex-shrink: 0;
   min-height: 36px;
   max-height: min(260px, 38vh);
@@ -459,6 +475,24 @@ html, body {
   overflow-y: auto;
   overscroll-behavior: contain;
   scroll-padding-block: var(--space-1);
+}
+
+@starting-style {
+  .prefs-bar.open {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .prefs-bar.open {
+    transform: translate3d(0, 0, 0);
+  }
+
+  @starting-style {
+    .prefs-bar.open {
+      transform: translate3d(0, -6px, 0);
+    }
+  }
 }
 
 .app:has(.batch-bar.is-open) .prefs-bar.open {
@@ -1378,7 +1412,7 @@ html, body {
   inset-block-end: var(--space-2-5);
   z-index: 30;
   anchor-name: --browser-batch-bar;
-  display: flex;
+  display: none;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1-5);
@@ -1401,6 +1435,7 @@ html, body {
 }
 
 .batch-bar.is-open {
+  display: flex;
   opacity: 1;
   pointer-events: auto;
   transition-duration: var(--motion-dur-enter-fast), var(--motion-dur-enter-base), var(--motion-dur-enter-base);
@@ -1505,7 +1540,10 @@ html, body {
   cursor: pointer;
   white-space: nowrap;
   --icon-style-size: 13px;
-  transition: background-color var(--motion-dur-micro) var(--motion-ease-out);
+  transition:
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    color var(--motion-dur-micro) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 .batch-menu-sep {
@@ -1905,6 +1943,10 @@ html, body {
   font-family: inherit;
   text-align: start;
   cursor: pointer;
+  transition:
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    color var(--motion-dur-micro) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 .artifact-group-badge {
@@ -1935,7 +1977,7 @@ html, body {
   flex: 0 0 auto;
   width: 14px;
   height: 14px;
-  transition: transform var(--motion-dur-press) var(--motion-ease-out);
+  transition: transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 .artifact-group-header.is-collapsed .artifact-group-arrow {
@@ -2700,6 +2742,24 @@ html, body {
   background: var(--bg-secondary);
   display: flex;
   flex-direction: column;
+  opacity: 1;
+  transition:
+    opacity var(--motion-dur-enter-fast) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-crisp);
+}
+
+@starting-style {
+  .ql-ocr-panel {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style {
+    .ql-ocr-panel {
+      transform: translate3d(0, 4px, 0);
+    }
+  }
 }
 
 .ql-ocr-head {

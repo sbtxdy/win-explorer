@@ -179,6 +179,10 @@
   color: var(--text-info);
 }
 
+#btn-toggle-all-diffs::before {
+  transition: transform var(--motion-dur-enter-base) var(--motion-ease-spring-snappy);
+}
+
 #btn-toggle-all-diffs.is-open::before {
   transform: rotate(180deg);
 }
@@ -448,7 +452,8 @@
   --icon-style-spacing: 5px;
   transition:
     color var(--motion-dur-micro) var(--motion-ease-out),
-    background-color var(--motion-dur-micro) var(--motion-ease-out);
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 .source-dir-bar:hover {
@@ -567,6 +572,13 @@
     transition-timing-function: var(--motion-ease-press);
   }
 
+  .dir-group-toggle:active {
+    transform: scale(0.99);
+    background: var(--surface-active);
+    transition-duration: var(--motion-dur-press);
+    transition-timing-function: var(--motion-ease-press);
+  }
+
   button.diffstat.is-clickable:active {
     transform: scale(0.965);
     transition-duration: var(--motion-dur-press);
@@ -597,7 +609,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .collapse-chevron {
+  .collapse-chevron,
+  #btn-toggle-all-diffs::before {
     transition: none;
   }
 
@@ -630,7 +643,7 @@
   }
 
   .row-check:active::before,
-  :where(.filter-chip, .collapse-bar, button.diffstat.is-clickable):active {
+  :where(.filter-chip, .collapse-bar, .dir-group-toggle, button.diffstat.is-clickable):active {
     filter: var(--reduced-press-filter);
   }
 }
@@ -752,7 +765,8 @@
   cursor: pointer;
   transition:
     color var(--motion-dur-micro) var(--motion-ease-out),
-    background-color var(--motion-dur-micro) var(--motion-ease-out);
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 .dir-group-toggle:hover {
@@ -1189,7 +1203,8 @@ button.diffstat.is-clickable[aria-expanded="true"] {
   border-radius: var(--radius-2xs);
   transition:
     color var(--motion-dur-micro) var(--motion-ease-out),
-    background-color var(--motion-dur-micro) var(--motion-ease-out);
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 .diff-ln.is-copyable:hover {

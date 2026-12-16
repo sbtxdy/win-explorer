@@ -868,3 +868,346 @@ test('moveSlidingIndicator uses zero-reflow fast path under CSS Anchor Positioni
   assert.match(themeCss, /@starting-style\s*\{[\s\S]*\.ctx-menu:is\(:popover-open,\s*\.open\)/);
   assert.match(themeCss, /\.ctx-menu\s*\{[^}]*transition-behavior:\s*allow-discrete;/s);
 });
+
+test('Step 3: onExitAnimationsSettled and scrollBehavior handle animations, failsafe, cancel, and reduced motion', async () => {
+  const { env, dom, motion } = loadMotionModule({ reducedMotion: false });
+  const { timers } = installManualTimers(env);
+  assert.equal(motion.scrollBehavior(), 'smooth');
+
+  // 1) No running animations -> synchronous settlement.
+  let syncCalled = 0;
+  const plainEl = dom.document.createElement('div');
+  plainEl.getAnimations = () => [];
+  motion.onExitAnimationsSettled(plainEl, {
+    onSettled: () => {
+      syncCalled += 1;
+    },
+  });
+  assert.equal(syncCalled, 1);
+
+  // 2) Running animation resolves cleanly once finished.
+  let resolveAnim;
+  const runningEl = dom.document.createElement('div');
+  runningEl.getAnimations = () => [
+    {
+      playState: 'running',
+      finished: new Promise((r) => {
+        resolveAnim = r;
+      }),
+    },
+  ];
+  let settledCount = 0;
+  motion.onExitAnimationsSettled(runningEl, {
+    maxWaitMs: 300,
+    onSettled: () => {
+      settledCount += 1;
+    },
+  });
+  assert.equal(settledCount, 0);
+  resolveAnim();
+  await flush();
+  assert.equal(settledCount, 1);
+
+  // 3) Cancel handle suppresses settlement even if animation resolves or timer runs later.
+  let resolveCanceled;
+  const cancelEl = dom.document.createElement('div');
+  cancelEl.getAnimations = () => [
+    {
+      playState: 'running',
+      finished: new Promise((r) => {
+        resolveCanceled = r;
+      }),
+    },
+  ];
+  let canceledCount = 0;
+  const cancel = motion.onExitAnimationsSettled(cancelEl, {
+    maxWaitMs: 40,
+    onSettled: () => {
+      canceledCount += 1;
+    },
+  });
+  cancel();
+  resolveCanceled();
+  await flush();
+  assert.equal(canceledCount, 0);
+
+  // 4) Failsafe fires when animation never settles, and isStillValid guards stale runs.
+  const stuckEl = dom.document.createElement('div');
+  stuckEl.getAnimations = () => [{ playState: 'running', finished: new Promise(() => {}) }];
+  let failsafeCount = 0;
+  motion.onExitAnimationsSettled(stuckEl, {
+    maxWaitMs: 25,
+    onSettled: () => {
+      failsafeCount += 1;
+    },
+  });
+  let staleCount = 0;
+  motion.onExitAnimationsSettled(stuckEl, {
+    maxWaitMs: 20,
+    isStillValid: () => false,
+    onSettled: () => {
+      staleCount += 1;
+    },
+  });
+  for (const t of timers) {
+    if (!t.cleared) t.fn();
+  }
+  assert.equal(failsafeCount, 1);
+  assert.equal(staleCount, 0);
+
+  // 5) Reduced motion forces scrollBehavior() to 'auto'.
+  const { motion: reducedMotion } = loadMotionModule({ reducedMotion: true });
+  assert.equal(reducedMotion.scrollBehavior(), 'auto');
+});
+
+test('Step 3: openModalDialog clears stale origin without trigger and flashRow cleans up .flash cleanly', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+  const { openModalDialog } = env.sandbox.window.WinExplorerUtils;
+  const actions = env.sandbox.window.WinExplorerActions.createActions({
+    rpc: { callServerTool: async () => ({ structuredContent: { ok: true } }) },
+    notify: () => {},
+  });
+  const doc = env.sandbox.document;
+
+  const dlg = doc.createElement('dialog');
+  dlg.showModal = () => {
+    dlg.open = true;
+  };
+  const trigger = doc.createElement('button');
+  trigger.getBoundingClientRect = () => ({ left: 520, top: 30, width: 60, height: 28 });
+
+  openModalDialog(dlg, trigger);
+  assert.notEqual(dlg.style.getPropertyValue('--modal-tx'), '');
+  assert.notEqual(dlg.style.getPropertyValue('--modal-origin'), '');
+  dlg.open = false;
+
+  // Re-opening without triggerEl must clear previous trigger offsets instead of keeping stale coordinates.
+  openModalDialog(dlg, null);
+  assert.equal(dlg.style.getPropertyValue('--modal-tx'), '');
+  assert.equal(dlg.style.getPropertyValue('--modal-ty'), '');
+  assert.equal(dlg.style.getPropertyValue('--modal-origin'), '');
+
+  // actions.reveal triggers flashRow, adding .flash and cleaning it up after animation finishes without racing rapid retriggers.
+  const row = doc.createElement('div');
+  let finishFirst;
+  let finishSecond;
+  let activeAnim = {
+    animationName: 'flashOk',
+    playState: 'running',
+    finished: new Promise((r) => {
+      finishFirst = r;
+    }),
+  };
+  row.getAnimations = () => [activeAnim];
+  await actions.reveal('D:\\repo\\a.txt', row);
+  assert.equal(row.classList.contains('flash'), true);
+
+  activeAnim = {
+    animationName: 'flashOk',
+    playState: 'running',
+    finished: new Promise((r) => {
+      finishSecond = r;
+    }),
+  };
+  await actions.reveal('D:\\repo\\b.txt', row);
+  finishFirst();
+  await flush();
+  assert.equal(row.classList.contains('flash'), true, 'stale first flash finish must not clear active retriggered flash');
+  finishSecond();
+  await flush();
+  assert.equal(row.classList.contains('flash'), false, 'latest flash finish must clean up .flash class');
+});
+
+test('Step 3: CSS motion contracts protect flashOk row-bg, prefs/OCR/cliphist entry, press feedback, and file-ql anchor slider', () => {
+  const themeCss = fs.readFileSync(path.join(ROOT, 'ui/shared/theme.css'), 'utf8');
+  const browserCss = fs.readFileSync(path.join(ROOT, 'ui/browser/browser.css'), 'utf8');
+  const inlineCss = fs.readFileSync(path.join(ROOT, 'ui/inline/inline.css'), 'utf8');
+  const questionCss = fs.readFileSync(path.join(ROOT, 'ui/question/question.css'), 'utf8');
+
+  // flashOk settles back to row background instead of transparent flicker, and shortens under reduced motion.
+  assert.match(themeCss, /@keyframes\s+flashOk\s*\{[\s\S]*100%\s*\{\s*background:\s*var\(--row-bg,\s*transparent\);/);
+  assert.match(themeCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*--motion-dur-feedback-flash:/);
+  assert.match(themeCss, /\.inline-more-menu\[data-placement="top"\]/);
+  assert.match(themeCss, /\.batch-more-menu\[data-placement="bottom"\]/);
+  assert.match(themeCss, /\.more-menu-item,\s*\.batch-menu-item/);
+
+  // Browser prefs-bar, batch-bar base display:none, artifact chevron cadence & reduced motion, and OCR entry.
+  assert.match(browserCss, /@starting-style\s*\{\s*\.prefs-bar\.open\s*\{/);
+  assert.match(browserCss, /\.batch-bar\s*\{[^}]*display:\s*none;/s);
+  assert.match(browserCss, /\.artifact-group-arrow\s*\{[^}]*var\(--motion-dur-enter-fast\)/s);
+  assert.match(browserCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*\.artifact-group-arrow\s*\{\s*transition:\s*none;/);
+  assert.match(browserCss, /@starting-style\s*\{\s*\.ql-ocr-panel\s*\{/);
+
+  // Inline toggle-all-diffs icon transition & reduced motion, plus dir-group-toggle press feedback.
+  assert.match(inlineCss, /#btn-toggle-all-diffs::before\s*\{\s*transition:\s*transform\s+var\(--motion-dur-enter-base\)/);
+  assert.match(inlineCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*#btn-toggle-all-diffs::before\s*\{\s*transition:\s*none;/);
+  assert.match(inlineCss, /\.dir-group-toggle:active\s*\{/);
+
+  // Question cliphist & OCR entry, cliphist item press feedback, and file-ql-tabs anchor slider.
+  assert.match(questionCss, /@starting-style\s*\{\s*\.q-cliphist-panel\s*\{/);
+  assert.match(questionCss, /\.q-cliphist-item:active\s*\{/);
+  assert.match(questionCss, /@starting-style\s*\{\s*:where\(\.img-lightbox-ocr-panel\)\s*\{/);
+  assert.match(questionCss, /anchor-scope:\s*--active-file-ql-tab;/);
+  assert.match(questionCss, /anchor-name:\s*--active-file-ql-tab;/);
+  assert.match(questionCss, /position-anchor:\s*--active-file-ql-tab;/);
+  assert.match(questionCss, /@media\s*\(forced-colors:\s*active\)[\s\S]*\.file-ql-tabs-indicator\s*\{[^}]*Highlight/);
+});
+
+test('Step 3: in-place accordion preserves chevron DOM identity and question nav pill respects reduced-motion scroll', async () => {
+  // 1) Inline directory group collapse/expand preserves chevron DOM node identity.
+  const inlineEnv = createPageSandbox(getTarget('inline'));
+  answerInitialize(inlineEnv, { updateModelContext: {} });
+  await flush();
+  emitToolResult(inlineEnv, {
+    title: '测试分组',
+    baseDir: 'D:\\repo',
+    items: [
+      { path: 'D:\\repo\\src\\a.js', name: 'a.js', relativePath: 'src/a.js', exists: true },
+      { path: 'D:\\repo\\docs\\b.md', name: 'b.md', relativePath: 'docs/b.md', exists: true },
+    ],
+  });
+  await flush();
+  const btnGroup = inlineEnv.elements.get('btn-group-dir');
+  if (btnGroup.getAttribute('aria-pressed') !== 'true') btnGroup.dispatch('click');
+  const firstToggle = inlineEnv.elements.get('list').querySelector('.dir-group-toggle');
+  assert.ok(firstToggle, 'expected rendered dir-group-toggle');
+  const firstChev = firstToggle.querySelector('.dir-group-chevron');
+  firstToggle.dispatch('click');
+  const afterToggle = inlineEnv.elements.get('list').querySelector('.dir-group-toggle');
+  assert.equal(afterToggle, firstToggle, 'dir-group-toggle node must stay mounted across collapse for chevron CSS transition');
+  assert.equal(afterToggle.querySelector('.dir-group-chevron'), firstChev);
+  assert.equal(afterToggle.getAttribute('aria-expanded'), 'false');
+  afterToggle.dispatch('click');
+  assert.equal(afterToggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(inlineEnv.elements.get('list').querySelector('.dir-group-chevron'), firstChev);
+
+  // 2) Question nav pill uses behavior: 'auto' under prefers-reduced-motion: reduce.
+  const qEnv = createPageSandbox(getTarget('question'));
+  qEnv.sandbox.window.matchMedia = (query) => ({
+    matches: String(query).includes('prefers-reduced-motion: reduce'),
+    media: String(query),
+    addEventListener() {},
+    removeEventListener() {},
+  });
+  answerInitialize(qEnv, { message: {}, updateModelContext: {} });
+  await flush();
+  emitToolResult(qEnv, {
+    card: {
+      cardId: 'reduced-scroll-card',
+      title: '滚动降级测试',
+      questions: [
+        { id: 'q1', type: 'single', prompt: '题1', options: [{ label: 'A', value: 'a' }] },
+        { id: 'q2', type: 'single', prompt: '题2', options: [{ label: 'B', value: 'b' }] },
+      ],
+    },
+  });
+  await flush();
+  const scrollCalls = [];
+  const secondBlock = qEnv.elements.get('q-questions').querySelectorAll('.q-item')[1];
+  secondBlock.scrollIntoView = (opts) => scrollCalls.push(opts);
+  const secondPill = qEnv.elements.get('q-nav-bar').querySelectorAll('.q-nav-pill')[1];
+  secondPill.dispatch('click');
+  assert.equal(scrollCalls.length, 1);
+  assert.equal(scrollCalls[0].behavior, 'auto', 'nav pill scroll must honor prefers-reduced-motion: reduce');
+});
+
+test('Step 3 reviewer regressions: browser accordion aria-current/selection sync, inline toggle-all-diffs sync, flashRow child animationend, and directional enter tokens', async () => {
+  // 1) Browser in-place artifact accordion must keep single aria-current across collapse/select/re-expand.
+  const bEnv = createPageSandbox(getTarget('browser'));
+  answerInitialize(bEnv, { updateModelContext: {} });
+  await flush();
+  emitToolResult(bEnv, {
+    mode: 'artifacts',
+    artifacts: {
+      items: [
+        { path: 'D:\\art\\a1.md', name: 'a1.md', relativePath: 'a1.md', conversationId: 'conv-1', conversationTitle: '会话一', artifactCategory: 'doc', ext: '.md', size: 100, mtimeMs: 3000 },
+        { path: 'D:\\art\\b1.md', name: 'b1.md', relativePath: 'b1.md', conversationId: 'conv-2', conversationTitle: '会话二', artifactCategory: 'doc', ext: '.md', size: 100, mtimeMs: 2000 },
+        { path: 'D:\\art\\c1.md', name: 'c1.md', relativePath: 'c1.md', conversationId: 'conv-2', conversationTitle: '会话二', artifactCategory: 'doc', ext: '.md', size: 100, mtimeMs: 1000 },
+      ],
+    },
+    roots: [],
+  });
+  await flush();
+  const listEl = bEnv.elements.get('list-container');
+  const headers = listEl.querySelectorAll('.artifact-group-header');
+  assert.equal(headers.length, 2);
+  // Select A1, collapse group 1, select B1, re-expand group 1, then select C1 -> only C1 may carry aria-current.
+  const rowA1 = listEl.querySelectorAll('.file-row')[0];
+  rowA1.dispatch('click');
+  headers[0].dispatch('click');
+  const rowB1 = listEl.querySelectorAll('.file-row')[0];
+  rowB1.dispatch('click');
+  headers[0].dispatch('click');
+  const rowsAfterReopen = listEl.querySelectorAll('.file-row');
+  rowsAfterReopen[rowsAfterReopen.length - 1].dispatch('click');
+  const currentRows = Array.from(listEl.querySelectorAll('.file-row')).filter(
+    (r) => r.getAttribute('aria-current') === 'true'
+  );
+  assert.equal(currentRows.length, 1, 'only the active row may carry aria-current="true" after collapse/re-expand');
+  assert.equal(currentRows[0].dataset.path, 'D:\\art\\c1.md');
+
+  // 2) Inline in-place dir-group collapse must sync #btn-toggle-all-diffs visibility and state.
+  const iEnv = createPageSandbox(getTarget('inline'));
+  answerInitialize(iEnv, { updateModelContext: {} });
+  await flush();
+  emitToolResult(iEnv, {
+    title: 'Git 变更',
+    sourceMode: 'git',
+    baseDir: 'D:\\repo',
+    git: { isRepo: true, base: '' },
+    items: [
+      { path: 'D:\\repo\\src\\a.js', name: 'a.js', relativePath: 'src/a.js', exists: true, status: { code: 'M', label: '修改' }, git: { added: 2, deleted: 1 } },
+      { path: 'D:\\repo\\src\\b.js', name: 'b.js', relativePath: 'src/b.js', exists: true, status: { code: 'M', label: '修改' }, git: { added: 1, deleted: 0 } },
+      { path: 'D:\\repo\\docs\\c.md', name: 'c.md', relativePath: 'docs/c.md', exists: true, status: { code: 'M', label: '修改' }, git: { added: 1, deleted: 0 } },
+    ],
+  });
+  await flush();
+  const btnGroupDir = iEnv.elements.get('btn-group-dir');
+  if (btnGroupDir.getAttribute('aria-pressed') !== 'true') btnGroupDir.dispatch('click');
+  const btnToggleAll = iEnv.elements.get('btn-toggle-all-diffs');
+  assert.equal(btnToggleAll.style.display, 'inline-flex');
+  // Collapsing src/ leaves only 1 diffable file visible -> #btn-toggle-all-diffs must hide immediately.
+  const firstDirToggle = iEnv.elements.get('list').querySelector('.dir-group-toggle');
+  firstDirToggle.dispatch('click');
+  assert.equal(btnToggleAll.style.display, 'none', 'collapsing dir group with <2 remaining diffable rows must hide #btn-toggle-all-diffs');
+  firstDirToggle.dispatch('click');
+  assert.equal(btnToggleAll.style.display, 'inline-flex', 're-expanding dir group must restore #btn-toggle-all-diffs');
+
+  // 3) flashRow fallback ignores bubbling child animationend and cleans up via flashOk animationend or failsafe timer.
+  const { timers } = installManualTimers(bEnv);
+  const actions = bEnv.sandbox.window.WinExplorerActions.createActions({
+    rpc: { callServerTool: async () => ({ structuredContent: { ok: true } }) },
+    notify: () => {},
+  });
+  const row = bEnv.sandbox.document.createElement('div');
+  const child = bEnv.sandbox.document.createElement('button');
+  row.appendChild(child);
+  row.getAnimations = () => [];
+  await actions.reveal('D:\\art\\a1.md', row);
+  assert.equal(row.classList.contains('flash'), true);
+  // Bubbling non-flashOk animationend from child must NOT drop listener or clear .flash.
+  row.dispatch('animationend', { target: child, animationName: 'uiCopiedHold' });
+  assert.equal(row.classList.contains('flash'), true);
+  // Real flashOk animationend on row clears .flash cleanly.
+  row.dispatch('animationend', { target: row, animationName: 'flashOk' });
+  assert.equal(row.classList.contains('flash'), false);
+  // And when animationend never fires, failsafe timer cleans up .flash.
+  await actions.reveal('D:\\art\\b1.md', row);
+  assert.equal(row.classList.contains('flash'), true);
+  const flashFallback = timers.findLast((t) => !t.cleared);
+  assert.ok(flashFallback, 'flashRow fallback path must arm a failsafe cleanup timer');
+  flashFallback.fn();
+  assert.equal(row.classList.contains('flash'), false);
+
+  // 4) Static guard: animateDirectionalEnter callers must only pass supported direction tokens (never raw 'left'/'right').
+  for (const rel of ['ui/browser/state.js', 'ui/browser/render.js', 'ui/inline/state.js', 'ui/inline/render.js', 'ui/question/events.js', 'ui/question/render.js']) {
+    const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    assert.doesNotMatch(
+      src,
+      /animateDirectionalEnter\([^,]+,\s*['"](?:left|right)['"]/,
+      `${rel} must use supported animateDirectionalEnter directions ('tab-left'/'tab-right'/'forward'/'back'/'up'/'down'/'fade')`
+    );
+  }
+});

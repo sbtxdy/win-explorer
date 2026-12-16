@@ -128,6 +128,7 @@ let inlineThumbObserver = null;
 let inlineThumbGen = 0;
 let inlineLbReqSeq = 0;
 let inlineLbCloseSeq = 0;
+let cancelInlineLbWait = null;
 let inlineLbStatusTimer = null;
 let inlineLbReturnFocusEl = null;
 
@@ -140,6 +141,7 @@ let gitCommitsPreloadSeq = 0;
 let gitCommitsIdleId = null;
 let moreMenuOpen = false;
 let moreMenuCloseSeq = 0;
+let cancelMoreMenuWait = null;
 let moreMenuExpandedHeight = false;
 let moreMenuOutsideClickBound = false;
 const refreshSpinner = createDelayedSpinner(elBtnRefresh, { delayMs: 160 });
@@ -388,6 +390,10 @@ function closeMoreMenu({ restoreFocus = false, immediate = false } = {}) {
   );
   moreMenuOpen = false;
   const seq = ++moreMenuCloseSeq;
+  if (typeof cancelMoreMenuWait === 'function') {
+    cancelMoreMenuWait();
+    cancelMoreMenuWait = null;
+  }
   elMoreMenu.inert = true;
   elMoreMenu.setAttribute('aria-hidden', 'true');
   elMoreMenu.classList.remove('open');
@@ -406,25 +412,25 @@ function closeMoreMenu({ restoreFocus = false, immediate = false } = {}) {
   }
   if (!wasOpen && !moreMenuExpandedHeight) return;
   const finalizeReset = () => {
+    cancelMoreMenuWait = null;
     if (state.disposed || moreMenuOpen || seq !== moreMenuCloseSeq) return;
     elMoreMenu.style.left = '';
     elMoreMenu.style.top = '';
     elMoreMenu.style.maxHeight = '';
+    delete elMoreMenu.dataset.placement;
     if (moreMenuExpandedHeight) {
       moreMenuExpandedHeight = false;
       resetMenuHeightIfIdle();
     }
   };
-  const anims =
-    !immediate && typeof elMoreMenu.getAnimations === 'function'
-      ? elMoreMenu.getAnimations().filter((a) => a && a.playState !== 'finished')
-      : [];
-  if (anims.length > 0) {
-    const fallbackMs = (window.WinExplorerMotion?.MOTION_DURATIONS?.exitFast || 115) + 60;
-    Promise.race([
-      Promise.allSettled(anims.map((a) => a.finished)),
-      new Promise((r) => setTimeout(r, fallbackMs)),
-    ]).then(finalizeReset);
+  const motion = window.WinExplorerMotion;
+  if (motion && typeof motion.onExitAnimationsSettled === 'function') {
+    cancelMoreMenuWait = motion.onExitAnimationsSettled(elMoreMenu, {
+      immediate,
+      maxWaitMs: (motion.MOTION_DURATIONS?.exitFast || 115) + 60,
+      isStillValid: () => !state.disposed && !moreMenuOpen && seq === moreMenuCloseSeq,
+      onSettled: finalizeReset,
+    });
   } else {
     finalizeReset();
   }
@@ -436,6 +442,10 @@ function openMoreMenu({ focusFirst = false } = {}) {
   if (!items.length) return false;
   ctxMenu.close();
   moreMenuCloseSeq += 1;
+  if (typeof cancelMoreMenuWait === 'function') {
+    cancelMoreMenuWait();
+    cancelMoreMenuWait = null;
+  }
   moreMenuOpen = true;
   elMoreMenu.inert = false;
   elMoreMenu.setAttribute('aria-hidden', 'false');
@@ -475,16 +485,25 @@ function openMoreMenu({ focusFirst = false } = {}) {
     elMoreMenu.style.left = '';
     elMoreMenu.style.top = '';
     elMoreMenu.style.maxHeight = '';
+    delete elMoreMenu.dataset.placement;
   } else {
     const maxMenuH = Math.max(60, viewH - 12);
     const menuH = Math.min(naturalH, maxMenuH);
     const rightEdge = Number.isFinite(triggerRect.right) && triggerRect.right > 0 ? triggerRect.right : viewW - 8;
     const left = Math.max(6, Math.min(rightEdge - menuW, viewW - menuW - 8));
     let top = Math.max(6, triggerBottom + 4);
+    let flippedUp = false;
     if (top + menuH + 6 > viewH) {
       const aboveTop = (Number.isFinite(triggerRect.top) ? triggerRect.top : triggerBottom) - menuH - 4;
-      top = aboveTop >= 6 ? aboveTop : Math.max(6, viewH - menuH - 6);
+      if (aboveTop >= 6) {
+        top = aboveTop;
+        flippedUp = true;
+      } else {
+        top = Math.max(6, viewH - menuH - 6);
+      }
     }
+    if (flippedUp) elMoreMenu.dataset.placement = 'top';
+    else delete elMoreMenu.dataset.placement;
     elMoreMenu.style.left = `${Math.round(left)}px`;
     elMoreMenu.style.top = `${Math.round(top)}px`;
     elMoreMenu.style.maxHeight = `${Math.max(80, Math.min(maxMenuH, naturalH))}px`;
@@ -1394,21 +1413,23 @@ function restoreInlineLightboxFocus() {
 
 function scheduleInlineLightboxHeightReset() {
   const seq = ++inlineLbCloseSeq;
+  if (typeof cancelInlineLbWait === 'function') {
+    cancelInlineLbWait();
+    cancelInlineLbWait = null;
+  }
   const finalize = () => {
+    cancelInlineLbWait = null;
     if (state.disposed || seq !== inlineLbCloseSeq) return;
     if (elInlineLightbox && elInlineLightbox.open) return;
     resetMenuHeightIfIdle();
   };
-  const anims =
-    elInlineLightbox && typeof elInlineLightbox.getAnimations === 'function'
-      ? elInlineLightbox.getAnimations().filter((a) => a && a.playState !== 'finished')
-      : [];
-  if (anims.length > 0) {
-    const fallbackMs = (window.WinExplorerMotion?.MOTION_DURATIONS?.exitModal || 175) + 60;
-    Promise.race([
-      Promise.allSettled(anims.map((a) => a.finished)),
-      new Promise((r) => setTimeout(r, fallbackMs)),
-    ]).then(finalize);
+  const motion = window.WinExplorerMotion;
+  if (elInlineLightbox && motion && typeof motion.onExitAnimationsSettled === 'function') {
+    cancelInlineLbWait = motion.onExitAnimationsSettled(elInlineLightbox, {
+      maxWaitMs: (motion.MOTION_DURATIONS?.exitModal || 175) + 60,
+      isStillValid: () => !state.disposed && seq === inlineLbCloseSeq && !(elInlineLightbox && elInlineLightbox.open),
+      onSettled: finalize,
+    });
     return;
   }
   finalize();
@@ -1459,6 +1480,10 @@ async function openInlineImageLightbox(item, triggerEl = null) {
   if (!item || !item.path || !elInlineLightbox) return;
   const reqSeq = ++inlineLbReqSeq;
   inlineLbCloseSeq += 1;
+  if (typeof cancelInlineLbWait === 'function') {
+    cancelInlineLbWait();
+    cancelInlineLbWait = null;
+  }
   if (!elInlineLightbox.open) {
     inlineLbReturnFocusEl = triggerEl || document.activeElement || null;
   }
@@ -1509,8 +1534,14 @@ async function openInlineImageLightbox(item, triggerEl = null) {
           ? preview.svgDataUrl
           : '';
     if (imageSrc && elInlineLbImg) {
+      const wasHiddenOrChanged = elInlineLbImg.style.display === 'none' || elInlineLbImg.src !== imageSrc;
       elInlineLbImg.src = imageSrc;
       elInlineLbImg.style.display = 'block';
+      if (wasHiddenOrChanged && window.WinExplorerMotion) {
+        window.WinExplorerMotion.animateDirectionalEnter(elInlineLbImg, 'fade', {
+          duration: window.WinExplorerMotion.MOTION_DURATIONS.enterFast,
+        });
+      }
       if (elInlineLbLoading) {
         elInlineLbLoading.classList.remove('is-error');
         elInlineLbLoading.style.display = 'none';
@@ -1536,12 +1567,16 @@ function captureInlineListRects() {
   if (!elList || typeof elList.querySelectorAll !== 'function') return map;
   const rows = Array.from(elList.querySelectorAll('.row'));
   const panels = Array.from(elList.querySelectorAll('.diff-panel'));
-  const raw = window.WinExplorerMotion?.captureRects([...rows, ...panels]);
+  const groupHeads = Array.from(elList.querySelectorAll('.dir-group-head'));
+  const raw = window.WinExplorerMotion?.captureRects([...rows, ...panels, ...groupHeads]);
   if (!raw) return map;
   for (const [node, rect] of raw) {
     if (node.classList?.contains('diff-panel')) {
       const key = node.dataset?.diffFor || '';
       if (key) map.set(`diff:${key}`, rect);
+    } else if (node.classList?.contains('dir-group-head')) {
+      const key = node.closest?.('.dir-group')?.dataset?.groupKey || '';
+      if (key) map.set(`groupHead:${key}`, rect);
     } else {
       const key = node.dataset?.itemKey || normalizeUiPath(node.dataset?.path);
       if (key) map.set(`row:${key}`, rect);
@@ -1562,6 +1597,11 @@ function remapInlineListRects(prevRects) {
     const key = panelEl.dataset?.diffFor || '';
     const prevRect = prevRects.get(`diff:${key}`);
     if (prevRect) remapped.set(panelEl, prevRect);
+  }
+  for (const headEl of elList.querySelectorAll('.dir-group-head')) {
+    const key = headEl.closest?.('.dir-group')?.dataset?.groupKey || '';
+    const prevRect = prevRects.get(`groupHead:${key}`);
+    if (prevRect) remapped.set(headEl, prevRect);
   }
   return remapped;
 }

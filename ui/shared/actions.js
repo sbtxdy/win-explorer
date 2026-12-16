@@ -132,7 +132,7 @@ function isCopyablePixelImage(item) {
 
 function openModalDialog(dialogEl, triggerEl = null) {
   if (!dialogEl) return;
-  if (triggerEl && window.WinExplorerMotion && typeof window.WinExplorerMotion.setDialogOrigin === 'function') {
+  if (window.WinExplorerMotion && typeof window.WinExplorerMotion.setDialogOrigin === 'function') {
     window.WinExplorerMotion.setDialogOrigin(dialogEl, triggerEl);
   }
   if (!dialogEl.open && typeof dialogEl.showModal === 'function') {
@@ -284,11 +284,81 @@ function positionSlidingIndicator(hostEl, indicatorEl, activeEl, opts = {}) {
   window.WinExplorerMotion?.moveSlidingIndicator?.(hostEl, indicatorEl, activeEl, opts);
 }
 
+const flashRowCleanupMap = new WeakMap();
+
 function flashRow(rowEl) {
-  if (!rowEl) return;
+  if (!rowEl || !rowEl.classList) return;
+  const prevCancel = flashRowCleanupMap.get(rowEl);
+  if (typeof prevCancel === 'function') {
+    prevCancel();
+    flashRowCleanupMap.delete(rowEl);
+  }
+  const wasFlashing = rowEl.classList.contains('flash');
   rowEl.classList.remove('flash');
-  void rowEl.offsetWidth;
+  if (wasFlashing) {
+    void rowEl.offsetWidth;
+  }
   rowEl.classList.add('flash');
+
+  let active = true;
+  let fallbackTimer = null;
+  let onAnimEnd = null;
+  const clearClass = () => {
+    if (!active) return;
+    active = false;
+    if (fallbackTimer !== null) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    if (onAnimEnd && typeof rowEl.removeEventListener === 'function') {
+      rowEl.removeEventListener('animationend', onAnimEnd);
+      onAnimEnd = null;
+    }
+    flashRowCleanupMap.delete(rowEl);
+    rowEl.classList.remove('flash');
+  };
+
+  const motion = window.WinExplorerMotion;
+  const maxWaitMs = prefersReducedMotion()
+    ? (motion?.MOTION_DURATIONS?.enterFast || 160) + 60
+    : 760;
+  const runningFlash =
+    typeof rowEl.getAnimations === 'function'
+      ? rowEl
+          .getAnimations()
+          .filter((a) => a && a.playState !== 'finished' && (!a.animationName || a.animationName === 'flashOk'))
+      : [];
+  if (runningFlash.length > 0 && motion && typeof motion.onExitAnimationsSettled === 'function') {
+    const cancelWait = motion.onExitAnimationsSettled(rowEl, {
+      maxWaitMs,
+      filter: (a) => Boolean(a && a.playState !== 'finished' && (!a.animationName || a.animationName === 'flashOk')),
+      isStillValid: () => active,
+      onSettled: clearClass,
+    });
+    flashRowCleanupMap.set(rowEl, () => {
+      active = false;
+      cancelWait();
+    });
+  } else if (typeof rowEl.addEventListener === 'function') {
+    onAnimEnd = (e) => {
+      if (e && e.target && e.target !== rowEl) return;
+      if (e && e.animationName && e.animationName !== 'flashOk') return;
+      clearClass();
+    };
+    rowEl.addEventListener('animationend', onAnimEnd);
+    fallbackTimer = setTimeout(clearClass, maxWaitMs);
+    flashRowCleanupMap.set(rowEl, () => {
+      active = false;
+      if (fallbackTimer !== null) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      if (onAnimEnd && typeof rowEl.removeEventListener === 'function') {
+        rowEl.removeEventListener('animationend', onAnimEnd);
+        onAnimEnd = null;
+      }
+    });
+  }
 }
 
 function prefersReducedMotion() {
@@ -592,7 +662,7 @@ function createStatusNotifier(
   } = {}
 ) {
   let timer = null;
-  let hideTimer = null;
+  let cancelHideWait = null;
   let hideSeq = 0;
   let remainingMs = 0;
   let startedAt = 0;
@@ -600,10 +670,16 @@ function createStatusNotifier(
   let hovered = false;
   let focusedInside = false;
 
+  function clearPendingHideWait() {
+    if (typeof cancelHideWait === 'function') {
+      cancelHideWait();
+      cancelHideWait = null;
+    }
+  }
+
   function finishHide(seq) {
     if (seq !== hideSeq) return;
-    clearTimeout(hideTimer);
-    hideTimer = null;
+    cancelHideWait = null;
     if (!String(statusEl.className || '').includes('show')) {
       statusEl.textContent = '';
       if (onToggle) onToggle();
@@ -612,19 +688,20 @@ function createStatusNotifier(
 
   function hideStatusEl(immediate = false) {
     const seq = ++hideSeq;
-    clearTimeout(hideTimer);
-    hideTimer = null;
+    clearPendingHideWait();
     if (statusEl.className === 'status-bar' && !statusEl.textContent) return;
     statusEl.inert = true;
     statusEl.className = 'status-bar';
-    if (!immediate && typeof statusEl.getAnimations === 'function') {
-      const anims = statusEl.getAnimations().filter((a) => a && a.playState === 'running');
-      if (anims.length > 0) {
-        const hideFallbackMs = (window.WinExplorerMotion?.MOTION_DURATIONS?.exitFast || 115) + 45;
-        hideTimer = setTimeout(() => finishHide(seq), hideFallbackMs);
-        Promise.allSettled(anims.map((a) => a.finished)).then(() => finishHide(seq));
-        return;
-      }
+    const motion = window.WinExplorerMotion;
+    if (motion && typeof motion.onExitAnimationsSettled === 'function') {
+      cancelHideWait = motion.onExitAnimationsSettled(statusEl, {
+        immediate,
+        maxWaitMs: (motion.MOTION_DURATIONS?.exitFast || 115) + 45,
+        filter: (a) => Boolean(a && a.playState === 'running'),
+        isStillValid: () => seq === hideSeq,
+        onSettled: () => finishHide(seq),
+      });
+      return;
     }
     statusEl.textContent = '';
     if (onToggle) onToggle();
@@ -706,8 +783,7 @@ function createStatusNotifier(
     { persist = false, actionLabel = '', onAction = null, actions = null, duration = null } = {}
   ) {
     hideSeq += 1;
-    clearTimeout(hideTimer);
-    hideTimer = null;
+    clearPendingHideWait();
     statusEl.inert = false;
     const actionList = Array.isArray(actions)
       ? actions.filter((a) => a && a.label && typeof a.onClick === 'function')

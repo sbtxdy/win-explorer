@@ -332,7 +332,7 @@ function renderTabsAndToolbar() {
   const motion = window.WinExplorerMotion;
   const flipToolbar =
     Boolean(state.hasPayload && motion && pathRowWasVisible !== isDirMode);
-  const toolbarTargets = [el.hintStrip, el.listContainer].filter(Boolean);
+  const toolbarTargets = [el.hintStrip, el.browserWorkspace || el.listContainer].filter(Boolean);
   const prevToolbarRects = flipToolbar ? motion.captureRects(toolbarTargets) : null;
 
   el.tabDir.classList.toggle('active', isDirMode);
@@ -715,7 +715,10 @@ function positionBatchMoreMenuFallback() {
   if (!menu || !trigger || typeof trigger.getBoundingClientRect !== 'function') return;
   const supportsAnchor =
     typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('inset-block-end: anchor(top)');
-  if (supportsAnchor && typeof menu.showPopover === 'function') return;
+  if (supportsAnchor && typeof menu.showPopover === 'function') {
+    delete menu.dataset.placement;
+    return;
+  }
   const rect = trigger.getBoundingClientRect();
   const barRect = el.batchBar && typeof el.batchBar.getBoundingClientRect === 'function' ? el.batchBar.getBoundingClientRect() : null;
   const anchorTop = barRect && barRect.top > 0 ? Math.min(rect.top, barRect.top) : rect.top;
@@ -725,7 +728,9 @@ function positionBatchMoreMenuFallback() {
   const menuH = Math.max(120, menu.offsetHeight || 220);
   const left = Math.max(8, Math.min(vw - menuW - 8, (rect.right || rect.left + rect.width) - menuW));
   const topAbove = anchorTop - menuH - 6;
-  const top = topAbove >= 8 ? topAbove : Math.max(8, Math.min(vh - menuH - 8, rect.bottom + 6));
+  const flippedDown = topAbove < 8;
+  const top = !flippedDown ? topAbove : Math.max(8, Math.min(vh - menuH - 8, rect.bottom + 6));
+  menu.dataset.placement = flippedDown ? 'bottom' : 'top';
   menu.style.left = `${Math.round(left)}px`;
   menu.style.top = `${Math.round(top)}px`;
 }
@@ -734,6 +739,11 @@ function openBatchMoreMenu({ focusFirst = false, focusLast = false } = {}) {
   const menu = el.batchMoreMenu;
   if (!menu || isBatchMoreMenuOpen()) return false;
   ctxMenu.close();
+  batchMoreCloseSeq += 1;
+  if (typeof cancelBatchMoreWait === 'function') {
+    cancelBatchMoreWait();
+    cancelBatchMoreWait = null;
+  }
   let openedNative = false;
   if (typeof menu.showPopover === 'function') {
     try {
@@ -758,11 +768,16 @@ function openBatchMoreMenu({ focusFirst = false, focusLast = false } = {}) {
   return true;
 }
 
-function closeBatchMoreMenu({ restoreFocus = false } = {}) {
+function closeBatchMoreMenu({ restoreFocus = false, immediate = false } = {}) {
   const menu = el.batchMoreMenu;
   if (!menu) return false;
   const wasOpen = isBatchMoreMenuOpen();
   const focusWasInside = Boolean(document.activeElement && menu.contains(document.activeElement));
+  const seq = ++batchMoreCloseSeq;
+  if (typeof cancelBatchMoreWait === 'function') {
+    cancelBatchMoreWait();
+    cancelBatchMoreWait = null;
+  }
   if (typeof menu.hidePopover === 'function') {
     try {
       if (typeof menu.matches !== 'function' || menu.matches(':popover-open')) {
@@ -773,9 +788,24 @@ function closeBatchMoreMenu({ restoreFocus = false } = {}) {
     }
   }
   menu.classList.remove('open');
-  menu.style.left = '';
-  menu.style.top = '';
   syncBatchMoreExpanded(false);
+  const resetPlacement = () => {
+    cancelBatchMoreWait = null;
+    menu.style.left = '';
+    menu.style.top = '';
+    delete menu.dataset.placement;
+  };
+  const motion = window.WinExplorerMotion;
+  if (motion && typeof motion.onExitAnimationsSettled === 'function') {
+    cancelBatchMoreWait = motion.onExitAnimationsSettled(menu, {
+      immediate: immediate || !wasOpen,
+      maxWaitMs: (motion.MOTION_DURATIONS?.exitFast || 115) + 60,
+      isStillValid: () => !isBatchMoreMenuOpen() && seq === batchMoreCloseSeq,
+      onSettled: resetPlacement,
+    });
+  } else {
+    resetPlacement();
+  }
   if (wasOpen && (restoreFocus || focusWasInside) && el.batchBar.style.display !== 'none') {
     focusIfAvailable(el.btnBatchMore);
   }
@@ -2294,21 +2324,100 @@ function renderList() {
 
   resetBrowserListIndex();
   isLazyRowActionsMode = items.length > LAZY_ROW_ACTIONS_THRESHOLD;
-  const currentKey = state.selectedPath ? normalizeUiPath(state.selectedPath) : null;
   const pendingThumbs = isGridView ? [] : null;
   const frag = document.createDocumentFragment();
-  const appendItemRow = (item) => {
+  const appendItemRow = (item, convGroupId = null, targetFrag = frag) => {
     const key = normalizeUiPath(item.path);
+    const liveCurrentKey = state.selectedPath ? normalizeUiPath(state.selectedPath) : null;
     itemByKey.set(key, item);
     const row = createBrowserRow(item, isDirMode, {
       eagerActions: !isLazyRowActionsMode,
       isGridView,
       pendingThumbs,
     });
+    if (convGroupId !== null) row.dataset.convGroup = convGroupId;
     rowByKey.set(key, row);
     if (state.selectedPaths.has(key)) renderedSelectedKeys.add(key);
-    if (currentKey && key === currentKey) renderedCurrentKey = key;
-    frag.appendChild(row);
+    if (liveCurrentKey && key === liveCurrentKey) renderedCurrentKey = key;
+    targetFrag.appendChild(row);
+    return row;
+  };
+  const toggleArtifactGroupCollapseInPlace = (group, barEl, headerEl) => {
+    if (state.mode === 'directory' || !state.artifactGroupByConv || !barEl || barEl.parentElement !== container) {
+      if (state.collapsedArtifactGroups.has(group.id)) {
+        state.collapsedArtifactGroups.delete(group.id);
+      } else {
+        state.collapsedArtifactGroups.add(group.id);
+      }
+      pruneSelectionToCurrentItems();
+      renderList();
+      reportBrowserSize();
+      return;
+    }
+    const nextCollapsed = !state.collapsedArtifactGroups.has(group.id);
+    if (nextCollapsed) state.collapsedArtifactGroups.add(group.id);
+    else state.collapsedArtifactGroups.delete(group.id);
+
+    const motion = window.WinExplorerMotion;
+    const allChildren = Array.from(container.children || []);
+    const barIdx = allChildren.indexOf(barEl);
+    const trailingNodes = barIdx >= 0 ? allChildren.slice(barIdx + 1) : [];
+    const siblingNodes = trailingNodes.filter((node) => node.dataset?.convGroup !== group.id);
+    const prevRects = motion && siblingNodes.length > 0 ? motion.captureRects(siblingNodes) : null;
+
+    headerEl.classList.toggle('is-collapsed', nextCollapsed);
+    headerEl.setAttribute('aria-expanded', String(!nextCollapsed));
+
+    if (nextCollapsed) {
+      for (const toRemove of trailingNodes) {
+        if (toRemove.dataset?.convGroup !== group.id) break;
+        const rowKey = toRemove.dataset?.path ? normalizeUiPath(toRemove.dataset.path) : '';
+        if (rowKey) {
+          rowByKey.delete(rowKey);
+          itemByKey.delete(rowKey);
+          renderedSelectedKeys.delete(rowKey);
+          if (renderedCurrentKey === rowKey) renderedCurrentKey = null;
+        }
+        toRemove.remove();
+      }
+    } else {
+      const insertFrag = document.createDocumentFragment();
+      const insertedRows = [];
+      for (const item of group.items) {
+        insertedRows.push(appendItemRow(item, group.id, insertFrag));
+      }
+      const nextAnchor = barIdx >= 0 ? allChildren[barIdx + 1] || null : null;
+      container.insertBefore(insertFrag, nextAnchor);
+      if (motion) {
+        const revealCount = Math.min(insertedRows.length, 8);
+        for (let i = 0; i < revealCount; i += 1) {
+          motion.animateDirectionalEnter(insertedRows[i], 'down', {
+            distance: 4,
+            duration: motion.MOTION_DURATIONS.enterFast,
+            easing: motion.MOTION_EASINGS.springCrisp,
+          });
+        }
+      }
+    }
+
+    if (motion && prevRects) {
+      motion.playFlip(prevRects, siblingNodes, {
+        duration: nextCollapsed ? motion.MOTION_DURATIONS.exitBase : motion.MOTION_DURATIONS.enterBase,
+        easing: nextCollapsed ? motion.MOTION_EASINGS.exit : motion.MOTION_EASINGS.springCrisp,
+      });
+    }
+    pruneSelectionToCurrentItems();
+    syncSelectionDom();
+    if (isSplitPreviewActive()) {
+      const activeQlPath = state.quickLookItem?.path ? normalizeUiPath(state.quickLookItem.path) : null;
+      if (activeQlPath && !rowByKey.has(activeQlPath) && !state.selectedPath) {
+        clearQuickLookContent();
+      } else {
+        syncQuickLookNav();
+      }
+    }
+    syncSplitPreviewLayout();
+    reportBrowserSize();
   };
   if (!isDirMode && state.artifactGroupByConv) {
     const groups = groupArtifactsByConversation(filteredArtifacts);
@@ -2347,14 +2456,7 @@ function renderList() {
       header.appendChild(countBadge);
       header.appendChild(timeEl);
       header.addEventListener('click', () => {
-        if (state.collapsedArtifactGroups.has(group.id)) {
-          state.collapsedArtifactGroups.delete(group.id);
-        } else {
-          state.collapsedArtifactGroups.add(group.id);
-        }
-        pruneSelectionToCurrentItems();
-        renderList();
-        reportBrowserSize();
+        toggleArtifactGroupCollapseInPlace(group, bar, header);
       });
       bar.appendChild(header);
       if (group.id && group.id !== '_unknown') {
@@ -2373,7 +2475,7 @@ function renderList() {
       }
       frag.appendChild(bar);
       if (!collapsed) {
-        for (const item of group.items) appendItemRow(item);
+        for (const item of group.items) appendItemRow(item, group.id);
       }
     }
   } else {

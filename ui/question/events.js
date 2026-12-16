@@ -118,10 +118,18 @@ async function captureScreenSnipForTarget({ questionId = null } = {}) {
   }
 }
 
-function closeClipboardHistoryPanel(box) {
+function closeClipboardHistoryPanel(box, { animate = true } = {}) {
   if (!box) return;
   const panel = box.querySelector('.q-cliphist-panel');
-  if (panel && typeof panel.remove === 'function') panel.remove();
+  if (panel && typeof panel.remove === 'function') {
+    if (animate && typeof withQuestionBlocksFlip === 'function') {
+      withQuestionBlocksFlip(true, { exit: true }, () => {
+        panel.remove();
+      });
+    } else {
+      panel.remove();
+    }
+  }
   const btn = box.querySelector('.q-cliphist-btn');
   if (btn) {
     btn.setAttribute('aria-expanded', 'false');
@@ -260,7 +268,13 @@ async function toggleClipboardHistoryPanel({ box, btn, questionId, textareaEl })
   body.appendChild(loading);
   panel.appendChild(body);
 
-  box.appendChild(panel);
+  if (typeof withQuestionBlocksFlip === 'function') {
+    withQuestionBlocksFlip(true, { exit: false }, () => {
+      box.appendChild(panel);
+    });
+  } else {
+    box.appendChild(panel);
+  }
   btn.setAttribute('aria-expanded', 'true');
   btn.classList.add('active');
   reportSize();
@@ -429,7 +443,7 @@ function closeFileQuickLook() {
   }
 }
 
-function syncFileQlTabsUi() {
+function syncFileQlTabsUi({ immediate = false } = {}) {
   const mode = state.fileQuickLookMode === 'diff' ? 'diff' : 'content';
   if (elBtnFileQlTabContent) {
     elBtnFileQlTabContent.setAttribute('aria-selected', String(mode === 'content'));
@@ -440,6 +454,13 @@ function syncFileQlTabsUi() {
     elBtnFileQlTabDiff.setAttribute('aria-selected', String(mode === 'diff'));
     elBtnFileQlTabDiff.setAttribute('tabindex', mode === 'diff' ? '0' : '-1');
     elBtnFileQlTabDiff.classList.toggle('subtle-fill', mode === 'diff');
+  }
+  if (elFileQlTabs && elFileQlTabsIndicator && typeof positionSlidingIndicator === 'function') {
+    const activeTab = mode === 'diff' ? elBtnFileQlTabDiff : elBtnFileQlTabContent;
+    positionSlidingIndicator(elFileQlTabs, elFileQlTabsIndicator, activeTab, {
+      mode: 'translate',
+      immediate: Boolean(immediate),
+    });
   }
   if (elFileQlBody) {
     elFileQlBody.setAttribute('role', 'tabpanel');
@@ -653,10 +674,12 @@ function renderFileQlDiff(diffData) {
   elFileQlBody.replaceChildren(wrap);
 }
 
-async function loadFileQuickLookBody(mode) {
+async function loadFileQuickLookBody(mode, { animateDir = null } = {}) {
   const item = state.fileQuickLookItem;
   if (!item || !item.path || !elFileQlBody) return;
-  state.fileQuickLookMode = mode === 'diff' ? 'diff' : 'content';
+  const nextMode = mode === 'diff' ? 'diff' : 'content';
+  const dir = animateDir;
+  state.fileQuickLookMode = nextMode;
   state.fileQuickLookError = false;
   syncFileQlTabsUi();
   const reqSeq = ++fileQlReqSeq;
@@ -664,6 +687,15 @@ async function loadFileQuickLookBody(mode) {
   loading.className = 'file-ql-note';
   loading.textContent = state.fileQuickLookMode === 'diff' ? '正在读取 Git 差异…' : '正在读取文件内容…';
   elFileQlBody.replaceChildren(loading);
+  const animateBodyEnter = () => {
+    if (!dir || !window.WinExplorerMotion) return;
+    const target = elFileQlBody.firstElementChild || elFileQlBody;
+    window.WinExplorerMotion.animateDirectionalEnter(target, dir, {
+      distance: 6,
+      duration: window.WinExplorerMotion.MOTION_DURATIONS.enterFast,
+      easing: window.WinExplorerMotion.MOTION_EASINGS.springCrisp,
+    });
+  };
   try {
     if (state.fileQuickLookMode === 'diff') {
       const res = await rpc.callServerTool('get_git_diff', {
@@ -672,6 +704,7 @@ async function loadFileQuickLookBody(mode) {
       });
       if (state.disposed || reqSeq !== fileQlReqSeq || !elFileQuickLook?.open) return;
       renderFileQlDiff(res?.structuredContent || {});
+      animateBodyEnter();
       return;
     }
     const res = await rpc.callServerTool('preview_file_content', { path: item.path });
@@ -688,6 +721,7 @@ async function loadFileQuickLookBody(mode) {
       note.textContent = preview.reason || '该文件不是纯文本格式，可使用系统默认程序打开';
       elFileQlBody.replaceChildren(note);
     }
+    animateBodyEnter();
   } catch (err) {
     if (state.disposed || reqSeq !== fileQlReqSeq || !elFileQuickLook?.open) return;
     state.fileQuickLookError = true;
@@ -720,6 +754,10 @@ function openFileQuickLook(item, triggerEl = null, { initialMode = 'content' } =
   if (!item || !item.path || !elFileQuickLook) return;
   fileQlCloseSeq += 1;
   fileQlClosing = false;
+  if (typeof cancelFileQlCloseWait === 'function') {
+    cancelFileQlCloseWait();
+    cancelFileQlCloseWait = null;
+  }
   ctxMenu.close();
   clearFileQlStatus();
   state.fileQuickLookItem = item;
@@ -743,9 +781,10 @@ function openFileQuickLook(item, triggerEl = null, { initialMode = 'content' } =
     elBtnFileQlPreview.style.display = rpc.canPreview() && item.fileUri ? 'inline-flex' : 'none';
   }
   state.fileQuickLookMode = initialMode === 'diff' ? 'diff' : 'content';
-  syncFileQlTabsUi();
+  syncFileQlTabsUi({ immediate: true });
   sizeReporter.expandForMenu(540);
   openModalDialog(elFileQuickLook, triggerEl);
+  syncFileQlTabsUi({ immediate: true });
   const activeTab = state.fileQuickLookMode === 'diff' ? elBtnFileQlTabDiff : elBtnFileQlTabContent;
   focusIfAvailable(activeTab);
   loadFileQuickLookBody(initialMode);
@@ -1108,6 +1147,7 @@ if (elFileQuickLook) {
     const seq = ++fileQlCloseSeq;
     if (!sizeReporter) return;
     const finishReset = () => {
+      cancelFileQlCloseWait = null;
       if (seq === fileQlCloseSeq) fileQlClosing = false;
       if (
         state.disposed ||
@@ -1121,22 +1161,20 @@ if (elFileQuickLook) {
       }
       sizeReporter.resetMenuHeight();
     };
-    const anims = typeof elFileQuickLook.getAnimations === 'function'
-      ? elFileQuickLook.getAnimations().filter((a) => a && a.playState !== 'finished')
-      : [];
-    if (anims.length > 0) {
+    if (typeof cancelFileQlCloseWait === 'function') {
+      cancelFileQlCloseWait();
+      cancelFileQlCloseWait = null;
+    }
+    const motion = window.WinExplorerMotion;
+    const hasRunning =
+      typeof elFileQuickLook.getAnimations === 'function' &&
+      elFileQuickLook.getAnimations().some((a) => a && a.playState !== 'finished');
+    if (hasRunning && motion && typeof motion.onExitAnimationsSettled === 'function') {
       fileQlClosing = true;
-      let failsafeTimer = null;
-      const failsafeMs = (window.WinExplorerMotion?.MOTION_DURATIONS?.exitModal || 175) + 45;
-      const failsafe = new Promise((resolve) => {
-        failsafeTimer = setTimeout(resolve, failsafeMs);
-      });
-      Promise.race([
-        Promise.allSettled(anims.map((a) => a.finished)),
-        failsafe,
-      ]).then(() => {
-        clearTimeout(failsafeTimer);
-        finishReset();
+      cancelFileQlCloseWait = motion.onExitAnimationsSettled(elFileQuickLook, {
+        maxWaitMs: (motion.MOTION_DURATIONS?.exitModal || 175) + 45,
+        isStillValid: () => seq === fileQlCloseSeq,
+        onSettled: finishReset,
       });
     } else {
       finishReset();
@@ -1172,18 +1210,23 @@ if (elFileQlTabs) {
     const nextMode = nextTab === elBtnFileQlTabDiff ? 'diff' : 'content';
     focusIfAvailable(nextTab);
     if (state.fileQuickLookMode !== nextMode || state.fileQuickLookError) {
-      loadFileQuickLookBody(nextMode);
+      const dir = nextMode === state.fileQuickLookMode ? null : nextMode === 'diff' ? 'tab-right' : 'tab-left';
+      loadFileQuickLookBody(nextMode, { animateDir: dir });
     }
   });
 }
 if (elBtnFileQlTabContent) {
   elBtnFileQlTabContent.addEventListener('click', () => {
-    if (state.fileQuickLookMode !== 'content' || state.fileQuickLookError) loadFileQuickLookBody('content');
+    if (state.fileQuickLookMode !== 'content' || state.fileQuickLookError) {
+      loadFileQuickLookBody('content', { animateDir: state.fileQuickLookMode === 'diff' ? 'tab-left' : null });
+    }
   });
 }
 if (elBtnFileQlTabDiff) {
   elBtnFileQlTabDiff.addEventListener('click', () => {
-    if (state.fileQuickLookMode !== 'diff' || state.fileQuickLookError) loadFileQuickLookBody('diff');
+    if (state.fileQuickLookMode !== 'diff' || state.fileQuickLookError) {
+      loadFileQuickLookBody('diff', { animateDir: state.fileQuickLookMode === 'content' ? 'tab-right' : null });
+    }
   });
 }
 if (elBtnFileQlPreview) {
@@ -1350,6 +1393,7 @@ elLightbox.addEventListener('close', () => {
   const seq = ++lightboxCloseSeq;
   if (!sizeReporter) return;
   const finishReset = () => {
+    cancelLightboxCloseWait = null;
     if (seq === lightboxCloseSeq) lightboxClosing = false;
     if (
       state.disposed ||
@@ -1363,22 +1407,20 @@ elLightbox.addEventListener('close', () => {
     }
     sizeReporter.resetMenuHeight();
   };
-  const anims = typeof elLightbox.getAnimations === 'function'
-    ? elLightbox.getAnimations().filter((a) => a && a.playState !== 'finished')
-    : [];
-  if (anims.length > 0) {
+  if (typeof cancelLightboxCloseWait === 'function') {
+    cancelLightboxCloseWait();
+    cancelLightboxCloseWait = null;
+  }
+  const motion = window.WinExplorerMotion;
+  const hasRunning =
+    typeof elLightbox.getAnimations === 'function' &&
+    elLightbox.getAnimations().some((a) => a && a.playState !== 'finished');
+  if (hasRunning && motion && typeof motion.onExitAnimationsSettled === 'function') {
     lightboxClosing = true;
-    let failsafeTimer = null;
-    const failsafeMs = (window.WinExplorerMotion?.MOTION_DURATIONS?.exitModal || 175) + 45;
-    const failsafe = new Promise((resolve) => {
-      failsafeTimer = setTimeout(resolve, failsafeMs);
-    });
-    Promise.race([
-      Promise.allSettled(anims.map((a) => a.finished)),
-      failsafe,
-    ]).then(() => {
-      clearTimeout(failsafeTimer);
-      finishReset();
+    cancelLightboxCloseWait = motion.onExitAnimationsSettled(elLightbox, {
+      maxWaitMs: (motion.MOTION_DURATIONS?.exitModal || 175) + 45,
+      isStillValid: () => seq === lightboxCloseSeq,
+      onSettled: finishReset,
     });
   } else {
     finishReset();
@@ -1663,6 +1705,10 @@ window.addEventListener('dragover', preventUnhandledDragNavigation);
 window.addEventListener('drop', preventUnhandledDragNavigation);
 document.addEventListener('visibilitychange', handleVisibilityChange);
 rpc.onBeforeTeardown(() => flushPendingDraftSave({ force: true }));
+
+observeIndicatorResize(elFileQlTabs, () => {
+  if (elFileQuickLook?.open) syncFileQlTabsUi({ immediate: true });
+}, rpc.onTeardown);
 
 let questionConnectSeq = 0;
 rpc.onTeardown(() => {

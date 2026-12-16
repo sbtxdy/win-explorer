@@ -619,7 +619,7 @@ html[data-host-ready] body {
 @keyframes flashOk {
   0% { background: var(--flash-ok-start); }
   22% { background: var(--bg-success); }
-  100% { background: transparent; }
+  100% { background: var(--row-bg, transparent); }
 }
 
 .flash {
@@ -708,6 +708,7 @@ html[data-host-ready] body {
     --motion-dur-enter-modal: 90ms;
     --motion-dur-spring-snappy: 80ms;
     --motion-dur-spring-tactile: 0ms;
+    --motion-dur-feedback-flash: 160ms;
     --motion-ease-spring-crisp: ease-out;
     --motion-ease-spring-snappy: ease-out;
     --motion-ease-spring-gentle: ease-out;
@@ -730,7 +731,7 @@ html[data-host-ready] body {
   }
 
   /* Tactile non-motion press confirmation (theme-aware luminance shift, zero scale) */
-  :where(.mini-btn, .hdr-btn, .ctx-bar-btn, .ctx-item, .status-bar-action):active:not(:disabled):not([aria-disabled="true"]) {
+  :where(.mini-btn, .hdr-btn, .ctx-bar-btn, .ctx-item, .more-menu-item, .batch-menu-item, .status-bar-action):active:not(:disabled):not([aria-disabled="true"]) {
     filter: var(--reduced-press-filter);
   }
 }
@@ -816,7 +817,8 @@ html[data-host-ready] body {
     transition-timing-function: var(--motion-ease-press);
   }
 
-  .ctx-item:active {
+  .ctx-item:active,
+  :is(.inline-more-menu .more-menu-item, .batch-more-menu .batch-menu-item):active:not(:disabled):not([aria-disabled="true"]) {
     transform: scale(0.988);
     transition-duration: var(--motion-dur-press);
     transition-timing-function: var(--motion-ease-press);
@@ -1314,8 +1316,17 @@ html[data-host-ready] body {
     transform: scale(0.96) translateY(-4px);
   }
 
-  .batch-more-menu {
+  .inline-more-menu[data-placement="top"],
+  .batch-more-menu:not([data-placement="bottom"]) {
     transform: scale(0.96) translateY(4px);
+  }
+
+  .inline-more-menu[data-placement="top"] {
+    transform-origin: bottom right;
+  }
+
+  .batch-more-menu[data-placement="bottom"] {
+    transform-origin: top right;
   }
 
   :is(.inline-more-menu, .batch-more-menu):is(:popover-open, .open) {
@@ -1327,7 +1338,7 @@ html[data-host-ready] body {
       transform: scale(0.96) translateY(-4px);
     }
 
-    .batch-more-menu:is(:popover-open, .open) {
+    :is(.inline-more-menu[data-placement="top"], .batch-more-menu:not([data-placement="bottom"])):is(:popover-open, .open) {
       transform: scale(0.96) translateY(4px);
     }
   }
@@ -1340,6 +1351,10 @@ html[data-host-ready] body {
 :is(.inline-more-menu .more-menu-item, .batch-more-menu .batch-menu-item):hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--bg-menu-hover);
   color: var(--text-primary);
+}
+
+:is(.inline-more-menu .more-menu-item, .batch-more-menu .batch-menu-item):active:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--surface-active);
 }
 
 :is(.inline-more-menu .more-menu-item, .batch-more-menu .batch-menu-item):focus-visible {

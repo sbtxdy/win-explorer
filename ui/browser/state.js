@@ -161,6 +161,9 @@ let lastQlNavIndex = null;
 let lastListCountScope = null;
 let lastListCountValue = null;
 let lastBatchCount = 0;
+let batchMoreCloseSeq = 0;
+let cancelBatchMoreWait = null;
+let cancelQuickLookCloseWait = null;
 let activeQuickLookZoomPan = null;
 
 const LAZY_ROW_ACTIONS_THRESHOLD = 80;
@@ -633,6 +636,13 @@ function syncSplitPreviewLayout() {
         quickLookReqSeq += 1;
       }
       moveQuickLookSurfaceTo(el.previewPane);
+      if (state.hasPayload && el.previewPane && window.WinExplorerMotion) {
+        window.WinExplorerMotion.animateDirectionalEnter(el.previewPane, 'tab-right', {
+          distance: 8,
+          duration: window.WinExplorerMotion.MOTION_DURATIONS.enterFast,
+          easing: window.WinExplorerMotion.MOTION_EASINGS.springCrisp,
+        });
+      }
       if (el.btnQlClose) el.btnQlClose.style.display = 'none';
       activeQuickLookZoomPan?.reset?.(true);
       if (carriedItem) {
@@ -1145,6 +1155,14 @@ const rpc = window.WinExplorerRpc.createBridge({
 });
 
 rpc.onTeardown(() => {
+  if (typeof cancelBatchMoreWait === 'function') {
+    cancelBatchMoreWait();
+    cancelBatchMoreWait = null;
+  }
+  if (typeof cancelQuickLookCloseWait === 'function') {
+    cancelQuickLookCloseWait();
+    cancelQuickLookCloseWait = null;
+  }
   clearQuickLookContent();
   disconnectGridThumbObserver();
   cancelSearchTimer();
@@ -2218,6 +2236,10 @@ function stepQuickLookItem(delta) {
 
 function openQuickLook(item, triggerEl = null, { keepFocus = false, dir = null, inSplitPane = false, forceModal = false } = {}) {
   if (!item || !item.path) return;
+  if (typeof cancelQuickLookCloseWait === 'function') {
+    cancelQuickLookCloseWait();
+    cancelQuickLookCloseWait = null;
+  }
   cancelSplitPreviewTimer();
   const useSplitPane = !forceModal && Boolean(inSplitPane || isSplitPreviewActive());
   pendingQuickLookDir = dir || null;

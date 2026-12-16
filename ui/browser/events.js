@@ -332,6 +332,11 @@ function bindToolbarEvents() {
           const shouldGrid = isGridViewActive();
           if (el.listContainer.classList.contains('is-grid-view') !== shouldGrid) {
             renderList();
+            if (window.WinExplorerMotion) {
+              window.WinExplorerMotion.animateDirectionalEnter(el.listContainer, 'fade', {
+                duration: window.WinExplorerMotion.MOTION_DURATIONS.enterFast,
+              });
+            }
             reportBrowserSize();
           }
         },
@@ -1080,25 +1085,21 @@ function bindToolbarEvents() {
     }
     el.quickLookDialog.classList.remove('is-compact');
     const clearClosedQuickLookDom = () => {
+      cancelQuickLookCloseWait = null;
       if (closeSeq !== quickLookReqSeq || el.quickLookDialog.open || isSplitPreviewActive()) return;
       el.qlBody.replaceChildren();
       el.qlMeta.replaceChildren();
     };
-    const anims = typeof el.quickLookDialog.getAnimations === 'function'
-      ? el.quickLookDialog.getAnimations().filter((a) => a && a.playState !== 'finished')
-      : [];
-    if (anims.length > 0) {
-      let failsafeTimer = null;
-      const failsafeMs = (window.WinExplorerMotion?.MOTION_DURATIONS?.exitModal || 175) + 45;
-      const failsafe = new Promise((resolve) => {
-        failsafeTimer = setTimeout(resolve, failsafeMs);
-      });
-      Promise.race([
-        Promise.allSettled(anims.map((a) => a.finished)),
-        failsafe,
-      ]).then(() => {
-        clearTimeout(failsafeTimer);
-        clearClosedQuickLookDom();
+    if (typeof cancelQuickLookCloseWait === 'function') {
+      cancelQuickLookCloseWait();
+      cancelQuickLookCloseWait = null;
+    }
+    const motion = window.WinExplorerMotion;
+    if (motion && typeof motion.onExitAnimationsSettled === 'function') {
+      cancelQuickLookCloseWait = motion.onExitAnimationsSettled(el.quickLookDialog, {
+        maxWaitMs: (motion.MOTION_DURATIONS?.exitModal || 175) + 45,
+        isStillValid: () => closeSeq === quickLookReqSeq && !el.quickLookDialog.open && !isSplitPreviewActive(),
+        onSettled: clearClosedQuickLookDom,
       });
     } else {
       clearClosedQuickLookDom();
@@ -1240,6 +1241,13 @@ function bindListEvents() {
 
 function setPrefsDrawerOpen(nextOpen) {
   const isOpen = Boolean(nextOpen);
+  const wasOpen = el.prefsBar.classList.contains('open');
+  const motion = window.WinExplorerMotion;
+  const flipTargets =
+    motion && wasOpen !== isOpen
+      ? [el.toolbar, el.hintStrip, el.browserWorkspace || el.listContainer].filter(Boolean)
+      : null;
+  const prevRects = flipTargets ? motion.captureRects(flipTargets) : null;
   const applyState = () => {
     el.prefsBar.classList.toggle('open', isOpen);
     el.btnPrefs.classList.toggle('active', isOpen);
@@ -1247,6 +1255,12 @@ function setPrefsDrawerOpen(nextOpen) {
     if (isOpen) refreshCacheStatsUi();
   };
   applyState();
+  if (motion && prevRects && flipTargets) {
+    motion.playFlip(prevRects, flipTargets, {
+      duration: isOpen ? motion.MOTION_DURATIONS.enterBase : motion.MOTION_DURATIONS.exitBase,
+      easing: isOpen ? motion.MOTION_EASINGS.springCrisp : motion.MOTION_EASINGS.exit,
+    });
+  }
   reportBrowserSizeForTransition(el.prefsBar);
 }
 

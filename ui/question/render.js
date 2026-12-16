@@ -1387,7 +1387,11 @@ function syncQuestionNavPills() {
         if (!state.card || state.submission) return;
         const block = findQuestionBlock(q.id);
         if (block && typeof block.scrollIntoView === 'function') {
-          block.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+          const behavior =
+            window.WinExplorerMotion && typeof window.WinExplorerMotion.scrollBehavior === 'function'
+              ? window.WinExplorerMotion.scrollBehavior()
+              : 'auto';
+          block.scrollIntoView({ block: 'nearest', behavior });
         }
         focusQuestionPrimaryControl(q.id);
       });

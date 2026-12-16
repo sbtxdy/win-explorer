@@ -401,6 +401,60 @@ function setDialogOrigin(dialogEl, triggerEl) {
   dialogEl.style.setProperty('--modal-origin', `${originX}% ${originY}%`);
 }
 
+function scrollBehavior() {
+  return prefersReducedMotion() ? 'auto' : 'smooth';
+}
+
+function onExitAnimationsSettled(
+  el,
+  { maxWaitMs, onSettled, isStillValid = null, immediate = false, filter = null } = {}
+) {
+  const noop = () => {};
+  if (typeof onSettled !== 'function') return noop;
+  const runIfValid = () => {
+    if (!isStillValid || isStillValid()) onSettled();
+  };
+  if (immediate || !el || typeof el.getAnimations !== 'function') {
+    runIfValid();
+    return noop;
+  }
+  const matchFn = typeof filter === 'function' ? filter : (a) => Boolean(a && a.playState !== 'finished');
+  let anims = [];
+  try {
+    anims = el.getAnimations().filter(matchFn);
+  } catch {
+    anims = [];
+  }
+  if (anims.length === 0) {
+    runIfValid();
+    return noop;
+  }
+  let settled = false;
+  let timer = null;
+  const fallbackMs =
+    typeof maxWaitMs === 'number' && Number.isFinite(maxWaitMs) && maxWaitMs > 0
+      ? maxWaitMs
+      : MOTION_DURATIONS.exitFast + 60;
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    runIfValid();
+  };
+  timer = setTimeout(finish, fallbackMs);
+  Promise.allSettled(anims.map((a) => a.finished)).then(finish);
+  return () => {
+    settled = true;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+}
+
 function clearDialogOrigin(dialogEl) {
   if (!dialogEl || !dialogEl.style || typeof dialogEl.style.removeProperty !== 'function') return;
   dialogEl.style.removeProperty('--modal-tx');
@@ -412,6 +466,8 @@ window.WinExplorerMotion = {
   MOTION_DURATIONS,
   MOTION_EASINGS,
   prefersReducedMotion,
+  scrollBehavior,
+  onExitAnimationsSettled,
   moveSlidingIndicator,
   captureRects,
   playFlip,

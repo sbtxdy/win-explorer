@@ -965,6 +965,24 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  opacity: 1;
+  transition:
+    opacity var(--motion-dur-enter-fast) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-crisp);
+}
+
+@starting-style {
+  .q-cliphist-panel {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style {
+    .q-cliphist-panel {
+      transform: translate3d(0, -4px, 0);
+    }
+  }
 }
 
 .q-cliphist-head {
@@ -1014,7 +1032,10 @@
   font-size: var(--fs-caption);
   text-align: start;
   cursor: pointer;
-  transition: background-color var(--motion-dur-micro) var(--motion-ease-out);
+  transition:
+    background-color var(--motion-dur-micro) var(--motion-ease-out),
+    color var(--motion-dur-micro) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy);
 }
 
 .q-cliphist-item:last-child {
@@ -1023,6 +1044,11 @@
 
 .q-cliphist-item:hover {
   background: var(--surface-hover);
+}
+
+.q-cliphist-item:active {
+  background: var(--surface-active);
+  transition-duration: var(--motion-dur-press);
 }
 
 .q-cliphist-badge {
@@ -1292,13 +1318,20 @@
     transition-duration: var(--motion-dur-press);
     transition-timing-function: var(--motion-ease-press);
   }
+
+  .q-cliphist-item:active {
+    transform: scale(0.99);
+    transition-duration: var(--motion-dur-press);
+    transition-timing-function: var(--motion-ease-press);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .q-btn:active:not(:disabled),
   .q-nav-pill:active,
   .file-chip-btn:active,
-  .file-chip-thumb-btn:active {
+  .file-chip-thumb-btn:active,
+  .q-cliphist-item:active {
     filter: var(--reduced-press-filter);
   }
 }
@@ -1627,6 +1660,24 @@
   background: var(--bg-secondary);
   display: flex;
   flex-direction: column;
+  opacity: 1;
+  transition:
+    opacity var(--motion-dur-enter-fast) var(--motion-ease-out),
+    transform var(--motion-dur-enter-fast) var(--motion-ease-spring-crisp);
+}
+
+@starting-style {
+  :where(.img-lightbox-ocr-panel) {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style {
+    :where(.img-lightbox-ocr-panel) {
+      transform: translate3d(0, 4px, 0);
+    }
+  }
 }
 
 .img-lightbox-ocr-head {
@@ -1738,6 +1789,10 @@
     border-color: Highlight;
   }
 
+  .file-ql-tabs-indicator {
+    border: 1px solid Highlight;
+  }
+
   .file-ql-tabs [aria-selected="true"] {
     outline: 2px solid Highlight;
     outline-offset: -2px;
@@ -1773,15 +1828,45 @@
 }
 
 .file-ql-tabs {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: var(--space-0-5);
   padding: var(--space-0-5);
   border-radius: var(--radius-sm);
   background: var(--bg-tertiary);
+  anchor-scope: --active-file-ql-tab;
+}
+
+.file-ql-tabs-indicator {
+  position: absolute;
+  inset-block: var(--space-0-5);
+  inset-inline-start: 0;
+  border-radius: var(--radius-xs);
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-xs);
+  pointer-events: none;
+  opacity: 0;
+  z-index: 0;
+  transform-origin: left top;
+  transition:
+    transform var(--motion-dur-enter-base) var(--motion-ease-spring-snappy),
+    opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .file-ql-tabs-indicator {
+    transition: opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
+  }
+}
+
+.file-ql-tabs.has-indicator .file-ql-tabs-indicator {
+  opacity: 1;
 }
 
 .file-ql-tabs .hdr-btn {
+  position: relative;
+  z-index: 1;
   border-radius: var(--radius-xs);
   padding: var(--space-0-5) var(--space-2);
   font-size: var(--fs-caption);
@@ -1794,15 +1879,58 @@
 }
 
 .file-ql-tabs .hdr-btn[aria-selected="true"] {
+  anchor-name: --active-file-ql-tab;
   background: var(--surface-elevated);
   color: var(--text-primary);
   font-weight: var(--fw-semibold);
   box-shadow: var(--shadow-xs);
 }
 
+.file-ql-tabs.has-indicator .hdr-btn[aria-selected="true"] {
+  background: transparent;
+  box-shadow: none;
+}
+
 .file-ql-tabs .hdr-btn[aria-selected="true"]:hover:not(:disabled) {
   background: var(--surface-elevated);
   color: var(--text-primary);
+}
+
+.file-ql-tabs.has-indicator .hdr-btn[aria-selected="true"]:hover:not(:disabled) {
+  background: transparent;
+}
+
+@supports (anchor-name: --a) {
+  .file-ql-tabs-indicator {
+    inset: auto;
+    position-anchor: --active-file-ql-tab;
+    inset-inline-start: anchor(self-start);
+    inset-inline-end: anchor(self-end);
+    inset-block-start: anchor(self-start);
+    inset-block-end: anchor(self-end);
+    transition: opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
+  }
+
+  .file-ql-tabs:has(> .hdr-btn[aria-selected="true"]) .file-ql-tabs-indicator {
+    opacity: 1;
+  }
+
+  .file-ql-tabs:has(> .hdr-btn[aria-selected="true"]) .hdr-btn[aria-selected="true"],
+  .file-ql-tabs:has(> .hdr-btn[aria-selected="true"]) .hdr-btn[aria-selected="true"]:hover:not(:disabled) {
+    background: transparent;
+    box-shadow: none;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .file-ql-tabs-indicator {
+      transition:
+        inset-inline-start var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy),
+        inset-inline-end var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy),
+        inset-block-start var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy),
+        inset-block-end var(--motion-dur-enter-fast) var(--motion-ease-spring-snappy),
+        opacity var(--motion-dur-enter-fast) var(--motion-ease-out);
+    }
+  }
 }
 
 .file-ql-tabs .hdr-btn:focus-visible {

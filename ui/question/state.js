@@ -12,6 +12,8 @@ const {
   humanizeErrorMessage,
   isFocusLost,
   focusIfAvailable,
+  positionSlidingIndicator,
+  observeIndicatorResize,
   pulseCount,
   triggerShake,
   flashButtonCopied,
@@ -65,8 +67,10 @@ let draftSaveDirty = false;
 let lightboxReqSeq = 0;
 let lightboxCloseSeq = 0;
 let lightboxClosing = false;
+let cancelLightboxCloseWait = null;
 let fileQlCloseSeq = 0;
 let fileQlClosing = false;
+let cancelFileQlCloseWait = null;
 let lightboxStatusTimer = null;
 let fileQlStatusTimer = null;
 let lightboxZoomPan = null;
@@ -160,6 +164,7 @@ const elFileQuickLook = document.getElementById('file-quicklook');
 const elFileQlTitle = document.getElementById('file-ql-title');
 const elFileQlMeta = document.getElementById('file-ql-meta');
 const elFileQlTabs = document.getElementById('file-ql-tabs');
+const elFileQlTabsIndicator = document.getElementById('file-ql-tabs-indicator');
 const elBtnFileQlTabContent = document.getElementById('btn-file-ql-tab-content');
 const elBtnFileQlTabDiff = document.getElementById('btn-file-ql-tab-diff');
 const elBtnFileQlClose = document.getElementById('btn-file-ql-close');
@@ -428,6 +433,14 @@ rpc.onTeardown(() => {
   showStatus.clear();
   clearLightboxStatus();
   clearFileQlStatus();
+  if (typeof cancelLightboxCloseWait === 'function') {
+    cancelLightboxCloseWait();
+    cancelLightboxCloseWait = null;
+  }
+  if (typeof cancelFileQlCloseWait === 'function') {
+    cancelFileQlCloseWait();
+    cancelFileQlCloseWait = null;
+  }
   clearTextareaPasteFallbackTimer();
   clearGlobalPasteFallbackTimer();
   if (lightboxZoomPan) {
@@ -1144,6 +1157,10 @@ function openImageLightbox(fileItem, triggerEl = null) {
   if (!fileItem || !fileItem.path) return;
   lightboxCloseSeq += 1;
   lightboxClosing = false;
+  if (typeof cancelLightboxCloseWait === 'function') {
+    cancelLightboxCloseWait();
+    cancelLightboxCloseWait = null;
+  }
   ctxMenu.close();
   clearLightboxStatus();
   const list = collectCardImages();

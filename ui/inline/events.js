@@ -576,6 +576,14 @@ rpc.onTeardown(() => {
   inlineConnectSeq += 1;
   inlineLoadSeq += 1;
   inlineLbCloseSeq += 1;
+  if (typeof cancelInlineLbWait === 'function') {
+    cancelInlineLbWait();
+    cancelInlineLbWait = null;
+  }
+  if (typeof cancelMoreMenuWait === 'function') {
+    cancelMoreMenuWait();
+    cancelMoreMenuWait = null;
+  }
   gitCommitsReqSeq += 1;
   gitCommitsPreloadSeq += 1;
   if (gitCommitsIdleId != null && typeof cancelIdleCallback === 'function') {

@@ -14,6 +14,7 @@ function createContextMenu({
   let menuFocusIdx = -1;
   let returnFocusEl = null;
   let closeCleanupSeq = 0;
+  let cancelCloseWait = null;
   let hasExpandedHeight = false;
   let lastExpandedH = 0;
   let pendingCloseNotify = false;
@@ -150,8 +151,16 @@ function createContextMenu({
     if (onClose) onClose();
   }
 
+  function clearPendingCloseWait() {
+    if (typeof cancelCloseWait === 'function') {
+      cancelCloseWait();
+      cancelCloseWait = null;
+    }
+  }
+
   function closeMenu(notifyClose, { restoreFocus = false, immediate = false } = {}) {
     clearScrollCloseSuppression();
+    clearPendingCloseWait();
     if (!menuOpen) return;
     menuOpen = false;
     menuFocusIdx = -1;
@@ -167,24 +176,25 @@ function createContextMenu({
     menuEl.removeAttribute('aria-activedescendant');
     hidePopoverSafe();
 
-    const anims = !immediate && typeof menuEl.getAnimations === 'function'
-      ? menuEl.getAnimations()
-      : [];
-    if (anims.length > 0) {
-      if (notifyClose) pendingCloseNotify = true;
-      const closeFallbackMs = (window.WinExplorerMotion?.MOTION_DURATIONS?.exitFast || 115) + 60;
-      Promise.race([
-        Promise.allSettled(anims.map((a) => a.finished)),
-        new Promise((r) => setTimeout(r, closeFallbackMs)),
-      ]).then(() => {
-        if (!menuOpen && seq === closeCleanupSeq) {
-          finalizeClosedMenuDom();
-          if (notifyClose) notifyMenuClosed();
-        }
-      });
-    } else {
+    const finalize = () => {
+      cancelCloseWait = null;
       finalizeClosedMenuDom();
       if (notifyClose) notifyMenuClosed();
+    };
+    const motion = window.WinExplorerMotion;
+    const hasRunning =
+      !immediate &&
+      typeof menuEl.getAnimations === 'function' &&
+      menuEl.getAnimations().some((a) => a && a.playState !== 'finished');
+    if (hasRunning && motion && typeof motion.onExitAnimationsSettled === 'function') {
+      if (notifyClose) pendingCloseNotify = true;
+      cancelCloseWait = motion.onExitAnimationsSettled(menuEl, {
+        maxWaitMs: (motion.MOTION_DURATIONS?.exitFast || 115) + 60,
+        isStillValid: () => !menuOpen && seq === closeCleanupSeq && !destroyed,
+        onSettled: finalize,
+      });
+    } else {
+      finalize();
     }
   }
 
@@ -218,6 +228,7 @@ function createContextMenu({
       ? returnFocusEl
       : (document.activeElement && document.activeElement !== menuEl ? document.activeElement : null);
     closeCleanupSeq += 1;
+    clearPendingCloseWait();
     pendingCloseNotify = false;
     closeMenu(false, { immediate: true });
     returnFocusEl = prevTrigger;
@@ -513,6 +524,7 @@ function createContextMenu({
     pendingCloseNotify = false;
     hasExpandedHeight = false;
     lastExpandedH = 0;
+    clearPendingCloseWait();
     if (menuEl) {
       menuEl.inert = true;
       if (typeof menuEl.setAttribute === 'function') {

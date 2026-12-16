@@ -1071,13 +1071,82 @@ function createDirGroupSection(group, { onRenderItem }) {
 
   toggleBtn.addEventListener('click', () => {
     ctxMenu.close();
-    if (state.collapsedGroups.has(group.key)) {
-      state.collapsedGroups.delete(group.key);
-    } else {
+    const nextCollapsed = !state.collapsedGroups.has(group.key);
+    if (nextCollapsed) {
       state.collapsedGroups.add(group.key);
+    } else {
+      state.collapsedGroups.delete(group.key);
     }
-    render();
-    announceAria(`${state.collapsedGroups.has(group.key) ? '已折叠' : '已展开'}目录 ${group.label}`);
+    if (!elList || section.parentElement !== elList) {
+      render();
+      announceAria(`${nextCollapsed ? '已折叠' : '已展开'}目录 ${group.label}`);
+      return;
+    }
+    const motion = window.WinExplorerMotion;
+    const allChildren = Array.from(elList.children || []);
+    const secIdx = allChildren.indexOf(section);
+    const siblingGroups = secIdx >= 0 ? allChildren.slice(secIdx + 1) : [];
+    const prevRects = motion && siblingGroups.length > 0 ? motion.captureRects(siblingGroups) : null;
+
+    section.classList.toggle('is-collapsed', nextCollapsed);
+    toggleBtn.setAttribute('aria-expanded', String(!nextCollapsed));
+    toggleBtn.title = group.isRoot && state.sourceDir
+      ? `${state.sourceDir}（点击${nextCollapsed ? '展开' : '折叠'}）`
+      : `${group.label}（点击${nextCollapsed ? '展开' : '折叠'}）`;
+
+    const existingBody = section.querySelector('.dir-group-body');
+    const staleToFetch = [];
+    if (nextCollapsed) {
+      if (existingBody) existingBody.remove();
+    } else if (!existingBody) {
+      const body = document.createElement('div');
+      body.className = 'dir-group-body';
+      for (const item of group.items) {
+        const row = createInlineRow(item, { grouped: true });
+        body.appendChild(row);
+        const key = diffKey(item);
+        let diffEntry = state.diffs.get(key);
+        if (diffEntry && canShowDiff(item)) {
+          if (diffEntry.stale) {
+            const started = beginDiffRefreshEntry(item, diffEntry);
+            diffEntry = started.entry;
+            staleToFetch.push({
+              item,
+              key: started.key,
+              token: started.token,
+              isRefresh: diffEntry.status === 'ready',
+            });
+          }
+          row.classList.add('diff-open');
+          body.appendChild(createDiffPanel(item, diffEntry));
+        }
+      }
+      section.appendChild(body);
+      if (motion) {
+        motion.animateDirectionalEnter(body, 'down', {
+          distance: 4,
+          duration: motion.MOTION_DURATIONS.enterFast,
+          easing: motion.MOTION_EASINGS.springCrisp,
+        });
+      }
+    }
+
+    if (motion && prevRects) {
+      motion.playFlip(prevRects, siblingGroups, {
+        duration: nextCollapsed ? motion.MOTION_DURATIONS.exitBase : motion.MOTION_DURATIONS.enterBase,
+        easing: nextCollapsed ? motion.MOTION_EASINGS.exit : motion.MOTION_EASINGS.springCrisp,
+      });
+    }
+    const nextView = computeViewState();
+    elCard.classList.toggle('has-open-diff', nextView.totalAll > 0 && nextView.filtered.length > 0 && hasAnyOpenDiff(nextView.renderedItems));
+    syncInlineToggleAllDiffsButton(nextView);
+    observeInlineImageThumbs();
+    syncInlineRowActionTabIndex();
+    reportSize();
+    for (const pending of staleToFetch) {
+      fetchDiffForToken(pending.item, pending.key, pending.token, { isRefresh: pending.isRefresh });
+    }
+    announceAria(`${nextCollapsed ? '已折叠' : '已展开'}目录 ${group.label}`);
   });
 
   head.appendChild(toggleBtn);
@@ -1093,6 +1162,19 @@ function createDirGroupSection(group, { onRenderItem }) {
   }
 
   return section;
+}
+
+function syncInlineToggleAllDiffsButton(viewState) {
+  if (!elBtnToggleAllDiffs || !viewState) return;
+  const diffableCount = viewState.renderedItems.filter((it) => canShowDiff(it)).length;
+  const anyOpenDiff = hasAnyOpenDiff(viewState.renderedItems);
+  elBtnToggleAllDiffs.style.display = diffableCount >= 2 ? 'inline-flex' : 'none';
+  elBtnToggleAllDiffs.setAttribute('aria-pressed', String(anyOpenDiff));
+  elBtnToggleAllDiffs.classList.toggle('is-open', anyOpenDiff);
+  setScopedButtonLabel(elBtnToggleAllDiffs, anyOpenDiff ? '收起差异' : '展开差异');
+  elBtnToggleAllDiffs.title = anyOpenDiff
+    ? '收起全部已展开的 Git 差异'
+    : '展开当前列表中的 Git 差异（最多 10 个）';
 }
 
 function syncGitBaseSelect() {
@@ -1436,17 +1518,7 @@ function syncInlineHeaderAndCounts(viewState) {
     checkedCount > 0 ? `复制路径 (${checkedCount})` : (isFiltered ? '复制路径 (筛选)' : '复制路径')
   );
   elBtnCopyAll.style.display = actionScope.length > 0 ? 'inline-flex' : 'none';
-  if (elBtnToggleAllDiffs) {
-    const diffableCount = viewState.renderedItems.filter((it) => canShowDiff(it)).length;
-    const anyOpenDiff = hasAnyOpenDiff(viewState.renderedItems);
-    elBtnToggleAllDiffs.style.display = diffableCount >= 2 ? 'inline-flex' : 'none';
-    elBtnToggleAllDiffs.setAttribute('aria-pressed', String(anyOpenDiff));
-    elBtnToggleAllDiffs.classList.toggle('is-open', anyOpenDiff);
-    setScopedButtonLabel(elBtnToggleAllDiffs, anyOpenDiff ? '收起差异' : '展开差异');
-    elBtnToggleAllDiffs.title = anyOpenDiff
-      ? '收起全部已展开的 Git 差异'
-      : '展开当前列表中的 Git 差异（最多 10 个）';
-  }
+  syncInlineToggleAllDiffsButton(viewState);
   elBtnGroupDir.style.display = hasMultipleDirs ? 'inline-flex' : 'none';
   elBtnGroupDir.setAttribute('aria-pressed', String(grouped));
   elBtnGroupDir.title = grouped ? '当前为按目录分组视图（点击切换为平铺列表，快捷键 G）' : '按目录分组折叠展示文件 (G)';
