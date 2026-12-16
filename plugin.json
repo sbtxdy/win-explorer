@@ -3,7 +3,7 @@
   "name": "win-explorer",
   "displayName": "文件浏览器",
   "description": "专为 Windows 深度适配的 Antigravity 文件浏览器与交互卡片插件：支持消息流内嵌文件卡片（Git 行内 Diff/暂存、目录分组、双击定位与批量复制）、交互式提问卡片（单多选+文本、参考文件 Quick Look/Lightbox/OCR、Ctrl+V 粘贴文件与截图）以及侧边栏文件浏览器（双栏预览、缩略图网格、Quick Look、IFileOperation 文件管理与 /changes /explore 快捷命令）。",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "author": "sbtxdy",
   "homepage": "https://github.com/sbtxdy/win-explorer#readme",
   "repository": "https://github.com/sbtxdy/win-explorer",
