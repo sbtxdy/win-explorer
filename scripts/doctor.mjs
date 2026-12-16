@@ -711,14 +711,117 @@ function slugifyGithubHeading(text) {
     .replace(/\s+/g, '-');
 }
 
+export function listSkillMarkdownFiles(rootDir = PLUGIN_ROOT) {
+  const skillsDir = path.join(rootDir, 'skills');
+  if (!fs.existsSync(skillsDir)) return [];
+  const results = [];
+  for (const ent of fs.readdirSync(skillsDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!ent.isDirectory()) continue;
+    const skillPath = path.join(skillsDir, ent.name, 'SKILL.md');
+    if (fs.existsSync(skillPath) && fs.statSync(skillPath).isFile()) {
+      results.push(`skills/${ent.name}/SKILL.md`);
+    }
+  }
+  return results;
+}
+
+export function checkSkillsConsistency({
+  rootDir = PLUGIN_ROOT,
+  tools = TOOLS,
+  skillFiles = null,
+} = {}) {
+  const issues = [];
+  const targetFiles = Array.isArray(skillFiles) ? skillFiles : listSkillMarkdownFiles(rootDir);
+  const allToolNames = new Set(tools.map((tool) => tool.name));
+  const modelNames = new Set(tools.filter(modelVisible).map((tool) => tool.name));
+  const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+  let scannedFiles = 0;
+
+  for (const rel of targetFiles) {
+    const absPath = path.join(rootDir, ...rel.split('/'));
+    if (!fs.existsSync(absPath)) {
+      issues.push(`${rel}: skill file does not exist`);
+      continue;
+    }
+    scannedFiles += 1;
+    const rawBytes = fs.readFileSync(absPath);
+    if (rawBytes.length >= 3 && rawBytes[0] === 0xef && rawBytes[1] === 0xbb && rawBytes[2] === 0xbf) {
+      issues.push(`${rel}: must not have a UTF-8 BOM`);
+    }
+    if (rawBytes.includes(0x0d)) {
+      issues.push(`${rel}: must use LF line endings`);
+    }
+    let text;
+    try {
+      text = utf8Decoder.decode(rawBytes);
+    } catch {
+      issues.push(`${rel}: invalid UTF-8 encoding`);
+      continue;
+    }
+    const normalized = text.replace(/\r\n/g, '\n');
+    const fmMatch = normalized.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
+    if (!fmMatch) {
+      issues.push(`${rel}: missing valid YAML frontmatter`);
+      continue;
+    }
+    const frontmatter = {};
+    for (const line of fmMatch[1].split('\n')) {
+      if (!line.trim()) continue;
+      const kv = line.match(/^([A-Za-z0-9_-]+):\s*(.+)$/);
+      if (!kv) {
+        issues.push(`${rel}: invalid frontmatter line "${line}"`);
+        continue;
+      }
+      frontmatter[kv[1]] = kv[2].trim();
+    }
+    const dirName = path.basename(path.dirname(absPath));
+    if (frontmatter.name !== dirName) {
+      issues.push(`${rel}: frontmatter name "${frontmatter.name || ''}" does not match directory "${dirName}"`);
+    }
+    if (typeof frontmatter.description !== 'string' || !frontmatter.description.trim()) {
+      issues.push(`${rel}: frontmatter description is required`);
+    }
+    const body = fmMatch[2];
+    if (!body.trim()) {
+      issues.push(`${rel}: markdown instructions body is empty`);
+    }
+
+    const seenBad = new Set();
+    const recordToolRef = (token) => {
+      if (modelNames.has(token) || RULES_NON_TOOL_TOKENS.has(token) || seenBad.has(token)) {
+        return;
+      }
+      seenBad.add(token);
+      if (allToolNames.has(token)) {
+        issues.push(`${rel}: references app-only tool "${token}" (must be model-visible)`);
+      } else {
+        issues.push(`${rel}: references unknown tool or identifier "${token}"`);
+      }
+    };
+
+    const bodyNoFences = body.replace(/^```[\s\S]*?^```/gm, '');
+    for (const match of bodyNoFences.matchAll(/`([a-z][a-z0-9]*_[a-z0-9_]+)`/g)) {
+      recordToolRef(match[1]);
+    }
+    for (const match of body.matchAll(/\bToolName\s*:\s*['"]([a-z][a-z0-9_]+)['"]/g)) {
+      recordToolRef(match[1]);
+    }
+  }
+
+  return { issues, scannedFiles };
+}
+
 export function checkMarkdownLinks({
   rootDir = PLUGIN_ROOT,
-  files = ['README.md', 'AGENTS.md', 'rules/AGENTS.md'],
+  files = null,
 } = {}) {
+  const targetFiles = Array.isArray(files)
+    ? files
+    : ['README.md', 'AGENTS.md', 'rules/AGENTS.md', ...listSkillMarkdownFiles(rootDir)];
   const issues = [];
   let scannedFiles = 0;
 
-  for (const rel of files) {
+  for (const rel of targetFiles) {
     const absPath = path.join(rootDir, rel);
     if (!fs.existsSync(absPath)) continue;
     scannedFiles += 1;
@@ -841,6 +944,17 @@ export function runDoctor({ strict = false, skipPs = false, skipBuildCheck = fal
       errors.push(...issues);
     } else {
       process.stdout.write(`[OK] Zero-dependency check passed (${scannedFiles} server/scripts/tests/ui files)\n`);
+    }
+  } catch (err) {
+    errors.push(err instanceof Error ? err.message : String(err));
+  }
+
+  try {
+    const { issues, scannedFiles } = checkSkillsConsistency();
+    if (issues.length > 0) {
+      errors.push(...issues);
+    } else {
+      process.stdout.write(`[OK] Skills valid (${scannedFiles} files)\n`);
     }
   } catch (err) {
     errors.push(err instanceof Error ? err.message : String(err));

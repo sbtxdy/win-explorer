@@ -147,6 +147,11 @@ let lastCacheUnreferencedCount = null;
 let browserInitLoadSeq = 0;
 let lastConsumedTargetSeq = 0;
 let pendingBrowserTargetCheckInFlight = false;
+const BROWSER_TARGET_WATCH_WAIT_MS = 10000;
+const BROWSER_TARGET_WATCH_RETRY_MS = 2000;
+let browserTargetWatchActive = false;
+let browserTargetWatchGen = 0;
+let browserTargetWatchRetryTimer = null;
 let toastTimer = null;
 let searchTimer = null;
 let pendingNavDirection = 'none';
@@ -754,6 +759,103 @@ function togglePinConversation(convId) {
   });
 }
 
+function isBrowserDocumentVisible() {
+  return !document.visibilityState || document.visibilityState === 'visible';
+}
+
+function applyBrowserTarget(target) {
+  if (!target || typeof target !== 'object') return false;
+  if (typeof target.seq === 'number') {
+    if (target.seq <= lastConsumedTargetSeq) return false;
+    lastConsumedTargetSeq = target.seq;
+  }
+  if (target.mode === 'artifacts') {
+    loadArtifacts({ forceRefresh: true });
+    showToast('已切换到最近产出');
+    return true;
+  }
+  if (target.dirPath) {
+    loadDirectory(target.dirPath, {
+      highlightPath: target.highlightPath || null,
+      clearSearch: true,
+      recordHistory: true,
+    });
+    const name = getBrowserBaseName(target.highlightPath || target.dirPath) || target.dirPath;
+    showToast(`已定位到：${name}`);
+    return true;
+  }
+  return false;
+}
+
+function stopBrowserTargetWatch() {
+  browserTargetWatchGen += 1;
+  browserTargetWatchActive = false;
+  if (browserTargetWatchRetryTimer) {
+    clearTimeout(browserTargetWatchRetryTimer);
+    browserTargetWatchRetryTimer = null;
+  }
+}
+
+function ensureBrowserTargetWatch() {
+  if (
+    browserDisposed ||
+    browserTargetWatchActive ||
+    !state.hasPayload ||
+    !rpc.isConnected() ||
+    !isBrowserDocumentVisible()
+  ) {
+    return;
+  }
+  if (browserTargetWatchRetryTimer) {
+    clearTimeout(browserTargetWatchRetryTimer);
+    browserTargetWatchRetryTimer = null;
+  }
+  const gen = ++browserTargetWatchGen;
+  browserTargetWatchActive = true;
+  (async () => {
+    while (
+      !browserDisposed &&
+      gen === browserTargetWatchGen &&
+      browserTargetWatchActive &&
+      state.hasPayload &&
+      rpc.isConnected() &&
+      isBrowserDocumentVisible()
+    ) {
+      try {
+        const res = await rpc.callServerTool(
+          'consume_browser_target',
+          {
+            afterSeq: lastConsumedTargetSeq,
+            consume: true,
+            waitMs: BROWSER_TARGET_WATCH_WAIT_MS,
+          },
+          { priority: 'low', timeoutMs: BROWSER_TARGET_WATCH_WAIT_MS + 5000 }
+        );
+        if (browserDisposed) return;
+        const sc = res?.structuredContent;
+        if (sc?.hasTarget && sc.target) {
+          applyBrowserTarget(sc.target);
+        }
+        if (gen !== browserTargetWatchGen || !browserTargetWatchActive) return;
+      } catch (err) {
+        if (gen !== browserTargetWatchGen) return;
+        browserTargetWatchActive = false;
+        if (browserDisposed || err?.code === 'DISPOSED') return;
+        if (isBrowserDocumentVisible()) {
+          browserTargetWatchRetryTimer = setTimeout(() => {
+            browserTargetWatchRetryTimer = null;
+            ensureBrowserTargetWatch();
+          }, BROWSER_TARGET_WATCH_RETRY_MS);
+        }
+        return;
+      }
+    }
+    if (gen === browserTargetWatchGen) {
+      browserTargetWatchActive = false;
+    }
+  })();
+}
+
 async function checkPendingBrowserTarget() {
   if (browserDisposed || pendingBrowserTargetCheckInFlight || !state.hasPayload) return;
   pendingBrowserTargetCheckInFlight = true;
@@ -765,18 +867,7 @@ async function checkPendingBrowserTarget() {
     if (browserDisposed) return;
     const sc = res?.structuredContent;
     if (!sc?.hasTarget || !sc.target) return;
-    const target = sc.target;
-    if (typeof target.seq === 'number' && target.seq > lastConsumedTargetSeq) {
-      lastConsumedTargetSeq = target.seq;
-    }
-    if (target.mode === 'artifacts') {
-      loadArtifacts({ forceRefresh: true });
-    } else if (target.dirPath) {
-      loadDirectory(target.dirPath, {
-        highlightPath: target.highlightPath || null,
-        recordHistory: true,
-      });
-    }
+    applyBrowserTarget(sc.target);
   } catch {
     // Non-fatal background check.
   } finally {
@@ -1494,6 +1585,7 @@ function handleStructuredPayload(
   }
   if (shouldScrollSelected && state.selectedPath) {
     selectItemByPath(state.selectedPath, true);
+    replayAnimClass(getBrowserRowByPath(state.selectedPath), 'flash');
   } else if (isSplitPreviewActive()) {
     if (locationChanged || !state.selectedPath) {
       clearQuickLookContent({ keepPlaceholder: true });
@@ -1512,6 +1604,7 @@ function handleStructuredPayload(
     showToast(`路径不存在，已回退到当前目录：${sc.missingRequestedPath}`, true);
   }
   reportBrowserSize();
+  ensureBrowserTargetWatch();
 }
 
 function prepareListLoad() {

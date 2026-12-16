@@ -61,7 +61,73 @@ function mutateState(stateStore, updater) {
     : Promise.resolve().then(() => stateStore.mutate(updater));
 }
 
-const BROWSER_TARGET_TTL_MS = 60 * 1000;
+const BROWSER_TARGET_TTL_MS = 5 * 60 * 1000;
+const MAX_BROWSER_TARGET_WAIT_MS = 12000;
+const RECENT_LISTENER_GRACE_MS = 600;
+const DELIVERY_WAIT_MS = 250;
+
+function getBrowserTargetWaiters(browserTargetState) {
+  if (!browserTargetState || typeof browserTargetState !== 'object') return null;
+  if (!(browserTargetState.waiters instanceof Set)) {
+    browserTargetState.waiters = new Set();
+  }
+  return browserTargetState.waiters;
+}
+
+function getBrowserTargetDeliveryWaiters(browserTargetState) {
+  if (!browserTargetState || typeof browserTargetState !== 'object') return null;
+  if (!(browserTargetState.deliveryWaiters instanceof Set)) {
+    browserTargetState.deliveryWaiters = new Set();
+  }
+  return browserTargetState.deliveryWaiters;
+}
+
+function notifyTargetDelivered(browserTargetState, seq) {
+  const waiters = getBrowserTargetDeliveryWaiters(browserTargetState);
+  if (!waiters || waiters.size === 0) return;
+  for (const waiter of Array.from(waiters)) {
+    if (seq >= waiter.seq) {
+      waiter.resolve(true);
+    }
+  }
+}
+
+function waitForTargetDelivery(browserTargetState, seq, timeoutMs, signal) {
+  if (!browserTargetState || timeoutMs <= 0 || signal?.aborted) {
+    return Promise.resolve(false);
+  }
+  const waiters = getBrowserTargetDeliveryWaiters(browserTargetState);
+  if (!waiters) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const finish = (delivered) => {
+      if (settled) return;
+      settled = true;
+      waiters.delete(entry);
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (signal && typeof signal.removeEventListener === 'function') {
+        signal.removeEventListener('abort', onAbort);
+      }
+      resolve(delivered);
+    };
+    const onAbort = () => finish(false);
+    const entry = { seq, resolve: finish };
+    waiters.add(entry);
+    timer = setTimeout(() => finish(false), timeoutMs);
+    timer.unref?.();
+    if (signal && typeof signal.addEventListener === 'function') {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
 
 function readFreshBrowserTarget(browserTargetState) {
   const target = browserTargetState?.target;
@@ -85,6 +151,7 @@ async function handleOpenExplorerBrowser(args, { stateStore, shell, browserServi
   const effectivePath = hasExplicitPath ? args.path : (pendingTarget?.path || '');
   if (pendingTarget && browserTargetState) {
     browserTargetState.target = null;
+    notifyTargetDelivered(browserTargetState, Number(pendingTarget.seq) || 0);
   }
   const mode = effectiveMode;
   const roots = await browserService.getQuickRoots();
@@ -1127,7 +1194,7 @@ async function handleManagePastedCache(args, { questionStore, pastedImagesDir })
   };
 }
 
-async function handleSetBrowserTarget(args, { stateStore, shell, browserTargetState }) {
+async function handleSetBrowserTarget(args, { stateStore, shell, browserTargetState, signal }) {
   const mode = args.mode === 'artifacts' ? 'artifacts' : 'directory';
   const assignedSeq = browserTargetState ? ((Number(browserTargetState.seq) || 0) + 1) : 1;
   if (browserTargetState) browserTargetState.seq = assignedSeq;
@@ -1160,31 +1227,131 @@ async function handleSetBrowserTarget(args, { stateStore, shell, browserTargetSt
     seq: assignedSeq,
     at: Date.now(),
   };
+  let delivered = false;
   if (browserTargetState && assignedSeq >= (Number(browserTargetState.target?.seq) || 0)) {
     browserTargetState.target = entry;
+    const waiters = getBrowserTargetWaiters(browserTargetState);
+    if (waiters && waiters.size > 0) {
+      let consumedByWaiter = false;
+      for (const waiter of Array.from(waiters)) {
+        if (entry.seq > waiter.afterSeq && waiter.deliver(entry)) {
+          delivered = true;
+          if (waiter.consume) consumedByWaiter = true;
+        }
+      }
+      if (consumedByWaiter && browserTargetState.target?.seq === entry.seq) {
+        browserTargetState.target = null;
+      }
+    }
+    // Cover the few-millisecond gap while an open browser panel reconnects between long-poll cycles.
+    if (
+      !delivered &&
+      browserTargetState.lastWaiterEndedAt > 0 &&
+      Date.now() - browserTargetState.lastWaiterEndedAt <= RECENT_LISTENER_GRACE_MS
+    ) {
+      delivered = await waitForTargetDelivery(browserTargetState, entry.seq, DELIVERY_WAIT_MS, signal);
+    }
   }
   return {
-    content: [{ type: 'text', text: mode === 'artifacts' ? '已设定浏览器跳转目标：最近产出' : `已设定浏览器定位目标：${targetPath}` }],
-    structuredContent: { ok: true, target: entry },
+    content: [
+      {
+        type: 'text',
+        text: mode === 'artifacts'
+          ? (delivered ? '已在文件浏览器中切换到最近产出' : '已设定浏览器跳转目标：最近产出')
+          : (delivered ? `已在文件浏览器中定位：${targetPath}` : `已设定浏览器定位目标：${targetPath}`),
+      },
+    ],
+    structuredContent: { ok: true, target: entry, delivered },
   };
 }
 
-async function handleConsumeBrowserTarget(args, { browserTargetState }) {
-  const afterSeq = Number.isInteger(args.afterSeq) ? args.afterSeq : 0;
-  const target = readFreshBrowserTarget(browserTargetState);
-  if (!target || target.seq <= afterSeq) {
-    return {
-      content: [{ type: 'text', text: '无待处理跳转目标' }],
-      structuredContent: { ok: true, hasTarget: false, target: null },
-    };
-  }
-  if (args.consume !== false && browserTargetState) {
-    browserTargetState.target = null;
-  }
+function buildBrowserTargetResult(target) {
   return {
     content: [{ type: 'text', text: `已读取跳转目标：${target.path || target.mode}` }],
     structuredContent: { ok: true, hasTarget: true, target },
   };
+}
+
+function buildEmptyBrowserTargetResult() {
+  return {
+    content: [{ type: 'text', text: '无待处理跳转目标' }],
+    structuredContent: { ok: true, hasTarget: false, target: null },
+  };
+}
+
+async function handleConsumeBrowserTarget(args, { browserTargetState, signal }) {
+  const afterSeq = Number.isInteger(args.afterSeq) ? args.afterSeq : 0;
+  const consume = args.consume !== false;
+  const rawWaitMs = Number(args.waitMs);
+  const waitMs = Number.isFinite(rawWaitMs) && rawWaitMs > 0
+    ? Math.min(MAX_BROWSER_TARGET_WAIT_MS, Math.trunc(rawWaitMs))
+    : 0;
+  const target = readFreshBrowserTarget(browserTargetState);
+  if (target && target.seq > afterSeq) {
+    if (consume && browserTargetState) {
+      browserTargetState.target = null;
+      notifyTargetDelivered(browserTargetState, target.seq);
+    }
+    if (waitMs > 0 && browserTargetState) {
+      browserTargetState.lastWaiterEndedAt = Date.now();
+    }
+    return buildBrowserTargetResult(target);
+  }
+  if (!browserTargetState || waitMs <= 0 || signal?.aborted) {
+    return buildEmptyBrowserTargetResult();
+  }
+  const waiters = getBrowserTargetWaiters(browserTargetState);
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const cleanup = () => {
+      waiters.delete(waiter);
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (signal && typeof signal.removeEventListener === 'function') {
+        signal.removeEventListener('abort', onAbort);
+      }
+    };
+    const waiter = {
+      afterSeq,
+      consume,
+      deliver(nextTarget) {
+        if (settled) return false;
+        settled = true;
+        cleanup();
+        browserTargetState.lastWaiterEndedAt = Date.now();
+        resolve(buildBrowserTargetResult(nextTarget));
+        return true;
+      },
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (waiters.size === 0) {
+        browserTargetState.lastWaiterEndedAt = 0;
+      }
+      resolve(buildEmptyBrowserTargetResult());
+    };
+    waiters.add(waiter);
+    timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      browserTargetState.lastWaiterEndedAt = Date.now();
+      resolve(buildEmptyBrowserTargetResult());
+    }, waitMs);
+    timer.unref?.();
+    if (signal && typeof signal.addEventListener === 'function') {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
 }
 
 const MAX_CONTEXT_RESOURCE_LINKS = 15;
@@ -1320,7 +1487,7 @@ export const BROWSER_TOOLS = [
     schema: {
       name: 'update_browser_prefs',
       title: '保存面板偏好',
-      description: '保存收藏路径、隐藏文件显示开关、排序方式、终端引擎与双击文件夹行为。',
+      description: '保存收藏路径、隐藏文件、排序、视图与双栏预览、终端/外部编辑器引擎、差异换行、目录分组、会话置顶及双击文件夹行为等偏好。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -1456,7 +1623,7 @@ export const BROWSER_TOOLS = [
     schema: {
       name: 'preview_file_content',
       title: '内置快速预览文件',
-      description: '读取图片缩略图、分段文本或文件属性，供 Quick Look 预览使用。',
+      description: '读取图片缩略图、分段文本（支持 head/tail 与手动编码）、结构化预览（CSV/JSON/SVG/LNK）、目录 Top-8 体积分布或文件属性，供 Quick Look 预览使用。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -1534,6 +1701,7 @@ export const BROWSER_TOOLS = [
         properties: {
           afterSeq: { type: 'integer' },
           consume: { type: 'boolean' },
+          waitMs: { type: 'integer' },
         },
       },
       _meta: { ui: { visibility: ['app'] } },

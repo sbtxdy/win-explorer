@@ -91,10 +91,6 @@ export function isImageExt(ext) {
   return IMAGE_MIME_MAP.has(String(ext || '').toLowerCase());
 }
 
-export function isShellThumbExt(ext) {
-  return SHELL_THUMB_EXTS.has(String(ext || '').toLowerCase());
-}
-
 export function getImageMimeType(ext) {
   return IMAGE_MIME_MAP.get(String(ext || '').toLowerCase()) || null;
 }

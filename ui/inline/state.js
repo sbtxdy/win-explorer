@@ -440,10 +440,6 @@ function getVisibleCheckedItems(visibleItems = null) {
   return list.filter((item) => state.checkedPaths.has(inlineItemKey(item)));
 }
 
-function getCheckedItems() {
-  return getVisibleCheckedItems();
-}
-
 function getFilteredItems() {
   const q = state.filterQuery.trim().toLowerCase();
   if (!q && !state.statusFilter) return state.items;

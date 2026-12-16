@@ -1432,16 +1432,21 @@ let browserConnectSeq = 0;
 let browserDisposed = false;
 const handleBrowserFocusCheck = () => {
   checkPendingBrowserTarget();
+  ensureBrowserTargetWatch();
 };
 const handleBrowserVisibilityCheck = () => {
   if (document.visibilityState === 'visible') {
     checkPendingBrowserTarget();
+    ensureBrowserTargetWatch();
+  } else {
+    stopBrowserTargetWatch();
   }
 };
 
 rpc.onTeardown(() => {
   browserDisposed = true;
   browserConnectSeq += 1;
+  stopBrowserTargetWatch();
   if (typeof cancelActiveSplitDrag === 'function') cancelActiveSplitDrag();
   clearQuickLookSyntaxHighlights();
   window.removeEventListener('keydown', handleGlobalKeydown);
@@ -1463,6 +1468,7 @@ async function connectBrowser() {
         if (state.mode === 'directory' && !state.editingPath) renderBreadcrumbs();
         if (!state.renamingPath) renderList();
       }
+      ensureBrowserTargetWatch();
     } else if (!state.receivedInitialResult && !state.receivedToolInput) {
       recovery.schedule(1200);
     }

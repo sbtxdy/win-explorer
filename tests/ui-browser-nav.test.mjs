@@ -1497,3 +1497,94 @@ test('browser guards pinnedConversationIds against in-flight pref saves, concurr
   await flush();
   assert.deepEqual(getHeaderOrder(), ['conv-older', 'conv-active', 'conv-oldest']);
 });
+
+test('browser panel watches consume_browser_target live while visible, navigates without focus, and pauses when hidden', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env);
+  await flush();
+
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: [
+        { name: 'old.txt', path: 'D:\\repo\\old.txt', isDirectory: false, size: 10, mtimeMs: 1000, ext: '.txt' },
+      ],
+      totalCount: 1,
+      truncated: false,
+    },
+    roots: [],
+  });
+  await flush();
+
+  // 1) Initial connected payload automatically starts a long-poll consume_browser_target watch.
+  const watchReq1 = env.posted.findLast((m) => m.params?.name === 'consume_browser_target');
+  assert.ok(watchReq1, 'browser panel must start live consume_browser_target watch once payload is ready');
+  assert.ok(watchReq1.params.arguments.waitMs > 0, 'live watch must pass waitMs > 0');
+
+  // 2) Replying with a target jumps and highlights immediately WITHOUT focus or visibilitychange.
+  reply(env, watchReq1.id, {
+    structuredContent: {
+      ok: true,
+      hasTarget: true,
+      target: { mode: 'directory', dirPath: 'D:\\repo\\sub', highlightPath: 'D:\\repo\\sub\\changed.js', seq: 7 },
+    },
+  });
+  await flush();
+
+  const listReq = env.posted.findLast((m) => m.params?.name === 'list_directory');
+  assert.ok(listReq, 'live target must trigger list_directory immediately');
+  assert.equal(listReq.params.arguments.path, 'D:\\repo\\sub');
+  assert.equal(listReq.params.arguments.query, '');
+  reply(env, listReq.id, {
+    structuredContent: {
+      mode: 'directory',
+      listing: {
+        currentPath: 'D:\\repo\\sub',
+        parentPath: 'D:\\repo',
+        breadcrumbs: [
+          { name: 'D:\\', path: 'D:\\' },
+          { name: 'repo', path: 'D:\\repo' },
+          { name: 'sub', path: 'D:\\repo\\sub' },
+        ],
+        entries: [
+          { name: 'changed.js', path: 'D:\\repo\\sub\\changed.js', isDirectory: false, size: 42, mtimeMs: 5000, ext: '.js' },
+        ],
+        totalCount: 1,
+        truncated: false,
+      },
+    },
+  });
+  await flush();
+
+  const selectedRow = el('list-container').querySelector('.file-row.selected');
+  assert.equal(selectedRow?.dataset?.path, 'D:\\repo\\sub\\changed.js');
+
+  // 3) Next watch loop uses updated afterSeq=7; hiding document stops further re-polling until visible again.
+  const watchReq2 = env.posted.findLast((m) => m.params?.name === 'consume_browser_target');
+  assert.ok(watchReq2 && watchReq2.id !== watchReq1.id);
+  assert.equal(watchReq2.params.arguments.afterSeq, 7);
+
+  env.sandbox.document.visibilityState = 'hidden';
+  env.emitDocumentEvent('visibilitychange', {});
+  const consumeCountBeforeHideReply = env.posted.filter((m) => m.params?.name === 'consume_browser_target').length;
+  reply(env, watchReq2.id, { structuredContent: { ok: true, hasTarget: false, target: null } });
+  await flush();
+  assert.equal(
+    env.posted.filter((m) => m.params?.name === 'consume_browser_target').length,
+    consumeCountBeforeHideReply,
+    'hidden browser panel must not schedule another long-poll'
+  );
+
+  // Becoming visible resumes both immediate check and live watch.
+  env.sandbox.document.visibilityState = 'visible';
+  env.emitDocumentEvent('visibilitychange', {});
+  await flush();
+  const watchReq3 = env.posted.findLast(
+    (m) => m.params?.name === 'consume_browser_target' && (m.params.arguments.waitMs || 0) > 0
+  );
+  assert.ok(watchReq3 && watchReq3.id !== watchReq2.id, 'becoming visible must resume live target watch');
+});

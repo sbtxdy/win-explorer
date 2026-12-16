@@ -102,6 +102,7 @@ function buildItemContextMenu({
     entries.push({
       label: '在文件浏览器中定位',
       icon: 'folder',
+      hint: '侧栏面板',
       action: () => actions.openInBrowser(item, rowEl),
     });
     entries.push({ type: 'sep' });

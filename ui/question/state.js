@@ -209,14 +209,41 @@ function showFileQlStatus(text, isError = false, options = undefined) {
   }
   const hasAriaNotify = typeof document.ariaNotify === 'function';
   elFileQlStatus.setAttribute('aria-live', hasAriaNotify ? 'off' : 'polite');
-  elFileQlStatus.textContent = text;
+  const actionList = Array.isArray(options?.actions)
+    ? options.actions.filter((a) => a && a.label && typeof a.onClick === 'function')
+    : (options?.actionLabel && typeof options?.onAction === 'function'
+        ? [{ label: options.actionLabel, onClick: options.onAction }]
+        : []);
+  if (actionList.length > 0) {
+    const textSpan = document.createElement('span');
+    textSpan.className = 'status-bar-text';
+    textSpan.textContent = text;
+    const actWrap = document.createElement('span');
+    actWrap.className = 'status-bar-actions';
+    for (const act of actionList) {
+      const actBtn = document.createElement('button');
+      actBtn.type = 'button';
+      actBtn.className = act.primary ? 'status-bar-action primary' : 'status-bar-action';
+      actBtn.textContent = act.label;
+      actBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        clearFileQlStatus();
+        act.onClick();
+      });
+      actWrap.appendChild(actBtn);
+    }
+    elFileQlStatus.replaceChildren(textSpan, actWrap);
+  } else {
+    elFileQlStatus.textContent = text;
+  }
   elFileQlStatus.title = text;
   elFileQlStatus.className = isError ? 'file-ql-status is-error' : 'file-ql-status';
   if (hasAriaNotify) announceAria(text, isError);
   clearTimeout(fileQlStatusTimer);
+  const defaultDuration = actionList.length > 0 ? 5000 : (isError ? 4500 : 3200);
   const duration = Number.isFinite(options?.duration) && options.duration > 0
     ? options.duration
-    : (isError ? 4500 : 3200);
+    : defaultDuration;
   fileQlStatusTimer = options?.persist ? null : setTimeout(clearFileQlStatus, duration);
 }
 

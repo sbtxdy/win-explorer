@@ -59,7 +59,7 @@ cd win-explorer
 npm run deploy:test
 ```
 
-`npm run deploy:test` 会自动执行：从 `ui/` 构建 `dist/*.html` → 运行完整自动化测试（含 Windows PowerShell Helper 实测）→ 在临时目录做 `doctor` 校验 → 原子切换或逐项替换至 `%USERPROFILE%\.gemini\config\plugins\win-explorer`（失败自动回滚）→ 若在 Antigravity 内置终端运行还会尝试触发 MCP 热刷新。
+`npm run deploy:test` 会自动执行：从 `ui/` 构建 `dist/*.html` → 运行完整自动化测试（含 Windows PowerShell Helper 实测）→ 在临时目录做 `doctor` 与 MCP 握手冒烟校验 → 原子切换或逐项替换至 `%USERPROFILE%\.gemini\config\plugins\win-explorer`（失败自动回滚）→ 若在 Antigravity 内置终端运行还会尝试触发 MCP 热刷新。
 
 安装完成后，在 Antigravity 插件管理中启用 **文件浏览器（`win-explorer`）**（或重启 Antigravity）即可生效。
 
@@ -77,7 +77,7 @@ npm run deploy:test
   - **Git 改动集成**：传 `git`（仓库或子目录路径）且不传 `paths`/`items` 时直接列出工作区改动（新增/修改/删除/重命名/未跟踪/冲突，备注区分「已暂存」「未暂存」「部分暂存」），可选 `gitBase`（如 `HEAD~3`、`main...HEAD`）对比提交范围，头部支持切换**最近 10 条 Git 提交记录**作为对比基准；自动展示 **Git 分支名、领先/落后提交与脏工作区元信息**；普通 `paths`/`items` 落在仓库内且未给 `status` 时自动补 git 状态。行尾显示 `+N −M` 增删行数，行内「差异」按钮、右键「查看 git 差异」或 `D` 键在卡片内展开红绿 diff（暂存/未暂存分段，单段上限 2000 行，**支持行内词级 Diff 高亮、点击差异行号复制带 `#L` 行号的精准路径、一键复制整段 Diff 或单个 Hunk、「引用差异」签发 `win-explorer://` `resource_link`，以及顶部一键展开/收起全部差异**），支持单文件/批量**暂存与取消暂存（`S`/`U` 快捷键或工具栏/右键菜单）**；默认开启自动换行并支持头部按钮或 `W` 键持久切换横向滚动，`Esc` 渐进收起差异/清除筛选；刷新会重读 git 列表并同步已展开的差异。只读调用 `git status/diff`（`GIT_OPTIONAL_LOCKS=0`，12s 超时），比较基准做格式校验防参数注入。
   - **图片缩略图与 Lightbox**：图片条目自动懒载缩略图，点击放大进入 Lightbox（支持高清预览、置顶定位、默认程序打开、复制完整路径与**复制图片像素（`PNG + DIB`）**）。
   - 自动去重（同路径同行号先去重再限 200 项）、计算公共祖先目录、超过 5 项默认折叠（展开后多状态自动显示带滑动下划线的状态筛选条，超 8 项开启 `Ctrl+F` 搜索过滤与空过滤一键重置），多目录列表支持顶部「分组」按钮或 `G` 键切换并**持久化按目录分组 / 树状折叠视图**（含整组三态勾选与组内 Git 增删行数汇总），支持行复选框、**三态全选**与键盘多选（`Space` / `Ctrl+A` / `Esc`），多选同目录支持 **`SHOpenFolderAndSelectItems` 一次性多选高亮定位**，单文件自动去除冗余「全部」文案，顶部一键「引用」「复制文件（多文件 `CF_HDROP`）」「复制路径（含行号）」「打开目录」和「刷新」，窄容器（`<=420px`）自动紧凑化避免抖动。
-  - 未标 `deleted` 但实际不存在的路径会在工具回执中附带缺失提醒；卡片内自动降级为「打开上级目录」；右键支持**「在文件浏览器中定位」（`set_browser_target`）**实现跨卡片联动。
+  - 未标 `deleted` 但实际不存在的路径会在工具回执中附带缺失提醒；卡片内自动降级为「打开上级目录」；右键支持**「在文件浏览器中定位」（`set_browser_target`）**实现跨卡片联动（浏览器面板已打开时通过长轮询即时跳转高亮，未打开时在状态栏提供打开指引与系统定位回退按钮）。
 - **自定义右键上下文菜单**：
   - 基于原生 **`popover="auto"` Top Layer 顶层弹出**，无需手动撑高或坐标裁切兜底；支持目录**面包屑导航右键菜单**（打开文件夹/终端/定位/复制路径/收藏/属性/新开对话）。
   - 顶部横向快捷栏：`定位`（Win32 `SHOpenFolderAndSelectItems` 弹窗高亮置顶）/ `预览`（侧栏 `fileView`；全局视图内置 Quick Look 预览；失效链接自动隐藏）/ `打开`（目录在资源管理器打开；文件调用 `ShellExecuteW`，未关联自动弹「打开方式」）/ `终端`（支持偏好指定 Windows Terminal 新标签/新窗口、PowerShell 7、Git Bash、Windows PowerShell）；文件浏览器目录项另带 `进入` 快捷项
@@ -105,7 +105,9 @@ npm run deploy:test
 - **Win32 Shell API 按需启停引擎**：
   - 主 `-STA` PowerShell Helper 仅在调用文件卡片/浏览器或系统 Shell 操作时按需懒启动（空闲 180 秒自动退出），JS 侧串行队列防超时误杀、区分崩溃重建（`recycle`）与彻底关闭（`dispose`），采用**单行 ASCII JSON 通信协议**（非 ASCII 字符 `\uXXXX` 转义）及**按需启停的独立 `-MTA` 缩略图/OCR Worker（空闲 60 秒自动退出）**，COM 对象全量显式释放；回收站操作基于原生 `IFileOperation` 静默无弹窗且绝不静默永久删除。
 
-## 快捷键（文件浏览器面板）
+## 快捷键
+
+### 文件浏览器面板
 
 - `↑` / `↓`（网格视图另支持 `←` / `→`）：选择文件（按住 `Shift` 连续多选）
 - `Ctrl + A` / `Esc`：全选 / 依次关闭设置抽屉、取消多选或清空搜索词
@@ -115,7 +117,6 @@ npm run deploy:test
 - `Delete`：将选中项安全移入 Windows 回收站（目录视图）
 - `Ctrl + X` / `Ctrl + V`：剪切选中文件/文件夹（目录视图） / 粘贴剪贴板文件到当前目录或将剪贴板图片保存为 `pasted-YYYYMMDD-HHMMSS.png`
 - `Ctrl + C` / `Ctrl + Shift + C`：复制选中项完整路径（支持多选） / 复制选中文件本体到剪贴板（`CF_HDROP`，可直接 `Ctrl+V` 发送）
-- `S` / `U`（内嵌文件卡片）：对当前选中项执行 Git 暂存（`git add`）或取消暂存（`unstage`）
 - `Shift + F10` / 右键：打开快捷菜单
 - `Ctrl + F`：焦点在文件列表时聚焦搜索框；焦点在 Quick Look 弹窗或右侧预览窗格时聚焦文本页内查找（放行 `Ctrl + Shift + F`，不抢占全局搜索）
 - `Ctrl + L`：编辑并跳转路径（支持双引号、`file://` URI、`~/`、Git Bash `/d/...` 与 WSL2 路径，支持直接输入文件路径并高亮定位）
@@ -123,6 +124,21 @@ npm run deploy:test
 - `Alt + ↑`：返回上级目录（焦点位于预览窗格内时切换预览上一项）
 - `←` / `→`（聚焦分栏分隔条时）：以 20px 步长调整右侧预览窗格宽度
 - `F5`：强制刷新当前列表与盘符
+
+### 消息流内嵌文件卡片
+
+- `↑` / `↓` / `Space` / `Ctrl + A`：切换选中行 / 勾选或取消勾选 / 全选可见项
+- `Enter` / `Shift + F10`：定位或打开当前选中项 / 打开右键快捷菜单
+- `D` / `W`：展开或收起当前选中项 Git 差异 / 持久切换差异自动换行与横向滚动
+- `S` / `U`：对当前选中项执行 Git 暂存（`git add`）或取消暂存（`unstage`）
+- `G`：持久切换按目录分组视图（多目录列表）
+- `Ctrl + C` / `Ctrl + F` / `Esc` / `F5`：复制选中或已勾选项路径（含行号） / 聚焦筛选框 / 依次取消勾选、收起差异或清除筛选 / 刷新列表
+
+### 交互式提问卡片
+
+- `1`–`9`：聚焦选择题时快速选中或切换对应选项
+- `Ctrl + V`：粘贴剪贴板文件（`CF_HDROP`）、本地路径文本或截图为附件
+- `←` / `→`（图片 Lightbox 内）：多图前后翻页
 
 ---
 
@@ -133,15 +149,21 @@ npm run deploy:test
 ```text
 server/   MCP stdio 入口与路径、存储、预览、Git、Shell 等服务模块；tools/ 下按功能拆分 MCP 工具
 ui/       三张卡片的源码：shared/ 为公共代码，inline/、question/、browser/ 各自包含模板、样式与脚本
+rules/    宿主侧模型调用规范（AGENTS.md）
 skills/   插件快捷命令 Skill（changes/、explore/）
 scripts/  构建、测试、浏览器冒烟、体检、同步检查与部署脚本
 tests/    零依赖 node:test 测试套件
+docs/     README 深浅色预览截图
+assets/   插件图标资源（logo.svg）
 dist/     npm run build 生成的单文件卡片，不纳入 git
 ```
 
 ```bash
 npm run build                         # 从 ui/ 生成 dist/*.html
 npm run build:watch                   # 监听 ui/ 变更自动重建并同步已安装插件的 dist/
+npm run check:ui                      # 校验版本号同步、UI 静态契约与 dist/ 一致性
+npm run check:sync                    # 检查工作区与本机已安装插件目录的文件哈希同步状态
+npm run doctor                        # 运行完整体检（构建、规则/Schema/Skill 对齐、零依赖、链接、PS 语法与同步检查）
 npm run test:fast -- ui-question      # 按文件名快速跑相关测试
 node scripts/run-tests.mjs --grep 关键词 # 按测试名过滤运行
 npm test                              # 完整测试（含 Windows PowerShell Helper 实测）
@@ -151,12 +173,14 @@ npm run deploy:ui                     # 仅更新构建后的 UI 到已安装插
 npm run deploy:test                   # 构建、测试、校验临时副本后安装到本机并请求热刷新
 ```
 
-### 调试热加载环境变量
+### 调试与常用环境变量
 
 - `WIN_EXPLORER_APP_HTML`：覆盖 `dist/app.html` 读取路径
 - `WIN_EXPLORER_INLINE_HTML`：覆盖 `dist/inline.html` 读取路径
 - `WIN_EXPLORER_QUESTION_HTML`：覆盖 `dist/question.html` 读取路径
 - `ANTIGRAVITY_APP_DATA_DIR`：覆盖默认 `~/.gemini/antigravity` 数据目录
+- `WIN_EXPLORER_BROWSER`：为 `npm run smoke` 指定 Chromium / Edge 可执行文件路径
+- `ANTIGRAVITY_CSRF_TOKEN` / `ANTIGRAVITY_LS_ADDRESS`：`deploy` 触发 Antigravity MCP 热刷新使用（宿主终端自动注入）
 
 ---
 

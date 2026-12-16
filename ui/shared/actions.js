@@ -624,12 +624,38 @@ function createStatusNotifier(
     });
   }
 
-  function showStatus(text, isError = false, { persist = false, actionLabel = '', onAction = null, duration = null } = {}) {
+  function showStatus(
+    text,
+    isError = false,
+    { persist = false, actionLabel = '', onAction = null, actions = null, duration = null } = {}
+  ) {
     hideSeq += 1;
     clearTimeout(hideTimer);
     hideTimer = null;
     statusEl.inert = false;
-    if (actionLabel && typeof onAction === 'function') {
+    const actionList = Array.isArray(actions)
+      ? actions.filter((a) => a && a.label && typeof a.onClick === 'function')
+      : [];
+    if (actionList.length > 0) {
+      const textSpan = document.createElement('span');
+      textSpan.className = 'status-bar-text';
+      textSpan.textContent = text;
+      const actWrap = document.createElement('span');
+      actWrap.className = 'status-bar-actions';
+      for (const act of actionList) {
+        const actBtn = document.createElement('button');
+        actBtn.type = 'button';
+        actBtn.className = act.primary ? 'status-bar-action primary' : 'status-bar-action';
+        actBtn.textContent = act.label;
+        actBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          clearNow();
+          act.onClick();
+        });
+        actWrap.appendChild(actBtn);
+      }
+      statusEl.replaceChildren(textSpan, actWrap);
+    } else if (actionLabel && typeof onAction === 'function') {
       const textSpan = document.createElement('span');
       textSpan.className = 'status-bar-text';
       textSpan.textContent = text;
@@ -657,7 +683,7 @@ function createStatusNotifier(
     timer = null;
     activePersist = Boolean(persist);
     if (!activePersist) {
-      const hasAction = Boolean(actionLabel && typeof onAction === 'function');
+      const hasAction = actionList.length > 0 || Boolean(actionLabel && typeof onAction === 'function');
       const fallbackMs = hasAction ? actionDurationMs : isError ? errorDurationMs : durationMs;
       const waitMs = Number.isFinite(duration) && duration > 0 ? duration : fallbackMs;
       remainingMs = waitMs;
@@ -843,28 +869,77 @@ function createActions({ rpc, notify }) {
     );
   }
 
+  function summonBrowserPanel(targetPath, rowEl) {
+    if (!targetPath) return Promise.resolve(false);
+    const caps = rpc && typeof rpc.getHostCapabilities === 'function' ? rpc.getHostCapabilities() : null;
+    if (!caps || !caps.message) {
+      notify('当前视图不支持唤起面板，请点击右侧「+ → 文件浏览器」打开', true);
+      return Promise.resolve(false);
+    }
+    const key = `summonBrowser:${normalizeUiPath(targetPath).toLowerCase()}`;
+    const name = getBaseName(targetPath) || targetPath;
+    return runTrackedAction(key, '正在唤起文件浏览器面板…', async (emit) => {
+      try {
+        const setRes = await rpc.callServerTool('set_browser_target', { path: targetPath, mode: 'directory' });
+        if (setRes?.structuredContent?.delivered) {
+          emit(`已在文件浏览器中定位：${name}`);
+          flashRow(rowEl);
+          return true;
+        }
+        const msgRes = await rpc.sendRequest('ui/message', {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: `请调用 open_explorer_browser 打开文件浏览器并定位到：${targetPath}`,
+            },
+          ],
+        });
+        if (msgRes && msgRes.isError) {
+          emit('唤起文件浏览器失败：宿主拒绝发送消息', true);
+          return false;
+        }
+        emit(`已请求助手打开文件浏览器：${name}`);
+        flashRow(rowEl);
+        return true;
+      } catch (err) {
+        emit(`唤起文件浏览器失败：${err.message}`, true);
+        return false;
+      }
+    }, false);
+  }
+
   function openInBrowser(itemOrPath, rowEl) {
     const targetPath = typeof itemOrPath === 'string' ? itemOrPath : itemOrPath?.path;
     if (!targetPath) return Promise.resolve(false);
     const key = `openInBrowser:${normalizeUiPath(targetPath).toLowerCase()}`;
     return runTrackedAction(key, '正在定位到文件浏览器…', async (emit) => {
       try {
-        await rpc.callServerTool('set_browser_target', { path: targetPath, mode: 'directory' });
-        let toggled = false;
-        try {
-          const auxRes = await rpc.sendRequest('com.google.antigravity/toggle-aux-pane', {
-            tabType: 'pluginView',
-            pluginId: 'win-explorer',
-          });
-          toggled = Boolean(auxRes && !auxRes.isError);
-        } catch {
-          toggled = false;
-        }
+        const res = await rpc.callServerTool('set_browser_target', { path: targetPath, mode: 'directory' });
+        const delivered = Boolean(res?.structuredContent?.delivered);
         const name = getBaseName(targetPath) || targetPath;
+        if (delivered) {
+          emit(`已在文件浏览器中定位：${name}`);
+          flashRow(rowEl);
+          return true;
+        }
+        const caps = rpc && typeof rpc.getHostCapabilities === 'function' ? rpc.getHostCapabilities() : null;
+        const statusActions = [];
+        if (caps && caps.message) {
+          statusActions.push({
+            label: '唤起面板',
+            primary: true,
+            onClick: () => summonBrowserPanel(targetPath, rowEl),
+          });
+        }
+        statusActions.push({
+          label: '资源管理器定位',
+          onClick: () => reveal(targetPath, rowEl),
+        });
         emit(
-          toggled
-            ? `已在文件浏览器中定位：${name}`
-            : `已设文件浏览器定位目标：${name}（如面板未打开，可点击侧栏工具图标查看）`
+          `已设文件浏览器定位目标：${name}（面板未打开，可点右侧「+ → 文件浏览器」打开）`,
+          false,
+          { actions: statusActions, duration: 8000 }
         );
         flashRow(rowEl);
         return true;

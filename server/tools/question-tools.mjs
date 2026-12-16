@@ -714,7 +714,7 @@ export const QUESTION_TOOLS = [
     schema: {
       name: 'get_question_state',
       title: '读取提问卡片作答状态',
-      description: '供提问卡片前端查询已提交的只读回执状态。',
+      description: '供提问卡片前端查询已提交回执与未提交草稿状态。',
       inputSchema: {
         type: 'object',
         properties: { cardId: { type: 'string' }, cardInput: { type: 'object' } },

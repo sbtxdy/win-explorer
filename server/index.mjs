@@ -144,7 +144,7 @@ const RESOURCE_CATALOG = [
   {
     uri: APP_URI,
     name: '文件浏览器界面',
-    description: 'Antigravity 侧边栏文件浏览器，双击文件定位显示、右键菜单快捷操作与侧栏预览',
+    description: 'Antigravity 侧边栏/全局文件浏览器，支持盘符/WSL2 浏览、宽屏双栏预览、缩略图网格、Quick Look 与 IFileOperation 文件管理',
     mimeType: APP_MIME_TYPE,
     envVar: 'WIN_EXPLORER_APP_HTML',
     distFile: 'app.html',
@@ -153,7 +153,7 @@ const RESOURCE_CATALOG = [
   {
     uri: INLINE_URI,
     name: '消息内嵌文件卡片',
-    description: '在对话消息流中直接展示文件列表，双击定位、右键菜单操作与侧栏预览',
+    description: '在对话消息流中直接展示文件与 Git 改动列表，支持行内 Diff/暂存、目录分组、双击定位、右键菜单与批量复制',
     mimeType: APP_MIME_TYPE,
     envVar: 'WIN_EXPLORER_INLINE_HTML',
     distFile: 'inline.html',

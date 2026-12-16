@@ -1,4 +1,4 @@
-# Persistent STA/MTA helper for Win32 Shell, thumbnail, and fast directory operations.
+# On-demand idle-recycled STA/MTA helper for Win32 Shell, thumbnail, and fast directory operations.
 # Pure ASCII source so Windows PowerShell 5.1 parses it identically under any locale.
 # Protocol: one single-line ASCII-escaped JSON request per stdin line -> one single-line ASCII-escaped JSON response per stdout line.
 
@@ -1420,7 +1420,7 @@ public static class WinExplorerNative {
         }
         // ERROR_NO_ASSOCIATION (1155), SE_ERR_NOASSOC (31), or SE_ERR_ASSOCINCOMPLETE (27):
         // launch Windows "Open With" dialog on a dedicated background STA thread so the
-        // persistent STA worker never blocks or hits the 10s helper timeout while the dialog is open.
+        // STA worker never blocks or hits the 10s helper timeout while the dialog is open.
         if (win32Error == 1155 || rc == 31 || rc == 27) {
             AllowSetForegroundWindow(ASFW_ANY);
             string openAsTarget = shellPath;

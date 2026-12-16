@@ -316,7 +316,7 @@ export const SHELL_TOOLS = [
     schema: {
       name: 'open_terminal',
       title: '在指定目录打开终端',
-      description: '在指定目录打开终端（优先 Windows Terminal，回退 PowerShell）。',
+      description: '在指定目录打开终端（支持偏好配置 Windows Terminal / PowerShell 7 / Git Bash / Windows PowerShell）。',
       inputSchema: {
         type: 'object',
         properties: { path: { type: 'string' } },

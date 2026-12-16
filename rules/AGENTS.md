@@ -7,4 +7,4 @@
 
 懒加载（`win-explorer_explorer`，`call_mcp_tool`）：
 - `open_explorer_browser`: `{ path?: string, mode?: "directory"|"artifacts" }`
-- `reveal_in_explorer`: `{ path: string }`
+- `reveal_in_explorer`: `{ path: string, paths?: string[] }`

@@ -1847,6 +1847,10 @@
 .file-ql-status {
   flex: 1 1 180px;
   min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
   font-size: var(--fs-caption);
   letter-spacing: var(--ls-caption);
   line-height: var(--lh-caption);

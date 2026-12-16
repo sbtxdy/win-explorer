@@ -70,22 +70,6 @@ function mountZoomableImage(
   return { wrap, img, controller };
 }
 
-function appendCodePreview(container, text, { truncNote = '' } = {}) {
-  if (truncNote) {
-    const note = document.createElement('div');
-    note.className = 'ql-trunc-note';
-    note.textContent = truncNote;
-    container.appendChild(note);
-  }
-  const pre = document.createElement('pre');
-  pre.className = 'ql-code';
-  const code = document.createElement('code');
-  code.textContent = String(text);
-  pre.appendChild(code);
-  container.appendChild(pre);
-  return pre;
-}
-
 function runQuickLookToolCall(item, seq, toolName, args, { onSuccess, errorPrefix, onStale, onRetry } = {}) {
   return rpc.callServerTool(toolName, args)
     .then((res) => {

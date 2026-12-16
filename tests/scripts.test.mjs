@@ -17,6 +17,7 @@ import { activateStage, deployPlugin, smokeTestStagedServer } from '../scripts/d
 import {
   checkConfigAndRulesConsistency,
   checkMarkdownLinks,
+  checkSkillsConsistency,
   checkZeroExternalDependencies,
   findDynamicImportSpecs,
   runDoctor,
@@ -278,7 +279,11 @@ test('validateUiSourceCoverage, rules lazy-tool signatures, and checkMarkdownLin
   validateUiSourceCoverage();
   const realLinks = checkMarkdownLinks();
   assert.deepEqual(realLinks.issues, []);
-  assert.equal(realLinks.scannedFiles, 3);
+  assert.equal(realLinks.scannedFiles, 5);
+
+  const realSkills = checkSkillsConsistency();
+  assert.deepEqual(realSkills.issues, []);
+  assert.equal(realSkills.scannedFiles, 2);
 
   const tmpRoot = useTempDir(t, 'win-explorer-guards-');
   fs.mkdirSync(path.join(tmpRoot, 'ui', 'shared'), { recursive: true });
@@ -305,11 +310,25 @@ test('validateUiSourceCoverage, rules lazy-tool signatures, and checkMarkdownLin
     '# 标题\n\n[ok](#标题) [bad-anchor](#不存在) [bad-file](./missing.md)\n<img src="./missing.png" />\n',
     'utf8'
   );
-  const badLinks = checkMarkdownLinks({ rootDir: tmpRoot, files: ['README.md'] });
+  fs.mkdirSync(path.join(tmpRoot, 'skills', 'demo'), { recursive: true });
+  fs.writeFileSync(
+    path.join(tmpRoot, 'skills', 'demo', 'SKILL.md'),
+    '---\nname: wrong-name\ndescription: Demo skill\n---\n\nSee [broken](./nope.md) and call `trash_entries` or `ghost_tool` or ToolName: "list_directory".\n',
+    'utf8'
+  );
+  const badLinks = checkMarkdownLinks({ rootDir: tmpRoot });
   assert.ok(badLinks.issues.some((msg) => msg.includes('#不存在')));
   assert.ok(badLinks.issues.some((msg) => msg.includes('./missing.md')));
   assert.ok(badLinks.issues.some((msg) => msg.includes('./missing.png')));
+  assert.ok(badLinks.issues.some((msg) => msg.includes('skills/demo/SKILL.md') && msg.includes('./nope.md')));
   assert.equal(badLinks.issues.some((msg) => msg.includes('#标题')), false);
+
+  const badSkills = checkSkillsConsistency({ rootDir: tmpRoot });
+  assert.equal(badSkills.scannedFiles, 1);
+  assert.ok(badSkills.issues.some((msg) => msg.includes('wrong-name') && msg.includes('demo')));
+  assert.ok(badSkills.issues.some((msg) => msg.includes('trash_entries') && msg.includes('app-only')));
+  assert.ok(badSkills.issues.some((msg) => msg.includes('ghost_tool') && msg.includes('unknown')));
+  assert.ok(badSkills.issues.some((msg) => msg.includes('list_directory') && msg.includes('app-only')));
 });
 
 test('activateStage preserves NTFS case-only renames in locked dirs and diffRuntimeSync reports case drift as modified instead of missing+extra', (t) => {
