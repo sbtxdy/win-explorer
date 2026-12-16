@@ -15,6 +15,7 @@ const {
   pulseCount,
   flashButtonCopied,
   announceAria,
+  humanizeErrorMessage,
   isFocusLost,
   focusIfAvailable,
   setEmptyMessage,
@@ -68,6 +69,8 @@ const state = {
   gitCommits: [],
   gitCommitsLoadedFor: null,
   gitCommitsLoading: false,
+  gitCommitsError: false,
+  gitBaseSwitching: false,
   stagingBusy: false,
   diffs: new Map(),
   diffWrap: true,
@@ -88,11 +91,14 @@ const elBtnStageSelected = document.getElementById('btn-stage-selected');
 const elBtnUnstageSelected = document.getElementById('btn-unstage-selected');
 const elBtnAttachAll = document.getElementById('btn-attach-all');
 const elBtnChatSelected = document.getElementById('btn-chat-selected');
+const elBtnRevealSelected = document.getElementById('btn-reveal-selected');
 const elBtnCopyFiles = document.getElementById('btn-copy-files');
 const elBtnCopyAll = document.getElementById('btn-copy-all');
 const elBtnToggleAllDiffs = document.getElementById('btn-toggle-all-diffs');
 const elBtnGroupDir = document.getElementById('btn-group-dir');
 const elBtnDir = document.getElementById('btn-open-dir');
+const elBtnMoreActions = document.getElementById('btn-more-actions');
+const elMoreMenu = document.getElementById('inline-more-menu');
 const elBtnRefresh = document.getElementById('btn-refresh');
 const elStatusFilters = document.getElementById('status-filters');
 const elFilterBar = document.getElementById('filter-bar');
@@ -121,12 +127,21 @@ const inlineThumbInFlight = new Map();
 let inlineThumbObserver = null;
 let inlineThumbGen = 0;
 let inlineLbReqSeq = 0;
+let inlineLbCloseSeq = 0;
 let inlineLbStatusTimer = null;
+let inlineLbReturnFocusEl = null;
 
 const SAFE_SVG_DATA_URL_RE = /^data:image\/svg\+xml;base64,[a-z0-9+/=\s]+$/i;
 let refreshGeneration = 0;
 let gitBaseSwitchSeq = 0;
-let pendingGitBaseRollback = null;
+let pendingGitBase = null;
+let gitCommitsReqSeq = 0;
+let gitCommitsPreloadSeq = 0;
+let gitCommitsIdleId = null;
+let moreMenuOpen = false;
+let moreMenuCloseSeq = 0;
+let moreMenuExpandedHeight = false;
+let moreMenuOutsideClickBound = false;
 const refreshSpinner = createDelayedSpinner(elBtnRefresh, { delayMs: 160 });
 let lastCheckedCount = 0;
 let lastFilteredCount = null;
@@ -152,15 +167,17 @@ const rpc = window.WinExplorerRpc.createBridge({
   onToolResult: (params) => {
     const errMsg = window.WinExplorerRpc.getToolResultError(params);
     if (errMsg) {
+      inlineLoadSeq += 1;
       state.receivedInitial = true;
       recovery.cancel();
       state.hasPayload = false;
       state.initialPayloadSignature = null;
-      showInlineErrorState(`加载失败：${errMsg}`);
+      showInlineErrorState(`加载失败：${humanizeErrorMessage(errMsg)}`);
       return;
     }
     const sc = params && params.structuredContent;
     if (!sc || typeof sc !== 'object') return;
+    inlineLoadSeq += 1;
     state.receivedInitial = true;
     recovery.cancel();
     const signature = getInlinePayloadSignature(sc);
@@ -196,10 +213,11 @@ function showInlineErrorState(message, onRetry = retryInlineLoad) {
   reportSize();
 }
 
-async function fetchInitialInlinePayload(isCurrent) {
+async function fetchInitialInlinePayload(isCurrent, { allowAfterInitial = false } = {}) {
+  if (!isCurrent() || (!allowAfterInitial && state.receivedInitial)) return;
   try {
     const res = await rpc.callServerTool('show_files_inline', state.lastToolInputArgs || {});
-    if (!isCurrent()) return;
+    if (!isCurrent() || (!allowAfterInitial && state.receivedInitial)) return;
     const sc = res && res.structuredContent;
     if (sc && typeof sc === 'object') {
       state.receivedInitial = true;
@@ -208,8 +226,12 @@ async function fetchInitialInlinePayload(isCurrent) {
       showInlineErrorState('加载失败：未返回文件列表');
     }
   } catch (err) {
-    if (!isCurrent()) return;
-    showInlineErrorState(`加载失败：${err.message}`);
+    if (!isCurrent() || (!allowAfterInitial && state.receivedInitial)) return;
+    showInlineErrorState(`加载失败：${humanizeErrorMessage(err)}`);
+  } finally {
+    if (isCurrent() && isFocusLost()) {
+      focusIfAvailable(elList);
+    }
   }
 }
 
@@ -218,8 +240,9 @@ function retryInlineLoad() {
   const seq = ++inlineLoadSeq;
   recovery.cancel();
   setEmptyMessage(elList, '正在重新加载…', 'empty');
+  if (isFocusLost()) focusIfAvailable(elList);
   reportSize();
-  fetchInitialInlinePayload(() => !state.disposed && seq === inlineLoadSeq);
+  fetchInitialInlinePayload(() => !state.disposed && seq === inlineLoadSeq, { allowAfterInitial: true });
 }
 
 const recovery = rpc.createBootstrapRecovery(async (isCurrent) => {
@@ -282,15 +305,270 @@ const actions = window.WinExplorerActions.createActions({
   notify: notifyActionStatus,
 });
 
+function resetMenuHeightIfIdle() {
+  if (ctxMenu.isOpen() || moreMenuOpen || (elInlineLightbox && elInlineLightbox.open)) return;
+  sizeReporter.resetMenuHeight();
+}
+
 const ctxMenu = window.WinExplorerMenu.createContextMenu({
   menuEl: elCtxMenu,
   scrollContainer: elList,
   rowSelector: '.row',
   getMaxHeight: sizeReporter.getMaxHeight,
   onExpandHeight: sizeReporter.expandForMenu,
-  onClose: sizeReporter.resetMenuHeight,
+  onClose: resetMenuHeightIfIdle,
   onTeardown: rpc.onTeardown,
 });
+
+if (elMoreMenu) {
+  elMoreMenu.inert = true;
+  if (typeof elMoreMenu.setAttribute === 'function') {
+    elMoreMenu.setAttribute('aria-hidden', 'true');
+  }
+}
+
+function isMoreMenuOpen() {
+  return moreMenuOpen;
+}
+
+function getVisibleMoreMenuItems() {
+  if (!elMoreMenu || typeof elMoreMenu.querySelectorAll !== 'function') return [];
+  return Array.from(elMoreMenu.querySelectorAll('.more-menu-item')).filter(
+    (btn) => btn.style.display !== 'none' && !btn.disabled
+  );
+}
+
+function supportsMoreMenuAnchorPositioning() {
+  return Boolean(
+    typeof CSS !== 'undefined' &&
+    typeof CSS.supports === 'function' &&
+    CSS.supports('position-area: block-end')
+  );
+}
+
+function isMoreMenuPopoverOpen() {
+  return Boolean(elMoreMenu && typeof elMoreMenu.matches === 'function' && elMoreMenu.matches(':popover-open'));
+}
+
+function handleMoreMenuOutsideClick(e) {
+  if (!moreMenuOpen || !elMoreMenu) return;
+  const t = e && e.target;
+  if (t && (elMoreMenu.contains(t) || (elBtnMoreActions && elBtnMoreActions.contains(t)))) return;
+  closeMoreMenu({ restoreFocus: false });
+}
+
+function handleMoreMenuWindowBlur() {
+  if (moreMenuOpen) closeMoreMenu({ restoreFocus: false });
+}
+
+function unbindMoreMenuDismissListeners() {
+  if (!moreMenuOutsideClickBound) return;
+  moreMenuOutsideClickBound = false;
+  document.removeEventListener('click', handleMoreMenuOutsideClick, true);
+  window.removeEventListener('blur', handleMoreMenuWindowBlur);
+}
+
+function bindMoreMenuDismissListeners() {
+  if (moreMenuOutsideClickBound) return;
+  moreMenuOutsideClickBound = true;
+  document.addEventListener('click', handleMoreMenuOutsideClick, true);
+  window.addEventListener('blur', handleMoreMenuWindowBlur);
+}
+
+function closeMoreMenu({ restoreFocus = false, immediate = false } = {}) {
+  unbindMoreMenuDismissListeners();
+  if (!elMoreMenu) {
+    moreMenuOpen = false;
+    return;
+  }
+  const wasOpen = moreMenuOpen;
+  const active = document.activeElement;
+  const focusWasInside = Boolean(
+    active && (active === elMoreMenu || (typeof elMoreMenu.contains === 'function' && elMoreMenu.contains(active)))
+  );
+  moreMenuOpen = false;
+  const seq = ++moreMenuCloseSeq;
+  elMoreMenu.inert = true;
+  elMoreMenu.setAttribute('aria-hidden', 'true');
+  elMoreMenu.classList.remove('open');
+  if (elBtnMoreActions) elBtnMoreActions.setAttribute('aria-expanded', 'false');
+  if (typeof elMoreMenu.hidePopover === 'function') {
+    try {
+      if (typeof elMoreMenu.matches !== 'function' || elMoreMenu.matches(':popover-open')) {
+        elMoreMenu.hidePopover();
+      }
+    } catch {
+      // Ignore already-closed or unsupported popover errors.
+    }
+  }
+  if (restoreFocus || (wasOpen && focusWasInside)) {
+    focusIfAvailable(elBtnMoreActions) || (isFocusLost() && focusIfAvailable(elList));
+  }
+  if (!wasOpen && !moreMenuExpandedHeight) return;
+  const finalizeReset = () => {
+    if (state.disposed || moreMenuOpen || seq !== moreMenuCloseSeq) return;
+    elMoreMenu.style.left = '';
+    elMoreMenu.style.top = '';
+    elMoreMenu.style.maxHeight = '';
+    if (moreMenuExpandedHeight) {
+      moreMenuExpandedHeight = false;
+      resetMenuHeightIfIdle();
+    }
+  };
+  const anims =
+    !immediate && typeof elMoreMenu.getAnimations === 'function'
+      ? elMoreMenu.getAnimations().filter((a) => a && a.playState !== 'finished')
+      : [];
+  if (anims.length > 0) {
+    const fallbackMs = (window.WinExplorerMotion?.MOTION_DURATIONS?.exitFast || 115) + 60;
+    Promise.race([
+      Promise.allSettled(anims.map((a) => a.finished)),
+      new Promise((r) => setTimeout(r, fallbackMs)),
+    ]).then(finalizeReset);
+  } else {
+    finalizeReset();
+  }
+}
+
+function openMoreMenu({ focusFirst = false } = {}) {
+  if (state.disposed || !elMoreMenu || !elBtnMoreActions) return false;
+  const items = getVisibleMoreMenuItems();
+  if (!items.length) return false;
+  ctxMenu.close();
+  moreMenuCloseSeq += 1;
+  moreMenuOpen = true;
+  elMoreMenu.inert = false;
+  elMoreMenu.setAttribute('aria-hidden', 'false');
+  elBtnMoreActions.setAttribute('aria-expanded', 'true');
+
+  const viewW = document.documentElement.clientWidth || window.innerWidth || 400;
+  const initialViewH = window.innerHeight || document.documentElement.clientHeight || 300;
+  let viewH = initialViewH;
+  const triggerRect = typeof elBtnMoreActions.getBoundingClientRect === 'function'
+    ? elBtnMoreActions.getBoundingClientRect()
+    : { left: 0, right: viewW, top: 0, bottom: 44, width: 64, height: 28 };
+  const estimatedH = items.length * 32 + 12;
+  const menuRect = typeof elMoreMenu.getBoundingClientRect === 'function'
+    ? elMoreMenu.getBoundingClientRect()
+    : { width: 184, height: estimatedH };
+  const menuW = Math.ceil(Math.max(elMoreMenu.offsetWidth || 0, Math.min(260, menuRect.width || 184))) || 184;
+  const naturalH = Math.ceil(Math.max(elMoreMenu.offsetHeight || 0, estimatedH));
+  const triggerBottom =
+    Number.isFinite(triggerRect.bottom) && triggerRect.bottom > 0 && triggerRect.bottom < initialViewH
+      ? triggerRect.bottom
+      : 44;
+
+  const neededH = Math.ceil(triggerBottom + naturalH + 12);
+  if (viewH < neededH) {
+    const cap = sizeReporter.getMaxHeight();
+    const targetH = Math.min(cap, neededH);
+    if (targetH > viewH) {
+      const expanded = sizeReporter.expandForMenu(targetH);
+      if (typeof expanded === 'number' && expanded > viewH) {
+        viewH = expanded;
+        moreMenuExpandedHeight = true;
+      }
+    }
+  }
+
+  if (supportsMoreMenuAnchorPositioning()) {
+    elMoreMenu.style.left = '';
+    elMoreMenu.style.top = '';
+    elMoreMenu.style.maxHeight = '';
+  } else {
+    const maxMenuH = Math.max(60, viewH - 12);
+    const menuH = Math.min(naturalH, maxMenuH);
+    const rightEdge = Number.isFinite(triggerRect.right) && triggerRect.right > 0 ? triggerRect.right : viewW - 8;
+    const left = Math.max(6, Math.min(rightEdge - menuW, viewW - menuW - 8));
+    let top = Math.max(6, triggerBottom + 4);
+    if (top + menuH + 6 > viewH) {
+      const aboveTop = (Number.isFinite(triggerRect.top) ? triggerRect.top : triggerBottom) - menuH - 4;
+      top = aboveTop >= 6 ? aboveTop : Math.max(6, viewH - menuH - 6);
+    }
+    elMoreMenu.style.left = `${Math.round(left)}px`;
+    elMoreMenu.style.top = `${Math.round(top)}px`;
+    elMoreMenu.style.maxHeight = `${Math.max(80, Math.min(maxMenuH, naturalH))}px`;
+  }
+
+  elMoreMenu.classList.add('open');
+  if (typeof elMoreMenu.showPopover === 'function') {
+    try {
+      if (!isMoreMenuPopoverOpen()) elMoreMenu.showPopover();
+    } catch {
+      // Fall back to .inline-more-menu.open class when Popover API is unavailable.
+    }
+  }
+  bindMoreMenuDismissListeners();
+  if (focusFirst && items[0]) {
+    focusIfAvailable(items[0]) || focusIfAvailable(elMoreMenu);
+  } else {
+    focusIfAvailable(elMoreMenu);
+  }
+  return true;
+}
+
+function toggleMoreMenu(options = {}) {
+  if (moreMenuOpen) {
+    closeMoreMenu({ restoreFocus: true });
+    return false;
+  }
+  return openMoreMenu(options);
+}
+
+function handleMoreMenuKeydown(e) {
+  if (!moreMenuOpen) return false;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    closeMoreMenu({ restoreFocus: true });
+    return true;
+  }
+  if (e.key === 'Tab') {
+    closeMoreMenu({ restoreFocus: false });
+    return false;
+  }
+  const items = getVisibleMoreMenuItems();
+  if (!items.length) return true;
+  const activeIdx = items.indexOf(document.activeElement);
+  if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    const next = activeIdx < 0 ? 0 : (activeIdx + 1) % items.length;
+    focusIfAvailable(items[next]);
+    return true;
+  }
+  if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    const prev = activeIdx <= 0 ? items.length - 1 : activeIdx - 1;
+    focusIfAvailable(items[prev]);
+    return true;
+  }
+  if (e.key === 'Home') {
+    e.preventDefault();
+    focusIfAvailable(items[0]);
+    return true;
+  }
+  if (e.key === 'End') {
+    e.preventDefault();
+    focusIfAvailable(items[items.length - 1]);
+    return true;
+  }
+  if ((e.key === 'Enter' || e.key === ' ') && activeIdx >= 0) {
+    e.preventDefault();
+    items[activeIdx].click();
+    return true;
+  }
+  return true;
+}
+
+function inlineThumbCacheKey(item) {
+  const norm = normalizeUiPath(item?.path);
+  if (!norm) return '';
+  const mtime = Number.isFinite(item?.mtimeMs) ? item.mtimeMs : 0;
+  return `${norm}\u0000${mtime}`;
+}
+
+function clearInlineThumbCache() {
+  inlineThumbCache.clear();
+}
 
 function inlineItemKey(item) {
   return itemKeyFor(item);
@@ -333,9 +611,17 @@ function applyPayload(sc, signature = getInlinePayloadSignature(sc)) {
   state.initialPayloadSignature = signature;
   showStatus.clear();
   clearInlineLightboxStatus();
+  closeMoreMenu({ restoreFocus: false, immediate: true });
   refreshGeneration += 1;
   gitBaseSwitchSeq += 1;
-  pendingGitBaseRollback = null;
+  gitCommitsReqSeq += 1;
+  gitCommitsPreloadSeq += 1;
+  if (gitCommitsIdleId != null && typeof cancelIdleCallback === 'function') {
+    cancelIdleCallback(gitCommitsIdleId);
+    gitCommitsIdleId = null;
+  }
+  pendingGitBase = null;
+  state.gitBaseSwitching = false;
   refreshSpinner.stop({ clearOnce: true });
   elBtnRefresh.disabled = false;
   elList.removeAttribute('aria-busy');
@@ -356,6 +642,7 @@ function applyPayload(sc, signature = getInlinePayloadSignature(sc)) {
   state.gitCommits = [];
   state.gitCommitsLoadedFor = null;
   state.gitCommitsLoading = false;
+  state.gitCommitsError = false;
   state.diffs.clear();
   state.diffWrap = sc.diffWrap !== false;
   state.truncated = Boolean(sc.truncated);
@@ -371,6 +658,7 @@ function applyPayload(sc, signature = getInlinePayloadSignature(sc)) {
   state.collapsed = state.items.length > state.maxVisible;
   elList.scrollTop = 0;
   render();
+  scheduleGitCommitsPreload();
 }
 
 function clearFilterQuery() {
@@ -503,9 +791,9 @@ function applyInlineRangeCheck(targetKey, desiredChecked) {
   state.lastCheckedAnchorPath = key;
 }
 
-function syncInlineRowActionTabIndex(hasChecked = getVisibleCheckedItems().length > 0) {
+function syncInlineRowActionTabIndex() {
   for (const r of elList.querySelectorAll('.row')) {
-    const allowTab = !hasChecked && r.classList.contains('selected');
+    const allowTab = r.classList.contains('selected');
     for (const btn of r.querySelectorAll('.actions button')) {
       btn.tabIndex = allowTab ? 0 : -1;
     }
@@ -730,9 +1018,18 @@ function syncDefaultGitTitleBranch(currentTitle, nextGit) {
 
 async function refreshFiles({ force = false, statusOverride = null } = {}) {
   const { canRescanDir, canRescanArtifacts, canRescanGit } = getRescanCapabilities();
-  if ((!force && elBtnRefresh.disabled) || (!state.items.length && !canRescanDir && !canRescanArtifacts && !canRescanGit)) return 'skipped';
-  if (force) refreshGeneration += 1;
-  const generation = refreshGeneration;
+  if ((!force && (elBtnRefresh.disabled || state.gitBaseSwitching)) || (!state.items.length && !canRescanDir && !canRescanArtifacts && !canRescanGit)) return 'skipped';
+  const generation = ++refreshGeneration;
+  if (state.gitBaseSwitching) {
+    gitBaseSwitchSeq += 1;
+    state.gitBaseSwitching = false;
+    pendingGitBase = null;
+    if (elGitBaseSelect) {
+      elGitBaseSelect.disabled = Boolean(state.stagingBusy);
+      elGitBaseSelect.removeAttribute('aria-busy');
+      elGitBaseSelect.classList.remove('is-loading');
+    }
+  }
   const hadFocus = document.activeElement === elBtnRefresh;
   elBtnRefresh.disabled = true;
   elList.setAttribute('aria-busy', 'true');
@@ -765,7 +1062,10 @@ async function refreshFiles({ force = false, statusOverride = null } = {}) {
         state.title = syncDefaultGitTitleBranch(state.title, rescanSc.git);
       }
       state.items = updates;
-      if (updates.length === 0) state.forceShowFilter = false;
+      if (updates.length === 0) {
+        state.forceShowFilter = false;
+        clearFilterQuery();
+      }
       state.truncated = Boolean(rescanSc?.truncated);
       state.omittedCount = Number.isInteger(rescanSc?.omittedCount) && rescanSc.omittedCount > 0
         ? rescanSc.omittedCount
@@ -783,13 +1083,14 @@ async function refreshFiles({ force = false, statusOverride = null } = {}) {
       if (state.lastCheckedAnchorPath && !presentKeys.has(state.lastCheckedAnchorPath)) {
         state.lastCheckedAnchorPath = null;
       }
+      clearInlineThumbCache();
       pruneCollapsedGroups(state.items);
       reconcileStatusFilter();
       reloadOpenDiffs({ alwaysRender: true });
       if (statusOverride) {
         showStatus(statusOverride);
       } else if (canRescanGit) {
-        showStatus(`已重新读取 git 改动（共 ${state.totalCount ?? updates.length} 项）`);
+        showStatus(`已重新读取 Git 改动（共 ${state.totalCount ?? updates.length} 项）`);
       } else if (canRescanArtifacts) {
         showStatus(`已重新扫描最近产出（共 ${updates.length} 项）`);
       } else if (state.omittedCount > 0 && state.totalCount != null) {
@@ -807,13 +1108,14 @@ async function refreshFiles({ force = false, statusOverride = null } = {}) {
       const update = updates.find((entry) => samePath(entry.path, item.path));
       return update ? mergeRefreshedItem(item, update) : item;
     });
+    clearInlineThumbCache();
     reconcileStatusFilter();
     reloadOpenDiffs({ alwaysRender: true });
     showStatus(statusOverride || `已刷新 ${updates.length} 项文件信息`);
     return 'ok';
   } catch (err) {
     if (generation !== refreshGeneration) return 'superseded';
-    if (!state.disposed) showStatus(`刷新失败：${err.message}`, true);
+    if (!state.disposed) showStatus(`刷新失败：${humanizeErrorMessage(err)}`, true);
     return 'error';
   } finally {
     if (generation === refreshGeneration) {
@@ -885,9 +1187,11 @@ async function runGitStageAction(items, action) {
   }
   const targets = dedupeItemPaths(rawTargets);
   if (!targets.length) return false;
+  const activeBefore = document.activeElement;
+  const hadStageBtnFocus = activeBefore === elBtnStageSelected || activeBefore === elBtnUnstageSelected;
   state.stagingBusy = true;
-  if (elBtnStageSelected) elBtnStageSelected.disabled = true;
-  if (elBtnUnstageSelected) elBtnUnstageSelected.disabled = true;
+  if (elBtnStageSelected) elBtnStageSelected.setAttribute('aria-disabled', 'true');
+  if (elBtnUnstageSelected) elBtnUnstageSelected.setAttribute('aria-disabled', 'true');
   if (elGitBaseSelect) elGitBaseSelect.disabled = true;
   try {
     await rpc.callServerTool('git_stage_file', {
@@ -900,33 +1204,66 @@ async function runGitStageAction(items, action) {
     return true;
   } catch (err) {
     if (!state.disposed) {
-      showStatus(`${action === 'unstage' ? '取消暂存' : '暂存'}失败：${err.message}`, true);
+      showStatus(`${action === 'unstage' ? '取消暂存' : '暂存'}失败：${humanizeErrorMessage(err)}`, true);
     }
     return false;
   } finally {
     state.stagingBusy = false;
-    if (elBtnStageSelected) elBtnStageSelected.disabled = false;
-    if (elBtnUnstageSelected) elBtnUnstageSelected.disabled = false;
-    if (elGitBaseSelect) elGitBaseSelect.disabled = false;
+    if (elBtnStageSelected) elBtnStageSelected.removeAttribute('aria-disabled');
+    if (elBtnUnstageSelected) elBtnUnstageSelected.removeAttribute('aria-disabled');
+    if (elGitBaseSelect) elGitBaseSelect.disabled = Boolean(state.gitBaseSwitching);
+    if (!state.disposed && hadStageBtnFocus && isFocusLost()) {
+      const candidates = action === 'stage'
+        ? [elBtnUnstageSelected, elBtnStageSelected, elBtnClearCheck, elList]
+        : [elBtnStageSelected, elBtnUnstageSelected, elBtnClearCheck, elList];
+      for (const node of candidates) {
+        if (focusIfAvailable(node)) break;
+      }
+    }
   }
 }
 
-async function loadGitCommitsIfNeeded() {
-  if (state.sourceMode !== 'git' || !state.git) return;
+function scheduleGitCommitsPreload() {
+  if (state.disposed || state.sourceMode !== 'git' || !state.git) return;
+  const seq = ++gitCommitsPreloadSeq;
+  const run = () => {
+    gitCommitsIdleId = null;
+    if (state.disposed || seq !== gitCommitsPreloadSeq) return;
+    if (state.sourceMode !== 'git' || !state.git) return;
+    loadGitCommitsIfNeeded({ priority: 'low' });
+  };
+  if (typeof requestIdleCallback === 'function') {
+    gitCommitsIdleId = requestIdleCallback(run, { timeout: 1200 });
+  } else {
+    Promise.resolve().then(run);
+  }
+}
+
+async function loadGitCommitsIfNeeded({ priority = 'normal', force = false } = {}) {
+  if (state.disposed || state.sourceMode !== 'git' || !state.git) return;
   const repoKey = state.git.root || state.git.scope || state.sourceDir || '';
-  if (!repoKey || state.gitCommitsLoading || state.gitCommitsLoadedFor === repoKey) return;
+  if (!repoKey || state.gitCommitsLoading || (!force && state.gitCommitsLoadedFor === repoKey)) return;
+  const reqSeq = ++gitCommitsReqSeq;
   state.gitCommitsLoading = true;
+  state.gitCommitsError = false;
+  if (typeof syncGitBaseSelect === 'function') syncGitBaseSelect();
   try {
-    const res = await rpc.callServerTool('list_git_commits', { path: repoKey, limit: 10 });
-    if (state.disposed) return;
+    const res = await rpc.callServerTool('list_git_commits', { path: repoKey, limit: 10 }, { priority });
+    if (state.disposed || reqSeq !== gitCommitsReqSeq) return;
+    const currentRepoKey = state.git?.root || state.git?.scope || state.sourceDir || '';
+    if (state.sourceMode !== 'git' || currentRepoKey !== repoKey) return;
     const commits = Array.isArray(res?.structuredContent?.commits) ? res.structuredContent.commits : [];
     state.gitCommits = commits;
     state.gitCommitsLoadedFor = repoKey;
-    if (typeof syncGitBaseSelect === 'function') syncGitBaseSelect();
+    state.gitCommitsError = false;
   } catch {
-    // Non-fatal: keep default worktree option.
+    if (state.disposed || reqSeq !== gitCommitsReqSeq) return;
+    state.gitCommitsError = true;
   } finally {
-    state.gitCommitsLoading = false;
+    if (reqSeq === gitCommitsReqSeq) {
+      state.gitCommitsLoading = false;
+    }
+    if (!state.disposed && typeof syncGitBaseSelect === 'function') syncGitBaseSelect();
   }
 }
 
@@ -947,32 +1284,83 @@ function updateGitBaseTitle(currentTitle, nextBase) {
 async function switchGitBase(nextBase) {
   if (state.sourceMode !== 'git' || !state.git || state.stagingBusy) return;
   const clean = typeof nextBase === 'string' ? nextBase.trim() : '';
-  const prevGit = state.git;
-  const prevGitBase = state.gitBase;
-  const prevTitle = state.title;
-  const curBase = prevGit.base || prevGitBase || '';
-  if (clean === curBase) return;
-  if (!pendingGitBaseRollback) {
-    pendingGitBaseRollback = { git: prevGit, gitBase: prevGitBase, title: prevTitle };
-  }
+  const curBase = state.git.base || state.gitBase || '';
+  if (!state.gitBaseSwitching && clean === curBase) return;
+  if (state.gitBaseSwitching && clean === pendingGitBase) return;
   const switchSeq = ++gitBaseSwitchSeq;
-  state.git = { ...prevGit, base: clean || null };
-  state.gitBase = clean || null;
-  state.title = updateGitBaseTitle(prevTitle, clean);
-  state.diffs.clear();
-  const outcome = await refreshFiles({ force: true });
-  if (state.disposed || switchSeq !== gitBaseSwitchSeq) return;
-  if (outcome === 'ok') {
-    pendingGitBaseRollback = null;
-  } else if (outcome === 'error') {
-    const rollback = pendingGitBaseRollback || { git: prevGit, gitBase: prevGitBase, title: prevTitle };
-    pendingGitBaseRollback = null;
-    state.git = rollback.git;
-    state.gitBase = rollback.gitBase;
-    state.title = rollback.title;
+  const generation = ++refreshGeneration;
+  const hadFocus = document.activeElement === elGitBaseSelect;
+  const repoScope = state.git.scope || state.git.root;
+  state.gitBaseSwitching = true;
+  pendingGitBase = clean;
+  if (elGitBaseSelect) {
+    elGitBaseSelect.disabled = true;
+    elGitBaseSelect.setAttribute('aria-busy', 'true');
+    elGitBaseSelect.classList.add('is-loading');
+  }
+  elList.setAttribute('aria-busy', 'true');
+  refreshSpinner.start({ shouldActivate: () => !state.disposed && switchSeq === gitBaseSwitchSeq });
+  try {
+    const res = await rpc.callServerTool('refresh_inline_files', {
+      mode: 'git',
+      git: repoScope,
+      ...(clean ? { gitBase: clean } : {}),
+    });
+    if (state.disposed || switchSeq !== gitBaseSwitchSeq || generation !== refreshGeneration) return;
+    const sc = res?.structuredContent;
+    const updates = sc?.items;
+    if (!sc || sc.mode !== 'git' || !Array.isArray(updates)) {
+      throw new Error('缺少 Git 改动信息');
+    }
+    const nextGit = sc.git && typeof sc.git === 'object'
+      ? { ...sc.git, base: clean || null }
+      : { ...state.git, base: clean || null };
+    state.git = nextGit;
+    state.gitBase = clean || null;
+    state.title = syncDefaultGitTitleBranch(updateGitBaseTitle(state.title, clean), nextGit);
+    state.diffs.clear();
+    state.items = updates;
+    if (updates.length === 0) {
+      state.forceShowFilter = false;
+      clearFilterQuery();
+    }
+    state.truncated = Boolean(sc.truncated);
+    state.omittedCount = Number.isInteger(sc.omittedCount) && sc.omittedCount > 0 ? sc.omittedCount : 0;
+    state.totalCount = Number.isInteger(sc.totalCount) && sc.totalCount >= updates.length ? sc.totalCount : null;
+    pruneCheckedToItems(state.items);
+    const presentKeys = new Set(state.items.map((it) => inlineItemKey(it)).filter(Boolean));
+    if (state.selectedPath && !presentKeys.has(state.selectedPath)) state.selectedPath = null;
+    if (state.lastCheckedAnchorPath && !presentKeys.has(state.lastCheckedAnchorPath)) state.lastCheckedAnchorPath = null;
+    state.gitBaseSwitching = false;
+    pendingGitBase = null;
+    clearInlineThumbCache();
+    pruneCollapsedGroups(state.items);
+    reconcileStatusFilter();
     render();
-  } else {
-    pendingGitBaseRollback = null;
+    showStatus(`已重新读取 Git 改动（共 ${state.totalCount ?? updates.length} 项）`);
+  } catch (err) {
+    if (state.disposed || switchSeq !== gitBaseSwitchSeq) return;
+    state.gitBaseSwitching = false;
+    pendingGitBase = null;
+    if (typeof syncGitBaseSelect === 'function') syncGitBaseSelect();
+    showStatus(`切换对比基准失败：${humanizeErrorMessage(err)}`, true);
+  } finally {
+    if (switchSeq === gitBaseSwitchSeq) {
+      state.gitBaseSwitching = false;
+      pendingGitBase = null;
+      if (elGitBaseSelect) {
+        elGitBaseSelect.disabled = Boolean(state.stagingBusy);
+        elGitBaseSelect.removeAttribute('aria-busy');
+        elGitBaseSelect.classList.remove('is-loading');
+        if (hadFocus && isFocusLost()) {
+          focusIfAvailable(elGitBaseSelect);
+        }
+      }
+    }
+    if (generation === refreshGeneration) {
+      refreshSpinner.stop();
+      elList.removeAttribute('aria-busy');
+    }
   }
 }
 
@@ -997,6 +1385,63 @@ function getDiffMenuOptions(item) {
 
 function cleanupInlineLightboxZoomPan() {}
 
+function restoreInlineLightboxFocus() {
+  const target = inlineLbReturnFocusEl;
+  inlineLbReturnFocusEl = null;
+  if (target && focusIfAvailable(target)) return;
+  if (isFocusLost()) focusIfAvailable(elList);
+}
+
+function scheduleInlineLightboxHeightReset() {
+  const seq = ++inlineLbCloseSeq;
+  const finalize = () => {
+    if (state.disposed || seq !== inlineLbCloseSeq) return;
+    if (elInlineLightbox && elInlineLightbox.open) return;
+    resetMenuHeightIfIdle();
+  };
+  const anims =
+    elInlineLightbox && typeof elInlineLightbox.getAnimations === 'function'
+      ? elInlineLightbox.getAnimations().filter((a) => a && a.playState !== 'finished')
+      : [];
+  if (anims.length > 0) {
+    const fallbackMs = (window.WinExplorerMotion?.MOTION_DURATIONS?.exitModal || 175) + 60;
+    Promise.race([
+      Promise.allSettled(anims.map((a) => a.finished)),
+      new Promise((r) => setTimeout(r, fallbackMs)),
+    ]).then(finalize);
+    return;
+  }
+  finalize();
+}
+
+function showInlineLightboxError(rawErrOrMsg, item) {
+  if (elInlineLbImg) {
+    elInlineLbImg.src = '';
+    elInlineLbImg.removeAttribute('src');
+    elInlineLbImg.style.display = 'none';
+  }
+  if (!elInlineLbLoading) return;
+  const cleanMsg = humanizeErrorMessage(rawErrOrMsg, '无法加载图片预览');
+  const displayMsg =
+    cleanMsg.startsWith('加载失败') || cleanMsg.startsWith('无法加载') || cleanMsg.startsWith('图片')
+      ? cleanMsg
+      : `加载失败：${cleanMsg}`;
+  elInlineLbLoading.classList.add('is-error');
+  elInlineLbLoading.style.display = 'flex';
+  const msgEl = document.createElement('span');
+  msgEl.className = 'inline-lb-error-text';
+  msgEl.textContent = displayMsg;
+  const retryBtn = document.createElement('button');
+  retryBtn.type = 'button';
+  retryBtn.className = 'mini-btn inline-lb-retry-btn';
+  retryBtn.textContent = '重试';
+  retryBtn.addEventListener('click', () => {
+    const target = state.lightboxItem || item;
+    if (target) openInlineImageLightbox(target);
+  });
+  elInlineLbLoading.replaceChildren(msgEl, retryBtn);
+}
+
 function closeInlineLightbox() {
   inlineLbReqSeq += 1;
   cleanupInlineLightboxZoomPan();
@@ -1004,17 +1449,24 @@ function closeInlineLightbox() {
   state.lightboxItem = null;
   if (elInlineLightbox && elInlineLightbox.open) {
     closeModalDialog(elInlineLightbox);
+    return;
   }
-  sizeReporter.resetMenuHeight();
+  scheduleInlineLightboxHeightReset();
+  restoreInlineLightboxFocus();
 }
 
-async function openInlineImageLightbox(item) {
+async function openInlineImageLightbox(item, triggerEl = null) {
   if (!item || !item.path || !elInlineLightbox) return;
   const reqSeq = ++inlineLbReqSeq;
+  inlineLbCloseSeq += 1;
+  if (!elInlineLightbox.open) {
+    inlineLbReturnFocusEl = triggerEl || document.activeElement || null;
+  }
   state.lightboxItem = item;
   cleanupInlineLightboxZoomPan();
   clearInlineLightboxStatus();
   ctxMenu.close();
+  closeMoreMenu({ restoreFocus: false, immediate: true });
   const copyImgBtn = typeof ensureInlineLbCopyImageBtn === 'function' ? ensureInlineLbCopyImageBtn() : null;
   if (copyImgBtn) {
     copyImgBtn.style.display = isCopyablePixelImage(item) ? '' : 'none';
@@ -1026,22 +1478,24 @@ async function openInlineImageLightbox(item) {
     if (item.mtimeMs) parts.push(formatFullTime(item.mtimeMs));
     elInlineLbMeta.textContent = parts.join(' · ');
   }
-  const cached = inlineThumbCache.get(normalizeUiPath(item.path));
+  const cached = inlineThumbCache.get(inlineThumbCacheKey(item));
   if (elInlineLbImg) {
     if (cached) {
       elInlineLbImg.src = cached;
       elInlineLbImg.style.display = 'block';
     } else {
+      elInlineLbImg.src = '';
       elInlineLbImg.removeAttribute('src');
       elInlineLbImg.style.display = 'none';
     }
   }
   if (elInlineLbLoading) {
+    elInlineLbLoading.classList.remove('is-error');
     elInlineLbLoading.textContent = '正在加载高清预览…';
-    elInlineLbLoading.style.display = 'block';
+    elInlineLbLoading.style.display = 'flex';
   }
   sizeReporter.expandForMenu(540);
-  openModalDialog(elInlineLightbox);
+  openModalDialog(elInlineLightbox, triggerEl);
   try {
     const res = await rpc.callServerTool('preview_file_content', { path: item.path }, { priority: 'high' });
     if (state.disposed || reqSeq !== inlineLbReqSeq || !elInlineLightbox.open) return;
@@ -1057,18 +1511,21 @@ async function openInlineImageLightbox(item) {
     if (imageSrc && elInlineLbImg) {
       elInlineLbImg.src = imageSrc;
       elInlineLbImg.style.display = 'block';
-      if (elInlineLbLoading) elInlineLbLoading.style.display = 'none';
+      if (elInlineLbLoading) {
+        elInlineLbLoading.classList.remove('is-error');
+        elInlineLbLoading.style.display = 'none';
+      }
       if (preview.width && preview.height && elInlineLbMeta) {
         const parts = [`${preview.width}×${preview.height}`];
         if (item.size != null) parts.push(formatSize(item.size));
         elInlineLbMeta.textContent = parts.join(' · ');
       }
-    } else if (elInlineLbLoading) {
-      elInlineLbLoading.textContent = preview?.reason || '无法加载图片预览';
+    } else {
+      showInlineLightboxError(preview?.reason || '无法加载图片预览', item);
     }
   } catch (err) {
     if (state.disposed || reqSeq !== inlineLbReqSeq || !elInlineLightbox.open) return;
-    if (elInlineLbLoading) elInlineLbLoading.textContent = `加载失败：${err.message}`;
+    showInlineLightboxError(err, item);
   }
 }
 
@@ -1164,7 +1621,7 @@ function beginDiffRefreshEntry(item, prevEntry = null) {
 }
 
 async function fetchDiffForToken(item, key, token, { isRefresh = false } = {}) {
-  const isCurrent = () => state.diffs.get(key)?.token === token;
+  const isCurrent = () => !state.disposed && state.diffs.get(key)?.token === token;
   try {
     const res = await rpc.callServerTool('get_git_diff', {
       path: item.path,
@@ -1186,7 +1643,7 @@ async function fetchDiffForToken(item, key, token, { isRefresh = false } = {}) {
   } catch (err) {
     if (!isCurrent()) return;
     const errRects = captureInlineListRects();
-    state.diffs.set(key, { status: 'error', token, error: err.message, refreshing: false });
+    state.diffs.set(key, { status: 'error', token, error: humanizeErrorMessage(err, '无法读取差异'), refreshing: false });
     pendingDiffMotion = { prevRects: errRects, revealKey: isRefresh ? null : key, isClosing: false };
   }
   render();

@@ -2007,7 +2007,7 @@ test('readDirectoryEntries integrates runFastFileSearch (es/rg) with pagination,
   assert.equal(remoteRes.searchEngine, undefined);
   assert.equal(remoteRes.totalCount, 3);
 
-  // 5) Truncation from runFastFileSearch propagates to truncated/searchTruncated/searchTimedOut even when totalCount <= limit.
+  // 5) Truncation from runFastFileSearch propagates to truncated/searchTruncated without falsely reporting searchTimedOut.
   const truncRes = await readDirectoryEntries(dir, {
     query: 'match',
     recursive: true,
@@ -2018,6 +2018,7 @@ test('readDirectoryEntries integrates runFastFileSearch (es/rg) with pagination,
       engine: 'es',
       paths: [f1, f2],
       truncated: true,
+      timedOut: false,
     }),
   });
   assert.equal(truncRes.searchEngine, 'es');
@@ -2026,7 +2027,24 @@ test('readDirectoryEntries integrates runFastFileSearch (es/rg) with pagination,
   assert.equal(truncRes.hasMore, false);
   assert.equal(truncRes.truncated, true);
   assert.equal(truncRes.searchTruncated, true);
-  assert.equal(truncRes.searchTimedOut, true);
+  assert.equal(truncRes.searchTimedOut, false);
+
+  // 5b) Real timeout from runFastFileSearch sets searchTimedOut=true independently.
+  const timeoutRes = await readDirectoryEntries(dir, {
+    query: 'match',
+    recursive: true,
+    offset: 0,
+    limit: 50,
+    runFastFileSearch: async () => ({
+      ok: true,
+      engine: 'rg',
+      paths: [f1],
+      truncated: false,
+      timedOut: true,
+    }),
+  });
+  assert.equal(timeoutRes.searchTimedOut, true);
+  assert.equal(timeoutRes.searchTruncated, undefined);
 
   // 6) When es.exe returns a truncated set completely saturated by hidden dirs, fall back to BFS instead of returning 0.
   const saturatedRes = await readDirectoryEntries(dir, {

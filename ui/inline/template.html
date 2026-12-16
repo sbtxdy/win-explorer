@@ -25,16 +25,20 @@
         <button class="hdr-btn" id="btn-clear-check" type="button" data-icon-start="close" style="display:none;" title="取消当前勾选"><span>取消</span><span class="hdr-btn-scope">选择</span></button>
         <button class="hdr-btn" id="btn-stage-selected" type="button" data-icon-start="check" style="display:none;" title="暂存已勾选的文件 (git add)"><span>暂存</span></button>
         <button class="hdr-btn" id="btn-unstage-selected" type="button" data-icon-start="close" style="display:none;" title="取消暂存已勾选的文件"><span>取消暂存</span></button>
-        <button class="hdr-btn" id="btn-attach-all" type="button" data-icon-start="quote" style="display:none;" title="将当前展示或已选项目引用到下一条消息"><span>引用</span><span class="hdr-btn-scope">（全部）</span></button>
-        <button class="hdr-btn" id="btn-chat-selected" type="button" data-icon-start="chat" style="display:none;" title="将已勾选项目新开后台对话一起分析"><span>新开对话</span></button>
-        <button class="hdr-btn" id="btn-copy-files" type="button" data-icon-start="copy" style="display:none;" title="复制卡片内现存文件（可直接 Ctrl+V 粘贴）"><span>复制文件</span><span class="hdr-btn-scope">（全部）</span></button>
-        <button class="hdr-btn" id="btn-copy-all" type="button" data-icon-start="link" style="display:none;" title="复制卡片内文件完整路径"><span>复制路径</span><span class="hdr-btn-scope">（全部）</span></button>
-        <button class="hdr-btn" id="btn-toggle-all-diffs" type="button" data-icon-start="chevron-d" aria-pressed="false" style="display:none;" title="一键展开或收起当前列表中的 git 差异"><span>展开差异</span></button>
-        <button class="hdr-btn" id="btn-group-dir" type="button" data-icon-start="tree" aria-pressed="false" style="display:none;" title="按目录分组折叠展示文件 (G)"><span>分组</span></button>
-        <button class="hdr-btn" id="btn-open-dir" type="button" data-icon-start="folder" style="display:none;"><span class="hdr-btn-scope">打开</span><span>目录</span></button>
+        <button class="hdr-btn" id="btn-attach-all" type="button" data-icon-start="quote" style="display:none;" title="将当前展示或已选项目引用到下一条消息"><span>引用到对话</span></button>
+        <button class="hdr-btn" id="btn-toggle-all-diffs" type="button" data-icon-start="chevron-d" aria-pressed="false" style="display:none;" title="一键展开或收起当前列表中的 Git 差异"><span>展开差异</span></button>
+        <button class="hdr-btn" id="btn-more-actions" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="inline-more-menu" style="display:none;" title="更多操作"><span>更多 ⋯</span></button>
         <button class="hdr-btn" id="btn-refresh" type="button" data-icon-start="refresh" title="重新检查文件是否存在、大小和修改时间 (F5)" style="display:none;"><span class="hdr-btn-scope">刷新</span></button>
       </div>
     </header>
+    <div class="inline-more-menu" id="inline-more-menu" popover="auto" data-liquid-glass="1" role="menu" aria-label="更多操作" tabindex="-1">
+      <button class="hdr-btn more-menu-item" id="btn-chat-selected" type="button" role="menuitem" data-icon-start="chat" style="display:none;" title="将已勾选项目新开后台对话一起分析"><span>新开对话</span></button>
+      <button class="hdr-btn more-menu-item btn-reveal-selected" id="btn-reveal-selected" type="button" role="menuitem" data-icon-start="locate" style="display:none;" title="在资源管理器中同时定位已选同目录项目"><span>定位</span></button>
+      <button class="hdr-btn more-menu-item" id="btn-copy-files" type="button" role="menuitem" data-icon-start="copy" style="display:none;" title="复制卡片内现存文件（可直接 Ctrl+V 粘贴）"><span>复制文件</span></button>
+      <button class="hdr-btn more-menu-item" id="btn-copy-all" type="button" role="menuitem" data-icon-start="link" style="display:none;" title="复制卡片内文件完整路径"><span>复制路径</span></button>
+      <button class="hdr-btn more-menu-item" id="btn-group-dir" type="button" role="menuitem" data-icon-start="tree" aria-pressed="false" style="display:none;" title="按目录分组折叠展示文件 (G)"><span>按目录分组</span></button>
+      <button class="hdr-btn more-menu-item" id="btn-open-dir" type="button" role="menuitem" data-icon-start="folder" style="display:none;"><span>打开目录</span></button>
+    </div>
     <div class="subbar">
       <div class="status-filters" id="status-filters" style="display:none;" role="group" aria-label="按文件状态筛选"></div>
       <div class="filter-bar search-field" id="filter-bar" style="display:none;">

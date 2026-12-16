@@ -254,7 +254,7 @@ function loadSingleMarkdownImage(slot, resolvedPath, alt, rawSrc, mdCtx) {
     state.quickLookItem === mdCtx.item &&
     isQuickLookActive() &&
     slot.isConnected !== false;
-  if (!isAlive()) return Promise.resolve();
+  if (!isAlive()) return Promise.resolve(false);
   const cacheKey = normalizeUiPath(resolvedPath);
   const applyDataUrl = (dataUrl) => {
     if (!isAlive()) return;
@@ -265,22 +265,45 @@ function loadSingleMarkdownImage(slot, resolvedPath, alt, rawSrc, mdCtx) {
     if (rawSrc) img.title = rawSrc;
     slot.replaceChildren(img);
   };
+  const renderRetryChip = (errMsg = '') => {
+    if (!isAlive()) return;
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.className = 'ql-md-img-chip ql-md-img-load-btn is-error';
+    const labelBase = alt ? `图片加载失败: ${alt}` : '图片加载失败';
+    retryBtn.textContent = `[${labelBase} · 点击重试]`;
+    retryBtn.title = errMsg ? `${errMsg}${rawSrc ? `\n${rawSrc}` : ''}` : (rawSrc || '点击重试加载图片');
+    retryBtn.addEventListener('click', () => {
+      if (retryBtn.getAttribute('aria-disabled') === 'true') return;
+      retryBtn.setAttribute('aria-disabled', 'true');
+      retryBtn.textContent = alt ? `[正在加载图片: ${alt}…]` : '[正在加载图片…]';
+      loadSingleMarkdownImage(slot, resolvedPath, alt, rawSrc, mdCtx);
+    });
+    slot.replaceChildren(retryBtn);
+  };
   if (mdCtx.imageCache && mdCtx.imageCache.has(cacheKey)) {
     const cached = mdCtx.imageCache.get(cacheKey);
-    if (cached) applyDataUrl(cached);
-    return Promise.resolve();
+    if (cached) {
+      applyDataUrl(cached);
+      return Promise.resolve(true);
+    }
   }
   return rpc.callServerTool('preview_file_content', { path: resolvedPath }, { priority: 'low' })
     .then((res) => {
-      if (!isAlive()) return;
+      if (!isAlive()) return false;
       const p = res?.structuredContent?.preview;
       if (p?.kind === 'image' && typeof p.dataUrl === 'string' && SAFE_DATA_IMAGE_RE.test(p.dataUrl)) {
         if (mdCtx.imageCache) mdCtx.imageCache.set(cacheKey, p.dataUrl);
         applyDataUrl(p.dataUrl);
+        return true;
       }
+      renderRetryChip(p?.reason || '图片格式不受支持或无法读取');
+      return false;
     })
-    .catch(() => {
-      // Keep original [图片: alt] fallback chip silently on error.
+    .catch((err) => {
+      if (!isAlive()) return false;
+      renderRetryChip(humanizeErrorMessage(err, '图片加载失败'));
+      return false;
     });
 }
 
@@ -295,10 +318,10 @@ function hydrateMarkdownLocalImages(mdCtx) {
     btn.textContent = entry.alt ? `[点击加载图片: ${entry.alt}]` : '[点击加载图片]';
     if (entry.src) btn.title = entry.src;
     btn.addEventListener('click', () => {
-      btn.disabled = true;
-      loadSingleMarkdownImage(entry.slot, entry.resolvedPath, entry.alt, entry.src, mdCtx).finally(() => {
-        if (btn.isConnected !== false) btn.disabled = false;
-      });
+      if (btn.getAttribute('aria-disabled') === 'true') return;
+      btn.setAttribute('aria-disabled', 'true');
+      btn.textContent = entry.alt ? `[正在加载图片: ${entry.alt}…]` : '[正在加载图片…]';
+      loadSingleMarkdownImage(entry.slot, entry.resolvedPath, entry.alt, entry.src, mdCtx);
     });
     entry.slot.replaceChildren(btn);
   }
@@ -997,7 +1020,54 @@ function renderMarkdownInto(container, rawMarkdown, mdCtx = null) {
   }
 }
 
-function renderMarkdownQuickLook(container, preview, item, seq, sessionSeq = seq) {
+function createDocSourceStage(
+  preview,
+  item,
+  seq,
+  sessionSeq,
+  { requestedEncoding = 'auto', onAppendChunk = null } = {}
+) {
+  const sourceStage = document.createElement('div');
+  sourceStage.className = 'ql-doc-source';
+  sourceStage.style.display = 'none';
+  const api = renderQuickLookText(sourceStage, preview, item, seq, {
+    forcePlain: true,
+    sessionSeq,
+    requestedEncoding,
+    onReload: (opts) =>
+      reloadQuickLookText(
+        item,
+        {
+          ...opts,
+          forcePlain: opts.mode === 'tail',
+          initialMode: opts.mode === 'tail' ? null : 'source',
+        },
+        sessionSeq
+      ),
+    onAppendChunk,
+  });
+  const pre = sourceStage.querySelector('.ql-code');
+  if (pre) pre.style.display = 'none';
+  return {
+    el: sourceStage,
+    pre,
+    setVisible(visible) {
+      sourceStage.style.display = visible ? 'block' : 'none';
+      if (pre) pre.style.display = visible ? 'block' : 'none';
+    },
+    appendExtraText: api?.appendExtraText || null,
+    syncContinuationState: api?.syncContinuationState || null,
+  };
+}
+
+function renderMarkdownQuickLook(
+  container,
+  preview,
+  item,
+  seq,
+  sessionSeq = seq,
+  { requestedEncoding = 'auto', initialMode = 'render' } = {}
+) {
   let fullText = typeof preview.text === 'string' ? preview.text : '';
   const hasTextContent = Boolean(fullText);
 
@@ -1014,32 +1084,47 @@ function renderMarkdownQuickLook(container, preview, item, seq, sessionSeq = seq
   };
   renderMarkdownInto(mdStage, fullText, mdCtx);
 
-  const pre = document.createElement('pre');
-  pre.className = 'ql-code';
-  pre.style.display = 'none';
-  const code = document.createElement('code');
-  const appendSourceText = (text) => {
-    const segment = document.createElement('span');
-    segment.textContent = text;
-    code.appendChild(segment);
-  };
-  appendSourceText(fullText || (preview.truncated ? '' : '（空文件）'));
-  pre.appendChild(code);
-
   const toolbar = document.createElement('div');
   toolbar.className = 'ql-text-toolbar ql-doc-toolbar';
-
-  const modeSwitch = createDocModeSwitch('render', (nextMode) => {
-    const isRender = nextMode === 'render';
-    mdStage.style.display = isRender ? 'block' : 'none';
-    pre.style.display = isRender ? 'none' : 'block';
-  });
-  toolbar.appendChild(modeSwitch.el);
+  const renderOnlyEls = [];
 
   let cursor = preview.nextCursor;
   const formatProgress = (page) => page.nextCursor
     ? `已读取 ${formatSize(page.bytesRead)} / ${formatSize(page.meta?.size)}`
     : '已读到文件末尾';
+  let renderNextBtn = null;
+  let renderStatusEl = null;
+
+  const source = createDocSourceStage(preview, item, seq, sessionSeq, {
+    requestedEncoding,
+    onAppendChunk: (chunk, page) => {
+      fullText += chunk;
+      renderMarkdownInto(mdStage, fullText, mdCtx);
+      cursor = page.nextCursor;
+      if (renderStatusEl) renderStatusEl.textContent = formatProgress(page);
+      if (!cursor && renderNextBtn) {
+        renderNextBtn.style.display = 'none';
+        renderNextBtn.disabled = true;
+      }
+    },
+  });
+
+  const applyMode = (nextMode) => {
+    const isRender = nextMode === 'render';
+    mdStage.style.display = isRender ? 'block' : 'none';
+    source.setVisible(!isRender);
+    for (const node of renderOnlyEls) {
+      if (!node) continue;
+      if (node === renderNextBtn && !cursor) {
+        node.style.display = 'none';
+      } else {
+        node.style.display = isRender ? '' : 'none';
+      }
+    }
+  };
+
+  const modeSwitch = createDocModeSwitch(initialMode === 'source' ? 'source' : 'render', applyMode);
+  toolbar.appendChild(modeSwitch.el);
 
   if (preview.truncated && cursor && item) {
     const nextBtn = document.createElement('button');
@@ -1050,8 +1135,11 @@ function renderMarkdownQuickLook(container, preview, item, seq, sessionSeq = seq
     status.className = 'ql-text-status';
     status.setAttribute('role', 'status');
     status.textContent = formatProgress(preview);
+    renderNextBtn = nextBtn;
+    renderStatusEl = status;
     toolbar.appendChild(nextBtn);
     toolbar.appendChild(status);
+    renderOnlyEls.push(nextBtn, status);
 
     let pending = false;
     nextBtn.addEventListener('click', async () => {
@@ -1068,13 +1156,14 @@ function renderMarkdownQuickLook(container, preview, item, seq, sessionSeq = seq
           throw new Error(page?.reason || res?.content?.find((part) => part.type === 'text')?.text || '无法读取后续内容');
         }
         fullText += page.text;
-        appendSourceText(page.text);
+        source.appendExtraText?.(page.text);
+        source.syncContinuationState?.(page);
         renderMarkdownInto(mdStage, fullText, mdCtx);
         cursor = page.nextCursor;
         status.textContent = formatProgress(page);
       } catch (err) {
         if (!isCurrent()) return;
-        status.textContent = `读取失败：${err.message}`;
+        status.textContent = `读取失败：${humanizeErrorMessage(err)}`;
       } finally {
         pending = false;
         if (isCurrent()) {
@@ -1096,12 +1185,26 @@ function renderMarkdownQuickLook(container, preview, item, seq, sessionSeq = seq
     const status = document.createElement('span');
     status.className = 'ql-text-status';
     status.textContent = `文件较大（${formatSize(preview.meta?.size)}），仅预览前 128 KB（约 ${preview.lineCount} 行）`;
+    renderStatusEl = status;
     toolbar.appendChild(status);
+    renderOnlyEls.push(status);
   } else if (typeof preview.lineCount === 'number' && preview.lineCount > 0) {
     const status = document.createElement('span');
     status.className = 'ql-text-status';
     status.textContent = `共 ${preview.lineCount} 行`;
+    renderStatusEl = status;
     toolbar.appendChild(status);
+    renderOnlyEls.push(status);
+  }
+
+  const encSelect = createQuickLookEncodingSelect(item, preview, {
+    requestedEncoding,
+    sessionSeq,
+    initialMode: 'render',
+  });
+  if (encSelect) {
+    toolbar.appendChild(encSelect);
+    renderOnlyEls.push(encSelect);
   }
 
   if (hasTextContent) {
@@ -1116,11 +1219,13 @@ function renderMarkdownQuickLook(container, preview, item, seq, sessionSeq = seq
       if (ok) flashButtonCopied(copyBtn);
     });
     toolbar.appendChild(copyBtn);
+    renderOnlyEls.push(copyBtn);
   }
 
+  applyMode(initialMode === 'source' ? 'source' : 'render');
   container.appendChild(toolbar);
   container.appendChild(mdStage);
-  container.appendChild(pre);
+  container.appendChild(source.el);
   scheduleRaf(() => modeSwitch.sync(true));
 }
 
@@ -1169,21 +1274,29 @@ function openHtmlQuickLook(item, seq, sessionSeq = seq) {
   };
 
   let sourceReqSeq = 0;
+  let sourceReloading = false;
   const loadHtmlSource = ({ mode = 'head', encoding = 'auto', onError = null, focusSelector = null } = {}) => {
+    if (sourceReloading) return Promise.resolve(false);
+    sourceReloading = true;
     const reqId = ++sourceReqSeq;
     const focusWasInSource = Boolean(
       document.activeElement &&
         typeof sourceStage.contains === 'function' &&
         sourceStage.contains(document.activeElement)
     );
+    const statusEl = sourceStage.querySelector ? sourceStage.querySelector('.ql-text-status') : null;
+    const prevStatusText = statusEl ? statusEl.textContent : '';
+    if (statusEl) statusEl.textContent = '正在加载…';
     const args = { path: item.path };
     if (mode === 'tail') args.mode = 'tail';
     if (encoding && encoding !== 'auto') args.encoding = encoding;
     return rpc.callServerTool('preview_file_content', args)
       .then((res) => {
+        if (reqId === sourceReqSeq) sourceReloading = false;
         if (!isCurrent() || reqId !== sourceReqSeq) return false;
         const preview = res?.structuredContent?.preview;
         if (!preview || preview.kind !== 'text') {
+          if (statusEl && statusEl.isConnected !== false) statusEl.textContent = prevStatusText;
           if (typeof onError === 'function') onError();
           else setEmptyMessage(sourceStage, preview?.reason || '无法读取 HTML 源码', 'ql-placeholder');
           return false;
@@ -1203,12 +1316,15 @@ function openHtmlQuickLook(item, seq, sessionSeq = seq) {
         return true;
       })
       .catch((err) => {
+        if (reqId === sourceReqSeq) sourceReloading = false;
         if (!isCurrent() || reqId !== sourceReqSeq) return false;
+        const errText = humanizeErrorMessage(err);
+        if (statusEl && statusEl.isConnected !== false) statusEl.textContent = prevStatusText;
         if (typeof onError === 'function') {
           onError();
-          showToast(`重新加载源码失败：${err.message}`, true);
+          showToast(`重新加载源码失败：${errText}`, true);
         } else {
-          setEmptyMessage(sourceStage, `读取源码失败：${err.message}`, 'ql-placeholder', [
+          setEmptyMessage(sourceStage, `读取源码失败：${errText}`, 'ql-placeholder', [
             { label: '重试', className: 'pill-btn primary', onClick: ensureSourceLoaded },
           ], { icon: 'warn' });
         }
@@ -1277,11 +1393,13 @@ function openHtmlQuickLook(item, seq, sessionSeq = seq) {
         if (!isCurrent() || myLoad !== htmlLoadSeq) return;
         if (seq === quickLookReqSeq) quickLookInFlight = false;
         if (!html || typeof html.srcdoc !== 'string') {
+          state.quickLookStatus = 'error';
           setEmptyMessage(renderStage, '无法准备 HTML 渲染预览', 'ql-placeholder', [
             { label: '查看源码', className: 'pill-btn primary', onClick: () => modeSwitch.setMode('source') },
           ]);
           return;
         }
+        state.quickLookStatus = 'ready';
         if (html.meta) {
           setQuickLookHeader(html.meta.name || item.name || 'HTML 预览', html.meta.ext || '.html');
           renderQuickLookMeta(html.meta);
@@ -1308,7 +1426,8 @@ function openHtmlQuickLook(item, seq, sessionSeq = seq) {
       .catch((err) => {
         if (!isCurrent() || myLoad !== htmlLoadSeq) return;
         if (seq === quickLookReqSeq) quickLookInFlight = false;
-        setEmptyMessage(renderStage, `HTML 渲染预览失败：${err.message}`, 'ql-placeholder', [
+        state.quickLookStatus = 'error';
+        setEmptyMessage(renderStage, `HTML 渲染预览失败：${humanizeErrorMessage(err)}`, 'ql-placeholder', [
           { label: '查看源码', className: 'pill-btn primary', onClick: () => modeSwitch.setMode('source') },
           {
             label: '默认程序打开',
@@ -1442,7 +1561,14 @@ function createStructuredCopyButton(getText, toastLabel = '已复制预览内容
   return copyBtn;
 }
 
-function renderDelimitedQuickLook(container, preview) {
+function renderDelimitedQuickLook(
+  container,
+  preview,
+  item,
+  seq,
+  sessionSeq = seq,
+  { requestedEncoding = 'auto', initialMode = 'render' } = {}
+) {
   const rawText = typeof preview.text === 'string' ? preview.text : '';
   const isTsv = preview.structuredFormat === 'tsv';
   const parsed = parseDelimitedText(rawText, isTsv ? '\t' : ',', {
@@ -1503,17 +1629,23 @@ function renderDelimitedQuickLook(container, preview) {
     stage.appendChild(wrap);
   }
 
-  const pre = createStructuredSourcePre(rawText, preview.truncated);
+  const source = createDocSourceStage(preview, item, seq, sessionSeq, { requestedEncoding });
   const toolbar = document.createElement('div');
   toolbar.className = 'ql-text-toolbar ql-doc-toolbar';
+  const renderOnlyEls = [];
+
+  const applyMode = (nextMode) => {
+    const isTable = nextMode === 'render';
+    stage.style.display = isTable ? 'block' : 'none';
+    source.setVisible(!isTable);
+    for (const node of renderOnlyEls) {
+      if (node) node.style.display = isTable ? '' : 'none';
+    }
+  };
 
   const modeSwitch = createDocModeSwitch(
-    'render',
-    (nextMode) => {
-      const isTable = nextMode === 'render';
-      stage.style.display = isTable ? 'block' : 'none';
-      pre.style.display = isTable ? 'none' : 'block';
-    },
+    initialMode === 'source' ? 'source' : 'render',
+    applyMode,
     { renderLabel: '表格', sourceLabel: '源码' }
   );
   toolbar.appendChild(modeSwitch.el);
@@ -1522,14 +1654,28 @@ function renderDelimitedQuickLook(container, preview) {
   status.className = 'ql-text-status';
   status.textContent = `${isTsv ? 'TSV' : 'CSV'} · ${dataRowCount}${parsed.truncatedRows ? '+' : ''} 行 · ${parsed.colCount}${parsed.truncatedCols ? '+' : ''} 列`;
   toolbar.appendChild(status);
+  renderOnlyEls.push(status);
 
-  if (rawText) {
-    toolbar.appendChild(createStructuredCopyButton(() => rawText, `已复制 ${isTsv ? 'TSV' : 'CSV'} 原文`));
+  const encSelect = createQuickLookEncodingSelect(item, preview, {
+    requestedEncoding,
+    sessionSeq,
+    initialMode: 'render',
+  });
+  if (encSelect) {
+    toolbar.appendChild(encSelect);
+    renderOnlyEls.push(encSelect);
   }
 
+  if (rawText) {
+    const copyBtn = createStructuredCopyButton(() => rawText, `已复制 ${isTsv ? 'TSV' : 'CSV'} 原文`);
+    toolbar.appendChild(copyBtn);
+    renderOnlyEls.push(copyBtn);
+  }
+
+  applyMode(initialMode === 'source' ? 'source' : 'render');
   container.appendChild(toolbar);
   container.appendChild(stage);
-  container.appendChild(pre);
+  container.appendChild(source.el);
   scheduleRaf(() => modeSwitch.sync(true));
 }
 
@@ -1622,7 +1768,14 @@ function buildJsonTreeNode(key, value, depth, ctx) {
   return leaf;
 }
 
-function renderJsonQuickLook(container, preview, item, seq, sessionSeq) {
+function renderJsonQuickLook(
+  container,
+  preview,
+  item,
+  seq,
+  sessionSeq,
+  { requestedEncoding = 'auto', initialMode = 'render' } = {}
+) {
   const rawText = typeof preview.text === 'string' ? preview.text : '';
   const isJsonl = preview.structuredFormat === 'jsonl';
 
@@ -1668,7 +1821,7 @@ function renderJsonQuickLook(container, preview, item, seq, sessionSeq) {
       ? 'JSON 文件较大已被截断，无法完整构建树状视图，已切换为源码显示'
       : 'JSON 解析失败或内容为空，已自动回退为源码视图';
     container.appendChild(notice);
-    renderQuickLookText(container, preview, item, seq, { forcePlain: true, sessionSeq });
+    renderQuickLookText(container, preview, item, seq, { forcePlain: true, sessionSeq, requestedEncoding });
     return;
   }
 
@@ -1726,17 +1879,23 @@ function renderJsonQuickLook(container, preview, item, seq, sessionSeq) {
   }
   stage.appendChild(treeWrap);
 
-  const pre = createStructuredSourcePre(rawText, preview.truncated);
+  const source = createDocSourceStage(preview, item, seq, sessionSeq, { requestedEncoding });
   const toolbar = document.createElement('div');
   toolbar.className = 'ql-text-toolbar ql-doc-toolbar';
+  const renderOnlyEls = [];
+
+  const applyMode = (nextMode) => {
+    const isTree = nextMode === 'render';
+    stage.style.display = isTree ? 'block' : 'none';
+    source.setVisible(!isTree);
+    for (const node of renderOnlyEls) {
+      if (node) node.style.display = isTree ? '' : 'none';
+    }
+  };
 
   const modeSwitch = createDocModeSwitch(
-    'render',
-    (nextMode) => {
-      const isTree = nextMode === 'render';
-      stage.style.display = isTree ? 'block' : 'none';
-      pre.style.display = isTree ? 'none' : 'block';
-    },
+    initialMode === 'source' ? 'source' : 'render',
+    applyMode,
     { renderLabel: '树状', sourceLabel: '源码' }
   );
   toolbar.appendChild(modeSwitch.el);
@@ -1747,18 +1906,39 @@ function renderJsonQuickLook(container, preview, item, seq, sessionSeq) {
     ? `JSONL · ${Math.min(jsonlTotalLines, MAX_STRUCT_JSONL_LINES)}${jsonlTruncatedLines ? '+' : ''} 条`
     : `JSON · ${ctx.count}${ctx.truncated ? '+' : ''} 节点`;
   toolbar.appendChild(status);
+  renderOnlyEls.push(status);
 
-  if (rawText) {
-    toolbar.appendChild(createStructuredCopyButton(() => rawText, `已复制 ${isJsonl ? 'JSONL' : 'JSON'} 原文`));
+  const encSelect = createQuickLookEncodingSelect(item, preview, {
+    requestedEncoding,
+    sessionSeq,
+    initialMode: 'render',
+  });
+  if (encSelect) {
+    toolbar.appendChild(encSelect);
+    renderOnlyEls.push(encSelect);
   }
 
+  if (rawText) {
+    const copyBtn = createStructuredCopyButton(() => rawText, `已复制 ${isJsonl ? 'JSONL' : 'JSON'} 原文`);
+    toolbar.appendChild(copyBtn);
+    renderOnlyEls.push(copyBtn);
+  }
+
+  applyMode(initialMode === 'source' ? 'source' : 'render');
   container.appendChild(toolbar);
   container.appendChild(stage);
-  container.appendChild(pre);
+  container.appendChild(source.el);
   scheduleRaf(() => modeSwitch.sync(true));
 }
 
-function renderSvgQuickLook(container, preview, item) {
+function renderSvgQuickLook(
+  container,
+  preview,
+  item,
+  seq,
+  sessionSeq = seq,
+  { requestedEncoding = 'auto', initialMode = 'render' } = {}
+) {
   const rawText = typeof preview.text === 'string' ? preview.text : '';
   const stage = document.createElement('div');
   stage.className = 'ql-svg-stage ql-content-enter';
@@ -1772,17 +1952,23 @@ function renderSvgQuickLook(container, preview, item) {
   checker.appendChild(img);
   stage.appendChild(checker);
 
-  const pre = createStructuredSourcePre(rawText, preview.truncated);
+  const source = createDocSourceStage(preview, item, seq, sessionSeq, { requestedEncoding });
   const toolbar = document.createElement('div');
   toolbar.className = 'ql-text-toolbar ql-doc-toolbar';
+  const renderOnlyEls = [];
+
+  const applyMode = (nextMode) => {
+    const isRender = nextMode === 'render';
+    stage.style.display = isRender ? 'flex' : 'none';
+    source.setVisible(!isRender);
+    for (const node of renderOnlyEls) {
+      if (node) node.style.display = isRender ? '' : 'none';
+    }
+  };
 
   const modeSwitch = createDocModeSwitch(
-    'render',
-    (nextMode) => {
-      const isRender = nextMode === 'render';
-      stage.style.display = isRender ? 'flex' : 'none';
-      pre.style.display = isRender ? 'none' : 'block';
-    },
+    initialMode === 'source' ? 'source' : 'render',
+    applyMode,
     { renderLabel: '渲染', sourceLabel: '源码' }
   );
   toolbar.appendChild(modeSwitch.el);
@@ -1791,29 +1977,50 @@ function renderSvgQuickLook(container, preview, item) {
   status.className = 'ql-text-status';
   status.textContent = 'SVG 安全静态渲染';
   toolbar.appendChild(status);
+  renderOnlyEls.push(status);
 
-  if (rawText) {
-    toolbar.appendChild(createStructuredCopyButton(() => rawText, '已复制 SVG 源码', '复制源码'));
+  const encSelect = createQuickLookEncodingSelect(item, preview, {
+    requestedEncoding,
+    sessionSeq,
+    initialMode: 'render',
+  });
+  if (encSelect) {
+    toolbar.appendChild(encSelect);
+    renderOnlyEls.push(encSelect);
   }
 
+  if (rawText) {
+    const copyBtn = createStructuredCopyButton(() => rawText, '已复制 SVG 源码', '复制源码');
+    toolbar.appendChild(copyBtn);
+    renderOnlyEls.push(copyBtn);
+  }
+
+  applyMode(initialMode === 'source' ? 'source' : 'render');
   container.appendChild(toolbar);
   container.appendChild(stage);
-  container.appendChild(pre);
+  container.appendChild(source.el);
   scheduleRaf(() => modeSwitch.sync(true));
 }
 
-function renderStructuredQuickLook(container, preview, item, seq, sessionSeq = seq) {
+function renderStructuredQuickLook(
+  container,
+  preview,
+  item,
+  seq,
+  sessionSeq = seq,
+  opts = {}
+) {
   const fmt = preview?.structuredFormat;
   if (fmt === 'csv' || fmt === 'tsv') {
-    renderDelimitedQuickLook(container, preview);
+    renderDelimitedQuickLook(container, preview, item, seq, sessionSeq, opts);
     return true;
   }
   if (fmt === 'json' || fmt === 'jsonl') {
-    renderJsonQuickLook(container, preview, item, seq, sessionSeq);
+    renderJsonQuickLook(container, preview, item, seq, sessionSeq, opts);
     return true;
   }
   if (fmt === 'svg' && typeof preview.svgDataUrl === 'string' && SAFE_SVG_DATA_URL_RE.test(preview.svgDataUrl)) {
-    renderSvgQuickLook(container, preview, item);
+    renderSvgQuickLook(container, preview, item, seq, sessionSeq, opts);
     return true;
   }
   return false;

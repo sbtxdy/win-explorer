@@ -179,14 +179,90 @@ function focusIfAvailable(el, options = { preventScroll: true }) {
   return document.activeElement === el;
 }
 
+let ariaLivePoliteEl = null;
+let ariaLiveAssertiveEl = null;
+
+function ensureAriaLiveRegion(isError = false) {
+  if (typeof document === 'undefined' || !document.body || typeof document.createElement !== 'function') {
+    return null;
+  }
+  const existing = isError ? ariaLiveAssertiveEl : ariaLivePoliteEl;
+  if (existing && existing.isConnected !== false) return existing;
+  const region = document.createElement('div');
+  region.className = 'sr-only';
+  region.setAttribute('aria-live', isError ? 'assertive' : 'polite');
+  region.setAttribute('aria-atomic', 'true');
+  region.dataset.ariaLiveFallback = isError ? 'assertive' : 'polite';
+  document.body.appendChild(region);
+  if (isError) ariaLiveAssertiveEl = region;
+  else ariaLivePoliteEl = region;
+  return region;
+}
+
 function announceAria(text, isError = false) {
-  if (typeof document.ariaNotify === 'function') {
+  const msg = typeof text === 'string' ? text.trim() : '';
+  if (!msg) return;
+  if (typeof document !== 'undefined' && typeof document.ariaNotify === 'function') {
     try {
-      document.ariaNotify(text, { priority: isError ? 'high' : 'normal' });
+      document.ariaNotify(msg, { priority: isError ? 'high' : 'normal' });
+      return;
     } catch {
-      // Ignore unsupported ariaNotify options.
+      // Fall back to live region when ariaNotify options are unsupported.
     }
   }
+  const region = ensureAriaLiveRegion(isError);
+  if (!region) return;
+  region.textContent = '';
+  scheduleRaf(() => {
+    if (region.isConnected !== false) region.textContent = msg;
+  });
+}
+
+function humanizeErrorMessage(errOrMsg, fallback = '操作失败') {
+  const raw = typeof errOrMsg === 'string'
+    ? errOrMsg.trim()
+    : (errOrMsg && typeof errOrMsg.message === 'string' ? errOrMsg.message.trim() : '');
+  if (!raw) return fallback;
+  const lower = raw.toLowerCase();
+  const hasRawTechNoise =
+    /\b(eacces|eperm|enoent|ebusy|enotdir|eisdir|enametoolong|enospc|exited with code|permission denied|no such file or directory|not a git repository|unknown revision)\b/i.test(raw);
+  if (/[\u4e00-\u9fff]/.test(raw) && !hasRawTechNoise) {
+    return raw;
+  }
+  if (/\b(eacces|eperm)\b|permission denied|access is denied/i.test(raw)) {
+    return '权限不足，无法访问该路径';
+  }
+  if (/\benoent\b|no such file or directory/i.test(raw)) {
+    return '文件或目录不存在（可能已被移动或删除）';
+  }
+  if (/\bebusy\b|resource busy|sharing violation|being used by another process/i.test(raw)) {
+    return '文件正被其他程序占用，请关闭后重试';
+  }
+  if (/\benotdir\b/i.test(raw)) {
+    return '目标路径不是有效目录';
+  }
+  if (/\beisdir\b/i.test(raw)) {
+    return '目标是一个目录，无法按文件读取';
+  }
+  if (/\benametoolong\b/i.test(raw)) {
+    return '文件路径过长，超出系统限制';
+  }
+  if (/\benospc\b/i.test(raw)) {
+    return '磁盘空间不足，无法完成操作';
+  }
+  if (/not a git repository/i.test(raw)) {
+    return '当前目录不是 Git 仓库';
+  }
+  if (/unknown revision or path not in the working tree/i.test(raw)) {
+    return '对比基准无效或路径不在仓库中';
+  }
+  if (/git\b[\s\S]*\bexited with code\b/i.test(lower)) {
+    return '无法读取 Git 差异，请确认当前目录位于有效仓库中';
+  }
+  if (/timeout|timed out/i.test(lower)) {
+    return '操作响应超时，请稍后重试';
+  }
+  return raw;
 }
 
 function getIconName(item) {
@@ -747,6 +823,7 @@ const ACTION_PENDING_TIMEOUT_MS = 15000;
 function createActions({ rpc, notify }) {
   const enqueueAttachOp = createAsyncQueue();
   const inFlightActions = new Set();
+  const inFlightAttachKeys = new Set();
   const pendingTimers = new Set();
   let disposed = false;
 
@@ -863,7 +940,7 @@ function createActions({ rpc, notify }) {
           emit(`已引用差异到下一条消息：${labelName}`);
           flashRow(rowEl);
         } catch (err) {
-          emit(`引用差异失败：${err.message}`, true);
+          emit(`引用差异失败：${humanizeErrorMessage(err)}`, true);
         }
       })
     );
@@ -877,7 +954,7 @@ function createActions({ rpc, notify }) {
         emit(`已在资源管理器中定位：${getBaseName(targetPath)}`);
         flashRow(rowEl);
       } catch (err) {
-        emit(`定位失败：${err.message}`, true);
+        emit(`定位失败：${humanizeErrorMessage(err)}`, true);
       }
     });
   }
@@ -926,7 +1003,7 @@ function createActions({ rpc, notify }) {
         }
         return true;
       } catch (err) {
-        emit(`定位失败：${err.message}`, true);
+        emit(`定位失败：${humanizeErrorMessage(err)}`, true);
         return false;
       }
     }, false);
@@ -940,31 +1017,31 @@ function createActions({ rpc, notify }) {
         emit(`已在资源管理器中打开目录：${getBaseName(targetPath)}`);
         flashRow(rowEl);
       } catch (err) {
-        emit(`打开目录失败：${err.message}`, true);
+        emit(`打开目录失败：${humanizeErrorMessage(err)}`, true);
       }
     });
   }
 
   function previewInAuxPane(item, rowEl) {
     if (!item || !item.fileUri) {
-      notify('该条目暂不支持侧栏预览', true);
+      notify('该条目暂不支持侧栏打开', true);
       return Promise.resolve();
     }
     const key = `preview:${normalizeUiPath(item.path || item.fileUri).toLowerCase()}`;
-    return runTrackedAction(key, '正在打开侧栏预览…', async (emit) => {
+    return runTrackedAction(key, '正在侧栏打开…', async (emit) => {
       try {
         const res = await rpc.sendRequest('com.google.antigravity/toggle-aux-pane', {
           tabType: 'fileView',
           uri: item.fileUri,
         });
         if (res && res.isError) {
-          emit('当前视图不支持侧栏预览，可双击定位或用默认程序打开', true);
+          emit('当前视图不支持侧栏打开，可双击定位或用默认程序打开', true);
           return;
         }
-        emit(`已在侧栏预览：${item.name}`);
+        emit(`已在侧栏打开：${item.name}`);
         flashRow(rowEl);
       } catch (err) {
-        emit(`侧栏预览不可用：${err.message}`, true);
+        emit(`侧栏打开不可用：${humanizeErrorMessage(err)}`, true);
       }
     });
   }
@@ -982,7 +1059,7 @@ function createActions({ rpc, notify }) {
           emit(`已用默认程序打开：${name}`);
         }
       } catch (err) {
-        emit(`打开失败：${err.message}`, true);
+        emit(`打开失败：${humanizeErrorMessage(err)}`, true);
       }
     });
   }
@@ -996,7 +1073,7 @@ function createActions({ rpc, notify }) {
         emit(`已在终端打开：${getBaseName(dir) || dir}`);
         flashRow(rowEl);
       } catch (err) {
-        emit(`打开终端失败：${err.message}`, true);
+        emit(`打开终端失败：${humanizeErrorMessage(err)}`, true);
       }
     });
   }
@@ -1015,7 +1092,7 @@ function createActions({ rpc, notify }) {
         flashRow(rowEl);
         return true;
       } catch (err) {
-        emit(`${cut ? '剪切' : '复制'}文件失败：${err.message}`, true);
+        emit(`${cut ? '剪切' : '复制'}文件失败：${humanizeErrorMessage(err)}`, true);
         return false;
       }
     }, false);
@@ -1053,7 +1130,7 @@ function createActions({ rpc, notify }) {
         );
         return true;
       } catch (err) {
-        emit(`批量${cut ? '剪切' : '复制'}文件失败：${err.message}`, true);
+        emit(`批量${cut ? '剪切' : '复制'}文件失败：${humanizeErrorMessage(err)}`, true);
         return false;
       }
     }, false);
@@ -1062,16 +1139,16 @@ function createActions({ rpc, notify }) {
   function copyImagePixels(itemOrPath, triggerEl) {
     const targetPath = typeof itemOrPath === 'string' ? itemOrPath : itemOrPath?.path;
     if (!targetPath) {
-      notify('没有可复制像素的图片路径', true);
+      notify('没有可复制的图片路径', true);
       return Promise.resolve(false);
     }
     const key = `copyImagePixels:${normalizeUiPath(targetPath)}`;
-    return runTrackedAction(key, '正在复制图片像素到剪贴板…', async (emit) => {
+    return runTrackedAction(key, '正在复制图片到剪贴板…', async (emit) => {
       try {
         const res = await rpc.callServerTool('copy_image_to_clipboard', { path: targetPath });
         const sc = res?.structuredContent || {};
         const dims = sc.width && sc.height ? `（${sc.width}×${sc.height}）` : '';
-        emit(`已复制图片像素到剪贴板${dims}`);
+        emit(`已复制图片到剪贴板${dims}`);
         if (triggerEl) {
           if (String(triggerEl.tagName || '').toUpperCase() === 'BUTTON') {
             flashButtonCopied(triggerEl);
@@ -1081,7 +1158,7 @@ function createActions({ rpc, notify }) {
         }
         return true;
       } catch (err) {
-        emit(`复制图片像素失败：${err.message}`, true);
+        emit(`复制图片失败：${humanizeErrorMessage(err)}`, true);
         return false;
       }
     }, false);
@@ -1098,7 +1175,7 @@ function createActions({ rpc, notify }) {
         flashRow(rowEl);
         return true;
       } catch (err) {
-        emit(`打开属性失败：${err.message}`, true);
+        emit(`打开属性失败：${humanizeErrorMessage(err)}`, true);
         return false;
       }
     }, false);
@@ -1120,7 +1197,7 @@ function createActions({ rpc, notify }) {
         flashRow(rowEl);
         return true;
       } catch (err) {
-        emit(`外部编辑器打开失败：${err.message}`, true);
+        emit(`外部编辑器打开失败：${humanizeErrorMessage(err)}`, true);
         return false;
       }
     }, false);
@@ -1140,7 +1217,7 @@ function createActions({ rpc, notify }) {
         emit(`已用 ${label} 对比：${getBaseName(leftPath)} ↔ ${getBaseName(rightPath)}`);
         return true;
       } catch (err) {
-        emit(`对比文件失败：${err.message}`, true);
+        emit(`对比文件失败：${humanizeErrorMessage(err)}`, true);
         return false;
       }
     }, false);
@@ -1179,13 +1256,13 @@ function createActions({ rpc, notify }) {
           emit(`已引用到下一条消息：${entry.name}`);
           flashRow(rowEl);
         } catch (err) {
-          emit(`引用到对话失败：${err.message}`, true);
+          emit(`引用到对话失败：${humanizeErrorMessage(err)}`, true);
         }
       })
     );
   }
 
-  function attachManyToContext(items, sourceLabel = '文件卡片') {
+  function attachManyToContext(items, sourceLabel = '文件卡片', options = {}) {
     const raw = Array.isArray(items) ? items.filter((it) => it && it.path) : [];
     const entries = [];
     for (const it of raw) {
@@ -1195,8 +1272,18 @@ function createActions({ rpc, notify }) {
     }
     if (!entries.length) {
       notify('没有可引用的文件', true);
-      return Promise.resolve();
+      return Promise.resolve(false);
     }
+    const triggerEl = options && options.triggerEl ? options.triggerEl : null;
+    const snapshotKey = entries
+      .map((e) => `${normalizeUiPath(e.path)}\0${e.location || ''}`)
+      .sort()
+      .join('\n');
+    if (inFlightAttachKeys.has(snapshotKey)) {
+      notify('正在引用到对话，请稍候…');
+      return Promise.resolve(false);
+    }
+    inFlightAttachKeys.add(snapshotKey);
     return enqueueAttachOp(() =>
       withPendingNotice('正在引用到对话…', async (emit) => {
         try {
@@ -1206,11 +1293,22 @@ function createActions({ rpc, notify }) {
               ? `已引用到下一条消息：${entries[0].name}`
               : `已引用 ${entries.length} 项到下一条消息`
           );
+          if (triggerEl) {
+            if (String(triggerEl.tagName || '').toUpperCase() === 'BUTTON') {
+              flashButtonCopied(triggerEl);
+            } else {
+              flashRow(triggerEl);
+            }
+          }
+          return true;
         } catch (err) {
-          emit(`批量引用失败：${err.message}`, true);
+          emit(`批量引用失败：${humanizeErrorMessage(err)}`, true);
+          return false;
         }
       })
-    );
+    ).finally(() => {
+      inFlightAttachKeys.delete(snapshotKey);
+    });
   }
 
   function buildOpenConversationToastOpts(convId) {
@@ -1262,7 +1360,7 @@ function createActions({ rpc, notify }) {
         emit(`已针对此${kindLabel}新开后台对话${suffix}：${item.name}`, false, buildOpenConversationToastOpts(convId));
         flashRow(rowEl);
       } catch (err) {
-        emit(`新开对话失败：${err.message}`, true);
+        emit(`新开对话失败：${humanizeErrorMessage(err)}`, true);
       }
     });
   }
@@ -1329,7 +1427,7 @@ function createActions({ rpc, notify }) {
         }
         return true;
       } catch (err) {
-        emit(`新开对话失败：${err.message}`, true);
+        emit(`新开对话失败：${humanizeErrorMessage(err)}`, true);
         return false;
       }
     }, false);
@@ -1373,6 +1471,7 @@ window.WinExplorerUtils = {
   openModalDialog,
   closeModalDialog,
   announceAria,
+  humanizeErrorMessage,
   isFocusLost,
   focusIfAvailable,
   getIconName,

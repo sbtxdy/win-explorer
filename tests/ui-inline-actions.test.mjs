@@ -147,10 +147,10 @@ test('inline card supports Ctrl+C for checkbox-only selection and returns focus 
   assert.equal(collapseBar.getAttribute('aria-expanded'), 'true', 'Enter must not re-collapse the expanded list');
 
   // ArrowUp from a focused header button also returns focus to #list and Space toggles checkbox on the selected row.
-  const btnCopyAll = env.elements.get('btn-copy-all');
-  btnCopyAll.focus();
-  assert.strictEqual(env.sandbox.document.activeElement, btnCopyAll);
-  env.emitWindowEvent('keydown', { key: 'ArrowDown', target: btnCopyAll, preventDefault() {} });
+  const btnAttachAll = env.elements.get('btn-attach-all');
+  btnAttachAll.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, btnAttachAll);
+  env.emitWindowEvent('keydown', { key: 'ArrowDown', target: btnAttachAll, preventDefault() {} });
   assert.strictEqual(env.sandbox.document.activeElement, listEl);
   assert.equal(listEl.querySelector('.row.selected')?.dataset.path, 'D:\\proj\\item-1.ts');
 
@@ -163,8 +163,8 @@ test('inline card supports Ctrl+C for checkbox-only selection and returns focus 
   assert.equal(spacePrevented, true);
   assert.equal(listEl.querySelectorAll('.row-check')[1].checked, true);
 
-  btnCopyAll.focus();
-  env.emitWindowEvent('keydown', { key: 'ArrowUp', target: btnCopyAll, preventDefault() {} });
+  btnAttachAll.focus();
+  env.emitWindowEvent('keydown', { key: 'ArrowUp', target: btnAttachAll, preventDefault() {} });
   assert.strictEqual(env.sandbox.document.activeElement, listEl);
   assert.equal(listEl.querySelector('.row.selected')?.dataset.path, 'D:\\proj\\item-0.ts');
 });
@@ -296,8 +296,9 @@ test('inline card roves row action tabIndex only onto single selected row and cl
   chk.checked = true;
   chk.dispatch('change');
   const refreshedRows = env.elements.get('list').querySelectorAll('.row');
+  assert.equal(env.elements.get('list').classList.contains('has-checked'), true);
   assert.equal(btnTabs(refreshedRows[0]).every((t) => t === -1), true);
-  assert.equal(btnTabs(refreshedRows[1]).every((t) => t === -1), true);
+  assert.equal(btnTabs(refreshedRows[1]).every((t) => t === 0), true, 'checked mode must keep .row.selected action buttons Tab-focusable');
 
   // Status bar clears textContent when auto-hiding so live region re-announces identical future messages.
   env.elements.get('btn-copy-all').click();
@@ -479,7 +480,7 @@ test('inline card offers line-ref and Markdown link copy, shows status chips for
   env.emitWindowEvent('keydown', { key: 'ArrowDown' });
   env.emitWindowEvent('keydown', { key: 'ArrowUp' });
   env.emitWindowEvent('keydown', { key: ' ' });
-  assert.equal(env.elements.get('btn-attach-all').textContent, '引用（已选 1）');
+  assert.equal(env.elements.get('btn-attach-all').textContent, '引用到对话 (1)');
   assert.equal(env.elements.get('btn-clear-check').style.display, 'inline-flex');
 
   env.elements.get('btn-attach-all').click();
@@ -618,9 +619,9 @@ test('inline card isolates hidden checked items across filter, Ctrl+A, Ctrl+C, a
   el('filter-input').value = 'alpha';
   el('filter-input').dispatch('input');
   assert.equal(el('count-pill').textContent, '已选 1 / 9');
-  assert.equal(el('btn-attach-all').textContent, '引用（已选 1）');
-  assert.equal(el('btn-copy-files').textContent, '复制文件（已选 1）');
-  assert.equal(el('btn-copy-all').textContent, '复制路径（已选 1）');
+  assert.equal(el('btn-attach-all').textContent, '引用到对话 (1)');
+  assert.equal(el('btn-copy-files').textContent, '复制文件 (1)');
+  assert.equal(el('btn-copy-all').textContent, '复制路径 (1)');
 
   el('btn-attach-all').click();
   const attachReq = env.posted.filter((m) => m.method === 'ui/update-model-context').at(-1);
@@ -653,7 +654,7 @@ test('inline card isolates hidden checked items across filter, Ctrl+A, Ctrl+C, a
   el('filter-input').dispatch('input');
   assert.equal(el('count-pill').textContent, '2 / 9');
   assert.equal(el('btn-clear-check').style.display, 'none');
-  assert.equal(el('btn-attach-all').textContent, '引用（筛选）');
+  assert.equal(el('btn-attach-all').textContent, '引用到对话 (筛选)');
 
   // (b) Ctrl+A selects ONLY currently visible filtered rows (beta-1.mjs & beta-2.mjs).
   env.emitWindowEvent('keydown', { key: 'a', ctrlKey: true, target: el('list'), preventDefault() {} });
@@ -1017,7 +1018,7 @@ test('inline card isolates same-file multi-line bookmarks across check, arrow na
   rows[0].querySelector('.row-check').checked = true;
   rows[0].querySelector('.row-check').dispatch('change');
   assert.equal(el('count-pill').textContent, '已选 2 / 3');
-  assert.equal(el('btn-copy-files').textContent, '复制文件（已选 1）');
+  assert.equal(el('btn-copy-files').textContent, '复制文件 (1)');
 
   el('btn-copy-files').click();
   const copyFilesReq = env.posted.filter((m) => m.params?.name === 'copy_file_to_clipboard').at(-1);
@@ -1104,28 +1105,28 @@ test('inline image row context menu and lightbox expose copy-image-pixels action
   const rows = el('list').querySelectorAll('.row');
   const getMenuLabels = () => el('ctx-menu').querySelectorAll('.ctx-item').map((b) => b.children[0].textContent);
 
-  // Non-image row must NOT show 复制图片像素.
+  // Non-image row must NOT show 复制图片.
   rows[2].dispatch('contextmenu', { clientX: 12, clientY: 12 });
-  assert.equal(getMenuLabels().includes('复制图片像素'), false);
+  assert.equal(getMenuLabels().includes('复制图片'), false);
   env.emitWindowEvent('keydown', { key: 'Escape' });
 
-  // Missing image row must NOT show 复制图片像素.
+  // Missing image row must NOT show 复制图片.
   rows[1].dispatch('contextmenu', { clientX: 12, clientY: 12 });
-  assert.equal(getMenuLabels().includes('复制图片像素'), false);
+  assert.equal(getMenuLabels().includes('复制图片'), false);
   env.emitWindowEvent('keydown', { key: 'Escape' });
 
-  // Existing image row shows 复制图片像素 and calls copy_image_to_clipboard.
+  // Existing image row shows 复制图片 and calls copy_image_to_clipboard.
   rows[0].dispatch('contextmenu', { clientX: 12, clientY: 12 });
-  assert.equal(getMenuLabels().includes('复制图片像素'), true);
+  assert.equal(getMenuLabels().includes('复制图片'), true);
   const copyPixelsItem = el('ctx-menu')
     .querySelectorAll('.ctx-item')
-    .find((b) => b.children[0].textContent === '复制图片像素');
+    .find((b) => b.children[0].textContent === '复制图片');
   assert.ok(copyPixelsItem);
   assert.equal(copyPixelsItem.querySelector('.ctx-item-ico')?.dataset?.icon, 'image');
   copyPixelsItem.click();
 
   const copyImgReq1 = env.posted.filter((m) => m.params?.name === 'copy_image_to_clipboard').at(-1);
-  assert.ok(copyImgReq1, 'clicking 复制图片像素 must call copy_image_to_clipboard');
+  assert.ok(copyImgReq1, 'clicking 复制图片 must call copy_image_to_clipboard');
   assert.equal(copyImgReq1.params.arguments.path, 'D:\\repo\\photo.png');
   reply(env, copyImgReq1.id, {
     structuredContent: { ok: true, path: 'D:\\repo\\photo.png', width: 800, height: 600, formats: ['PNG', 'DIB'] },
@@ -1148,7 +1149,7 @@ test('inline image row context menu and lightbox expose copy-image-pixels action
   const lbCopyImgBtn = el('inline-img-lightbox').querySelector('.inline-lb-copy-img-btn');
   assert.ok(lbCopyImgBtn, 'inline image lightbox must render 复制图片 button');
   assert.equal(lbCopyImgBtn.textContent, '复制图片');
-  assert.equal(lbCopyImgBtn.title, '复制图片像素到剪贴板');
+  assert.equal(lbCopyImgBtn.title, '复制图片到剪贴板');
   lbCopyImgBtn.click();
 
   const copyImgReq2 = env.posted.filter((m) => m.params?.name === 'copy_image_to_clipboard').at(-1);
@@ -1201,7 +1202,7 @@ test('inline multi-select same-dir reveal calls reveal_in_explorer with path and
   rows()[1].querySelector('.row-check').checked = true;
   rows()[1].querySelector('.row-check').dispatch('change');
   assert.equal(revealSelectedBtn.style.display, 'inline-flex');
-  assert.equal(revealSelectedBtn.textContent, '定位（已选 2）');
+  assert.equal(revealSelectedBtn.textContent, '定位 (2)');
 
   revealSelectedBtn.click();
   const revealReq2 = env.posted.filter((m) => m.params?.name === 'reveal_in_explorer').at(-1);
@@ -1293,17 +1294,17 @@ test('inline lightbox renders .svg via svgDataUrl, hides copy-image on .svg/.web
   const rows = () => el('list').querySelectorAll('.row');
   const getMenuLabels = () => el('ctx-menu').querySelectorAll('.ctx-item').map((b) => b.children[0].textContent);
 
-  // 1) Context menu omits 复制图片像素 for .svg and .webp, includes it for .png (#10-3).
+  // 1) Context menu omits 复制图片 for .svg and .webp, includes it for .png (#10-3).
   rows()[0].dispatch('contextmenu', { clientX: 10, clientY: 10 });
-  assert.equal(getMenuLabels().includes('复制图片像素'), false);
+  assert.equal(getMenuLabels().includes('复制图片'), false);
   env.emitWindowEvent('keydown', { key: 'Escape' });
 
   rows()[1].dispatch('contextmenu', { clientX: 10, clientY: 10 });
-  assert.equal(getMenuLabels().includes('复制图片像素'), false);
+  assert.equal(getMenuLabels().includes('复制图片'), false);
   env.emitWindowEvent('keydown', { key: 'Escape' });
 
   rows()[2].dispatch('contextmenu', { clientX: 10, clientY: 10 });
-  assert.equal(getMenuLabels().includes('复制图片像素'), true);
+  assert.equal(getMenuLabels().includes('复制图片'), true);
   env.emitWindowEvent('keydown', { key: 'Escape' });
 
   // 2) Check row 0 and select it before opening lightbox on icon.svg.
@@ -1530,4 +1531,167 @@ test('inline context menu omits removed 在文件浏览器中定位 entry', asyn
     false,
     'context menu must not expose removed 在文件浏览器中定位 entry'
   );
+});
+
+test('inline checked mode keeps has-checked synced across collapsed dir groups, flashes #btn-attach-all, and restores focus on status-bar undo', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  emitToolResult(env, {
+    title: '分组勾选与撤销焦点',
+    sourceDir: 'D:\\repo',
+    groupByDir: true,
+    maxVisible: 5,
+    items: [
+      { name: 'a.js', path: 'D:\\repo\\server\\a.js', relativePath: 'server/a.js', exists: true, size: 10, ext: '.js' },
+      { name: 'b.js', path: 'D:\\repo\\ui\\b.js', relativePath: 'ui/b.js', exists: true, size: 10, ext: '.js' },
+      { name: 'c.js', path: 'D:\\repo\\ui\\c.js', relativePath: 'ui/c.js', exists: true, size: 10, ext: '.js' },
+      { name: 'd.js', path: 'D:\\repo\\ui\\d.js', relativePath: 'ui/d.js', exists: true, size: 10, ext: '.js' },
+      { name: 'e.js', path: 'D:\\repo\\ui\\e.js', relativePath: 'ui/e.js', exists: true, size: 10, ext: '.js' },
+      { name: 'f.js', path: 'D:\\repo\\ui\\f.js', relativePath: 'ui/f.js', exists: true, size: 10, ext: '.js' },
+    ],
+  });
+
+  // 1) Check server/a.js, collapse server/ group, select ui/b.js -> #list.has-checked stays true AND ui/b.js actions remain Tab-focusable.
+  const serverRow = el('list').querySelector('.row');
+  serverRow.querySelector('.row-check').checked = true;
+  serverRow.querySelector('.row-check').dispatch('change');
+  el('list').querySelector('.dir-group-toggle').click();
+  assert.equal(el('list').classList.contains('has-checked'), true, 'collapsed group checked item must keep .list.has-checked');
+  const uiRow = el('list').querySelector('.row');
+  uiRow.dispatch('click');
+  assert.equal(
+    Array.from(uiRow.querySelectorAll('.actions button')).every((b) => b.tabIndex === 0),
+    true,
+    'selected row action buttons stay Tab-focusable in checked mode'
+  );
+
+  // 2) #btn-attach-all passes triggerEl -> dedupes same-snapshot in-flight double-click and flashes .is-copied on success.
+  const btnAttach = el('btn-attach-all');
+  const attachCountBefore = env.posted.filter((m) => m.method === 'ui/update-model-context').length;
+  btnAttach.click();
+  btnAttach.click();
+  assert.equal(
+    env.posted.filter((m) => m.method === 'ui/update-model-context').length,
+    attachCountBefore + 1,
+    'same-snapshot in-flight double click on #btn-attach-all must be deduped'
+  );
+  const attachReq = env.posted.filter((m) => m.method === 'ui/update-model-context').at(-1);
+  assert.ok(attachReq);
+  reply(env, attachReq.id, {});
+  await flush();
+  assert.equal(btnAttach.classList.contains('is-copied'), true, '#btn-attach-all must receive triggerEl checkmark flash');
+
+  // 3) Status-bar Undo after clear-check and after collapse restores focus to #list instead of body.
+  el('btn-clear-check').click();
+  const undoClearBtn = el('status-bar').querySelector('.status-bar-action');
+  assert.ok(undoClearBtn);
+  undoClearBtn.focus();
+  undoClearBtn.click();
+  assert.strictEqual(env.sandbox.document.activeElement, el('list'), 'clear-check undo must restore focus to #list');
+
+  // Expand then collapse with checked item -> click collapse Undo -> focus returns to #list.
+  el('collapse-bar').click();
+  const lastRow = el('list').querySelectorAll('.row').at(-1);
+  lastRow.querySelector('.row-check').checked = true;
+  lastRow.querySelector('.row-check').dispatch('change');
+  el('collapse-bar').click();
+  const undoCollapseBtn = el('status-bar').querySelector('.status-bar-action');
+  assert.ok(undoCollapseBtn);
+  undoCollapseBtn.focus();
+  undoCollapseBtn.click();
+  assert.strictEqual(env.sandbox.document.activeElement, el('list'), 'collapse undo must restore focus to #list');
+});
+
+test('inline lightbox handles errors/onerror with retry, invalidates thumb cache by mtimeMs & refresh, and waits for exit animation before resetMenuHeight', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  emitToolResult(env, {
+    title: '图片灯箱体验回归',
+    sourceDir: 'D:\\repo',
+    items: [
+      { name: 'pic.png', path: 'D:\\repo\\pic.png', exists: true, size: 1024, ext: '.png', mtimeMs: 1000 },
+    ],
+  });
+
+  // Trigger thumbnail fetch by opening lightbox once with cached thumb via refresh/mtime check.
+  const thumbReq1 = env.posted.find((m) => m.params?.name === 'get_image_thumbnails');
+  if (thumbReq1) {
+    reply(env, thumbReq1.id, { structuredContent: { thumbnails: { 'D:\\repo\\pic.png': 'data:image/jpeg;base64,OLD=' } } });
+    await flush();
+  }
+  const thumbBtn = el('list').querySelector('.row-thumb-btn');
+  assert.ok(thumbBtn);
+  assert.equal(el('list').querySelector('.row-thumb-img').dataset.thumbKey, 'd:\\repo\\pic.png\u00001000');
+
+  // 1) Open lightbox -> preview_file_content fails with raw error -> hides blurry thumb, shows humanized error + Retry.
+  thumbBtn.focus();
+  thumbBtn.click();
+  assert.equal(el('inline-img-lightbox').open, true);
+  const previewReq1 = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  reply(env, previewReq1.id, { isError: true, content: [{ type: 'text', text: 'EACCES: permission denied' }] });
+  await flush();
+  assert.equal(el('inline-lb-img').style.display, 'none', 'failed preview must hide blurry fallback thumbnail');
+  assert.equal(el('inline-lb-loading').classList.contains('is-error'), true);
+  assert.match(el('inline-lb-loading').textContent, /权限不足/);
+  const retryBtn = el('inline-lb-loading').querySelector('.inline-lb-retry-btn');
+  assert.ok(retryBtn, 'failed lightbox must expose 重试 button');
+
+  // Clicking 重试 reloads HD preview cleanly.
+  retryBtn.click();
+  const previewReq2 = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
+  assert.notEqual(previewReq2.id, previewReq1.id);
+  reply(env, previewReq2.id, {
+    structuredContent: { preview: { kind: 'image', dataUrl: 'data:image/png;base64,GOOD=', width: 640, height: 480 } },
+  });
+  await flush();
+  assert.equal(el('inline-lb-img').style.display, 'block');
+  assert.equal(el('inline-lb-loading').style.display, 'none');
+
+  // 2) Img decode error (onerror) hides image and renders error + Retry.
+  el('inline-lb-img').dispatch('error');
+  assert.equal(el('inline-lb-img').style.display, 'none');
+  assert.equal(el('inline-lb-loading').classList.contains('is-error'), true);
+  assert.ok(el('inline-lb-loading').querySelector('.inline-lb-retry-btn'));
+
+  // 3) Closing lightbox waits for exit animation before resetting height, and skips reset if ctxMenu is open.
+  let finishAnim;
+  const animPromise = new Promise((r) => { finishAnim = r; });
+  el('inline-img-lightbox').getAnimations = () => [{ playState: 'running', finished: animPromise }];
+  const sizesBeforeClose = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').length;
+  el('btn-inline-lb-close').click();
+  assert.equal(el('inline-img-lightbox').open, false);
+  assert.equal(
+    env.posted.filter((m) => m.method === 'ui/notifications/size-changed').length,
+    sizesBeforeClose,
+    'resetMenuHeight must wait until lightbox exit animation completes'
+  );
+  assert.strictEqual(env.sandbox.document.activeElement, thumbBtn, 'closing lightbox restores focus to trigger');
+
+  finishAnim();
+  await flush();
+  await flush();
+  assert.ok(
+    env.posted.filter((m) => m.method === 'ui/notifications/size-changed').length > sizesBeforeClose,
+    'resetMenuHeight fires after exit animation finishes'
+  );
+
+  // 4) Refresh with updated mtimeMs invalidates thumb cache key and clears stale cached thumbnail.
+  el('btn-refresh').click();
+  const refreshThumbReq = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
+  reply(env, refreshThumbReq.id, {
+    structuredContent: {
+      items: [
+        { name: 'pic.png', path: 'D:\\repo\\pic.png', exists: true, size: 2048, ext: '.png', mtimeMs: 2000 },
+      ],
+    },
+  });
+  await flush();
+  assert.equal(el('list').querySelector('.row-thumb-img').dataset.thumbKey, 'd:\\repo\\pic.png\u00002000');
+  assert.equal(el('list').querySelector('.row-thumb-img').classList.contains('is-loaded'), false, 'mtimeMs change + refresh must bypass stale thumb cache');
 });

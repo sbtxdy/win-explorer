@@ -9,6 +9,7 @@ const {
   openModalDialog,
   closeModalDialog,
   announceAria,
+  humanizeErrorMessage,
   isFocusLost,
   focusIfAvailable,
   pulseCount,
@@ -33,6 +34,7 @@ const state = {
   picking: false,
   hasUserEdited: false,
   unsavedReceipt: null,
+  unsavedReceiptFailCount: 0,
   lastToolInputArgs: null,
   disposed: false,
   isEditingResubmit: false,
@@ -47,6 +49,7 @@ const state = {
   lightboxOrigSc: null,
   fileQuickLookItem: null,
   fileQuickLookMode: 'content',
+  fileQuickLookError: false,
   invalidQuestionIds: new Set(),
   filesTruncated: false,
   filesOmittedCount: 0,
@@ -62,10 +65,14 @@ let draftSaveDirty = false;
 let lightboxReqSeq = 0;
 let lightboxCloseSeq = 0;
 let lightboxClosing = false;
+let fileQlCloseSeq = 0;
+let fileQlClosing = false;
 let lightboxStatusTimer = null;
 let fileQlStatusTimer = null;
 let lightboxZoomPan = null;
 let fileQlReqSeq = 0;
+let activeBusyStatusText = '';
+let restoringBusyStatus = false;
 let textareaPasteFallbackTimer = null;
 let globalPasteFallbackTimer = null;
 let lastAnsweredCount = null;
@@ -171,7 +178,40 @@ function reportObservedSize() {
   if (sizeReporter) sizeReporter.reportObserved();
 }
 
-const showStatus = createStatusNotifier(elStatus, { durationMs: 2800, onToggle: reportSize });
+function handleStatusBarToggle() {
+  if (
+    !restoringBusyStatus &&
+    !state.disposed &&
+    (state.picking || state.pasting) &&
+    activeBusyStatusText &&
+    !elStatus.classList.contains('show')
+  ) {
+    restoringBusyStatus = true;
+    try {
+      showStatus(activeBusyStatusText, false, { persist: true });
+    } finally {
+      restoringBusyStatus = false;
+    }
+    return;
+  }
+  reportSize();
+}
+
+const showStatus = createStatusNotifier(elStatus, { durationMs: 2800, onToggle: handleStatusBarToggle });
+
+function setBusyStatus(text) {
+  activeBusyStatusText = text || '';
+  if (activeBusyStatusText && !state.disposed) {
+    showStatus(activeBusyStatusText, false, { persist: true });
+  }
+}
+
+function clearBusyStatus(clearBar = false) {
+  activeBusyStatusText = '';
+  if (clearBar && !state.disposed && typeof showStatus.clear === 'function') {
+    showStatus.clear();
+  }
+}
 
 function clearLightboxStatus() {
   clearTimeout(lightboxStatusTimer);
@@ -319,7 +359,7 @@ async function fetchQuestionRecoveryState(isCurrent) {
     }
   } catch (err) {
     if (isCurrent()) {
-      showQuestionErrorState(`加载失败：${err.message}`);
+      showQuestionErrorState(`加载失败：${humanizeErrorMessage(err, '请稍后重试')}`);
     }
   }
 }
@@ -352,13 +392,14 @@ const rpc = window.WinExplorerRpc.createBridge({
     if (errMsg) {
       recovery.cancel();
       state.receivedInitial = true;
+      const cleanErr = humanizeErrorMessage(errMsg, '加载失败');
       if (!state.card) {
         if (!elTitle.textContent || elTitle.textContent === '正在加载提问卡片…' || elTitle.textContent === '正在加载提问卡片...') {
           elTitle.textContent = '提问卡片加载失败';
         }
-        showQuestionErrorState(`加载失败：${errMsg}`);
+        showQuestionErrorState(`加载失败：${cleanErr}`);
       } else {
-        showStatus(`加载失败：${errMsg}`, true);
+        showStatus(`加载失败：${cleanErr}`, true);
       }
       return;
     }
@@ -382,6 +423,7 @@ const rpc = window.WinExplorerRpc.createBridge({
 
 rpc.onTeardown(() => {
   state.disposed = true;
+  activeBusyStatusText = '';
   cancelDraftSave();
   showStatus.clear();
   clearLightboxStatus();
@@ -452,7 +494,9 @@ const ctxMenu = window.WinExplorerMenu.createContextMenu({
   onExpandHeight: sizeReporter.expandForMenu,
   onTeardown: rpc.onTeardown,
   onClose: () => {
-    if (!elLightbox.open && !lightboxClosing && !elFileQuickLook?.open) sizeReporter.resetMenuHeight();
+    if (!elLightbox.open && !lightboxClosing && !elFileQuickLook?.open && !fileQlClosing) {
+      sizeReporter.resetMenuHeight();
+    }
   },
 });
 
@@ -496,43 +540,84 @@ function isQuestionAnswered(q) {
   return hasSelected || hasCustom || hasFiles;
 }
 
+function questionHasRecommended(q) {
+  if (!q) return false;
+  if (q.type === 'multi') return Array.isArray(q.recommended) && q.recommended.length > 0;
+  return typeof q.recommended === 'string' && q.recommended.length > 0;
+}
+
 function cardHasRecommended(card = state.card) {
   if (!card || !Array.isArray(card.questions)) return false;
-  return card.questions.some((q) => {
-    if (q.type === 'multi') return Array.isArray(q.recommended) && q.recommended.length > 0;
-    return typeof q.recommended === 'string' && q.recommended.length > 0;
-  });
+  return card.questions.some(questionHasRecommended);
+}
+
+function applyRecommendedToDrafts(card = state.card) {
+  if (!card || !Array.isArray(card.questions)) return [];
+  const defaults = buildDraftsForCard(card, { useRecommended: true });
+  const resetIds = [];
+  for (const q of card.questions) {
+    if (!questionHasRecommended(q)) continue;
+    const def = defaults[q.id];
+    if (!def) continue;
+    const cur = state.drafts[q.id];
+    const preservedFiles = Array.isArray(cur?.files) ? [...cur.files] : [];
+    state.drafts[q.id] = {
+      selected: Array.isArray(def.selected) ? [...def.selected] : [],
+      customOpen: false,
+      custom: '',
+      text: def.text || '',
+      files: preservedFiles,
+    };
+    state.invalidQuestionIds.delete(q.id);
+    resetIds.push(q.id);
+  }
+  return resetIds;
 }
 
 function isDraftEqualToDefaultRecommended(card = state.card) {
   if (!card || !Array.isArray(card.questions)) return false;
-  if (Array.isArray(state.extraFiles) && state.extraFiles.length > 0) return false;
   const defaults = buildDraftsForCard(card, { useRecommended: true });
+  let hasRec = false;
   for (const q of card.questions) {
+    if (!questionHasRecommended(q)) continue;
+    hasRec = true;
     const cur = state.drafts[q.id];
     const def = defaults[q.id];
     if (!cur || !def) return false;
-    if (Array.isArray(cur.files) && cur.files.length > 0) return false;
     if (q.type === 'text') {
       if ((cur.text || '') !== (def.text || '')) return false;
     } else {
       if (Boolean(cur.customOpen)) return false;
-      if (cur.custom || '') return false;
       const curSel = Array.isArray(cur.selected) ? cur.selected : [];
       const defSel = Array.isArray(def.selected) ? def.selected : [];
       if (curSel.length !== defSel.length) return false;
       if (!defSel.every((val) => curSel.includes(val))) return false;
     }
   }
-  return true;
+  return hasRec;
 }
 
 function isUsingDefaultRecommended() {
   if (!state.card || state.submission || state.isEditingResubmit) return false;
   if (!cardHasRecommended(state.card)) return false;
+  if (Array.isArray(state.extraFiles) && state.extraFiles.length > 0) return false;
   const questions = state.card.questions || [];
   if (!questions.every((q) => q.optional || isQuestionAnswered(q))) return false;
-  return isDraftEqualToDefaultRecommended(state.card);
+  if (!isDraftEqualToDefaultRecommended(state.card)) return false;
+  for (const q of questions) {
+    const cur = state.drafts[q.id];
+    if (!cur) return false;
+    if ((q.type === 'text' || cur.customOpen) && Array.isArray(cur.files) && cur.files.length > 0) return false;
+    if (!questionHasRecommended(q)) {
+      if (q.type === 'text') {
+        if ((cur.text || '') !== '') return false;
+      } else {
+        if (Boolean(cur.customOpen)) return false;
+        if (Array.isArray(cur.selected) && cur.selected.length > 0) return false;
+      }
+    }
+  }
+  return true;
 }
 
 function canSaveDraft(targetCard = state.card) {
@@ -602,17 +687,19 @@ function hasEditResubmitChanges() {
   return serializeDraftSnapshot() !== state.editBaselineSnapshot;
 }
 
-function flushDraftSave(targetCard) {
+function flushDraftSave(targetCard, { force = false } = {}) {
   if (!canSaveDraft(targetCard)) {
     draftSaveDirty = false;
     return;
   }
-  if (draftSaveInFlight) {
+  if (draftSaveInFlight && !force) {
     draftSaveDirty = true;
     return;
   }
   draftSaveDirty = false;
-  draftSaveInFlight = true;
+  if (!force) {
+    draftSaveInFlight = true;
+  }
   const buildArgs = (includeSnapshot) => {
     const { answers, extraFiles } = collectDraftPayload({ includeCustomOpen: true });
     return {
@@ -635,19 +722,23 @@ function flushDraftSave(targetCard) {
       // Non-fatal background draft save error.
     })
     .finally(() => {
-      draftSaveInFlight = false;
-      if (draftSaveDirty && !draftSaveTimer && canSaveDraft()) {
-        flushDraftSave(state.card);
+      if (!force) {
+        draftSaveInFlight = false;
+        if (draftSaveDirty && !draftSaveTimer && canSaveDraft()) {
+          flushDraftSave(state.card);
+        }
       }
     });
 }
 
-function flushPendingDraftSave() {
-  if (!draftSaveTimer) return;
+function flushPendingDraftSave({ force = false } = {}) {
+  if (!draftSaveTimer && !draftSaveDirty) return;
   const targetCard = state.card;
-  clearTimeout(draftSaveTimer);
-  draftSaveTimer = null;
-  flushDraftSave(targetCard);
+  if (draftSaveTimer) {
+    clearTimeout(draftSaveTimer);
+    draftSaveTimer = null;
+  }
+  flushDraftSave(targetCard, { force });
 }
 
 function scheduleDraftSave() {
@@ -867,8 +958,8 @@ function showLightboxLoadingMessage(text) {
   }
 }
 
-function showLightboxErrorMessage(msg) {
-  elLightboxLoading.className = 'img-lightbox-loading error';
+function showLightboxErrorMessage(msg, { nonBlocking = false } = {}) {
+  elLightboxLoading.className = nonBlocking ? 'img-lightbox-loading error is-banner' : 'img-lightbox-loading error';
   elLightboxLoading.setAttribute('role', 'alert');
   const textSpan = document.createElement('span');
   textSpan.textContent = msg;
@@ -915,8 +1006,8 @@ function loadLightboxCurrentView() {
     if (elLightboxLabelA) elLightboxLabelA.textContent = `${idxA + 1}. ${nameA}`;
     if (elLightboxLabelB) elLightboxLabelB.textContent = `${idxB + 1}. ${nameB}`;
 
-    let hasA = seedLightboxImageEl(elLightboxImg, itemA, '图片预览');
-    let hasB = elLightboxImgB ? seedLightboxImageEl(elLightboxImgB, itemB, '对比图片预览') : false;
+    const hasThumbA = seedLightboxImageEl(elLightboxImg, itemA, '图片预览');
+    const hasThumbB = elLightboxImgB ? seedLightboxImageEl(elLightboxImgB, itemB, '对比图片预览') : false;
     showLightboxLoadingMessage('正在加载高清预览…');
 
     const seq = ++lightboxReqSeq;
@@ -927,33 +1018,48 @@ function loadLightboxCurrentView() {
       if (state.disposed || seq !== lightboxReqSeq || !state.lightboxCompare || state.lightboxItem !== itemA) return;
       const scA = resA.status === 'fulfilled' ? resA.value?.structuredContent : null;
       const scB = resB.status === 'fulfilled' ? resB.value?.structuredContent : null;
+      let hiResA = false;
+      let hiResB = false;
       if (scA?.dataUrl) {
         elLightboxImg.src = scA.dataUrl;
         elLightboxImg.style.display = 'block';
-        hasA = true;
+        hiResA = true;
       }
       if (elLightboxImgB && scB?.dataUrl) {
         elLightboxImgB.src = scB.dataUrl;
         elLightboxImgB.style.display = 'block';
-        hasB = true;
+        hiResB = true;
       }
       elLightboxMeta.textContent = [
         formatLightboxMeta(itemA, scA),
         formatLightboxMeta(itemB, scB),
       ].filter(Boolean).join(' | ');
-      if (hasA && hasB) {
+      if (hiResA && hiResB) {
         elLightboxLoading.style.display = 'none';
-      } else if (hasA || hasB) {
-        const failedSide = hasA ? '右侧' : '左侧';
-        const failedRes = hasA ? resB : resA;
-        const errMsg = (failedRes.status === 'rejected' && failedRes.reason?.message) || '未返回可用的图片预览';
-        showLightboxErrorMessage(`${failedSide}对比图片加载失败：${errMsg}`);
+      } else if (hiResA || hiResB) {
+        const failedSide = hiResA ? '右侧' : '左侧';
+        const failedRes = hiResA ? resB : resA;
+        const failedHasThumb = hiResA ? hasThumbB : hasThumbA;
+        const errMsg = humanizeErrorMessage(
+          failedRes.status === 'rejected' ? failedRes.reason : '',
+          '未返回可用的图片预览'
+        );
+        if (failedHasThumb) {
+          showLightboxErrorMessage(`${failedSide}高清加载失败，当前为缩略图预览：${errMsg}`, { nonBlocking: true });
+        } else {
+          showLightboxErrorMessage(`${failedSide}对比图片加载失败：${errMsg}`, { nonBlocking: true });
+        }
       } else {
-        const errMsg =
-          (resA.status === 'rejected' && resA.reason?.message) ||
-          (resB.status === 'rejected' && resB.reason?.message) ||
-          '未返回可用的图片预览';
-        showLightboxErrorMessage(`加载图片失败：${errMsg}`);
+        const rawReason =
+          (resA.status === 'rejected' && resA.reason) ||
+          (resB.status === 'rejected' && resB.reason) ||
+          '';
+        const errMsg = humanizeErrorMessage(rawReason, '未返回可用的图片预览');
+        if (hasThumbA || hasThumbB) {
+          showLightboxErrorMessage(`高清加载失败，当前为缩略图预览：${errMsg}`, { nonBlocking: true });
+        } else {
+          showLightboxErrorMessage(`加载图片失败：${errMsg}`);
+        }
       }
     });
     return;
@@ -963,7 +1069,7 @@ function loadLightboxCurrentView() {
   if (zoomPan) zoomPan.reset(true);
   elLightboxTitle.textContent = itemA.name || itemA.relativePath || itemA.path;
   elLightboxMeta.textContent = itemA.size ? formatSize(itemA.size) : '';
-  let hasPreviewImage = seedLightboxImageEl(elLightboxImg, itemA, '图片预览');
+  const hasThumb = seedLightboxImageEl(elLightboxImg, itemA, '图片预览');
   showLightboxLoadingMessage('正在加载高清预览…');
 
   const seq = ++lightboxReqSeq;
@@ -971,6 +1077,7 @@ function loadLightboxCurrentView() {
     .then((res) => {
       if (state.disposed || seq !== lightboxReqSeq || state.lightboxCompare || state.lightboxItem !== itemA) return;
       const sc = res?.structuredContent;
+      let hasHiRes = false;
       if (sc?.dataUrl) {
         const wasHidden = elLightboxImg.style.display === 'none';
         elLightboxImg.src = sc.dataUrl;
@@ -980,23 +1087,26 @@ function loadLightboxCurrentView() {
             duration: window.WinExplorerMotion.MOTION_DURATIONS.enterFast,
           });
         }
-        hasPreviewImage = true;
+        hasHiRes = true;
       }
       state.lightboxOrigSc = sc || null;
       applyLightboxDynamicMaxScale(sc);
       elLightboxMeta.textContent = formatLightboxMeta(itemA, sc);
-      if (hasPreviewImage) {
+      if (hasHiRes) {
         elLightboxLoading.style.display = 'none';
+      } else if (hasThumb) {
+        showLightboxErrorMessage('高清加载失败，当前为缩略图预览（未返回可用的高清预览）', { nonBlocking: true });
       } else {
         showLightboxErrorMessage('加载图片失败：未返回可用的图片预览');
       }
     })
     .catch((err) => {
       if (state.disposed || seq !== lightboxReqSeq || state.lightboxCompare || state.lightboxItem !== itemA) return;
-      if (hasPreviewImage) {
-        elLightboxLoading.style.display = 'none';
+      const errMsg = humanizeErrorMessage(err, '未知错误');
+      if (hasThumb) {
+        showLightboxErrorMessage(`高清加载失败，当前为缩略图预览：${errMsg}`, { nonBlocking: true });
       } else {
-        showLightboxErrorMessage(`加载图片失败：${err?.message || '未知错误'}`);
+        showLightboxErrorMessage(`加载图片失败：${errMsg}`);
       }
     });
 }
@@ -1128,28 +1238,65 @@ function restoreDraftsFromSubmission(card, submission) {
   seedThumbCache(state.extraFiles);
 }
 
+function focusFallbackAfterStatusAction(preferredQid = null) {
+  if (!isFocusLost()) return true;
+  if (preferredQid && typeof focusQuestionPrimaryControl === 'function' && focusQuestionPrimaryControl(preferredQid)) {
+    return true;
+  }
+  if (focusIfAvailable(elBtnResetRecommended)) return true;
+  if (typeof focusFirstQuestionControl === 'function') {
+    focusFirstQuestionControl();
+    if (!isFocusLost()) return true;
+  }
+  if (focusIfAvailable(elBtnSubmit)) return true;
+  return focusIfAvailable(elBody);
+}
+
+function resetRecommendedWithUndo({ targetCard = state.card, wasResetBtnFocused = false, focusQid = null } = {}) {
+  if (!targetCard || state.disposed || state.submission || state.submitting || state.pasting || state.picking || state.card !== targetCard) {
+    return false;
+  }
+  if (!cardHasRecommended(targetCard) || isDraftEqualToDefaultRecommended(targetCard)) return false;
+  const prevSnapshot = cloneEditableDraftState();
+  const resetIds = applyRecommendedToDrafts(targetCard);
+  const preferredQid = focusQid || resetIds[0] || null;
+  scheduleDraftSave();
+  render();
+  showStatus('已恢复推荐选项', false, {
+    actionLabel: '撤销',
+    onAction: () => {
+      if (state.disposed || state.submitting || state.pasting || state.picking || state.submission || state.card !== targetCard) return;
+      state.drafts = prevSnapshot.drafts;
+      state.extraFiles = prevSnapshot.extraFiles;
+      state.invalidQuestionIds.clear();
+      for (const info of findOverlengthQuestions(targetCard)) {
+        state.invalidQuestionIds.add(info.question.id);
+      }
+      scheduleDraftSave();
+      render();
+      focusFallbackAfterStatusAction(preferredQid);
+    },
+  });
+  if ((wasResetBtnFocused && (isFocusLost() || elBtnResetRecommended?.style.display === 'none')) || isFocusLost()) {
+    const undoBtn = elStatus?.querySelector?.('.status-bar-action');
+    if (!focusIfAvailable(undoBtn)) {
+      focusFallbackAfterStatusAction(preferredQid);
+    }
+  }
+  return true;
+}
+
 function showRestoredDraftNotice() {
   const targetCard = state.card;
   if (!targetCard) return;
-  const restoredSnapshot = cloneEditableDraftState();
+  if (!cardHasRecommended(targetCard) || isDraftEqualToDefaultRecommended(targetCard)) {
+    showStatus('已恢复上次未提交的草稿');
+    return;
+  }
   showStatus('已恢复上次未提交的草稿', false, {
-    actionLabel: '恢复默认',
+    actionLabel: '恢复推荐',
     onAction: () => {
-      if (state.disposed || state.submitting || state.submission || state.card !== targetCard) return;
-      initDraftsForCard(targetCard, { useRecommended: true });
-      scheduleDraftSave();
-      render();
-      showStatus('已恢复默认选项', false, {
-        actionLabel: '撤销',
-        onAction: () => {
-          if (state.disposed || state.submitting || state.submission || state.card !== targetCard) return;
-          state.drafts = restoredSnapshot.drafts;
-          state.extraFiles = restoredSnapshot.extraFiles;
-          state.invalidQuestionIds.clear();
-          scheduleDraftSave();
-          render();
-        },
-      });
+      resetRecommendedWithUndo({ targetCard });
     },
   });
 }
@@ -1194,6 +1341,8 @@ function applyPayload(sc, { skipHydrate = false } = {}) {
   cancelDraftSave();
   clearFileQlStatus();
   state.unsavedReceipt = null;
+  state.unsavedReceiptFailCount = 0;
+  state.fileQuickLookError = false;
   state.hasUserEdited = false;
   state.invalidQuestionIds.clear();
   state.renderedEditCardId = null;
@@ -1237,6 +1386,29 @@ function getMaxAnswerLength() {
   return Number.isInteger(limit) && limit > 0 ? limit : 12000;
 }
 
+function getQuestionTextValue(q, draft = state.drafts[q?.id]) {
+  if (!q || !draft) return '';
+  return q.type === 'text' ? (draft.text || '') : (draft.customOpen ? (draft.custom || '') : '');
+}
+
+function getQuestionOverlengthInfo(q, draft = state.drafts[q?.id]) {
+  const maxLen = getMaxAnswerLength();
+  const textVal = getQuestionTextValue(q, draft);
+  if (textVal.length > maxLen) {
+    return { question: q, length: textVal.length, maxLen };
+  }
+  return null;
+}
+
+function findOverlengthQuestions(card) {
+  const list = [];
+  for (const q of (card && card.questions) || []) {
+    const info = getQuestionOverlengthInfo(q);
+    if (info) list.push(info);
+  }
+  return list;
+}
+
 function getAttachmentLimit(isPerQuestion) {
   const limits = state.card && state.card.limits;
   if (isPerQuestion) {
@@ -1248,6 +1420,7 @@ function getAttachmentLimit(isPerQuestion) {
 function mergeFileList(targetList, incomingItems, maxCount = 15) {
   let added = 0;
   let dropped = 0;
+  const addedItems = [];
   for (const item of incomingItems || []) {
     if (!item || !item.path) continue;
     const dup = targetList.some((existing) => samePath(existing.path, item.path));
@@ -1257,9 +1430,10 @@ function mergeFileList(targetList, incomingItems, maxCount = 15) {
       continue;
     }
     targetList.push(item);
+    addedItems.push(item);
     added += 1;
   }
-  return { added, dropped };
+  return { added, dropped, addedItems };
 }
 
 function insertTextAtCursor(textareaEl, textVal, range = null) {
@@ -1299,6 +1473,7 @@ function syncSubmitDisabled() {
     const showResetRec = Boolean(
       state.card &&
       !state.submission &&
+      !state.isEditingResubmit &&
       cardHasRecommended(state.card) &&
       !isDraftEqualToDefaultRecommended(state.card)
     );
@@ -1323,19 +1498,41 @@ function syncSubmitDisabled() {
     elBtnSubmit.textContent = idleSubmitLabel;
     elBtnAttach.textContent = '引用到对话';
   }
+  elBtnSubmit.title = state.isEditingResubmit
+    ? '重新提交并发送回答（Ctrl+Enter）'
+    : (useRecLabel ? '按推荐选项提交并发送（Ctrl+Enter）' : '提交并发送回答（Ctrl+Enter）');
+}
+
+function isIntentionalAttachReceipt(submission = state.submission) {
+  return Boolean(
+    submission &&
+    submission.deliveredVia === 'context' &&
+    submission.deliveryIntent === 'attach'
+  );
+}
+
+function isUnsavedReceiptLocked() {
+  return Boolean(state.unsavedReceipt && state.unsavedReceiptFailCount < 2);
 }
 
 function syncActionControls() {
   syncSubmitDisabled();
+  const showUnsaved = Boolean(state.unsavedReceipt);
+  const isDirectSendBtn = Boolean(state.submission && !showUnsaved && isIntentionalAttachReceipt(state.submission));
   elBtnRetry.disabled = state.submitting;
+  elBtnRetry.classList.toggle('subtle-fill', !isDirectSendBtn);
   if (state.submitting && state.submittingAction === 'retry') {
-    elBtnRetry.textContent = state.unsavedReceipt ? '保存中…' : '重试中…';
+    elBtnRetry.textContent = showUnsaved ? '保存中…' : (isDirectSendBtn ? '发送中…' : '重试中…');
   } else {
-    elBtnRetry.textContent = state.unsavedReceipt ? '重试保存回执' : '重试发送';
+    elBtnRetry.textContent = showUnsaved ? '重试保存回执' : (isDirectSendBtn ? '直接发送' : '重试发送');
   }
-  elBtnEditAnswer.disabled = state.submitting || Boolean(state.unsavedReceipt);
+  elBtnRetry.title = showUnsaved
+    ? '重新保存本次投递回执'
+    : (isDirectSendBtn ? '立即作为消息发送给 AI' : '重新尝试发送回答给 AI');
+  const lockEdit = isUnsavedReceiptLocked();
+  elBtnEditAnswer.disabled = state.submitting || lockEdit;
   if (elBtnRestoreEdit) {
-    elBtnRestoreEdit.disabled = state.submitting || Boolean(state.unsavedReceipt);
+    elBtnRestoreEdit.disabled = state.submitting || lockEdit;
   }
   for (const btn of elStatus.querySelectorAll('.status-bar-action')) {
     btn.disabled = state.submitting || state.pasting || state.picking;
@@ -1371,7 +1568,17 @@ function syncTextareaDraftValue(questionId, value) {
   if (box && typeof syncInputCharCount === 'function') {
     syncInputCharCount(box, value);
   }
-  clearQuestionInvalid(questionId, { syncDom: true });
+  const maxLen = getMaxAnswerLength();
+  if (typeof value === 'string' && value.length > maxLen) {
+    state.invalidQuestionIds.add(questionId);
+    if (block && typeof applyQuestionInvalidState === 'function') {
+      applyQuestionInvalidState(block, true, { animate: true });
+    }
+    if (typeof syncQuestionNavPills === 'function') syncQuestionNavPills();
+    reportSize();
+  } else {
+    clearQuestionInvalid(questionId, { syncDom: true });
+  }
   syncQuestionProgressUi();
   syncSubmitDisabled();
   scheduleDraftSave();
@@ -1387,7 +1594,7 @@ function notifyIfAttachBusy(e) {
   const busyNotice = getBusyAttachNotice();
   if (!busyNotice) return false;
   if (e && typeof e.preventDefault === 'function') e.preventDefault();
-  showStatus(busyNotice, false, { persist: Boolean(state.picking) });
+  showStatus(busyNotice, false);
   return true;
 }
 
@@ -1450,6 +1657,7 @@ function applyAttachedItems(
     serverTruncated = false,
     serverOmitted = 0,
     truncatedBySource = false,
+    buildStatusOptions = null,
   } = {}
 ) {
   seedThumbCache(items);
@@ -1464,9 +1672,14 @@ function applyAttachedItems(
     }
   }
   const maxCount = getAttachmentLimit(isQuestion);
-  const { added, dropped } = mergeFileList(targetFiles, items, maxCount);
+  const { added, dropped, addedItems } = mergeFileList(targetFiles, items, maxCount);
   if (added > 0) {
-    if (isQuestion) state.invalidQuestionIds.delete(questionId);
+    if (isQuestion) {
+      const q = (state.card.questions || []).find((it) => it.id === questionId);
+      if (!getQuestionOverlengthInfo(q)) {
+        state.invalidQuestionIds.delete(questionId);
+      }
+    }
     scheduleDraftSave();
   }
   render();
@@ -1507,7 +1720,10 @@ function applyAttachedItems(
       : hasOverflow && limitReached
         ? `已达${limitNoun}上限（${maxCount} 个）`
         : `所选文件已在${listName}中${capNote}`;
-  showStatus(label, added === 0 && hasOverflow);
+  const statusOptions = typeof buildStatusOptions === 'function'
+    ? buildStatusOptions({ added, dropped, addedItems, targetFiles })
+    : undefined;
+  showStatus(label, added === 0 && hasOverflow, statusOptions);
 }
 
 function createAttachTargetGuard(questionId) {
@@ -1536,7 +1752,7 @@ async function pickLocalFilesForTarget({ questionId = null } = {}) {
   const focusSnapshot = captureQuestionFocus();
   state.picking = true;
   syncSubmitDisabled();
-  showStatus('正在等待系统文件选择窗口…', false, { persist: true });
+  setBusyStatus('正在等待系统文件选择窗口…');
   let statusHandled = false;
   try {
     const res = await rpc.callServerTool('pick_local_files', { multiple: true }, { timeoutMs: 180000 });
@@ -1561,17 +1777,15 @@ async function pickLocalFilesForTarget({ questionId = null } = {}) {
     }
   } catch (err) {
     if (!state.disposed) {
-      showStatus(`选择本地文件失败：${err.message}`, true);
+      showStatus(`选择本地文件失败：${humanizeErrorMessage(err)}`, true);
       statusHandled = true;
     }
   } finally {
     state.picking = false;
     syncSubmitDisabled();
+    clearBusyStatus(!statusHandled);
     if (targetGuard.canRestoreFocus()) {
       restoreQuestionFocus(focusSnapshot);
-    }
-    if (!statusHandled && !state.disposed && typeof showStatus.clear === 'function') {
-      showStatus.clear();
     }
   }
 }
@@ -1584,11 +1798,13 @@ async function pasteClipboardFiles({
   fallbackText = '',
 } = {}) {
   if (state.submission || state.submitting || state.pasting || state.picking || !state.card) return;
+  const targetCard = state.card;
   const targetGuard = createAttachTargetGuard(questionId);
 
   const initialTa =
     (textareaEl && textareaEl.isConnected !== false ? textareaEl : null) ||
     (questionId ? findQuestionBlock(questionId)?.querySelector('.q-textarea') : null);
+  const fromTextarea = Boolean(initialTa && (preferText || document.activeElement === initialTa));
   const snapValue = initialTa ? initialTa.value : null;
   const snapStart = initialTa && typeof initialTa.selectionStart === 'number' && Number.isFinite(initialTa.selectionStart)
     ? initialTa.selectionStart
@@ -1630,7 +1846,7 @@ async function pasteClipboardFiles({
   const pastePendingTimer = setTimeout(() => {
     if (!state.pasting || !targetGuard.isActive()) return;
     showedPastePending = true;
-    showStatus('正在读取剪贴板…', false, { persist: true });
+    setBusyStatus('正在读取剪贴板…');
   }, 220);
   try {
     const clipboardArgs = {};
@@ -1642,12 +1858,62 @@ async function pasteClipboardFiles({
     const items = Array.isArray(sc.items) ? sc.items : [];
 
     if (items.length > 0) {
+      const rawPathText =
+        (typeof sc.text === 'string' && sc.text) ||
+        fallbackText ||
+        items.map((it) => it?.path).filter(Boolean).join('\n');
+      const buildStatusOptions = fromTextarea && sc.kind === 'text_paths' && rawPathText
+        ? ({ addedItems }) => ({
+            actionLabel: '改为粘贴文本',
+            onAction: () => {
+              if (state.disposed || state.submitting || state.pasting || state.picking || state.submission || state.card !== targetCard) {
+                return;
+              }
+              if (!targetGuard.isActive()) return;
+              const liveFiles = questionId && state.drafts[questionId]
+                ? state.drafts[questionId].files
+                : state.extraFiles;
+              if (Array.isArray(liveFiles) && Array.isArray(addedItems) && addedItems.length > 0) {
+                for (const addedItem of addedItems) {
+                  const idx = liveFiles.findIndex((it) => samePath(it.path, addedItem.path));
+                  if (idx >= 0) liveFiles.splice(idx, 1);
+                }
+              }
+              const liveTa =
+                (questionId && findQuestionBlock(questionId)?.querySelector('.q-textarea')) ||
+                (textareaEl && textareaEl.isConnected !== false ? textareaEl : null);
+              if (liveTa) {
+                const useSnapshotRange =
+                  initialTa !== null &&
+                  liveTa.value === snapValue &&
+                  snapStart !== null &&
+                  snapEnd !== null;
+                insertTextAtCursor(
+                  liveTa,
+                  rawPathText,
+                  useSnapshotRange ? { start: snapStart, end: snapEnd } : null
+                );
+                syncTextareaDraftValue(questionId, liveTa.value);
+                render();
+                const finalTa =
+                  (questionId && findQuestionBlock(questionId)?.querySelector('.q-textarea')) ||
+                  liveTa;
+                focusIfAvailable(finalTa);
+              } else {
+                scheduleDraftSave();
+                render();
+                focusFallbackAfterStatusAction(questionId);
+              }
+            },
+          })
+        : null;
       applyAttachedItems(items, {
         questionId,
         sourceKind: sc.kind || 'files',
         serverTruncated: Boolean(sc.truncated),
         serverOmitted: sc.omittedCount,
         truncatedBySource: Boolean(sc.truncatedBySource),
+        buildStatusOptions,
       });
       return;
     }
@@ -1665,14 +1931,13 @@ async function pasteClipboardFiles({
       showStatus('读取剪贴板文件失败，已按纯文本粘贴');
       return;
     }
-    showStatus(`读取剪贴板失败：${err.message}`, true);
+    showStatus(`读取剪贴板失败：${humanizeErrorMessage(err)}`, true);
   } finally {
     clearTimeout(pastePendingTimer);
-    if (showedPastePending && elStatus.textContent === '正在读取剪贴板…') {
-      showStatus.clear();
-    }
+    const shouldClearPastePending = showedPastePending && elStatus.textContent === '正在读取剪贴板…';
     state.pasting = false;
     syncSubmitDisabled();
+    clearBusyStatus(shouldClearPastePending);
     if (targetGuard.canRestoreFocus()) {
       if (insertedTextTa) {
         const activeEl = document.activeElement;

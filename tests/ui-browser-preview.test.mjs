@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { answerInitialize, createPageSandbox, emitHostContext, emitToolResult, flush, getTarget, installManualTimers, reply } from './helpers/ui-browser-harness.mjs';
+import { answerInitialize, createPageSandbox, emitHostContext, emitToolResult, flush, getTarget, installManualTimers, installResizeObserver, reply } from './helpers/ui-browser-harness.mjs';
 
 test('browser Quick Look continues large TXT in place: forwards path+cursor, dedupes clicks, recovers from errors, stops at EOF', async () => {
   const env = createPageSandbox(getTarget('browser'));
@@ -1231,27 +1231,27 @@ test('Batch 3 UX tail: copy image pixels from image row context menu, Quick Look
 
   const rows = el('list-container').querySelectorAll('.file-row');
 
-  // 1) Non-image file context menu must NOT show "复制图片像素".
+  // 1) Non-image file context menu must NOT show "复制图片".
   rows[1].dispatch('contextmenu', { clientX: 20, clientY: 20, preventDefault() {}, stopPropagation() {} });
   assert.equal(
-    Array.from(el('ctx-menu').querySelectorAll('.ctx-menuitem')).some((b) => b.textContent.includes('复制图片像素')),
+    Array.from(el('ctx-menu').querySelectorAll('.ctx-menuitem')).some((b) => b.textContent.includes('复制图片')),
     false,
-    'non-image row context menu must not show copy image pixels'
+    'non-image row context menu must not show copy image'
   );
   env.emitWindowEvent('keydown', { key: 'Escape', preventDefault() {} });
 
-  // 2) Image file context menu shows "复制图片像素" and calls copy_image_to_clipboard.
+  // 2) Image file context menu shows "复制图片" and calls copy_image_to_clipboard.
   rows[0].dispatch('contextmenu', { clientX: 20, clientY: 20, preventDefault() {}, stopPropagation() {} });
   const copyImgMenuItem = Array.from(el('ctx-menu').querySelectorAll('.ctx-menuitem')).find((b) =>
-    b.textContent.includes('复制图片像素')
+    b.textContent.includes('复制图片')
   );
-  assert.ok(copyImgMenuItem, 'image row context menu must expose 复制图片像素');
+  assert.ok(copyImgMenuItem, 'image row context menu must expose 复制图片');
   copyImgMenuItem.click();
   const copyImgReq1 = env.posted.findLast((m) => m.params?.name === 'copy_image_to_clipboard');
   assert.equal(copyImgReq1?.params?.arguments?.path, imgItem.path);
   reply(env, copyImgReq1.id, { structuredContent: { ok: true, width: 1920, height: 1080 } });
   await flush();
-  assert.match(el('toast').textContent, /已复制图片像素到剪贴板（1920×1080）/);
+  assert.match(el('toast').textContent, /已复制图片到剪贴板（1920×1080）/);
 
   // 3) Quick Look modal header shows #btn-ql-copy-image for images and hides it for text files.
   rows[0].dispatch('click');
@@ -1267,14 +1267,14 @@ test('Batch 3 UX tail: copy image pixels from image row context menu, Quick Look
 
   const btnQlCopyImg = el('btn-ql-copy-image');
   assert.equal(btnQlCopyImg.style.display, 'inline-flex');
-  assert.equal(btnQlCopyImg.getAttribute('title'), '复制图片像素到剪贴板');
+  assert.equal(btnQlCopyImg.getAttribute('title'), '复制图片到剪贴板');
   btnQlCopyImg.click();
   const copyImgReq2 = env.posted.findLast((m) => m.params?.name === 'copy_image_to_clipboard');
   assert.equal(copyImgReq2?.params?.arguments?.path, imgItem.path);
   reply(env, copyImgReq2.id, { structuredContent: { ok: true, width: 800, height: 600 } });
   await flush();
   assert.equal(btnQlCopyImg.classList.contains('is-copied'), true);
-  assert.match(el('toast').textContent, /已复制图片像素到剪贴板（800×600）/);
+  assert.match(el('toast').textContent, /已复制图片到剪贴板（800×600）/);
 
   // Stepping to text file hides #btn-ql-copy-image.
   el('btn-ql-next').click();
@@ -1640,7 +1640,8 @@ test('Batch 4C browser previewers: .lnk shortcut card, directory Top-8 bar list,
   const ocrCalls = env.posted.filter((m) => m.params?.name === 'ocr_image');
   assert.equal(ocrCalls.length, 1);
   assert.equal(ocrCalls[0].params.arguments.path, imgItem.path);
-  assert.equal(btnOcr.disabled, true);
+  assert.equal(btnOcr.getAttribute('aria-disabled'), 'true');
+  assert.equal(btnOcr.disabled, false);
 
   reply(env, ocrCalls[0].id, {
     structuredContent: {
@@ -1653,7 +1654,7 @@ test('Batch 4C browser previewers: .lnk shortcut card, directory Top-8 bar list,
   });
   await flush();
 
-  assert.equal(btnOcr.disabled, false);
+  assert.equal(btnOcr.getAttribute('aria-disabled'), null);
   const ocrPanel = el('ql-body').querySelector('.ql-ocr-panel');
   assert.ok(ocrPanel, 'OCR response must render .ql-ocr-panel');
   assert.equal(ocrPanel.querySelector('.ql-ocr-text')?.textContent, 'Hello OCR\n第二行文字');
@@ -1696,19 +1697,19 @@ test('browser hides copy-image-pixels on .svg and .webp and avoids loading flash
 
   const rows = el('list-container').querySelectorAll('.file-row');
   const hasCopyPixelsMenuItem = () =>
-    Array.from(el('ctx-menu').querySelectorAll('.ctx-menuitem')).some((b) => b.textContent.includes('复制图片像素'));
+    Array.from(el('ctx-menu').querySelectorAll('.ctx-menuitem')).some((b) => b.textContent.includes('复制图片'));
 
-  // Context menu must omit 复制图片像素 for .svg and .webp, while exposing it for .png.
+  // Context menu must omit 复制图片 for .svg and .webp, while exposing it for .png.
   rows[0].dispatch('contextmenu', { clientX: 20, clientY: 20, preventDefault() {}, stopPropagation() {} });
-  assert.equal(hasCopyPixelsMenuItem(), false, '.svg context menu must not expose 复制图片像素');
+  assert.equal(hasCopyPixelsMenuItem(), false, '.svg context menu must not expose 复制图片');
   env.emitWindowEvent('keydown', { key: 'Escape', preventDefault() {} });
 
   rows[1].dispatch('contextmenu', { clientX: 20, clientY: 20, preventDefault() {}, stopPropagation() {} });
-  assert.equal(hasCopyPixelsMenuItem(), false, '.webp context menu must not expose 复制图片像素');
+  assert.equal(hasCopyPixelsMenuItem(), false, '.webp context menu must not expose 复制图片');
   env.emitWindowEvent('keydown', { key: 'Escape', preventDefault() {} });
 
   rows[2].dispatch('contextmenu', { clientX: 20, clientY: 20, preventDefault() {}, stopPropagation() {} });
-  assert.equal(hasCopyPixelsMenuItem(), true, '.png context menu must expose 复制图片像素');
+  assert.equal(hasCopyPixelsMenuItem(), true, '.png context menu must expose 复制图片');
   env.emitWindowEvent('keydown', { key: 'Escape', preventDefault() {} });
 
   // Quick Look on .svg must NOT flash #btn-ql-copy-image or #btn-ql-ocr while loading OR after render.
@@ -2262,9 +2263,200 @@ test('browser Quick Look line-number mode splits CRLF and bare CR cleanly, prese
 
   assert.equal(el('ql-body').querySelector('pre.ql-code').classList.contains('has-line-numbers'), false);
   const hugeLineBtn = el('ql-body').querySelector('.ql-linenum-btn');
-  hugeLineBtn.click(); // off
-  hugeLineBtn.click(); // on -> triggers >5000 toast using the same /\r\n|\r|\n/ split
+  assert.equal(hugeLineBtn.getAttribute('aria-pressed'), 'false', '>5000 lines auto-disable must reset aria-pressed to false');
+  hugeLineBtn.click(); // immediately attempts on -> triggers >5000 toast and stays false
   assert.match(el('toast').textContent, /超过 5000 行/);
+  assert.equal(hugeLineBtn.getAttribute('aria-pressed'), 'false');
   assert.equal(el('ql-body').querySelector('pre.ql-code').classList.contains('has-line-numbers'), false);
   el('btn-ql-close').click();
+});
+
+test('browser UX Step 1 preview (M4): doc encoding & plain source find, split Ctrl+F stay, F5 retry after error, deferred md image retry, and directory/missing footer actions', async () => {
+  const target = getTarget('browser');
+  const env = createPageSandbox(target, { loadScripts: false });
+  const ro = installResizeObserver(env);
+  const clock = installManualTimers(env);
+  for (const rel of target.sharedScripts) env.loadScript(rel);
+  env.loadScriptsTogether(target.pageScripts);
+
+  const el = (id) => env.elements.get(id);
+  const appEl = el('app');
+  appEl.clientWidth = 1040;
+  answerInitialize(env, { updateModelContext: {}, message: {} });
+  await flush();
+
+  const mdItem = { name: 'guide.md', path: 'D:\\repo\\guide.md', isDirectory: false, exists: true, size: 500, mtimeMs: 100, ext: '.md' };
+  const imgItem = { name: 'pic.png', path: 'D:\\repo\\pic.png', isDirectory: false, exists: true, size: 1200, mtimeMs: 200, ext: '.png' };
+  const dirItem = { name: 'sub', path: 'D:\\repo\\sub', isDirectory: true, exists: true, mtimeMs: 300 };
+  const brokenItem = { name: 'broken.txt', path: 'D:\\repo\\broken.txt', isDirectory: false, exists: false, isBrokenLink: true, mtimeMs: 400, ext: '.txt' };
+
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: [mdItem, imgItem, dirItem, brokenItem],
+      totalCount: 4,
+      truncated: false,
+    },
+    roots: [{ label: 'D:', path: 'D:\\', category: 'drive' }],
+    prefs: { previewPaneOpen: true, previewPaneWidth: 380 },
+  });
+  ro.trigger(appEl);
+  await flush();
+
+  // 1) Markdown preview has encoding selector + full plain-text source stage with find & encoding reload re-entrancy guard.
+  const rows = el('list-container').querySelectorAll('.file-row');
+  rows[0].dispatch('click');
+  clock.runNext((t) => t.ms === 120);
+  const mdReq1 = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  const mdImgs = Array.from({ length: 13 }, (_, idx) => `![img${idx + 1}](./i${idx + 1}.png)`).join('\n');
+  reply(env, mdReq1.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'text',
+        meta: mdItem,
+        text: `# Guide\n\nneedle_line\n${mdImgs}`,
+        encoding: 'utf-8',
+        truncated: false,
+        lineCount: 16,
+      },
+    },
+  });
+  await flush();
+
+  // Answer first 12 auto-loaded images cleanly, then test 13th deferred image failure + click retry.
+  const imgReqs = env.posted.filter((m) => m.params?.name === 'preview_file_content' && m.params.arguments.path.endsWith('.png'));
+  for (const r of imgReqs) {
+    reply(env, r.id, { structuredContent: { preview: { kind: 'image', dataUrl: 'data:image/png;base64,AA==' } } });
+  }
+  await flush();
+
+  const deferredBtn = el('ql-body').querySelector('.ql-md-img-load-btn');
+  assert.ok(deferredBtn, '13th local image must render deferred load button');
+  deferredBtn.click();
+  const img13Req1 = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  assert.match(img13Req1.params.arguments.path, /i13\.png$/);
+  reply(env, img13Req1.id, { isError: true, content: [{ type: 'text', text: 'ENOENT: no such file' }] });
+  await flush();
+  const retryChip = el('ql-body').querySelector('.ql-md-img-load-btn.is-error');
+  assert.ok(retryChip, 'failed local markdown image must render retry chip');
+  assert.match(retryChip.textContent, /图片加载失败.*点击重试/);
+  retryChip.click();
+  const img13Req2 = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  assert.notEqual(img13Req2.id, img13Req1.id);
+  reply(env, img13Req2.id, { structuredContent: { preview: { kind: 'image', dataUrl: 'data:image/png;base64,BB==' } } });
+  await flush();
+  assert.equal(el('ql-body').querySelector('.ql-md-img-load-btn.is-error'), null, 'successful retry replaces error chip with img');
+
+  // Markdown toolbar includes encoding selector and switching to 源码 exposes full .ql-find-input.
+  const docEncSelect = el('ql-body').querySelector('.ql-doc-toolbar .ql-encoding-select');
+  assert.ok(docEncSelect, 'Markdown toolbar must include encoding selector');
+  const sourceBtn = el('ql-body').querySelectorAll('.ql-doc-tab').find((b) => b.dataset.docMode === 'source');
+  assert.ok(sourceBtn, 'Markdown toolbar must include source tab button');
+  sourceBtn.click();
+  const sourceFindInput = el('ql-body').querySelector('.ql-doc-source .ql-find-input');
+  assert.ok(sourceFindInput, 'Markdown source view must expose full plain-text find input');
+  sourceFindInput.value = 'needle_line';
+  sourceFindInput.dispatch('input');
+  assert.equal(el('ql-body').querySelectorAll('.ql-doc-source mark.ql-find-hit').length, 1);
+
+  // Encoding reload sets 正在加载… status and guards against concurrent duplicate reload.
+  const srcEncSelect = el('ql-body').querySelector('.ql-doc-source .ql-encoding-select');
+  const previewCallsBeforeEnc = env.posted.filter((m) => m.params?.name === 'preview_file_content').length;
+  srcEncSelect.value = 'gb18030';
+  srcEncSelect.dispatch('change');
+  srcEncSelect.value = 'utf-8';
+  srcEncSelect.dispatch('change'); // re-entrant change ignored while loading
+  const encReqs = env.posted.filter((m) => m.params?.name === 'preview_file_content').slice(previewCallsBeforeEnc);
+  assert.equal(encReqs.length, 1, 'reloadQuickLookText must prevent concurrent duplicate reloads');
+  assert.equal(el('ql-body').querySelector('.ql-doc-source .ql-text-status').textContent, '正在加载…');
+  reply(env, encReqs[0].id, {
+    structuredContent: {
+      ok: true,
+      preview: { kind: 'text', meta: mdItem, text: '# Guide GB', encoding: 'gb18030', truncated: false, lineCount: 1 },
+    },
+  });
+  await flush();
+
+  // 2) Ctrl+F inside split #preview-pane on image (no find box) must NOT jump to left #search-input; error + F5 retries preview.
+  rows[1].dispatch('click');
+  clock.runNext((t) => t.ms === 120);
+  const imgPreviewReq1 = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  reply(env, imgPreviewReq1.id, { isError: true, content: [{ type: 'text', text: 'EACCES: denied' }] });
+  await flush();
+  assert.match(el('ql-body').textContent, /权限不足/);
+
+  // F5 refreshes directory and automatically retries failed split preview for the selected item.
+  el('preview-pane').focus();
+  env.emitWindowEvent('keydown', { key: 'F5', target: el('preview-pane') });
+  const refreshDirReq = env.posted.findLast((m) => m.params?.name === 'list_directory');
+  reply(env, refreshDirReq.id, {
+    structuredContent: {
+      mode: 'directory',
+      listing: {
+        currentPath: 'D:\\repo',
+        parentPath: 'D:\\',
+        breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+        entries: [mdItem, imgItem, dirItem, brokenItem],
+        totalCount: 4,
+        truncated: false,
+      },
+    },
+  });
+  await flush();
+  const imgPreviewRetry = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  assert.equal(imgPreviewRetry.params.arguments.path, imgItem.path, 'F5 must re-fetch split preview after error');
+  assert.notEqual(imgPreviewRetry.id, imgPreviewReq1.id);
+  reply(env, imgPreviewRetry.id, {
+    structuredContent: {
+      ok: true,
+      preview: { kind: 'image', meta: imgItem, dataUrl: 'data:image/png;base64,CC==', width: 100, height: 100 },
+    },
+  });
+  await flush();
+
+  el('preview-pane').focus();
+  env.emitWindowEvent('keydown', { key: 'f', ctrlKey: true, target: el('preview-pane') });
+  assert.notStrictEqual(
+    env.sandbox.document.activeElement,
+    el('search-input'),
+    'Ctrl+F inside split preview pane without find box must not jump back to left search input'
+  );
+
+  // 3) Directory preview updates #btn-ql-open to 打开文件夹 and calls open_in_explorer; broken/missing hides reveal/open.
+  const liveRows = el('list-container').querySelectorAll('.file-row');
+  liveRows[2].dispatch('click');
+  clock.runNext((t) => t.ms === 120);
+  const dirPrevReq = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  assert.equal(dirPrevReq.params.arguments.path, dirItem.path);
+  reply(env, dirPrevReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: { kind: 'directory', meta: dirItem, totalCount: 0, fileCount: 0, dirCount: 0, topEntries: [] },
+    },
+  });
+  await flush();
+  assert.equal(el('btn-ql-open').textContent, '打开文件夹');
+  el('btn-ql-open').click();
+  const openDirReq = env.posted.findLast((m) => m.params?.name === 'open_folder_in_explorer');
+  assert.equal(openDirReq.params.arguments.path, dirItem.path);
+  reply(env, openDirReq.id, { structuredContent: { ok: true } });
+  await flush();
+
+  liveRows[3].dispatch('click');
+  clock.runNext((t) => t.ms === 120);
+  const brokenPrevReq = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  assert.equal(brokenPrevReq.params.arguments.path, brokenItem.path);
+  reply(env, brokenPrevReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: { kind: 'binary', reason: '目标文件不存在或符号链接已失效', meta: brokenItem },
+    },
+  });
+  await flush();
+  assert.equal(el('btn-ql-reveal').style.display, 'none', 'broken/missing item must hide #btn-ql-reveal');
+  assert.equal(el('btn-ql-open').style.display, 'none', 'broken/missing item must hide #btn-ql-open');
 });

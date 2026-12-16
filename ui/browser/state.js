@@ -11,6 +11,7 @@ const {
   openModalDialog,
   closeModalDialog,
   announceAria,
+  humanizeErrorMessage,
   isFocusLost,
   focusIfAvailable,
   getIconName,
@@ -68,6 +69,7 @@ const state = {
   recursiveSearch: false,
   lastSearchRecursive: false,
   lastSearchTimedOut: false,
+  lastSearchTruncated: false,
   lastSearchEngine: null,
   prefs: {
     showHidden: false,
@@ -97,6 +99,7 @@ const state = {
   renamingSubmitting: false,
   editingPath: false,
   quickLookItem: null,
+  quickLookStatus: 'idle',
   pendingDialogAction: null,
   actionDialogBusy: false,
   receivedInitialResult: false,
@@ -111,8 +114,13 @@ const LIST_PAGE_LIMIT = 800;
 let quickLookReqSeq = 0;
 let quickLookSessionSeq = 0;
 let quickLookInFlight = false;
+let quickLookTextReloading = false;
 let quickLookOcrReqSeq = 0;
 let quickLookOcrInFlight = false;
+let activePastePendingTimer = null;
+let committedIncludeInternal = false;
+let prefEpoch = 0;
+const prefKeyEpoch = new Map();
 let actionDialogReqSeq = 0;
 let inlineRenameSeq = 0;
 const WIDE_VIEWPORT_MIN_WIDTH = 860;
@@ -348,7 +356,9 @@ const el = {
   btnCleanCache: document.getElementById('btn-clean-cache'),
   btnPrefs: document.getElementById('btn-prefs'),
   prefsBar: document.getElementById('prefs-bar'),
+  wrapHidden: document.getElementById('wrap-hidden'),
   chkHidden: document.getElementById('chk-hidden'),
+  wrapFolderDbl: document.getElementById('wrap-folder-dbl'),
   selFolderDbl: document.getElementById('sel-folder-dbl'),
   selTerminalApp: document.getElementById('sel-terminal-app'),
   wrapWtMode: document.getElementById('wrap-wt-mode'),
@@ -395,6 +405,8 @@ const el = {
   btnBatchCompare: document.getElementById('btn-batch-compare'),
   btnBatchCopyPaths: document.getElementById('btn-batch-copy-paths'),
   btnBatchTrash: document.getElementById('btn-batch-trash'),
+  btnBatchMore: document.getElementById('btn-batch-more'),
+  batchMoreMenu: document.getElementById('batch-more-menu'),
   btnBatchSelectAll: document.getElementById('btn-batch-select-all'),
   btnBatchClear: document.getElementById('btn-batch-clear'),
   quickLookDialog: document.getElementById('quick-look-dialog'),
@@ -427,18 +439,31 @@ const el = {
   toast: document.getElementById('toast'),
 };
 
-function clampPreviewPaneWidth(raw) {
+function getEffectiveMaxPreviewPaneWidth() {
+  const containerW = (el.app && el.app.clientWidth) || window.innerWidth || 0;
+  if (containerW >= WIDE_VIEWPORT_MIN_WIDTH) {
+    return Math.max(PREVIEW_PANE_MIN_WIDTH, Math.min(PREVIEW_PANE_MAX_WIDTH, Math.floor(containerW - 280)));
+  }
+  return PREVIEW_PANE_MAX_WIDTH;
+}
+
+function clampPreviewPaneWidth(raw, maxWidth = PREVIEW_PANE_MAX_WIDTH) {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return PREVIEW_PANE_DEFAULT_WIDTH;
   const num = Math.round(raw);
-  return Math.max(PREVIEW_PANE_MIN_WIDTH, Math.min(PREVIEW_PANE_MAX_WIDTH, num));
+  const cap = Math.max(PREVIEW_PANE_MIN_WIDTH, Math.min(PREVIEW_PANE_MAX_WIDTH, Math.round(maxWidth)));
+  return Math.max(PREVIEW_PANE_MIN_WIDTH, Math.min(cap, num));
 }
 
 function isWideViewport() {
   return ((el.app && el.app.clientWidth) || window.innerWidth || 0) >= WIDE_VIEWPORT_MIN_WIDTH;
 }
 
+function shouldCollapseEmptySplitPane() {
+  return Boolean(state.hasPayload && getCurrentItems().length === 0 && !state.selectedPath && !state.quickLookItem);
+}
+
 function isSplitPreviewActive() {
-  return isWideViewport() && state.prefs.previewPaneOpen !== false;
+  return isWideViewport() && state.prefs.previewPaneOpen !== false && !shouldCollapseEmptySplitPane();
 }
 
 function isQuickLookActive() {
@@ -455,14 +480,15 @@ function isGridViewActive() {
   return state.mode === 'directory' && state.prefs.browserViewMode === 'grid';
 }
 
-function applyPreviewPaneWidth(width) {
-  const clamped = clampPreviewPaneWidth(width);
+function applyPreviewPaneWidth(width, maxWidth = getEffectiveMaxPreviewPaneWidth()) {
+  const cap = Math.max(PREVIEW_PANE_MIN_WIDTH, Math.min(PREVIEW_PANE_MAX_WIDTH, Math.round(maxWidth)));
+  const clamped = clampPreviewPaneWidth(width, cap);
   if (el.app?.style && typeof el.app.style.setProperty === 'function') {
     el.app.style.setProperty('--preview-pane-width', `${clamped}px`);
   }
   if (el.previewSplitter) {
     el.previewSplitter.setAttribute('aria-valuemin', String(PREVIEW_PANE_MIN_WIDTH));
-    el.previewSplitter.setAttribute('aria-valuemax', String(PREVIEW_PANE_MAX_WIDTH));
+    el.previewSplitter.setAttribute('aria-valuemax', String(cap));
     el.previewSplitter.setAttribute('aria-valuenow', String(clamped));
   }
   return clamped;
@@ -495,6 +521,7 @@ function clearQuickLookContent({ keepPlaceholder = false } = {}) {
   quickLookReqSeq += 1;
   quickLookSessionSeq += 1;
   quickLookInFlight = false;
+  quickLookTextReloading = false;
   quickLookOcrReqSeq += 1;
   quickLookOcrInFlight = false;
   cancelSplitPreviewTimer();
@@ -503,10 +530,11 @@ function clearQuickLookContent({ keepPlaceholder = false } = {}) {
   cleanupActiveHtmlPreview();
   cleanupQuickLookZoomPan();
   state.quickLookItem = null;
+  state.quickLookStatus = 'idle';
   if (el.btnQlCopyImage) el.btnQlCopyImage.style.display = 'none';
   if (el.btnQlOcr) {
     el.btnQlOcr.style.display = 'none';
-    el.btnQlOcr.disabled = false;
+    el.btnQlOcr.removeAttribute('aria-disabled');
     el.btnQlOcr.textContent = '识别文字';
   }
   if (el.quickLookDialog) el.quickLookDialog.classList.remove('is-compact');
@@ -524,7 +552,7 @@ function getSplitPreviewTargetItem() {
 }
 
 function scheduleSplitPreviewForSelection({ immediate = false } = {}) {
-  if (!isSplitPreviewActive()) {
+  if (!isSplitPreviewActive() || (el.quickLookDialog && el.quickLookDialog.open)) {
     cancelSplitPreviewTimer();
     return;
   }
@@ -533,8 +561,12 @@ function scheduleSplitPreviewForSelection({ immediate = false } = {}) {
     clearQuickLookContent({ keepPlaceholder: true });
     return;
   }
+  const isErrorRetry =
+    state.quickLookStatus === 'error' &&
+    Boolean(state.quickLookItem && samePath(state.quickLookItem.path, target.path));
   if (
     state.quickLookItem &&
+    state.quickLookStatus !== 'error' &&
     samePath(state.quickLookItem.path, target.path) &&
     state.quickLookItem.mtimeMs === target.mtimeMs &&
     state.quickLookItem.size === target.size &&
@@ -545,13 +577,13 @@ function scheduleSplitPreviewForSelection({ immediate = false } = {}) {
     return;
   }
   cancelSplitPreviewTimer();
-  if (immediate) {
+  if (immediate || isErrorRetry) {
     openQuickLook(target, null, { keepFocus: true, inSplitPane: true });
     return;
   }
   splitPreviewTimer = setTimeout(() => {
     splitPreviewTimer = null;
-    if (!isSplitPreviewActive()) return;
+    if (!isSplitPreviewActive() || (el.quickLookDialog && el.quickLookDialog.open)) return;
     const live = getSplitPreviewTargetItem();
     if (!live) {
       clearQuickLookContent({ keepPlaceholder: true });
@@ -572,8 +604,10 @@ function closeQuickLookDialogSilently() {
 function syncSplitPreviewLayout() {
   const wide = isWideViewport();
   const wantOpen = state.prefs.previewPaneOpen !== false;
-  const nextActive = wide && wantOpen;
+  const collapseForEmpty = shouldCollapseEmptySplitPane();
+  const nextActive = wide && wantOpen && !collapseForEmpty;
   const wasActive = splitPreviewActive;
+  const modalOpen = Boolean(el.quickLookDialog && el.quickLookDialog.open);
 
   if (el.btnTogglePreviewPane) {
     el.btnTogglePreviewPane.style.display = wide ? 'inline-flex' : 'none';
@@ -589,7 +623,7 @@ function syncSplitPreviewLayout() {
     if (el.previewPane) el.previewPane.style.display = 'flex';
 
     if (!wasActive) {
-      const dialogWasOpen = Boolean(el.quickLookDialog && el.quickLookDialog.open);
+      const dialogWasOpen = modalOpen;
       const carriedItem = dialogWasOpen ? state.quickLookItem : null;
       const carriedInFlight = dialogWasOpen && quickLookInFlight;
       if (dialogWasOpen) {
@@ -612,12 +646,13 @@ function syncSplitPreviewLayout() {
         if (el.qlBody) el.qlBody.replaceChildren();
         if (el.qlMeta) el.qlMeta.replaceChildren();
         state.quickLookItem = null;
+        state.quickLookStatus = 'idle';
         syncSplitPreviewPaneContentVisibility();
         if (state.selectedPath) {
           scheduleSplitPreviewForSelection();
         }
       }
-    } else {
+    } else if (!modalOpen) {
       if (moveQuickLookSurfaceTo(el.previewPane)) {
         quickLookReqSeq += 1;
         activeQuickLookZoomPan?.reset?.(true);
@@ -633,7 +668,7 @@ function syncSplitPreviewLayout() {
     if (el.previewSplitter) el.previewSplitter.style.display = 'none';
     if (el.previewPane) el.previewPane.style.display = 'none';
 
-    if (wasActive) {
+    if (wasActive && !modalOpen) {
       const focusWasInPane = Boolean(
         document.activeElement && el.previewPane && el.previewPane.contains(document.activeElement)
       );
@@ -647,7 +682,7 @@ function syncSplitPreviewLayout() {
           focusIfAvailable(el.listContainer);
         }
       }
-    } else if (el.qlSurface && el.quickLookDialog && el.qlSurface.parentElement !== el.quickLookDialog) {
+    } else if (!modalOpen && el.qlSurface && el.quickLookDialog && el.qlSurface.parentElement !== el.quickLookDialog) {
       quickLookReqSeq += 1;
       moveQuickLookSurfaceTo(el.quickLookDialog);
       el.qlSurface.style.display = '';
@@ -747,7 +782,7 @@ function togglePinConversation(convId) {
     } catch (err) {
       state.prefs.pinnedConversationIds = current;
       if (state.mode === 'artifacts') renderList();
-      showToast(`更新置顶失败：${err.message}`, true);
+      showToast(`更新置顶失败：${humanizeErrorMessage(err)}`, true);
     }
   });
 }
@@ -1043,7 +1078,7 @@ async function fetchInitialBrowserPayload(isCurrent) {
     if (isCurrent()) {
       cancelInFlightListLoad();
       resetViewIntent();
-      showBrowserErrorState(`加载失败：${err.message}`);
+      showBrowserErrorState(`加载失败：${humanizeErrorMessage(err)}`);
     }
   }
 }
@@ -1067,6 +1102,7 @@ const rpc = window.WinExplorerRpc.createBridge({
     state.lastToolInputArgs = args && typeof args === 'object' ? args : null;
     if (args && args.mode === 'artifacts') {
       state.mode = 'artifacts';
+      resetViewIntent('artifacts', '');
     }
     if (!state.receivedInitialResult) recovery.schedule(2500);
   },
@@ -1078,7 +1114,7 @@ const rpc = window.WinExplorerRpc.createBridge({
       recovery.cancel();
       state.hasPayload = false;
       resetViewIntent();
-      showBrowserErrorState(`加载失败：${errMsg}`);
+      showBrowserErrorState(`加载失败：${humanizeErrorMessage(errMsg)}`);
       return;
     }
     const sc = params && params.structuredContent;
@@ -1113,6 +1149,8 @@ rpc.onTeardown(() => {
   disconnectGridThumbObserver();
   cancelSearchTimer();
   clearTimeout(toastTimer);
+  clearTimeout(activePastePendingTimer);
+  activePastePendingTimer = null;
   if (layoutTransitionSizeRaf && typeof cancelAnimationFrame === 'function') {
     cancelAnimationFrame(layoutTransitionSizeRaf);
     layoutTransitionSizeRaf = 0;
@@ -1285,6 +1323,8 @@ function pushHistory(dirPath) {
 function clearSearchState() {
   cancelSearchTimer();
   state.lastSearchEngine = null;
+  state.lastSearchTimedOut = false;
+  state.lastSearchTruncated = false;
   const hadQuery = Boolean(state.query || el.searchInput.value);
   const hadRecursive = Boolean(state.recursiveSearch);
   if (!hadQuery && !hadRecursive) return;
@@ -1352,7 +1392,7 @@ function pruneSelectionToCurrentItems() {
 
 function handleStructuredPayload(
   sc,
-  { recordHistory = false, clearSearch = false, resetSort = false, mode = null, startPinConvEpoch = null } = {}
+  { recordHistory = false, clearSearch = false, resetSort = false, mode = null, startPinConvEpoch = null, startPrefEpoch = null } = {}
 ) {
   if (!sc || typeof sc !== 'object') return;
   const activeEl = document.activeElement;
@@ -1373,15 +1413,19 @@ function handleStructuredPayload(
   const prevPath = state.currentPath;
   const nextMode = sc.mode || mode;
   if (nextMode) state.mode = nextMode;
-  if (Array.isArray(sc.roots) && !enqueuePinMutation.isBusy()) state.roots = sc.roots;
+  const ignorePinnedPaths =
+    enqueuePinMutation.isBusy() ||
+    (typeof startPrefEpoch === 'number' && (prefKeyEpoch.get('pinnedPaths') || 0) > startPrefEpoch);
+  if (Array.isArray(sc.roots) && !ignorePinnedPaths) state.roots = sc.roots;
   if (sc.prefs) {
     const ignorePinnedConv =
       enqueuePinMutation.isBusy() ||
       (typeof startPinConvEpoch === 'number' && startPinConvEpoch !== pinConvMutationEpoch);
     for (const [k, v] of Object.entries(sc.prefs)) {
-      if (k === 'pinnedPaths' && enqueuePinMutation.isBusy()) continue;
+      if (k === 'pinnedPaths' && ignorePinnedPaths) continue;
       if (k === 'pinnedConversationIds' && ignorePinnedConv) continue;
       if (prefBaseline.has(k)) continue;
+      if (typeof startPrefEpoch === 'number' && (prefKeyEpoch.get(k) || 0) > startPrefEpoch) continue;
       state.prefs[k] = v;
     }
     el.chkHidden.checked = Boolean(state.prefs.showHidden);
@@ -1390,7 +1434,6 @@ function handleStructuredPayload(
       state.prefs.previewPaneWidth = clampPreviewPaneWidth(state.prefs.previewPaneWidth);
     }
     syncTerminalPrefControls();
-    syncSplitPreviewLayout();
   }
   if (resetSort) {
     state.sortBy = (sc.prefs && sc.prefs.sortBy) || 'name';
@@ -1413,6 +1456,7 @@ function handleStructuredPayload(
       : Boolean(state.truncated && state.entries.length < state.totalCount);
     state.lastSearchRecursive = Boolean(sc.listing.recursive);
     state.lastSearchTimedOut = Boolean(sc.listing.searchTimedOut);
+    state.lastSearchTruncated = Boolean(sc.listing.searchTruncated);
     state.lastSearchEngine =
       sc.listing.searchEngine === 'es' || sc.listing.searchEngine === 'rg'
         ? sc.listing.searchEngine
@@ -1441,6 +1485,9 @@ function handleStructuredPayload(
     state.selectedPaths.clear();
     state.selectedPath = null;
     state.selectionAnchorPath = null;
+    if (isSplitPreviewActive() && !(el.quickLookDialog && el.quickLookDialog.open)) {
+      clearQuickLookContent({ keepPlaceholder: true });
+    }
   } else {
     pruneSelectionToCurrentItems();
   }
@@ -1457,6 +1504,7 @@ function handleStructuredPayload(
   const navDir = pendingNavDirection;
   pendingNavDirection = 'none';
   renderAll();
+  syncSplitPreviewLayout();
   if (locationChanged && navDir !== 'none') {
     playListNavMotion(navDir);
   }
@@ -1467,7 +1515,7 @@ function handleStructuredPayload(
     if (locationChanged || !state.selectedPath) {
       clearQuickLookContent({ keepPlaceholder: true });
     } else {
-      scheduleSplitPreviewForSelection();
+      scheduleSplitPreviewForSelection({ immediate: state.quickLookStatus === 'error' });
     }
   }
   if (
@@ -1485,6 +1533,7 @@ function handleStructuredPayload(
 
 function prepareListLoad() {
   ctxMenu.close();
+  if (typeof closeBatchMoreMenu === 'function') closeBatchMoreMenu();
   cancelSearchTimer();
   resetInlineRenameState();
   if (state.editingPath) {
@@ -1502,8 +1551,9 @@ function handleListLoadError(err, { manualPathInput = '' } = {}) {
   if (wasFocusOnTabs) {
     focusIfAvailable(state.mode === 'directory' ? el.tabDir : el.tabArtifacts);
   }
+  const errText = humanizeErrorMessage(err, '加载失败');
   if (manualPathInput) {
-    showToast(err.message, true, {
+    showToast(errText, true, {
       actionLabel: '重新编辑',
       onAction: () => {
         if (state.mode !== 'directory') return;
@@ -1515,7 +1565,7 @@ function handleListLoadError(err, { manualPathInput = '' } = {}) {
       },
     });
   } else {
-    showToast(err.message, true);
+    showToast(errText, true);
   }
 }
 
@@ -1561,6 +1611,7 @@ async function loadDirectory(targetPath, options = {}) {
   };
   const seq = ++listReqSeq;
   const startPinConvEpoch = pinConvMutationEpoch;
+  const startPrefEpoch = prefEpoch;
   listPageGen += 1;
   state.loadingMore = false;
   beginListLoading({ spinRefresh: forceRefresh });
@@ -1589,6 +1640,7 @@ async function loadDirectory(targetPath, options = {}) {
       clearSearch: shouldClearSearch,
       mode: 'directory',
       startPinConvEpoch,
+      startPrefEpoch,
     });
   } catch (err) {
     if (seq !== listReqSeq) return;
@@ -1618,8 +1670,9 @@ async function loadMoreDirectoryEntries() {
   const reqRecursive = Boolean(state.recursiveSearch && reqQuery.trim());
   state.loadingMore = true;
   const moreBtn = el.listContainer?.querySelector?.('.list-load-more-btn');
+  const wasFocusOnMore = Boolean(moreBtn && document.activeElement === moreBtn);
   if (moreBtn) {
-    moreBtn.disabled = true;
+    moreBtn.setAttribute('aria-disabled', 'true');
     moreBtn.textContent = '正在加载更多…';
   }
   try {
@@ -1640,6 +1693,10 @@ async function loadMoreDirectoryEntries() {
     if (!listing || !Array.isArray(listing.entries)) {
       state.loadingMore = false;
       renderList();
+      if (wasFocusOnMore && !isAnyModalOpen()) {
+        const nextMore = el.listContainer?.querySelector?.('.list-load-more-btn');
+        if (!focusIfAvailable(nextMore)) focusIfAvailable(el.listContainer);
+      }
       return false;
     }
     const seen = new Set(state.entries.map((it) => normalizeUiPath(it.path)));
@@ -1652,6 +1709,7 @@ async function loadMoreDirectoryEntries() {
       appended.push(entry);
     }
     const added = appended.length;
+    const firstAppendedPath = added > 0 ? appended[0].path : null;
     if (added > 0) {
       state.entries = state.entries.concat(appended);
     }
@@ -1671,6 +1729,25 @@ async function loadMoreDirectoryEntries() {
     state.truncated = state.hasMore;
     state.loadingMore = false;
     renderList();
+    if (wasFocusOnMore && !isAnyModalOpen()) {
+      const nextMore = el.listContainer?.querySelector?.('.list-load-more-btn');
+      if (nextMore && focusIfAvailable(nextMore)) {
+        // Focus stays on remaining load-more button.
+      } else {
+        let focusedNew = false;
+        if (firstAppendedPath && state.selectedPaths.size <= 1) {
+          const firstRow = getBrowserRowByPath(firstAppendedPath);
+          if (firstRow) {
+            ensureRowActions(firstRow);
+            const firstAction = firstRow.querySelector('.row-actions button');
+            if (focusIfAvailable(firstAction)) {
+              focusedNew = true;
+            }
+          }
+        }
+        if (!focusedNew) focusIfAvailable(el.listContainer);
+      }
+    }
     if (added > 0) renderPathSuggestions();
     reportBrowserSize();
     return true;
@@ -1678,12 +1755,16 @@ async function loadMoreDirectoryEntries() {
     if (pageGen !== listPageGen || browserDisposed) return false;
     state.loadingMore = false;
     renderList();
-    showToast(`加载更多失败：${err.message}`, true);
+    if (wasFocusOnMore && !isAnyModalOpen()) {
+      const nextMore = el.listContainer?.querySelector?.('.list-load-more-btn');
+      if (!focusIfAvailable(nextMore)) focusIfAvailable(el.listContainer);
+    }
+    showToast(`加载更多失败：${humanizeErrorMessage(err)}`, true);
     return false;
   }
 }
 
-async function loadArtifacts({ forceRefresh = false, preserveQuery = false } = {}) {
+async function loadArtifacts({ forceRefresh = false, preserveQuery = false, onError = null } = {}) {
   prepareListLoad();
 
   const shouldClearSearch = !preserveQuery && state.mode !== 'artifacts';
@@ -1699,6 +1780,7 @@ async function loadArtifacts({ forceRefresh = false, preserveQuery = false } = {
   };
   const seq = ++listReqSeq;
   const startPinConvEpoch = pinConvMutationEpoch;
+  const startPrefEpoch = prefEpoch;
   listPageGen += 1;
   state.loadingMore = false;
   beginListLoading({ spinRefresh: forceRefresh });
@@ -1710,13 +1792,16 @@ async function loadArtifacts({ forceRefresh = false, preserveQuery = false } = {
     });
     if (seq !== listReqSeq) return;
     endListLoading();
+    committedIncludeInternal = Boolean(state.includeInternal);
     handleStructuredPayload(res.structuredContent, {
       clearSearch: shouldClearSearch,
       mode: 'artifacts',
       startPinConvEpoch,
+      startPrefEpoch,
     });
   } catch (err) {
     if (seq !== listReqSeq) return;
+    if (typeof onError === 'function') onError(err);
     handleListLoadError(err);
   }
 }
@@ -1783,6 +1868,8 @@ function navigateHistory(delta) {
 
 function applyPinMutationPayload(sc) {
   if (!sc || typeof sc !== 'object') return;
+  prefEpoch += 1;
+  prefKeyEpoch.set('pinnedPaths', prefEpoch);
   if (Array.isArray(sc.roots)) {
     state.roots = sc.roots;
   }
@@ -1805,7 +1892,7 @@ async function requestPinUpdate(args, onSuccess) {
     applyPinMutationPayload(res.structuredContent);
     onSuccess();
   } catch (err) {
-    showToast(err.message, true);
+    showToast(humanizeErrorMessage(err, '更新收藏失败'), true);
   }
 }
 
@@ -1851,8 +1938,9 @@ function ensureRowActions(row) {
     item,
     rowEl: row,
     canPreview: rpc.canPreview(),
+    preferQuickLook: true,
     actions,
-    onQuickLook: (targetItem) => openQuickLook(targetItem, row),
+    onQuickLook: (targetItem) => openQuickLook(targetItem, row, { forceModal: true }),
     className: 'row-actions',
   });
   const allowTab = state.selectedPaths.size <= 1 && row === activeTabRow;
@@ -2047,7 +2135,7 @@ async function cleanPastedCache() {
     }
     await refreshCacheStatsUi();
   } catch (err) {
-    showToast(`清理缓存失败：${err.message}`, true);
+    showToast(`清理缓存失败：${humanizeErrorMessage(err)}`, true);
   } finally {
     cleanCachePending = false;
     el.btnCleanCache.disabled = lastCacheUnreferencedCount === 0;
@@ -2083,6 +2171,30 @@ function syncQuickLookNav() {
   if (el.btnQlNext) el.btnQlNext.disabled = idx >= items.length - 1;
 }
 
+function syncQuickLookFooterActions(item, preview = null) {
+  const meta = preview?.meta || item || {};
+  const isDir = preview ? preview.kind === 'directory' : Boolean(meta.isDirectory);
+  const isMissingOrBroken = Boolean(
+    meta.exists === false || meta.isBrokenLink || item?.exists === false || item?.isBrokenLink
+  );
+  if (el.btnQlAux) {
+    el.btnQlAux.style.display =
+      !isDir && !isMissingOrBroken && (meta.fileUri || item?.fileUri) && rpc.canPreview()
+        ? 'inline-flex'
+        : 'none';
+  }
+  if (el.btnQlReveal) {
+    el.btnQlReveal.style.display = isMissingOrBroken ? 'none' : 'inline-flex';
+  }
+  if (el.btnQlEditor) {
+    el.btnQlEditor.style.display = !isDir && !isMissingOrBroken ? 'inline-flex' : 'none';
+  }
+  if (el.btnQlOpen) {
+    el.btnQlOpen.style.display = isMissingOrBroken ? 'none' : 'inline-flex';
+    el.btnQlOpen.textContent = isDir ? '打开文件夹' : '默认程序打开';
+  }
+}
+
 function stepQuickLookItem(delta) {
   if (!state.quickLookItem || !isQuickLookActive()) return false;
   const items = getCurrentItems();
@@ -2091,20 +2203,22 @@ function stepQuickLookItem(delta) {
   const nextIdx = idx + delta;
   if (nextIdx < 0 || nextIdx >= items.length) return false;
   const nextItem = items[nextIdx];
+  const inModal = Boolean(el.quickLookDialog && el.quickLookDialog.open);
   selectItemByPath(nextItem.path, true);
   cancelSplitPreviewTimer();
   openQuickLook(nextItem, null, {
     keepFocus: true,
     dir: delta > 0 ? 'forward' : 'back',
-    inSplitPane: isSplitPreviewActive(),
+    inSplitPane: !inModal && isSplitPreviewActive(),
+    forceModal: inModal,
   });
   return true;
 }
 
-function openQuickLook(item, triggerEl = null, { keepFocus = false, dir = null, inSplitPane = false } = {}) {
+function openQuickLook(item, triggerEl = null, { keepFocus = false, dir = null, inSplitPane = false, forceModal = false } = {}) {
   if (!item || !item.path) return;
   cancelSplitPreviewTimer();
-  const useSplitPane = Boolean(inSplitPane || isSplitPreviewActive());
+  const useSplitPane = !forceModal && Boolean(inSplitPane || isSplitPreviewActive());
   pendingQuickLookDir = dir || null;
   ctxMenu.close();
   cleanupActiveHtmlPreview();
@@ -2117,7 +2231,9 @@ function openQuickLook(item, triggerEl = null, { keepFocus = false, dir = null, 
       el.previewPane.contains(document.activeElement)
   );
   state.quickLookItem = item;
+  state.quickLookStatus = 'loading';
   quickLookInFlight = true;
+  quickLookTextReloading = false;
   quickLookOcrReqSeq += 1;
   quickLookOcrInFlight = false;
   if (el.quickLookDialog) {
@@ -2139,13 +2255,10 @@ function openQuickLook(item, triggerEl = null, { keepFocus = false, dir = null, 
   }
   if (el.btnQlOcr) {
     el.btnQlOcr.style.display = showInitialOcr ? 'inline-flex' : 'none';
-    el.btnQlOcr.disabled = false;
+    el.btnQlOcr.removeAttribute('aria-disabled');
     el.btnQlOcr.textContent = '识别文字';
   }
-  el.btnQlAux.style.display = !item.isDirectory && item.fileUri && rpc.canPreview() ? 'inline-flex' : 'none';
-  if (el.btnQlEditor) {
-    el.btnQlEditor.style.display = !item.isDirectory && !item.isBrokenLink && item.exists !== false ? 'inline-flex' : 'none';
-  }
+  syncQuickLookFooterActions(item);
 
   if (useSplitPane) {
     if (wasOpen) {
@@ -2195,6 +2308,7 @@ function openQuickLook(item, triggerEl = null, { keepFocus = false, dir = null, 
     onSuccess: (res) => {
       const preview = res?.structuredContent?.preview;
       if (!preview) {
+        state.quickLookStatus = 'error';
         setEmptyMessage(el.qlBody, '无法读取文件预览', 'ql-placeholder');
         consumeQuickLookDirEnter();
         return;
@@ -2206,10 +2320,10 @@ function openQuickLook(item, triggerEl = null, { keepFocus = false, dir = null, 
 
 function reloadQuickLookText(
   item,
-  { mode = 'head', encoding = 'auto', onError = null, focusSelector = null } = {},
+  { mode = 'head', encoding = 'auto', onError = null, focusSelector = null, forcePlain = false, initialMode = null } = {},
   sessionSeq = quickLookSessionSeq
 ) {
-  if (!item || !item.path) return;
+  if (!item || !item.path || quickLookTextReloading) return;
   const focusHost = getQuickLookFocusHost();
   const focusWasInQl = Boolean(
     document.activeElement &&
@@ -2217,8 +2331,17 @@ function reloadQuickLookText(
       typeof focusHost.contains === 'function' &&
       focusHost.contains(document.activeElement)
   );
+  const statusEls = el.qlBody && typeof el.qlBody.querySelectorAll === 'function'
+    ? Array.from(el.qlBody.querySelectorAll('.ql-text-status'))
+    : [];
+  const prevStatuses = statusEls.map((node) => [node, node.textContent]);
+  for (const node of statusEls) {
+    node.textContent = '正在加载…';
+  }
   const seq = ++quickLookReqSeq;
   quickLookInFlight = true;
+  quickLookTextReloading = true;
+  state.quickLookStatus = 'loading';
   const args = { path: item.path };
   if (mode === 'tail') args.mode = 'tail';
   if (encoding && encoding !== 'auto') args.encoding = encoding;
@@ -2228,13 +2351,23 @@ function reloadQuickLookText(
         return;
       }
       quickLookInFlight = false;
+      quickLookTextReloading = false;
       const preview = res?.structuredContent?.preview;
       if (!preview) {
+        state.quickLookStatus = 'ready';
+        for (const [node, text] of prevStatuses) {
+          if (node.isConnected !== false) node.textContent = text;
+        }
         if (typeof onError === 'function') onError();
         showToast('无法重新读取预览内容', true);
         return;
       }
-      renderQuickLookBody(preview, item, seq, sessionSeq, { requestedEncoding: encoding || 'auto' });
+      state.quickLookStatus = 'ready';
+      renderQuickLookBody(preview, item, seq, sessionSeq, {
+        requestedEncoding: encoding || 'auto',
+        forcePlain: Boolean(forcePlain),
+        initialMode,
+      });
       if (focusWasInQl && isFocusLost()) {
         const target = focusSelector ? el.qlBody?.querySelector?.(focusSelector) : null;
         if (!focusIfAvailable(target)) {
@@ -2245,8 +2378,13 @@ function reloadQuickLookText(
     .catch((err) => {
       if (seq !== quickLookReqSeq || sessionSeq !== quickLookSessionSeq || state.quickLookItem !== item) return;
       quickLookInFlight = false;
+      quickLookTextReloading = false;
+      state.quickLookStatus = 'ready';
+      for (const [node, text] of prevStatuses) {
+        if (node.isConnected !== false) node.textContent = text;
+      }
       if (typeof onError === 'function') onError();
-      showToast(`重新加载预览失败：${err.message}`, true);
+      showToast(`重新加载预览失败：${humanizeErrorMessage(err)}`, true);
     });
 }
 
@@ -2339,10 +2477,21 @@ async function cutBrowserItems(items) {
 }
 
 async function pasteIntoCurrentDir() {
-  if (state.mode !== 'directory' || !state.currentPath || state.pasteBusy) return false;
+  if (state.mode !== 'directory' || !state.currentPath) return false;
+  if (state.pasteBusy) {
+    showToast('正在粘贴，请稍候…');
+    return false;
+  }
   const destDir = state.currentPath;
   state.pasteBusy = true;
-  if (el.btnPaste) el.btnPaste.disabled = true;
+  if (el.btnPaste) el.btnPaste.setAttribute('aria-disabled', 'true');
+  let settled = false;
+  clearTimeout(activePastePendingTimer);
+  activePastePendingTimer = setTimeout(() => {
+    activePastePendingTimer = null;
+    if (settled || browserDisposed) return;
+    showToast('正在粘贴…', false, { duration: 15000 });
+  }, 220);
   try {
     const res = await rpc.callServerTool('paste_entries', { destDir }, { timeoutMs: 50000 });
     const sc = res?.structuredContent || {};
@@ -2370,11 +2519,14 @@ async function pasteIntoCurrentDir() {
     }
     return true;
   } catch (err) {
-    showToast(`粘贴失败：${err.message}`, true);
+    showToast(`粘贴失败：${humanizeErrorMessage(err)}`, true);
     return false;
   } finally {
+    settled = true;
+    clearTimeout(activePastePendingTimer);
+    activePastePendingTimer = null;
     state.pasteBusy = false;
-    if (el.btnPaste) el.btnPaste.disabled = false;
+    if (el.btnPaste) el.btnPaste.removeAttribute('aria-disabled');
   }
 }
 
@@ -2388,8 +2540,8 @@ async function compressBrowserItemsToZip(items, { copyToClipboard = false, trigg
   }
   const destDir = state.mode === 'directory' && state.currentPath ? state.currentPath : null;
   state.zipBusy = true;
-  if (el.btnBatchZip) el.btnBatchZip.disabled = true;
-  if (el.btnBatchZipCopy) el.btnBatchZipCopy.disabled = true;
+  if (el.btnBatchZip) el.btnBatchZip.setAttribute('aria-disabled', 'true');
+  if (el.btnBatchZipCopy) el.btnBatchZipCopy.setAttribute('aria-disabled', 'true');
   showToast(copyToClipboard ? `正在打包 ${targets.length} 项并复制到剪贴板…` : `正在打包 ${targets.length} 项为 ZIP…`);
   try {
     const args = { paths: targets.map((it) => it.path) };
@@ -2421,12 +2573,12 @@ async function compressBrowserItemsToZip(items, { copyToClipboard = false, trigg
     }
     return true;
   } catch (err) {
-    showToast(`打包 ZIP 失败：${err.message}`, true);
+    showToast(`打包 ZIP 失败：${humanizeErrorMessage(err)}`, true);
     return false;
   } finally {
     state.zipBusy = false;
-    if (el.btnBatchZip) el.btnBatchZip.disabled = false;
-    if (el.btnBatchZipCopy) el.btnBatchZipCopy.disabled = false;
+    if (el.btnBatchZip) el.btnBatchZip.removeAttribute('aria-disabled');
+    if (el.btnBatchZipCopy) el.btnBatchZipCopy.removeAttribute('aria-disabled');
   }
 }
 
@@ -2686,7 +2838,7 @@ async function commitInlineRename(item, rawName, { restoreFocus = false, inputEl
                   });
                 }
               } catch (undoErr) {
-                showToast(`撤销重命名失败：${undoErr.message}`, true);
+                showToast(`撤销重命名失败：${humanizeErrorMessage(undoErr)}`, true);
               }
             },
           }
@@ -2720,7 +2872,7 @@ async function commitInlineRename(item, rawName, { restoreFocus = false, inputEl
       triggerShake(inputEl);
       if (typeof inputEl.focus === 'function') inputEl.focus();
       if (typeof inputEl.select === 'function') inputEl.select();
-      showToast(err.message, true);
+      showToast(humanizeErrorMessage(err, '重命名失败'), true);
       return;
     }
     if (isCurrent && state.renamingPath && samePath(state.renamingPath, item.path)) {
@@ -2736,7 +2888,7 @@ async function commitInlineRename(item, rawName, { restoreFocus = false, inputEl
         }
       }
     }
-    showToast(err.message, true);
+    showToast(humanizeErrorMessage(err, '重命名失败'), true);
   } finally {
     if (
       seq === inlineRenameSeq &&

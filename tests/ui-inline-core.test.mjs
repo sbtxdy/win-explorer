@@ -33,14 +33,14 @@ test('inline card updates header labels, pushes stateless context, and preserves
 
   assert.equal(filterBar.style.display, 'flex');
   assert.equal(collapseBar.classList.contains('show'), false);
-  assert.equal(btnCopyFiles.textContent, '复制文件（全部）');
-  assert.equal(btnAttachAll.textContent, '引用（全部）');
+  assert.equal(btnCopyFiles.textContent, '复制文件');
+  assert.equal(btnAttachAll.textContent, '引用到对话');
 
   // Matching filter updates header button scope text to "筛选" while keeping WCAG 2.5.3 contiguous visible labels.
   filterInput.value = 'file-1';
   filterInput.dispatch('input');
-  assert.equal(btnCopyFiles.textContent, '复制文件（筛选）');
-  assert.equal(btnAttachAll.textContent, '引用（筛选）');
+  assert.equal(btnCopyFiles.textContent, '复制文件 (筛选)');
+  assert.equal(btnAttachAll.textContent, '引用到对话 (筛选)');
 
   // Non-matching filter keeps collapse bar hidden and filter bar visible.
   filterInput.value = 'no-such-file-xyz';
@@ -82,7 +82,7 @@ test('inline card updates header labels, pushes stateless context, and preserves
   const sizeCountBeforeTallMenu = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').length;
   env.elements.get('list').querySelector('.row').dispatch('contextmenu', { clientX: 20, clientY: 20 });
   const barBtns = env.elements.get('ctx-menu').querySelectorAll('.ctx-bar-btn').map((b) => b.textContent);
-  assert.deepEqual(barBtns, ['定位', '预览', '打开', '终端']);
+  assert.deepEqual(barBtns, ['定位', '侧栏打开', '打开', '终端']);
   assert.equal(env.posted.filter((m) => m.method === 'ui/notifications/size-changed').length, sizeCountBeforeTallMenu);
   env.emitWindowEvent('keydown', { key: 'Escape' });
 
@@ -193,7 +193,10 @@ test('inline card rescans artifacts mode even when empty and preserves refresh b
 
   const btnRefresh = env.elements.get('btn-refresh');
   const btnOpenDir = env.elements.get('btn-open-dir');
+  const sourceDirBar = env.elements.get('source-dir-bar');
   assert.equal(btnRefresh.style.display, 'inline-flex');
+  assert.equal(sourceDirBar.style.display, 'flex');
+  assert.equal(btnOpenDir.style.display, 'none', '#btn-open-dir must hide when #source-dir-bar is visible');
   assert.match(btnRefresh.title, /最近 Antigravity 产出/);
 
   // 1) Refreshing empty artifacts mode calls refresh_inline_files({ mode: 'artifacts' }) and restores focus to btn-refresh.
@@ -235,8 +238,8 @@ test('inline card rescans artifacts mode even when empty and preserves refresh b
 
   // 3) If user moves focus elsewhere while refresh is in flight, completion must not steal focus back.
   btnRefresh.click();
-  btnOpenDir.focus();
-  assert.strictEqual(env.sandbox.document.activeElement, btnOpenDir);
+  sourceDirBar.focus();
+  assert.strictEqual(env.sandbox.document.activeElement, sourceDirBar);
   const req3 = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
   reply(env, req3.id, {
     structuredContent: {
@@ -248,7 +251,7 @@ test('inline card rescans artifacts mode even when empty and preserves refresh b
     },
   });
   await flush();
-  assert.strictEqual(env.sandbox.document.activeElement, btnOpenDir);
+  assert.strictEqual(env.sandbox.document.activeElement, sourceDirBar);
 });
 
 test('inline card keeps filter bar visible after refresh shrinks items to <=8 with active filter query', async () => {
@@ -511,12 +514,12 @@ test('inline UX polish: single-file label denoise, persistent filter-indicator &
   answerInitialize(env, { updateModelContext: {} });
   await flush();
 
-  // 1) Single-file card drops redundant "（全部）" scope suffix.
+  // 1) Single-file and multi-file cards omit redundant "（全部）" scope suffix.
   emitToolResult(env, {
     title: '单文件',
     items: [{ name: 'only.ts', path: 'D:\\repo\\only.ts', exists: true, size: 12, ext: '.ts' }],
   });
-  assert.equal(env.elements.get('btn-attach-all').textContent, '引用');
+  assert.equal(env.elements.get('btn-attach-all').textContent, '引用到对话');
   assert.equal(env.elements.get('btn-copy-all').textContent, '复制路径');
 
   // 2) Multi-file card with >maxVisible items & statuses preserves .collapse-chevron and .filter-indicator DOM nodes across updates.
@@ -529,7 +532,7 @@ test('inline UX polish: single-file label denoise, persistent filter-indicator &
     status: i % 2 === 0 ? { key: 'added', label: '新增' } : { key: 'modified', label: '修改' },
   }));
   emitToolResult(env, { title: '多文件', maxVisible: 5, items: manyItems });
-  assert.equal(env.elements.get('btn-copy-all').textContent, '复制路径（全部）');
+  assert.equal(env.elements.get('btn-copy-all').textContent, '复制路径');
 
   const collapseBar = env.elements.get('collapse-bar');
   const chevBefore = collapseBar.querySelector('.collapse-chevron');
@@ -1053,6 +1056,11 @@ test('inline card renders git meta pill, clickable source dir bar, persisted gro
   assert.ok(msgReq.params.content[0].text.includes('b.js'));
 
   // 6) #btn-toggle-all-diffs caps batch expansion at 10 items, and empty git meta hides #git-meta-pill.
+  // Answer background preloaded list_git_commits so all 8 RPC concurrency slots are free for batch diff test.
+  for (const commitReq of env.posted.filter((m) => m.params?.name === 'list_git_commits')) {
+    reply(env, commitReq.id, { structuredContent: { commits: [] } });
+  }
+  await flush();
   const twelveItems = Array.from({ length: 12 }, (_, i) => ({
     name: `m-${i}.js`,
     path: `D:\\work\\proj\\m-${i}.js`,
@@ -1080,4 +1088,210 @@ test('inline card renders git meta pill, clickable source dir bar, persisted gro
   await flush();
   const cappedReqs = env.posted.filter((m) => m.params?.name === 'get_git_diff').slice(diffsBeforeCap);
   assert.equal(cappedReqs.length, 10, 'expand-all diffs must cap total queued requests at 10 (never 12)');
+});
+
+test('inline header overflow menu, #btn-chat-selected existingUnique guard, 0-item filter clear, empty rescan busy state, and concise row.title', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {}, message: {} });
+  await flush();
+
+  emitToolResult(env, {
+    title: '工具栏瘦身测试',
+    sourceDir: 'D:\\repo',
+    sourceMode: 'directory',
+    sourceDirectory: 'D:\\repo',
+    maxVisible: 10,
+    items: [
+      { name: 'a.ts', path: 'D:\\repo\\src\\a.ts', relativePath: 'src/a.ts', exists: true, size: 100, ext: '.ts', mtimeMs: 1700000000000 },
+      { name: 'a.ts', path: 'D:\\repo\\src\\a.ts', relativePath: 'src/a.ts', exists: true, size: 100, ext: '.ts', location: 'L10' },
+      { name: 'gone.ts', path: 'D:\\repo\\docs\\gone.ts', relativePath: 'docs/gone.ts', exists: false, size: 0, ext: '.ts' },
+      { name: 'b.ts', path: 'D:\\repo\\docs\\b.ts', relativePath: 'docs/b.ts', exists: true, size: 200, ext: '.ts' },
+      { name: 'c.ts', path: 'D:\\repo\\docs\\c.ts', relativePath: 'docs/c.ts', exists: true, size: 50, ext: '.ts' },
+      { name: 'd.ts', path: 'D:\\repo\\docs\\d.ts', relativePath: 'docs/d.ts', exists: true, size: 50, ext: '.ts' },
+      { name: 'e.ts', path: 'D:\\repo\\docs\\e.ts', relativePath: 'docs/e.ts', exists: true, size: 50, ext: '.ts' },
+      { name: 'f.ts', path: 'D:\\repo\\docs\\f.ts', relativePath: 'docs/f.ts', exists: true, size: 50, ext: '.ts' },
+      { name: 'g.ts', path: 'D:\\repo\\docs\\g.ts', relativePath: 'docs/g.ts', exists: true, size: 50, ext: '.ts' },
+    ],
+  });
+
+  // 1) Concise row.title drops repetitive interaction guide boilerplate.
+  const firstRow = el('list').querySelectorAll('.row')[0];
+  assert.equal(firstRow.title.includes('双击在资源管理器定位'), false);
+  assert.equal(firstRow.title.includes('右键更多操作'), false);
+
+  // 2) #btn-open-dir hidden when #source-dir-bar visible; #btn-more-actions opens popover menu & coordinates height.
+  assert.equal(el('source-dir-bar').style.display, 'flex');
+  assert.equal(el('btn-open-dir').style.display, 'none');
+  const btnMore = el('btn-more-actions');
+  const moreMenu = el('inline-more-menu');
+  assert.equal(btnMore.style.display, 'inline-flex');
+  assert.equal(moreMenu.inert, true);
+
+  env.sandbox.window.innerHeight = 90;
+  env.elements.get('card').scrollHeight = 90;
+  const sizesBefore = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').length;
+  btnMore.click();
+  assert.equal(moreMenu.classList.contains('open'), true);
+  assert.equal(moreMenu.inert, false);
+  assert.equal(btnMore.getAttribute('aria-expanded'), 'true');
+  assert.ok(env.posted.filter((m) => m.method === 'ui/notifications/size-changed').length > sizesBefore, 'short card expands for more menu');
+
+  // ArrowDown focuses first visible menu item, Escape closes menu and restores focus to #btn-more-actions.
+  env.emitWindowEvent('keydown', { key: 'ArrowDown', preventDefault() {} });
+  assert.equal(moreMenu.contains(env.sandbox.document.activeElement), true);
+  env.emitWindowEvent('keydown', { key: 'Escape', preventDefault() {} });
+  assert.equal(moreMenu.classList.contains('open'), false);
+  assert.equal(moreMenu.inert, true);
+  assert.equal(btnMore.getAttribute('aria-expanded'), 'false');
+  assert.strictEqual(env.sandbox.document.activeElement, btnMore);
+
+  // Keyboard click (detail: 0) on #btn-more-actions focuses first visible menu item, and Tab restores focus to trigger before closing.
+  btnMore.dispatch('click', { detail: 0, stopPropagation() {} });
+  assert.equal(moreMenu.classList.contains('open'), true);
+  assert.equal(moreMenu.contains(env.sandbox.document.activeElement), true, 'keyboard click on #btn-more-actions must focus first visible menu item');
+  env.emitWindowEvent('keydown', { key: 'Tab', preventDefault() {} });
+  assert.equal(moreMenu.classList.contains('open'), false);
+  assert.strictEqual(env.sandbox.document.activeElement, btnMore, 'Tab from #inline-more-menu must hand focus back to #btn-more-actions instead of document.body');
+
+  // Activating a menu item that triggers full render() (#btn-group-dir) must not lose focus to document.body.
+  btnMore.dispatch('click', { detail: 0, stopPropagation() {} });
+  const btnGroupDir = el('btn-group-dir');
+  btnGroupDir.focus();
+  btnGroupDir.click();
+  assert.equal(moreMenu.classList.contains('open'), false);
+  assert.strictEqual(env.sandbox.document.activeElement, btnMore, 'clicking #btn-group-dir inside overflow menu must preserve focus on #btn-more-actions');
+
+  // Fallback when showPopover is absent: still opens with .open class and closes on item click.
+  const origShowPopover = moreMenu.showPopover;
+  moreMenu.showPopover = undefined;
+  try {
+    btnMore.click();
+    assert.equal(moreMenu.classList.contains('open'), true);
+    el('btn-copy-all').click();
+    assert.equal(moreMenu.classList.contains('open'), false, 'clicking menu item auto-closes overflow menu');
+    const copyReq = env.posted.filter((m) => m.params?.name === 'copy_text_to_clipboard').at(-1);
+    if (copyReq) reply(env, copyReq.id, { structuredContent: { ok: true } });
+    await flush();
+  } finally {
+    moreMenu.showPopover = origShowPopover;
+  }
+
+  // 3) #btn-chat-selected requires existingUniqueCount >= 2 (duplicate bookmarks / missing files don't qualify).
+  const rows = () => el('list').querySelectorAll('.row');
+  rows()[0].querySelector('.row-check').checked = true;
+  rows()[0].querySelector('.row-check').dispatch('change');
+  rows()[1].querySelector('.row-check').checked = true;
+  rows()[1].querySelector('.row-check').dispatch('change');
+  assert.equal(el('btn-chat-selected').style.display, 'none', 'two bookmarks on same file (1 unique path) must hide #btn-chat-selected');
+  rows()[2].querySelector('.row-check').checked = true;
+  rows()[2].querySelector('.row-check').dispatch('change');
+  assert.equal(el('btn-chat-selected').style.display, 'none', 'adding missing file still leaves 1 existing unique file');
+  rows()[3].querySelector('.row-check').checked = true;
+  rows()[3].querySelector('.row-check').dispatch('change');
+  assert.equal(el('btn-chat-selected').style.display, 'inline-flex', '2 existing unique files reveal #btn-chat-selected');
+
+  // 4) refreshFiles returning 0 items clears residual filterQuery and hides #btn-more-actions; empty rescan sets busy state & rescues focus.
+  el('filter-input').value = 'a.ts';
+  el('filter-input').dispatch('input');
+  el('btn-refresh').click();
+  const refreshEmptyReq = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
+  reply(env, refreshEmptyReq.id, { structuredContent: { mode: 'directory', sourceDir: 'D:\\repo', items: [] } });
+  await flush();
+  assert.equal(el('filter-input').value, '', '0-item refresh must clear residual filterQuery');
+  assert.equal(btnMore.style.display, 'none', '#btn-more-actions must hide when menu has 0 visible items');
+
+  const rescanBtn = el('list').querySelectorAll('button').find((b) => b.textContent === '重新扫描');
+  assert.ok(rescanBtn, 'empty directory state must expose 重新扫描 button');
+  rescanBtn.focus();
+  rescanBtn.click();
+  assert.equal(rescanBtn.disabled, true);
+  assert.equal(rescanBtn.textContent, '正在扫描…');
+  const rescanReq = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
+  reply(env, rescanReq.id, {
+    structuredContent: {
+      mode: 'directory',
+      sourceDir: 'D:\\repo',
+      items: [{ name: 'fresh.ts', path: 'D:\\repo\\fresh.ts', exists: true, size: 12, ext: '.ts' }],
+    },
+  });
+  await flush();
+  assert.equal(el('list').querySelectorAll('.row').length, 1);
+  assert.strictEqual(env.sandbox.document.activeElement, el('list'), 'empty rescan completion must rescue lost focus to #list');
+});
+
+test('inline async race guard (onToolResult invalidates bootstrap recovery, manual retry works), status-filter focus rescue, and humanized errors', async () => {
+  const { env, timers } = createTimedPageSandbox('inline');
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  // Trigger bootstrap recovery timer -> dispatches show_files_inline.
+  const recoveryTimer = timers.find((t) => !t.cleared && t.ms === 1200);
+  assert.ok(recoveryTimer);
+  recoveryTimer.fn();
+  const staleBootstrapReq = env.posted.find((m) => m.params?.name === 'show_files_inline');
+  assert.ok(staleBootstrapReq);
+
+  // Before bootstrap resolves, host delivers tool-result error with technical noise -> humanized & increments inlineLoadSeq.
+  emitToolResultParams(env, {
+    isError: true,
+    content: [{ type: 'text', text: 'EACCES: permission denied, scandir D:\\secret' }],
+  });
+  assert.match(el('list').textContent, /权限不足/);
+  assert.equal(el('list').textContent.includes('EACCES'), false);
+
+  // Late bootstrap response must be ignored because onToolResult incremented inlineLoadSeq and set receivedInitial.
+  reply(env, staleBootstrapReq.id, {
+    structuredContent: {
+      title: '过期数据',
+      items: [{ name: 'stale.ts', path: 'D:\\repo\\stale.ts', exists: true, size: 10, ext: '.ts' }],
+    },
+  });
+  await flush();
+  assert.equal(el('list').querySelectorAll('.row').length, 0, 'late bootstrap response must not overwrite onToolResult error state');
+
+  // Manual retry button explicitly bypasses !state.receivedInitial guard and rescues focus to #list.
+  const retryBtn = el('list').querySelector('button');
+  assert.ok(retryBtn);
+  retryBtn.focus();
+  retryBtn.click();
+  assert.strictEqual(env.sandbox.document.activeElement, el('list'), 'clicking empty retry must rescue focus to #list');
+  const retryReq = env.posted.filter((m) => m.params?.name === 'show_files_inline').at(-1);
+  assert.notEqual(retryReq.id, staleBootstrapReq.id);
+  reply(env, retryReq.id, {
+    structuredContent: {
+      title: '重试成功',
+      sourceDir: 'D:\\repo',
+      sourceMode: 'git',
+      git: { root: 'D:\\repo', scope: 'D:\\repo', branch: 'main' },
+      maxVisible: 10,
+      items: [
+        { name: 'a.ts', path: 'D:\\repo\\a.ts', exists: true, size: 10, ext: '.ts', status: { key: 'added', label: '新增' } },
+        { name: 'b.ts', path: 'D:\\repo\\b.ts', exists: true, size: 10, ext: '.ts', status: { key: 'modified', label: '修改' } },
+      ],
+    },
+  });
+  await flush();
+  assert.equal(el('list').querySelectorAll('.row').length, 2);
+
+  // Focus a status filter chip, then refresh so only 1 status remains -> chip hides and focus is rescued from body.
+  const chips = el('status-filters').querySelectorAll('.filter-chip');
+  assert.ok(chips.length >= 2);
+  chips[1].focus();
+  assert.strictEqual(env.sandbox.document.activeElement, chips[1]);
+  el('btn-refresh').click();
+  const refreshReq = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').at(-1);
+  reply(env, refreshReq.id, {
+    structuredContent: {
+      mode: 'git',
+      git: { root: 'D:\\repo', scope: 'D:\\repo', branch: 'main' },
+      items: [
+        { name: 'a.ts', path: 'D:\\repo\\a.ts', exists: true, size: 10, ext: '.ts', status: { key: 'added', label: '新增' } },
+      ],
+    },
+  });
+  await flush();
+  assert.equal(el('status-filters').style.display, 'none');
+  assert.notEqual(env.sandbox.document.activeElement, env.sandbox.document.body, 'hiding focused status-filter chip must rescue focus');
 });

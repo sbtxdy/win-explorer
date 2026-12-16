@@ -219,7 +219,7 @@ test('browser renders tool-result isError and lets Enter activate focused button
   });
   const emptyState = errEnv.elements.get('list-container').querySelector('.empty-state');
   assert.ok(emptyState);
-  assert.equal(emptyState.querySelector('.empty-msg')?.textContent, '加载失败：读取目录失败：EACCES');
+  assert.equal(emptyState.querySelector('.empty-msg')?.textContent, '加载失败：权限不足，无法访问该路径');
   assert.equal(emptyState.querySelector('.empty-actions button')?.textContent, '重试');
   assert.ok(errEnv.posted.filter((m) => m.method === 'ui/notifications/size-changed').length > sizeBefore);
 
@@ -444,7 +444,7 @@ test('browser preserves early tool-result isError across rpc.connect without ove
     isError: true,
     content: [{ type: 'text', text: '读取目录失败：EACCES' }],
   });
-  assert.equal(env.elements.get('list-container').querySelector('.empty-state .empty-msg')?.textContent, '加载失败：读取目录失败：EACCES');
+  assert.equal(env.elements.get('list-container').querySelector('.empty-state .empty-msg')?.textContent, '加载失败：权限不足，无法访问该路径');
 
   env.elements.get('app').clientHeight = 460;
   env.elements.get('list-container').clientHeight = 320;
@@ -454,7 +454,7 @@ test('browser preserves early tool-result isError across rpc.connect without ove
 
   assert.equal(
     env.elements.get('list-container').querySelector('.empty-state .empty-msg')?.textContent,
-    '加载失败：读取目录失败：EACCES',
+    '加载失败：权限不足，无法访问该路径',
     'rpc.connect completion must not overwrite an early error state with empty-directory text'
   );
   assert.equal(
@@ -1516,4 +1516,60 @@ test('browser panel does not poll removed consume_browser_target on load, focus,
   await flush();
 
   assert.equal(env.posted.some((m) => m.params?.name === 'consume_browser_target'), false);
+});
+
+test('browser UX Step 1 nav: decouples searchTruncated vs searchTimedOut, shows timeout empty state with actions, and updates #btn-recursive title', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  const el = (id) => env.elements.get(id);
+  assert.equal(el('btn-recursive').getAttribute('title').includes('4 层'), false, '#btn-recursive title must not hardcode 4 layers');
+
+  // 1) searchTruncated without searchTimedOut shows 结果已达上限.
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: [{ name: 'hit.txt', path: 'D:\\repo\\hit.txt', isDirectory: false, exists: true, size: 10, mtimeMs: 100 }],
+      totalCount: 1,
+      truncated: false,
+      recursive: true,
+      searchTruncated: true,
+      searchTimedOut: false,
+    },
+    roots: [],
+  });
+  await flush();
+  assert.match(el('count-text').textContent, /结果已达上限/);
+  assert.equal(el('count-text').textContent.includes('2s 上限'), false);
+
+  // 2) searchTimedOut with 0 matches renders dedicated timeout empty state and action buttons.
+  el('search-input').value = 'needle';
+  el('search-input').dispatch('input');
+  el('btn-recursive').click();
+  const recReq = env.posted.findLast((m) => m.params?.name === 'list_directory');
+  reply(env, recReq.id, {
+    structuredContent: {
+      mode: 'directory',
+      listing: {
+        currentPath: 'D:\\repo',
+        parentPath: 'D:\\',
+        breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+        entries: [],
+        totalCount: 0,
+        truncated: false,
+        recursive: true,
+        searchTruncated: false,
+        searchTimedOut: true,
+      },
+    },
+  });
+  await flush();
+  assert.match(el('count-text').textContent, /搜索已达 2s 上限/);
+  assert.match(el('list-container').querySelector('.empty-msg')?.textContent || '', /递归搜索超时，未能扫完全部子目录/);
+  const btnLabels = Array.from(el('list-container').querySelectorAll('.empty-actions button')).map((b) => b.textContent);
+  assert.deepEqual(btnLabels, ['重新搜索', '仅搜当前目录', '清除筛选']);
 });

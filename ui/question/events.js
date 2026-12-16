@@ -73,7 +73,7 @@ async function captureScreenSnipForTarget({ questionId = null } = {}) {
 
   state.pasting = true;
   syncSubmitDisabled();
-  showStatus('正在调用 Windows 截图工具，请框选区域…', false, { persist: true });
+  setBusyStatus('正在调用 Windows 截图工具，请框选区域…');
   let statusHandled = false;
   try {
     const res = await rpc.callServerTool('capture_screen_clip', {}, { timeoutMs: 120000 });
@@ -91,7 +91,7 @@ async function captureScreenSnipForTarget({ questionId = null } = {}) {
       return;
     }
     if (sc.ok === false) {
-      showStatus(sc.reason || '框选截图失败', true);
+      showStatus(humanizeErrorMessage(sc.reason, '框选截图失败'), true);
       statusHandled = true;
       return;
     }
@@ -105,17 +105,15 @@ async function captureScreenSnipForTarget({ questionId = null } = {}) {
     }
   } catch (err) {
     if (!state.disposed) {
-      showStatus(`框选截图失败：${err.message}`, true);
+      showStatus(`框选截图失败：${humanizeErrorMessage(err)}`, true);
       statusHandled = true;
     }
   } finally {
     state.pasting = false;
     syncSubmitDisabled();
+    clearBusyStatus(!statusHandled);
     if (targetGuard.canRestoreFocus()) {
       restoreQuestionFocus(focusSnapshot);
-    }
-    if (!statusHandled && !state.disposed && typeof showStatus.clear === 'function') {
-      showStatus.clear();
     }
   }
 }
@@ -197,7 +195,7 @@ async function materializeClipboardHistoryItem({ item, questionId, textareaEl, b
     }
   } catch (err) {
     if (!state.disposed) {
-      showStatus(`读取剪贴板历史项失败：${err.message}`, true);
+      showStatus(`读取剪贴板历史项失败：${humanizeErrorMessage(err)}`, true);
     }
   } finally {
     state.pasting = false;
@@ -223,6 +221,15 @@ async function toggleClipboardHistoryPanel({ box, btn, questionId, textareaEl })
   panel.className = 'q-cliphist-panel';
   panel.setAttribute('role', 'region');
   panel.setAttribute('aria-label', '剪贴板历史');
+  panel.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    e.preventDefault();
+    e.stopPropagation();
+    clipHistReqSeq += 1;
+    closeClipboardHistoryPanel(box);
+    focusIfAvailable(btn);
+    reportSize();
+  });
 
   const head = document.createElement('div');
   head.className = 'q-cliphist-head';
@@ -321,7 +328,7 @@ async function toggleClipboardHistoryPanel({ box, btn, questionId, textareaEl })
     if (state.disposed || reqSeq !== clipHistReqSeq || panel.isConnected === false) return;
     const errEl = document.createElement('div');
     errEl.className = 'q-cliphist-empty is-error';
-    errEl.textContent = `读取剪贴板历史失败：${err.message}`;
+    errEl.textContent = `读取剪贴板历史失败：${humanizeErrorMessage(err)}`;
     body.replaceChildren(errEl);
     reportSize();
   }
@@ -409,34 +416,68 @@ function parseQuestionLocationRange(location) {
 }
 
 function closeFileQuickLook() {
+  if (elFileQuickLook && elFileQuickLook.open) {
+    closeModalDialog(elFileQuickLook);
+    return;
+  }
   fileQlReqSeq += 1;
   clearFileQlStatus();
   state.fileQuickLookItem = null;
-  if (elFileQuickLook && elFileQuickLook.open) {
-    closeModalDialog(elFileQuickLook);
+  state.fileQuickLookError = false;
+  if (sizeReporter && !elLightbox.open && !lightboxClosing && !fileQlClosing && !ctxMenu.isOpen()) {
+    sizeReporter.resetMenuHeight();
   }
-  sizeReporter.resetMenuHeight();
 }
 
 function syncFileQlTabsUi() {
   const mode = state.fileQuickLookMode === 'diff' ? 'diff' : 'content';
   if (elBtnFileQlTabContent) {
     elBtnFileQlTabContent.setAttribute('aria-selected', String(mode === 'content'));
+    elBtnFileQlTabContent.setAttribute('tabindex', mode === 'content' ? '0' : '-1');
     elBtnFileQlTabContent.classList.toggle('subtle-fill', mode === 'content');
   }
   if (elBtnFileQlTabDiff) {
     elBtnFileQlTabDiff.setAttribute('aria-selected', String(mode === 'diff'));
+    elBtnFileQlTabDiff.setAttribute('tabindex', mode === 'diff' ? '0' : '-1');
     elBtnFileQlTabDiff.classList.toggle('subtle-fill', mode === 'diff');
+  }
+  if (elFileQlBody) {
+    elFileQlBody.setAttribute('role', 'tabpanel');
+    elFileQlBody.setAttribute(
+      'aria-labelledby',
+      mode === 'diff' ? 'btn-file-ql-tab-diff' : 'btn-file-ql-tab-content'
+    );
   }
 }
 
 function renderFileQlText(preview, item) {
+  const nodes = [];
+  const text = typeof preview.text === 'string' ? preview.text : '';
+  const lines = text ? text.replace(/\r\n?/g, '\n').split('\n') : ['（空文件）'];
+  const totalLoadedLines = text ? lines.length : 0;
+  const range = parseQuestionLocationRange(item?.location);
+  const locationOutOfRange = Boolean(range && (range.start > totalLoadedLines || totalLoadedLines === 0));
+  const locationPartiallyOut = Boolean(range && !locationOutOfRange && range.end > totalLoadedLines);
+
+  if (locationOutOfRange) {
+    const locBanner = document.createElement('div');
+    locBanner.className = 'file-ql-banner';
+    locBanner.textContent = preview.truncated
+      ? `定位行 #${item.location} 超出当前已读取的前 ${totalLoadedLines} 行范围，可使用「侧栏打开」或默认程序查看完整文件`
+      : `定位行 #${item.location} 超出文件总行数（当前共 ${totalLoadedLines} 行）`;
+    nodes.push(locBanner);
+  } else if (locationPartiallyOut) {
+    const locBanner = document.createElement('div');
+    locBanner.className = 'file-ql-banner';
+    locBanner.textContent = preview.truncated
+      ? `定位范围 #${item.location} 部分超出当前已读取的前 ${totalLoadedLines} 行范围`
+      : `定位范围 #${item.location} 结束行超出文件总行数（当前共 ${totalLoadedLines} 行）`;
+    nodes.push(locBanner);
+  }
+
   const pre = document.createElement('pre');
   pre.className = 'file-ql-code';
   const code = document.createElement('code');
-  const text = typeof preview.text === 'string' ? preview.text : '';
-  const lines = text ? text.replace(/\r\n?/g, '\n').split('\n') : ['（空文件）'];
-  const range = parseQuestionLocationRange(item?.location);
   const digits = Math.max(2, String(lines.length).length);
   pre.style.setProperty('--file-ql-ln-ch', `${digits}ch`);
   const frag = document.createDocumentFragment();
@@ -446,7 +487,7 @@ function renderFileQlText(preview, item) {
     const row = document.createElement('span');
     row.className = 'file-ql-line';
     row.dataset.ln = String(ln);
-    if (range && ln >= range.start && ln <= range.end) {
+    if (range && totalLoadedLines > 0 && ln >= range.start && ln <= range.end) {
       row.classList.add('is-target');
       if (!firstTargetLineEl) firstTargetLineEl = row;
     }
@@ -455,10 +496,99 @@ function renderFileQlText(preview, item) {
   });
   code.appendChild(frag);
   pre.appendChild(code);
-  elFileQlBody.replaceChildren(pre);
+  nodes.push(pre);
+
+  if (preview.truncated) {
+    const truncBanner = document.createElement('div');
+    truncBanner.className = 'file-ql-banner is-truncated';
+    truncBanner.textContent = `文件内容较大已截断，当前仅展示前 ${totalLoadedLines} 行，可使用「侧栏打开」或默认程序查看完整内容`;
+    nodes.push(truncBanner);
+  }
+
+  elFileQlBody.replaceChildren(...nodes);
   if (firstTargetLineEl && typeof firstTargetLineEl.scrollIntoView === 'function') {
     firstTargetLineEl.scrollIntoView({ block: 'center' });
   }
+}
+
+function renderFileQlShortcut(preview) {
+  const card = document.createElement('div');
+  card.className = 'file-ql-shortcut';
+
+  const head = document.createElement('div');
+  head.className = 'file-ql-shortcut-head';
+  const title = document.createElement('span');
+  title.className = 'file-ql-shortcut-title';
+  title.dataset.iconStart = 'link';
+  title.textContent = `Windows 快捷方式：${preview.name || preview.meta?.name || state.fileQuickLookItem?.name || ''}`;
+  head.appendChild(title);
+
+  const badge = document.createElement('span');
+  const hasTarget = Boolean(preview.targetPath);
+  const probeSkipped = Boolean(preview.targetProbeSkipped);
+  const targetExists = hasTarget && !probeSkipped && preview.targetExists !== false;
+  badge.className = `file-ql-shortcut-badge ${probeSkipped ? 'is-neutral' : targetExists ? 'is-ok' : 'is-missing'}`;
+  badge.textContent = !hasTarget
+    ? '无目标路径'
+    : probeSkipped
+      ? '网络目标（未探测）'
+      : preview.targetExists === false
+        ? '目标不存在'
+        : preview.targetIsDirectory
+          ? '目录目标存在'
+          : '目标存在';
+  head.appendChild(badge);
+  card.appendChild(head);
+
+  const dl = document.createElement('dl');
+  dl.className = 'file-ql-shortcut-kv';
+  const rows = [
+    ['目标路径', preview.targetPath || '（未解析到目标路径）', true],
+    ['工作目录', preview.workingDirectory || '', true],
+    ['启动参数', preview.arguments || '', true],
+    ['说明', preview.description || '', false],
+  ];
+  for (const [label, val, mono] of rows) {
+    if (!val && label !== '目标路径') continue;
+    const dt = document.createElement('dt');
+    dt.textContent = label;
+    const dd = document.createElement('dd');
+    if (mono) dd.className = 'is-mono';
+    dd.textContent = val;
+    dl.appendChild(dt);
+    dl.appendChild(dd);
+  }
+  card.appendChild(dl);
+
+  if (preview.targetPath) {
+    const actRow = document.createElement('div');
+    actRow.className = 'file-ql-shortcut-actions';
+    if (targetExists) {
+      const locateBtn = document.createElement('button');
+      locateBtn.type = 'button';
+      locateBtn.className = 'mini-btn';
+      locateBtn.dataset.iconStart = 'locate';
+      locateBtn.textContent = preview.targetIsDirectory ? '打开目标目录' : '定位目标';
+      locateBtn.addEventListener('click', () => {
+        if (preview.targetIsDirectory) actions.openFolder(preview.targetPath);
+        else actions.reveal(preview.targetPath);
+      });
+      actRow.appendChild(locateBtn);
+    }
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'mini-btn';
+    copyBtn.dataset.iconStart = 'copy';
+    copyBtn.textContent = '复制目标路径';
+    copyBtn.addEventListener('click', async () => {
+      const ok = await actions.copyText(preview.targetPath, '已复制快捷方式目标路径');
+      if (ok) flashButtonCopied(copyBtn);
+    });
+    actRow.appendChild(copyBtn);
+    card.appendChild(actRow);
+  }
+
+  elFileQlBody.replaceChildren(card);
 }
 
 function renderFileQlDiff(diffData) {
@@ -527,6 +657,7 @@ async function loadFileQuickLookBody(mode) {
   const item = state.fileQuickLookItem;
   if (!item || !item.path || !elFileQlBody) return;
   state.fileQuickLookMode = mode === 'diff' ? 'diff' : 'content';
+  state.fileQuickLookError = false;
   syncFileQlTabsUi();
   const reqSeq = ++fileQlReqSeq;
   const loading = document.createElement('div');
@@ -549,6 +680,8 @@ async function loadFileQuickLookBody(mode) {
     if (!preview) throw new Error('未返回预览内容');
     if (preview.kind === 'text') {
       renderFileQlText(preview, item);
+    } else if (preview.kind === 'shortcut') {
+      renderFileQlShortcut(preview);
     } else {
       const note = document.createElement('div');
       note.className = 'file-ql-note';
@@ -557,18 +690,40 @@ async function loadFileQuickLookBody(mode) {
     }
   } catch (err) {
     if (state.disposed || reqSeq !== fileQlReqSeq || !elFileQuickLook?.open) return;
+    state.fileQuickLookError = true;
+    const retryMode = state.fileQuickLookMode;
+    const cleanErr = humanizeErrorMessage(err, '请稍后重试');
     const note = document.createElement('div');
     note.className = 'file-ql-note is-error';
-    note.textContent = `读取失败：${err.message}`;
+    note.setAttribute('role', 'alert');
+    const msgEl = document.createElement('div');
+    msgEl.className = 'file-ql-note-msg';
+    msgEl.textContent = `读取失败：${cleanErr}`;
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.className = 'mini-btn file-ql-retry-btn';
+    retryBtn.textContent = '重试';
+    retryBtn.addEventListener('click', () => {
+      loadFileQuickLookBody(retryMode);
+      if (isFocusLost()) {
+        const activeTab = retryMode === 'diff' ? elBtnFileQlTabDiff : elBtnFileQlTabContent;
+        if (!focusIfAvailable(activeTab)) focusIfAvailable(elFileQuickLook);
+      }
+    });
+    note.appendChild(msgEl);
+    note.appendChild(retryBtn);
     elFileQlBody.replaceChildren(note);
   }
 }
 
 function openFileQuickLook(item, triggerEl = null, { initialMode = 'content' } = {}) {
   if (!item || !item.path || !elFileQuickLook) return;
+  fileQlCloseSeq += 1;
+  fileQlClosing = false;
   ctxMenu.close();
   clearFileQlStatus();
   state.fileQuickLookItem = item;
+  state.fileQuickLookError = false;
   if (elFileQlTitle) {
     elFileQlTitle.textContent = item.relativePath || item.name || item.path;
   }
@@ -618,13 +773,20 @@ async function saveReceipt() {
     const res = await rpc.callServerTool('submit_question_answer', request);
     if (state.unsavedReceipt !== request) return 'stale';
     state.unsavedReceipt = null;
+    state.unsavedReceiptFailCount = 0;
     showReceipt(res.structuredContent.submission);
     return 'saved';
   } catch (err) {
-    if (state.unsavedReceipt !== request || !isStaleReceiptError(err)) throw err;
+    if (state.unsavedReceipt !== request || !isStaleReceiptError(err)) {
+      if (state.unsavedReceipt === request) {
+        state.unsavedReceiptFailCount += 1;
+      }
+      throw err;
+    }
     const latestRes = await rpc.callServerTool('get_question_state', { cardId: request.cardId });
     if (state.disposed || state.unsavedReceipt !== request) return 'stale';
     state.unsavedReceipt = null;
+    state.unsavedReceiptFailCount = 0;
     const latest = latestRes?.structuredContent?.submission;
     if (latest) {
       showReceipt(latest);
@@ -699,19 +861,6 @@ function focusMissingQuestion(question, { moveFocus = false } = {}) {
   return focusIfAvailable(target);
 }
 
-function findOverlengthQuestion(card) {
-  const maxLen = getMaxAnswerLength();
-  for (const q of (card && card.questions) || []) {
-    const d = state.drafts[q.id];
-    if (!d) continue;
-    const textVal = q.type === 'text' ? (d.text || '') : (d.customOpen ? (d.custom || '') : '');
-    if (textVal.length > maxLen) {
-      return { question: q, length: textVal.length, maxLen };
-    }
-  }
-  return null;
-}
-
 async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } = {}) {
   const card = state.card;
   if (!card || state.submitting || (state.submission && !retry)) return;
@@ -738,29 +887,32 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
 
   if (!retry && !state.unsavedReceipt) {
     const missingList = findMissingRequiredQuestions(card);
+    const overList = findOverlengthQuestions(card);
     if (missingList.length > 0) {
-      state.invalidQuestionIds = new Set(missingList.map((q) => q.id));
+      state.invalidQuestionIds = new Set([
+        ...missingList.map((q) => q.id),
+        ...overList.map((o) => o.question.id),
+      ]);
       syncQuestionValidationUi({ shake: true });
       showStatus(`请先回答必填问题：${missingList.map((q) => q.prompt).join('、')}`, true);
-      const canMoveFocus =
-        isFocusLost() ||
-        document.activeElement === elBtnSubmit ||
-        document.activeElement === elBtnAttach;
       const moveFocus =
-        canMoveFocus &&
+        !isModalDialogOpen() &&
         (Boolean(routeInvalidFocus) ||
+          isFocusLost() ||
+          document.activeElement === elBtnSubmit ||
+          document.activeElement === elBtnAttach ||
           !restoreFocusTarget ||
           prevFocused === elBtnSubmit ||
           prevFocused === elBtnAttach);
       focusMissingQuestion(missingList[0], { moveFocus });
       return;
     }
-    const over = findOverlengthQuestion(card);
-    if (over) {
-      const block = findQuestionBlock(over.question.id);
-      if (block) triggerShake(block);
-      showStatus(`「${over.question.prompt}」超出 ${over.maxLen} 字上限（当前 ${over.length} 字），请精简后再提交`, true);
-      focusMissingQuestion(over.question, { moveFocus: Boolean(routeInvalidFocus) });
+    if (overList.length > 0) {
+      state.invalidQuestionIds = new Set(overList.map((o) => o.question.id));
+      syncQuestionValidationUi({ shake: true });
+      const over = overList[0];
+      showStatus(`「${over.question.prompt}」超出 ${over.maxLen} 字上限（当前 ${over.length} 字），请精简或改用附件`, true);
+      focusMissingQuestion(over.question, { moveFocus: !isModalDialogOpen() && Boolean(routeInvalidFocus) });
       return;
     }
   }
@@ -768,6 +920,7 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
   cancelDraftSave();
   let validationMissingQ = null;
   let pendingUnsavedSubmission = null;
+  const deliveryIntent = mode === 'attach' ? 'attach' : 'send';
   state.submitting = true;
   state.submittingAction = retry ? 'retry' : mode;
   syncActionControls();
@@ -797,6 +950,7 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
       allowOverwrite: retry || state.isEditingResubmit,
       isResubmit: Boolean(state.isEditingResubmit),
       previousDeliveryId: previous?.deliveryId,
+      deliveryIntent,
       cardSnapshot: card,
     });
     if (state.disposed || state.card !== card) return;
@@ -823,16 +977,18 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
       return;
     }
     if (!submission?.deliveryId || !formattedText) {
-      throw new Error('提交服务状态异常，请重试或复制回答后手动发送');
+      throw new Error('提交服务状态异常，请重试，或手动复制输入框内容后发送');
     }
 
     const result = await deliverAnswer(mode, formattedText, resourceLinks);
     if (state.disposed || state.card !== card) return;
-    pendingUnsavedSubmission = { ...submission, ...result };
+    pendingUnsavedSubmission = { ...submission, deliveryIntent, ...result };
+    state.unsavedReceiptFailCount = 0;
     state.unsavedReceipt = {
       phase: 'commit',
       cardId: card.cardId,
       deliveryId: submission.deliveryId,
+      deliveryIntent,
       cardSnapshot: card,
       ...result,
     };
@@ -867,7 +1023,7 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
       state.invalidQuestionIds = new Set(missingList.map((q) => q.id));
       validationMissingQ = missingList[0] || null;
     }
-    showStatus(err.message || '提交失败', true);
+    showStatus(humanizeErrorMessage(err, '提交失败'), true);
   } finally {
     state.submitting = false;
     state.submittingAction = null;
@@ -887,13 +1043,12 @@ async function handleSubmit(mode, retry = false, { routeInvalidFocus = false } =
     }
     let routedFocus = false;
     if (!state.disposed && state.card === card && !state.submission && validationMissingQ) {
-      const canMoveFocus =
-        isFocusLost() ||
-        document.activeElement === elBtnSubmit ||
-        document.activeElement === elBtnAttach;
       const moveFocus =
-        canMoveFocus &&
+        !isModalDialogOpen() &&
         (Boolean(routeInvalidFocus) ||
+          isFocusLost() ||
+          document.activeElement === elBtnSubmit ||
+          document.activeElement === elBtnAttach ||
           !restoreFocusTarget ||
           prevFocused === elBtnSubmit ||
           prevFocused === elBtnAttach);
@@ -945,7 +1100,43 @@ if (elFileQuickLook) {
     fileQlReqSeq += 1;
     clearFileQlStatus();
     state.fileQuickLookItem = null;
-    if (!elLightbox.open && !lightboxClosing) sizeReporter.resetMenuHeight();
+    state.fileQuickLookError = false;
+    const seq = ++fileQlCloseSeq;
+    if (!sizeReporter) return;
+    const finishReset = () => {
+      if (seq === fileQlCloseSeq) fileQlClosing = false;
+      if (
+        state.disposed ||
+        seq !== fileQlCloseSeq ||
+        elFileQuickLook.open ||
+        elLightbox.open ||
+        lightboxClosing ||
+        ctxMenu.isOpen()
+      ) {
+        return;
+      }
+      sizeReporter.resetMenuHeight();
+    };
+    const anims = typeof elFileQuickLook.getAnimations === 'function'
+      ? elFileQuickLook.getAnimations().filter((a) => a && a.playState !== 'finished')
+      : [];
+    if (anims.length > 0) {
+      fileQlClosing = true;
+      let failsafeTimer = null;
+      const failsafeMs = (window.WinExplorerMotion?.MOTION_DURATIONS?.exitModal || 175) + 45;
+      const failsafe = new Promise((resolve) => {
+        failsafeTimer = setTimeout(resolve, failsafeMs);
+      });
+      Promise.race([
+        Promise.allSettled(anims.map((a) => a.finished)),
+        failsafe,
+      ]).then(() => {
+        clearTimeout(failsafeTimer);
+        finishReset();
+      });
+    } else {
+      finishReset();
+    }
   });
   elFileQuickLook.addEventListener('click', (e) => {
     if (e.target === elFileQuickLook) closeFileQuickLook();
@@ -954,14 +1145,41 @@ if (elFileQuickLook) {
 if (elBtnFileQlClose) {
   elBtnFileQlClose.addEventListener('click', () => closeFileQuickLook());
 }
+if (elFileQlTabs) {
+  elFileQlTabs.addEventListener('keydown', (e) => {
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return;
+    const tabs = [elBtnFileQlTabContent, elBtnFileQlTabDiff].filter((b) => b && b.style.display !== 'none' && !b.disabled);
+    if (tabs.length < 2) return;
+    const current = e.target?.closest?.('[role="tab"]') || document.activeElement;
+    const idx = tabs.indexOf(current);
+    if (idx < 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const nextIdx =
+      e.key === 'Home'
+        ? 0
+        : e.key === 'End'
+          ? tabs.length - 1
+          : e.key === 'ArrowRight'
+            ? (idx + 1) % tabs.length
+            : (idx - 1 + tabs.length) % tabs.length;
+    const nextTab = tabs[nextIdx];
+    const nextMode = nextTab === elBtnFileQlTabDiff ? 'diff' : 'content';
+    focusIfAvailable(nextTab);
+    if (state.fileQuickLookMode !== nextMode || state.fileQuickLookError) {
+      loadFileQuickLookBody(nextMode);
+    }
+  });
+}
 if (elBtnFileQlTabContent) {
   elBtnFileQlTabContent.addEventListener('click', () => {
-    if (state.fileQuickLookMode !== 'content') loadFileQuickLookBody('content');
+    if (state.fileQuickLookMode !== 'content' || state.fileQuickLookError) loadFileQuickLookBody('content');
   });
 }
 if (elBtnFileQlTabDiff) {
   elBtnFileQlTabDiff.addEventListener('click', () => {
-    if (state.fileQuickLookMode !== 'diff') loadFileQuickLookBody('diff');
+    if (state.fileQuickLookMode !== 'diff' || state.fileQuickLookError) loadFileQuickLookBody('diff');
   });
 }
 if (elBtnFileQlPreview) {
@@ -990,29 +1208,11 @@ elBtnPasteGlobal.addEventListener('click', () => pasteClipboardFiles({ questionI
 elBtnPickGlobal.addEventListener('click', () => pickLocalFilesForTarget({ questionId: null }));
 if (elBtnResetRecommended) {
   elBtnResetRecommended.addEventListener('click', () => {
-    if (!state.card || state.submission || state.submitting || state.pasting || state.picking) return;
-    if (!cardHasRecommended(state.card) || isDraftEqualToDefaultRecommended(state.card)) return;
-    const targetCard = state.card;
-    const wasFocused = document.activeElement === elBtnResetRecommended;
-    const prevSnapshot = cloneEditableDraftState();
-    initDraftsForCard(targetCard, { useRecommended: true });
-    scheduleDraftSave();
-    render();
-    showStatus('已恢复推荐选项', false, {
-      actionLabel: '撤销',
-      onAction: () => {
-        if (state.disposed || state.submitting || state.pasting || state.picking || state.submission || state.card !== targetCard) return;
-        state.drafts = prevSnapshot.drafts;
-        state.extraFiles = prevSnapshot.extraFiles;
-        state.invalidQuestionIds.clear();
-        scheduleDraftSave();
-        render();
-      },
+    if (state.isEditingResubmit) return;
+    resetRecommendedWithUndo({
+      targetCard: state.card,
+      wasResetBtnFocused: document.activeElement === elBtnResetRecommended,
     });
-    if (wasFocused && (isFocusLost() || elBtnResetRecommended.style.display === 'none')) {
-      const undoBtn = elStatus?.querySelector?.('.status-bar-action');
-      if (!focusIfAvailable(undoBtn)) focusIfAvailable(elBtnSubmit);
-    }
   });
 }
 
@@ -1079,7 +1279,7 @@ if (lightboxOcrBtn) {
       if (state.disposed || reqSeq !== lightboxOcrReqSeq || !elLightbox.open || state.lightboxItem !== currentItem) {
         return;
       }
-      showLightboxStatus(`文字识别失败：${err?.message || '未知错误'}`, true);
+      showLightboxStatus(`文字识别失败：${humanizeErrorMessage(err, '未知错误')}`, true);
     } finally {
       if (reqSeq === lightboxOcrReqSeq) {
         lightboxOcrInFlight = false;
@@ -1099,7 +1299,7 @@ if (lightboxCopyImgBtn) {
         flashButtonCopied(lightboxCopyImgBtn);
       }
     } catch (err) {
-      showLightboxStatus(`复制图片失败：${err?.message || '未知错误'}`, true);
+      showLightboxStatus(`复制图片失败：${humanizeErrorMessage(err, '未知错误')}`, true);
     }
   });
 }
@@ -1147,7 +1347,16 @@ elLightbox.addEventListener('close', () => {
   if (!sizeReporter) return;
   const finishReset = () => {
     if (seq === lightboxCloseSeq) lightboxClosing = false;
-    if (state.disposed || seq !== lightboxCloseSeq || elLightbox.open || ctxMenu.isOpen()) return;
+    if (
+      state.disposed ||
+      seq !== lightboxCloseSeq ||
+      elLightbox.open ||
+      elFileQuickLook?.open ||
+      fileQlClosing ||
+      ctxMenu.isOpen()
+    ) {
+      return;
+    }
     sizeReporter.resetMenuHeight();
   };
   const anims = typeof elLightbox.getAnimations === 'function'
@@ -1172,11 +1381,14 @@ elLightbox.addEventListener('close', () => {
   }
 });
 
-function enterEditResubmitMode(prepareDrafts, statusText) {
-  if (!state.card || !state.submission || state.submitting || state.unsavedReceipt) return;
+function enterEditResubmitMode(prepareDrafts, statusText, { allowUnlockUnsaved = false } = {}) {
+  if (!state.card || !state.submission || state.submitting) return;
+  if (state.unsavedReceipt && !allowUnlockUnsaved && isUnsavedReceiptLocked()) return;
   const baseline = prepareDrafts();
   if (baseline === false) return;
   cancelDraftSave();
+  state.unsavedReceipt = null;
+  state.unsavedReceiptFailCount = 0;
   state.savedSubmission = state.submission;
   state.submission = null;
   state.isEditingResubmit = true;
@@ -1186,6 +1398,17 @@ function enterEditResubmitMode(prepareDrafts, statusText) {
   render();
   focusFirstQuestionControl();
   showStatus(statusText);
+}
+
+function unlockUnsavedReceiptForEdit() {
+  enterEditResubmitMode(
+    () => {
+      restoreDraftsFromSubmission(state.card, state.submission);
+      return serializeDraftSnapshot();
+    },
+    '已解锁编辑并恢复上次填答内容，修改后可重新提交',
+    { allowUnlockUnsaved: true }
+  );
 }
 
 elBtnEditAnswer.addEventListener('click', () => {
@@ -1291,14 +1514,32 @@ function isEditableInputElement(el) {
 function handleWindowKeydown(e) {
   if (ctxMenu.handleKeydown(e)) return;
   if (isModalDialogOpen()) return;
+  if (e.key === 'Escape' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+    const openClipPanel = elQuestions?.querySelector?.('.q-cliphist-panel');
+    if (openClipPanel) {
+      e.preventDefault();
+      e.stopPropagation();
+      const ownerBox = openClipPanel.parentElement;
+      const triggerBtn = ownerBox?.querySelector?.('.q-cliphist-btn') || null;
+      clipHistReqSeq += 1;
+      closeClipboardHistoryPanel(ownerBox);
+      focusIfAvailable(triggerBtn);
+      reportSize();
+      return;
+    }
+  }
   if (isContextMenuShortcut(e)) {
     const chip = closestShortcutTarget(e, '.file-chip');
     const fileItem = chip ? fileChipItems.get(chip) : null;
     if (chip && fileItem) {
       e.preventDefault();
+      const isImg = fileItem.exists !== false && !fileItem.isBrokenLink && isImageFile(fileItem);
+      const extra = !isImg && fileItem.exists !== false && !fileItem.isDirectory && !fileItem.isBrokenLink
+        ? { onQuickLook: (it, el) => openFileQuickLook(it, el) }
+        : {};
       openAnchoredMenu(
         chip,
-        (x, y, options) => openItemContextMenu({ ctxMenu, rpc, actions, item: fileItem, rowEl: chip, clientX: x, clientY: y, options }),
+        (x, y, options) => openItemContextMenu({ ctxMenu, rpc, actions, item: fileItem, rowEl: chip, clientX: x, clientY: y, options, ...extra }),
         { offsetX: 8, offsetY: 2, scrollOptions: { block: 'nearest', inline: 'nearest' } }
       );
       return;
@@ -1316,7 +1557,7 @@ function handleWindowKeydown(e) {
   }
   if (e.ctrlKey && !e.metaKey && e.key === 'Enter' && !isImeComposing(e) && !state.submission && state.card) {
     e.preventDefault();
-    handleSubmit('send');
+    handleSubmit('send', false, { routeInvalidFocus: true });
     return;
   }
   if (
@@ -1358,6 +1599,15 @@ function handleWindowKeydown(e) {
       if (optBtn && !optBtn.disabled) {
         e.preventDefault();
         optBtn.click();
+        if (!focusedQid) {
+          const liveBlock = findQuestionBlock(targetQ.id);
+          const liveBtn = optBtn.isConnected !== false
+            ? optBtn
+            : (liveBlock
+                ? Array.from(liveBlock.querySelectorAll('.q-opt')).filter((b) => b.dataset?.optKind === 'preset')[digit - 1]
+                : null);
+          focusIfAvailable(liveBtn);
+        }
         return;
       }
     }
@@ -1408,7 +1658,7 @@ window.addEventListener('keydown', handleWindowKeydown);
 window.addEventListener('dragover', preventUnhandledDragNavigation);
 window.addEventListener('drop', preventUnhandledDragNavigation);
 document.addEventListener('visibilitychange', handleVisibilityChange);
-rpc.onBeforeTeardown(flushPendingDraftSave);
+rpc.onBeforeTeardown(() => flushPendingDraftSave({ force: true }));
 
 let questionConnectSeq = 0;
 rpc.onTeardown(() => {
@@ -1430,7 +1680,7 @@ async function init() {
     reportSize();
   } catch (err) {
     if (state.disposed || seq !== questionConnectSeq || state.card || state.receivedInitial) return;
-    showQuestionErrorState(`连接失败：${err.message}`, () => {
+    showQuestionErrorState(`连接失败：${humanizeErrorMessage(err)}`, () => {
       setQuestionEmptyState('正在重新连接…');
       init();
     });

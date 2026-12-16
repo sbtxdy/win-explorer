@@ -63,16 +63,18 @@ test('shared UI utilities, stateless context attach, and item-ui menu guards wor
       .filter((entry) => entry && entry.label)
       .map((entry) => entry.label);
 
-  // Positive baseline: healthy file exposes preview & open labels so the broken-link guard below cannot go stale.
+  // Positive baseline: healthy file exposes preview (or aux-pane fallback) & open labels so the broken-link guard below cannot go stale.
   const healthyMenu = buildItemContextMenu({
     item: { name: 'ok.txt', path: 'C:\\Users\\me\\ok.txt', exists: true, isDirectory: false, fileUri: 'file:///C:/Users/me/ok.txt' },
     mode: 'browser',
     canPreview: true,
     canAttach: false,
+    onQuickLook: () => {},
     actions,
   });
   const healthyLabels = collectMenuLabels(healthyMenu);
   assert.equal(healthyLabels.includes('预览'), true);
+  assert.equal(healthyLabels.includes('侧栏打开'), true);
   assert.equal(healthyLabels.includes('打开'), true);
   assert.equal(healthyLabels.includes('复制文件'), true);
 
@@ -82,10 +84,12 @@ test('shared UI utilities, stateless context attach, and item-ui menu guards wor
     mode: 'browser',
     canPreview: true,
     canAttach: false,
+    onQuickLook: () => {},
     actions,
   });
   const brokenLabels = collectMenuLabels(brokenMenu);
   assert.equal(brokenLabels.includes('预览'), false);
+  assert.equal(brokenLabels.includes('侧栏打开'), false);
   assert.equal(brokenLabels.includes('打开'), false);
   assert.equal(brokenLabels.includes('复制文件'), false);
 
@@ -133,9 +137,9 @@ test('shared UI utilities, stateless context attach, and item-ui menu guards wor
   reply(env, req2.id, {});
   await p2;
 
-  // Menu always shows single-click "引用到当前对话" (no stale toggle or clear-all entry).
+  // Menu always shows single-click "引用到对话" (no stale toggle or clear-all entry).
   const menuForA = buildItemContextMenu({ item: itemA, mode: 'inline', canAttach: true, actions });
-  assert.ok(menuForA.some((e) => e.label === '引用到当前对话'));
+  assert.ok(menuForA.some((e) => e.label === '引用到对话'));
   assert.equal(menuForA.some((e) => e.label === '取消引用此条目'), false);
   assert.equal(menuForA.some((e) => e.label && e.label.startsWith('清空已引用')), false);
 
@@ -2346,4 +2350,49 @@ test('openAnchoredMenu suppresses the async scroll event from scrollIntoView whi
 
   menu.destroy();
   raf.restore();
+});
+
+test('humanizeErrorMessage, announceAria live-region fallback, and preferQuickLook row actions work cleanly', () => {
+  const env = createBrowserSandbox();
+  env.loadScript('ui/shared/rpc.js');
+  env.loadScript('ui/shared/actions.js');
+  env.loadScript('ui/shared/item-ui.js');
+  const { humanizeErrorMessage, announceAria } = env.sandbox.window.WinExplorerUtils;
+  const { createItemRowActions } = env.sandbox.window.WinExplorerItemUi;
+
+  assert.equal(humanizeErrorMessage(new Error('EACCES: permission denied, scandir C:\\secret')), '权限不足，无法访问该路径');
+  assert.equal(humanizeErrorMessage('ENOENT: no such file or directory, open foo.txt'), '文件或目录不存在（可能已被移动或删除）');
+  assert.equal(humanizeErrorMessage('git diff exited with code 128'), '无法读取 Git 差异，请确认当前目录位于有效仓库中');
+  assert.equal(humanizeErrorMessage('文件正被 Word.exe 占用'), '文件正被 Word.exe 占用');
+
+  // Fallback live region when document.ariaNotify is unavailable.
+  env.sandbox.document.ariaNotify = undefined;
+  announceAria('已选中 3 项', false);
+  const polite = env.sandbox.document.body.children.find((n) => n.dataset?.ariaLiveFallback === 'polite');
+  assert.ok(polite, 'announceAria must create polite sr-only fallback when ariaNotify is absent');
+  assert.equal(polite.textContent, '已选中 3 项');
+
+  // preferQuickLook routes browser row "预览" directly to onQuickLook instead of previewInAuxPane.
+  let qlCalls = 0;
+  let auxCalls = 0;
+  const actions = {
+    reveal: () => {},
+    openDefault: () => {},
+    openFolder: () => {},
+    copyText: async () => true,
+    previewInAuxPane: () => { auxCalls += 1; },
+  };
+  const wrap = createItemRowActions({
+    item: { name: 'a.md', path: 'D:\\a.md', exists: true, isDirectory: false, fileUri: 'file:///D:/a.md' },
+    rowEl: null,
+    canPreview: true,
+    preferQuickLook: true,
+    actions,
+    onQuickLook: () => { qlCalls += 1; },
+  });
+  const previewBtn = wrap.children.find((b) => b.dataset?.rowAction === 'preview');
+  assert.equal(previewBtn?.textContent, '预览');
+  previewBtn.click();
+  assert.equal(qlCalls, 1);
+  assert.equal(auxCalls, 0);
 });

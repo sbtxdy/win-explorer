@@ -869,7 +869,7 @@ test('browser pushes stateless context attachments and clears invalid pins on de
     roots: [{ path: 'D:/gone', label: 'gone', category: 'pinned-invalid', badge: '已失效' }] });
   const rows = el('list-container').querySelectorAll('.file-row');
   rows[0].dispatch('contextmenu', { clientX: 1, clientY: 1 });
-  el('ctx-menu').querySelectorAll('.ctx-item').find((b) => b.children[0].textContent === '引用到当前对话').click();
+  el('ctx-menu').querySelectorAll('.ctx-item').find((b) => b.children[0].textContent === '引用到对话').click();
   const firstAttach = env.posted.find((m) => m.method === 'ui/update-model-context');
   assert.ok(firstAttach.params.content[0].text.includes('D:/repo/file-a'));
   reply(env, firstAttach.id, {});
@@ -879,7 +879,7 @@ test('browser pushes stateless context attachments and clears invalid pins on de
 
   // Attaching another file sends only the new file (never resurrecting prior items), and re-opening menu on file-a still offers single-click attach.
   rows[1].dispatch('contextmenu', { clientX: 1, clientY: 1 });
-  el('ctx-menu').querySelectorAll('.ctx-item').find((b) => b.children[0].textContent === '引用到当前对话').click();
+  el('ctx-menu').querySelectorAll('.ctx-item').find((b) => b.children[0].textContent === '引用到对话').click();
   const secondAttach = env.posted.filter((m) => m.method === 'ui/update-model-context').at(-1);
   assert.ok(secondAttach.params.content[0].text.includes('D:/repo/file-b'));
   assert.equal(secondAttach.params.content[0].text.includes('D:/repo/file-a'), false);
@@ -887,7 +887,7 @@ test('browser pushes stateless context attachments and clears invalid pins on de
   await flush();
 
   rows[0].dispatch('contextmenu', { clientX: 1, clientY: 1 });
-  assert.ok(el('ctx-menu').querySelectorAll('.ctx-item').some((b) => b.children[0].textContent === '引用到当前对话'));
+  assert.ok(el('ctx-menu').querySelectorAll('.ctx-item').some((b) => b.children[0].textContent === '引用到对话'));
   assert.match(el('btn-clear-invalid-pins').textContent, /1/);
   el('btn-clear-invalid-pins').click();
   const clean = env.posted.find((m) => m.params?.name === 'update_browser_prefs');
@@ -1038,4 +1038,150 @@ test('browser unbinds global window keydown listener on ui/resource-teardown (P2
   assert.equal(el('quick-look-dialog').open, false, 'Space must not open Quick Look after teardown');
   assert.equal(el('action-dialog').open, false, 'Delete must not open trash dialog after teardown');
   assert.equal(env.posted.length, postedAfterAck, 'no new RPC calls may be triggered by keydown after teardown');
+});
+
+test('browser UX Step 1: batch-more popover & dynamic offset, invalid pin toast, chk-internal rollback, prefs-bar tab scoping, and prefEpoch guard', async () => {
+  const env = createPageSandbox(getTarget('browser'));
+  answerInitialize(env, { updateModelContext: {}, message: {} });
+  await flush();
+
+  const el = (id) => env.elements.get(id);
+  const itemA = { name: 'a.txt', path: 'D:\\repo\\a.txt', isDirectory: false, exists: true, size: 10, mtimeMs: 100 };
+  const itemB = { name: 'b.txt', path: 'D:\\repo\\b.txt', isDirectory: false, exists: true, size: 20, mtimeMs: 200 };
+  const ghost1 = { name: 'gone1.txt', path: 'D:\\repo\\gone1.txt', isDirectory: false, exists: false, size: 0, mtimeMs: 10 };
+  const ghost2 = { name: 'gone2.txt', path: 'D:\\repo\\gone2.txt', isDirectory: false, exists: false, size: 0, mtimeMs: 20 };
+
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: [itemA, itemB, ghost1, ghost2],
+      totalCount: 4,
+      truncated: false,
+    },
+    roots: [
+      { label: 'D:', path: 'D:\\', category: 'drive', badge: '磁盘' },
+      { label: 'gone-dir', path: 'D:\\missing-pin', category: 'pinned-invalid', badge: '已失效' },
+    ],
+    prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: ['D:\\missing-pin'] },
+  });
+  await flush();
+
+  // 1) H7 + M6: batch-bar exposes 5 top-level actions, overflow popover houses secondary IDs, and --batch-bar-offset tracks offsetHeight.
+  const batchBar = el('batch-bar');
+  const moreMenu = el('batch-more-menu');
+  const btnMore = el('btn-batch-more');
+  batchBar.offsetHeight = 44;
+  const rows = el('list-container').querySelectorAll('.file-row');
+  rows[0].dispatch('click');
+  rows[1].dispatch('click', { ctrlKey: true });
+
+  assert.equal(batchBar.style.display, 'flex');
+  assert.equal(el('app').style.getPropertyValue('--batch-bar-offset'), '68px');
+  assert.equal(env.sandbox.document.body.style.getPropertyValue('--batch-bar-offset'), '68px');
+  assert.equal(el('btn-batch-reveal').textContent.trim(), '定位');
+  assert.equal(el('btn-batch-chat').style.display, 'inline-flex');
+  assert.equal(moreMenu.contains(el('btn-batch-chat')), true);
+  assert.equal(moreMenu.contains(el('btn-batch-zip')), true);
+  assert.equal(moreMenu.contains(el('btn-batch-select-all')), true);
+
+  btnMore.click();
+  assert.equal(btnMore.getAttribute('aria-expanded'), 'true');
+  assert.equal(moreMenu.matches(':popover-open') || moreMenu.classList.contains('open'), true);
+  moreMenu.dispatch('keydown', { key: 'ArrowDown', preventDefault() {}, stopPropagation() {} });
+  assert.strictEqual(env.sandbox.document.activeElement, el('btn-batch-chat'));
+  moreMenu.dispatch('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  assert.equal(btnMore.getAttribute('aria-expanded'), 'false');
+  assert.strictEqual(env.sandbox.document.activeElement, btnMore);
+
+  // Mouse click (detail: 1) opens menu while focus stays on #btn-batch-more; pressing Tab must close the menu.
+  btnMore.focus();
+  btnMore.dispatch('click', { detail: 1, stopPropagation() {} });
+  assert.equal(btnMore.getAttribute('aria-expanded'), 'true');
+  btnMore.dispatch('keydown', { key: 'Tab', preventDefault() {}, stopPropagation() {} });
+  assert.equal(btnMore.getAttribute('aria-expanded'), 'false', 'Tab from #btn-batch-more must dismiss open #batch-more-menu');
+
+  // Clicking an item in #batch-more-menu auto-closes the menu.
+  btnMore.click();
+  el('btn-batch-select-all').click();
+  assert.equal(btnMore.getAttribute('aria-expanded'), 'false');
+
+  // When only non-existing items are selected, #btn-batch-chat is hidden.
+  rows[2].dispatch('click');
+  rows[3].dispatch('click', { ctrlKey: true });
+  assert.equal(el('btn-batch-chat').style.display, 'none');
+
+  // Clearing selection removes --batch-bar-offset.
+  el('btn-batch-clear').click();
+  assert.equal(el('app').style.getPropertyValue('--batch-bar-offset'), '');
+
+  // 2) M5: clicking or pressing Enter on invalid pinned root chip opens toast with "移除收藏" button.
+  const invalidChip = el('roots-bar').querySelector('.root-chip.invalid');
+  assert.ok(invalidChip);
+  invalidChip.click();
+  assert.match(el('toast').textContent, /收藏目录已失效/);
+  const removePinAction = el('toast').querySelector('.toast-action');
+  assert.equal(removePinAction?.textContent, '移除收藏');
+  invalidChip.dispatch('keydown', { key: 'Enter', preventDefault() {}, stopPropagation() {} });
+  const removePinAction2 = el('toast').querySelector('.toast-action');
+  assert.equal(removePinAction2?.textContent, '移除收藏');
+  removePinAction2.click();
+  const unpinReq = env.posted.findLast((m) => m.params?.name === 'update_browser_prefs');
+  assert.equal(unpinReq.params.arguments.unpinPath, 'D:\\missing-pin');
+  reply(env, unpinReq.id, { structuredContent: { roots: [{ label: 'D:', path: 'D:\\', category: 'drive' }], prefs: { pinnedPaths: [] } } });
+  await flush();
+
+  // 3) M10: prefEpoch prevents an older slow list_directory response from overwriting a newly saved pref.
+  el('btn-refresh').click();
+  const slowListReq = env.posted.findLast((m) => m.params?.name === 'list_directory');
+  el('sel-folder-dbl').value = 'reveal';
+  el('sel-folder-dbl').dispatch('change');
+  const prefSaveReq = env.posted.findLast((m) => m.params?.name === 'update_browser_prefs');
+  reply(env, prefSaveReq.id, { structuredContent: { prefs: { folderDoubleClick: 'reveal' } } });
+  await flush();
+  assert.equal(el('sel-folder-dbl').value, 'reveal');
+  // Now the older slow list_directory returns stale folderDoubleClick: 'enter'.
+  reply(env, slowListReq.id, {
+    structuredContent: {
+      mode: 'directory',
+      listing: {
+        currentPath: 'D:\\repo',
+        parentPath: 'D:\\',
+        breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+        entries: [itemA, itemB],
+        totalCount: 2,
+        truncated: false,
+      },
+      prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: [] },
+    },
+  });
+  await flush();
+  assert.equal(el('sel-folder-dbl').value, 'reveal', 'stale list_directory prefs must not overwrite newer saved pref');
+
+  // 4) M3: Artifacts tab hides directory-only prefs (#wrap-hidden, #wrap-folder-dbl) and rolls back chk-internal on failure.
+  assert.equal(el('wrap-hidden').style.display, 'inline-flex');
+  assert.equal(el('wrap-folder-dbl').style.display, 'inline-flex');
+  el('tab-artifacts').click();
+  const artReq1 = env.posted.findLast((m) => m.params?.name === 'get_recent_artifacts');
+  reply(env, artReq1.id, {
+    structuredContent: {
+      mode: 'artifacts',
+      artifacts: { items: [{ name: 'plan.md', path: 'D:\\art\\plan.md', isDirectory: false, exists: true, mtimeMs: 100 }], conversations: [] },
+    },
+  });
+  await flush();
+  assert.equal(el('wrap-hidden').style.display, 'none');
+  assert.equal(el('wrap-folder-dbl').style.display, 'none');
+  assert.equal(el('wrap-internal').style.display, 'inline-flex');
+
+  el('chk-internal').checked = true;
+  el('chk-internal').dispatch('change');
+  const artReq2 = env.posted.findLast((m) => m.params?.name === 'get_recent_artifacts');
+  assert.equal(artReq2.params.arguments.includeInternal, true);
+  reply(env, artReq2.id, { isError: true, content: [{ type: 'text', text: 'EACCES: permission denied' }] });
+  await flush();
+  assert.equal(el('chk-internal').checked, false, 'failed loadArtifacts must roll back chk-internal');
+  assert.match(el('toast').textContent, /权限不足/);
 });

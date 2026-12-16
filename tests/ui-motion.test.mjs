@@ -491,7 +491,11 @@ test('JS motion callers avoid hardcoded numeric durations and overlay dock avoid
   }
   const browserCss = fs.readFileSync(path.join(ROOT, 'ui/browser/browser.css'), 'utf8');
   assert.match(browserCss, /\.batch-bar\s*\{[^}]*position:\s*absolute;/, '.batch-bar must be an absolute overlay to avoid 0-CLS list jumps');
-  assert.match(browserCss, /scroll-padding-block-end:\s*78px;/, 'overlay .batch-bar must pad list scrollIntoView clearance');
+  assert.match(
+    browserCss,
+    /scroll-padding-block-end:\s*(?:78px|calc\(var\(--batch-bar-offset,\s*72px\)\s*\+\s*6px\));/,
+    'overlay .batch-bar must pad list scrollIntoView clearance'
+  );
   assert.match(browserCss, /var\(--reduced-press-filter\)/, 'browser.css reduced motion press must use theme-aware token');
   const questionCss = fs.readFileSync(path.join(ROOT, 'ui/question/question.css'), 'utf8');
   assert.match(questionCss, /var\(--reduced-press-filter\)/, 'question.css reduced motion press must use theme-aware token');

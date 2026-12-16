@@ -20,11 +20,12 @@ function clearInlineCheckedSelection() {
           state.lastCheckedAnchorPath = prevAnchor;
         }
         syncInlineCheckedUi();
+        if (isFocusLost()) focusIfAvailable(elList);
       },
     });
   }
   if (hadFocus) {
-    for (const node of [elBtnAttachAll, elBtnCopyFiles, elBtnCopyAll, elBtnToggleAllDiffs, elBtnGroupDir, elBtnDir, elBtnRefresh, elList]) {
+    for (const node of [elBtnAttachAll, elBtnToggleAllDiffs, elBtnMoreActions, elBtnRefresh, elList]) {
       if (focusIfAvailable(node)) break;
     }
   }
@@ -69,16 +70,63 @@ if (elBtnUnstageSelected) {
   });
 }
 
+if (elBtnMoreActions) {
+  elBtnMoreActions.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleMoreMenu({ focusFirst: e.detail === 0 });
+  });
+  elBtnMoreActions.addEventListener('keydown', (e) => {
+    if (isImeComposing(e)) return;
+    if (e.key === 'Tab' && isMoreMenuOpen()) {
+      closeMoreMenu({ restoreFocus: false });
+      return;
+    }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      openMoreMenu({ focusFirst: true });
+    }
+  });
+}
+
+if (elMoreMenu) {
+  elMoreMenu.addEventListener('toggle', (e) => {
+    if (!e || e.newState !== 'closed') return;
+    if (isMoreMenuPopoverOpen()) return;
+    if (!isMoreMenuOpen()) return;
+    const active = document.activeElement;
+    const focusStillInside = Boolean(
+      active && (active === elMoreMenu || (typeof elMoreMenu.contains === 'function' && elMoreMenu.contains(active)))
+    );
+    closeMoreMenu({ restoreFocus: focusStillInside });
+  });
+  elMoreMenu.addEventListener('click', (e) => {
+    const btn = e.target && typeof e.target.closest === 'function' ? e.target.closest('.more-menu-item') : null;
+    if (!btn) return;
+    if (isMoreMenuOpen()) {
+      closeMoreMenu({ restoreFocus: false, immediate: true });
+    }
+    if (isFocusLost()) focusIfAvailable(elBtnMoreActions) || focusIfAvailable(elList);
+  });
+}
+
 if (elInlineLightbox) {
   elInlineLightbox.addEventListener('close', () => {
     inlineLbReqSeq += 1;
     cleanupInlineLightboxZoomPan();
     clearInlineLightboxStatus();
     state.lightboxItem = null;
-    sizeReporter.resetMenuHeight();
+    scheduleInlineLightboxHeightReset();
+    restoreInlineLightboxFocus();
   });
   elInlineLightbox.addEventListener('click', (e) => {
     if (e.target === elInlineLightbox) closeInlineLightbox();
+  });
+}
+if (elInlineLbImg) {
+  elInlineLbImg.addEventListener('error', () => {
+    if (!elInlineLightbox?.open || !state.lightboxItem) return;
+    if (!elInlineLbImg.src && !elInlineLbImg.getAttribute('src')) return;
+    showInlineLightboxError('图片无法解码或已损坏', state.lightboxItem);
   });
 }
 if (elBtnInlineLbClose) {
@@ -105,7 +153,7 @@ if (inlineLbCopyImgBtn) {
         flashButtonCopied(inlineLbCopyImgBtn);
       }
     } catch (err) {
-      notifyActionStatus(`复制图片失败：${err?.message || '未知错误'}`, true);
+      notifyActionStatus(`复制图片失败：${humanizeErrorMessage(err)}`, true);
     }
   });
 }
@@ -119,12 +167,13 @@ if (elBtnInlineLbCopy) {
 
 elBtnAttachAll.addEventListener('click', () => {
   const list = getActionScopeItems();
-  actions.attachManyToContext(list, '文件卡片');
+  actions.attachManyToContext(list, '文件卡片', { triggerEl: elBtnAttachAll });
 });
 
 elBtnChatSelected.addEventListener('click', () => {
   const checkedItems = getVisibleCheckedItems();
-  if (checkedItems.length < 2) return;
+  const existingUnique = dedupeItemPaths(checkedItems.filter((it) => it.exists !== false && !it.isBrokenLink));
+  if (existingUnique.length < 2) return;
   actions.startNewConversationMany(checkedItems, elBtnChatSelected, '文件卡片');
 });
 
@@ -210,6 +259,7 @@ elCollapseBar.addEventListener('click', () => {
           if (presentKeys.has(k)) state.checkedPaths.add(k);
         }
         render();
+        if (isFocusLost()) focusIfAvailable(elList);
       },
     });
   }
@@ -228,15 +278,38 @@ elClearFilter.addEventListener('click', () => {
   if (elFilterBar.style.display !== 'none') {
     elFilterInput.focus();
   } else if (wasFocused && isFocusLost()) {
-    focusIfAvailable(elBtnRefresh) || focusIfAvailable(elBtnCopyAll);
+    focusIfAvailable(elBtnRefresh) || focusIfAvailable(elBtnMoreActions) || focusIfAvailable(elList);
   }
 });
 
 const keydownController = typeof AbortController === 'function' ? new AbortController() : null;
 
+function findDiffPanelForNode(node) {
+  if (!node) return null;
+  const el = node.nodeType === 3 ? node.parentElement : node;
+  if (!el) return null;
+  if (typeof el.closest === 'function') return el.closest('.diff-panel');
+  if (el.parentElement && typeof el.parentElement.closest === 'function') {
+    return el.parentElement.closest('.diff-panel');
+  }
+  return null;
+}
+
+function getSelectionDiffPanel() {
+  if (typeof window.getSelection !== 'function') return null;
+  const sel = window.getSelection();
+  if (!sel) return null;
+  const anchorPanel = findDiffPanelForNode(sel.anchorNode);
+  if (anchorPanel && elList.contains(anchorPanel)) return anchorPanel;
+  const focusPanel = findDiffPanelForNode(sel.focusNode);
+  if (focusPanel && elList.contains(focusPanel)) return focusPanel;
+  return null;
+}
+
 function handleWindowKeydown(e) {
   if (isImeComposing(e)) return;
   if (ctxMenu.handleKeydown(e)) return;
+  if (handleMoreMenuKeydown(e)) return;
   if (elInlineLightbox && elInlineLightbox.open) return;
 
   const target = e.target;
@@ -246,6 +319,10 @@ function handleWindowKeydown(e) {
       (target.parentElement && typeof target.parentElement.closest === 'function' && target.parentElement.closest('.diff-body'))
     )
   );
+  const targetDiffPanel = findDiffPanelForNode(target);
+  const activeDiffPanel = targetDiffPanel || findDiffPanelForNode(document.activeElement);
+  const selectionDiffPanel = getSelectionDiffPanel();
+  const inDiffPanel = Boolean(activeDiffPanel || selectionDiffPanel);
   const tag = ((target && target.tagName) || '').toUpperCase();
   const isTextInput =
     tag === 'TEXTAREA' ||
@@ -304,8 +381,7 @@ function handleWindowKeydown(e) {
     }
     if (state.diffs.size > 0) {
       const { renderedItems } = computeViewState();
-      const targetPanel =
-        target && typeof target.closest === 'function' ? target.closest('.diff-panel') : null;
+      const targetPanel = activeDiffPanel || selectionDiffPanel;
       const targetDiffKey = targetPanel?.dataset?.diffFor || '';
       const targetDiffItem = targetDiffKey
         ? renderedItems.find((it) => diffKey(it) === targetDiffKey && canShowDiff(it) && state.diffs.has(targetDiffKey))
@@ -385,7 +461,7 @@ function handleWindowKeydown(e) {
 
   if (!visibleItems.length) return;
 
-  if (!inDiffBody && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a') {
+  if (!inDiffPanel && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a') {
     e.preventDefault();
     const allChecked = visibleItems.every((it) => state.checkedPaths.has(inlineItemKey(it)));
     if (allChecked) {
@@ -400,7 +476,7 @@ function handleWindowKeydown(e) {
 
   if (!renderedItems.length) return;
 
-  if (!inDiffBody && !e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+  if (!inDiffPanel && !e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
     e.preventDefault();
     const next = e.key === 'ArrowDown'
       ? (curIdx < 0 ? 0 : Math.min(renderedItems.length - 1, curIdx + 1))
@@ -431,15 +507,22 @@ function handleWindowKeydown(e) {
     return;
   }
 
+  if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'd') {
+    const focusedPanelKey = (activeDiffPanel || selectionDiffPanel)?.dataset?.diffFor || '';
+    const panelDiffItem = focusedPanelKey
+      ? renderedItems.find((it) => diffKey(it) === focusedPanelKey && canShowDiff(it))
+      : null;
+    const targetDiffItem = panelDiffItem || (curIdx >= 0 && canShowDiff(renderedItems[curIdx]) ? renderedItems[curIdx] : null);
+    if (targetDiffItem) {
+      e.preventDefault();
+      toggleDiff(targetDiffItem);
+      return;
+    }
+  }
+
   if (curIdx < 0) return;
   const selectedItem = renderedItems[curIdx];
   const selectedRow = elList.querySelector('.row.selected');
-
-  if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'd' && canShowDiff(selectedItem)) {
-    e.preventDefault();
-    toggleDiff(selectedItem);
-    return;
-  }
 
   if (!e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 's' && canStageItem(selectedItem)) {
     e.preventDefault();
@@ -491,8 +574,17 @@ let inlineConnectSeq = 0;
 rpc.onTeardown(() => {
   state.disposed = true;
   inlineConnectSeq += 1;
+  inlineLoadSeq += 1;
+  inlineLbCloseSeq += 1;
+  gitCommitsReqSeq += 1;
+  gitCommitsPreloadSeq += 1;
+  if (gitCommitsIdleId != null && typeof cancelIdleCallback === 'function') {
+    cancelIdleCallback(gitCommitsIdleId);
+    gitCommitsIdleId = null;
+  }
   refreshGeneration += 1;
   inlineThumbGen += 1;
+  closeMoreMenu({ restoreFocus: false, immediate: true });
   if (inlineThumbObserver) {
     inlineThumbObserver.disconnect();
     inlineThumbObserver = null;
@@ -515,8 +607,9 @@ async function init() {
     reportSize();
   } catch (err) {
     if (state.disposed || seq !== inlineConnectSeq || state.hasPayload || state.receivedInitial) return;
-    showInlineErrorState(`连接失败：${err.message}`, () => {
+    showInlineErrorState(`连接失败：${humanizeErrorMessage(err)}`, () => {
       setEmptyMessage(elList, '正在重新连接…', 'empty');
+      if (isFocusLost()) focusIfAvailable(elList);
       reportSize();
       init();
     });

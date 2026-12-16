@@ -73,6 +73,15 @@
   background: var(--dot-added);
 }
 
+.qcard.receipt-attached .q-kind-badge {
+  color: var(--text-info);
+  background: var(--bg-info);
+}
+
+.qcard.receipt-attached .q-kind-badge::before {
+  background: var(--ring-primary);
+}
+
 .qcard.receipt-warning .q-kind-badge {
   color: var(--text-warning);
   background: var(--bg-warning);
@@ -958,9 +967,10 @@
 
 .q-input-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-2);
+  gap: var(--space-1-5) var(--space-2);
   border-top: 1px solid var(--border-hairline);
   padding-top: var(--space-2);
 }
@@ -1114,6 +1124,8 @@
 .q-char-count.is-over {
   color: var(--text-danger);
   font-weight: var(--fw-semibold);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* Solid Footer Chrome (content sibling, not floating glass overlay) */
@@ -1137,18 +1149,6 @@
   min-width: 0;
 }
 
-.q-footer-hint {
-  min-width: 0;
-  font-size: var(--fs-caption);
-  letter-spacing: var(--ls-caption);
-  line-height: var(--lh-caption);
-  color: var(--text-tertiary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  margin-inline-start: var(--space-1);
-}
-
 .q-footer-actions {
   display: flex;
   align-items: center;
@@ -1160,10 +1160,6 @@
 @container question-card (max-width: 460px) {
   .q-footer-left {
     flex: 0 1 auto;
-  }
-
-  .q-footer-hint {
-    display: none;
   }
 }
 
@@ -1399,6 +1395,25 @@
   --icon-style-color: var(--text-danger);
 }
 
+.q-empty.q-notice.info {
+  background: var(--bg-info);
+  border-color: color-mix(in oklab, var(--text-info) 22%, transparent);
+  --icon-style-color: var(--text-info);
+}
+
+.q-notice-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5) var(--space-2);
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.q-notice-action {
+  flex-shrink: 0;
+}
+
 /* Image Lightbox Dialog */
 .img-lightbox {
   width: min(640px, calc(100vw - var(--space-6)));
@@ -1561,6 +1576,14 @@
   gap: var(--space-2);
 }
 
+.img-lightbox-loading.error.is-banner {
+  margin-top: var(--space-2);
+  padding: var(--space-1) var(--space-2-5);
+  border-radius: var(--radius-sm);
+  background: var(--bg-danger);
+  border: 1px solid var(--border-danger);
+}
+
 .img-lightbox-foot {
   justify-content: space-between;
   padding: var(--space-2-5) var(--space-4);
@@ -1713,7 +1736,8 @@
   }
 
   .q-empty.q-notice,
-  .q-empty.q-notice.danger {
+  .q-empty.q-notice.danger,
+  .q-empty.q-notice.info {
     border-color: CanvasText;
     --icon-style-color: CanvasText;
   }
@@ -1837,7 +1861,104 @@
 }
 
 .file-ql-note.is-error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
   color: var(--text-danger);
+}
+
+.file-ql-note-msg {
+  overflow-wrap: anywhere;
+}
+
+.file-ql-banner {
+  padding: var(--space-1-5) var(--space-3);
+  background: var(--bg-info);
+  border-bottom: 1px solid var(--border-hairline);
+  color: var(--text-secondary);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+
+.file-ql-banner.is-truncated {
+  border-bottom: none;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.file-ql-shortcut {
+  padding: var(--space-3) var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2-5);
+}
+
+.file-ql-shortcut-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.file-ql-shortcut-title {
+  display: inline-flex;
+  align-items: center;
+  font-size: var(--fs-sub);
+  font-weight: var(--fw-semibold);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  --icon-style-size: 13px;
+  --icon-style-spacing: 6px;
+}
+
+.file-ql-shortcut-badge {
+  padding: 0 var(--space-1-5);
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
+  background: var(--surface-pill);
+  color: var(--text-secondary);
+}
+
+.file-ql-shortcut-badge.is-ok {
+  background: var(--bg-success);
+  color: var(--text-success);
+}
+
+.file-ql-shortcut-badge.is-missing {
+  background: var(--bg-danger);
+  color: var(--text-danger);
+}
+
+.file-ql-shortcut-kv {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-1-5) var(--space-3);
+  font-size: var(--fs-caption);
+  line-height: var(--lh-caption);
+}
+
+.file-ql-shortcut-kv dt {
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.file-ql-shortcut-kv dd {
+  margin: 0;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.file-ql-shortcut-kv dd.is-mono {
+  font-family: var(--font-mono-ui);
+}
+
+.file-ql-shortcut-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
 }
 
 .file-ql-foot {

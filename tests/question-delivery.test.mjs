@@ -354,3 +354,78 @@ test('question UI sends isResubmit=false on failed-send retry and isResubmit=tru
   assert.equal(retryEditMsg.params.content[0].text.includes('1. 选择方案 (已修改)'), false);
   assert.ok(retryEditMsg.params.content[0].text.includes('2. 补充说明 (已修改)\n'));
 });
+
+test('H2: intentional attach renders neutral receipt-attached state and direct-send upgrades to settled, while degraded send stays receipt-warning', async () => {
+  const questionStore = createQuestionStore();
+  const { card } = await normalizeQuestionCardInput({
+    title: '引用与降级区分',
+    questions: [{ id: 'q1', prompt: '确认方案', options: ['方案 A', '方案 B'], recommended: '方案 A' }],
+  });
+  questionStore.saveCard(card);
+  const env = createPageSandbox(TARGETS.find((t) => t.name === 'question'));
+  const el = (id) => env.elements.get(id);
+  const respond = (request, result) => reply(env, request.id, result);
+  const lastTool = (name) => env.posted.filter((m) => m.params?.name === name).at(-1);
+  const lastHost = (method) => env.posted.filter((m) => m.method === method).at(-1);
+  const runAnswerCall = async () => {
+    const req = lastTool('submit_question_answer');
+    respond(req, await handleSubmitQuestionAnswer(req.params.arguments, { questionStore }));
+    await flush();
+    return req;
+  };
+
+  respond(env.posted[0], { hostCapabilities: { message: {}, updateModelContext: {} } });
+  env.emitWindowMessage({ method: 'ui/notifications/tool-result', params: { structuredContent: { card } } });
+  respond(lastTool('get_question_state'), { structuredContent: { submission: null } });
+  await flush();
+
+  // 1) Intentional attach ("引用到对话") passes deliveryIntent:'attach' in prepare & commit -> neutral receipt-attached state.
+  el('btn-attach').click();
+  const prepAttach = await runAnswerCall();
+  assert.equal(prepAttach.params.arguments.phase, 'prepare');
+  assert.equal(prepAttach.params.arguments.deliveryIntent, 'attach');
+  const ctxReq = lastHost('ui/update-model-context');
+  assert.ok(ctxReq);
+  respond(ctxReq, {});
+  await flush();
+  const commitAttach = await runAnswerCall();
+  assert.equal(commitAttach.params.arguments.phase, 'commit');
+  assert.equal(commitAttach.params.arguments.deliveryIntent, 'attach');
+  assert.equal(commitAttach.params.arguments.deliveredVia, 'context');
+
+  assert.equal(el('qcard').className, 'qcard receipt-attached');
+  assert.equal(el('q-kind-badge').textContent, '已引用到对话');
+  assert.equal(el('btn-retry-delivery').style.display, 'inline-flex');
+  assert.equal(el('btn-retry-delivery').textContent, '直接发送');
+  assert.equal(el('btn-retry-delivery').classList.contains('subtle-fill'), false);
+  const infoNotice = el('q-questions').querySelector('.q-notice.info');
+  assert.ok(infoNotice);
+  assert.equal(infoNotice.textContent, '已引用到下一条消息，可在下方输入框补充说明后发送');
+  assert.equal(questionStore.getRecord(card.cardId).submission.deliveryIntent, 'attach');
+
+  // 2) Clicking "直接发送" sends deliveryIntent:'send'; if ui/message rejects and degrades to context -> warning receipt-warning + 重试发送.
+  el('btn-retry-delivery').click();
+  const prepSendDegrade = await runAnswerCall();
+  assert.equal(prepSendDegrade.params.arguments.deliveryIntent, 'send');
+  respond(lastHost('ui/message'), { isError: true });
+  await flush();
+  respond(lastHost('ui/update-model-context'), {});
+  await flush();
+  const commitDegrade = await runAnswerCall();
+  assert.equal(commitDegrade.params.arguments.deliveryIntent, 'send');
+  assert.equal(commitDegrade.params.arguments.deliveredVia, 'context');
+
+  assert.equal(el('qcard').className, 'qcard receipt-warning');
+  assert.equal(el('q-kind-badge').textContent, '已引用到对话 · 待发送');
+  assert.equal(el('btn-retry-delivery').textContent, '重试发送');
+  assert.equal(el('btn-retry-delivery').classList.contains('subtle-fill'), true);
+
+  // 3) Retrying degraded send succeeds -> settled green state.
+  el('btn-retry-delivery').click();
+  await runAnswerCall();
+  respond(lastHost('ui/message'), {});
+  await flush();
+  await runAnswerCall();
+  assert.equal(el('qcard').className, 'qcard settled');
+  assert.equal(el('q-kind-badge').textContent, '已发送');
+});

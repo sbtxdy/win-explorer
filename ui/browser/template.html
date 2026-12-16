@@ -24,7 +24,7 @@
         <button class="pill-btn" id="btn-new-folder" type="button" data-icon-start="plus" title="在当前目录新建文件夹">新建文件夹</button>
         <button class="pill-btn" id="btn-paste" type="button" data-icon-start="clip" title="从剪贴板粘贴文件、文件夹或图片到当前目录 (Ctrl+V)">粘贴</button>
         <button class="pill-btn primary" id="btn-open-current" type="button" data-icon-start="folder" title="在资源管理器中打开当前目录">打开当前目录</button>
-        <button class="icon-btn ui-icon" id="btn-toggle-preview-pane" type="button" data-icon="pane" aria-pressed="true" title="切换右侧实时预览窗格" aria-label="切换右侧实时预览窗格" style="display:none;"></button>
+        <button class="icon-btn ui-icon" id="btn-toggle-preview-pane" type="button" data-icon="pane" aria-pressed="true" title="切换右侧预览窗格" aria-label="切换右侧预览窗格" style="display:none;"></button>
         <button class="icon-btn ui-icon" id="btn-refresh" type="button" data-icon="refresh" title="刷新列表 (F5)" aria-label="刷新列表"></button>
         <button class="icon-btn ui-icon" id="btn-prefs" type="button" data-icon="settings" title="偏好设置" aria-label="偏好设置" aria-expanded="false" aria-controls="prefs-bar"></button>
       </div>
@@ -33,11 +33,11 @@
     <div class="roots-bar" id="roots-bar"></div>
 
     <div class="prefs-bar" id="prefs-bar">
-      <label class="prefs-label" for="chk-hidden">
+      <label class="prefs-label" id="wrap-hidden" for="chk-hidden">
         <input type="checkbox" id="chk-hidden" />
         显示隐藏/系统文件
       </label>
-      <label class="prefs-label" for="sel-folder-dbl">
+      <label class="prefs-label" id="wrap-folder-dbl" for="sel-folder-dbl">
         双击文件夹：
         <span class="select-wrap">
           <select class="select-sort" id="sel-folder-dbl">
@@ -105,7 +105,7 @@
           <input class="search-input search-field-input" id="search-input" type="text" aria-label="按名称筛选文件" placeholder="按名称筛选… (Ctrl+F)" autocomplete="off" spellcheck="false" />
           <button class="search-field-clear ui-icon" id="btn-clear-search" type="button" style="display:none;" data-icon="close" aria-label="清除筛选"></button>
         </div>
-        <button class="pill-btn toggle-btn" id="btn-recursive" type="button" aria-pressed="false" title="搜索时向下递归扫描最多 4 层子目录（2 秒超时保护）">含子目录</button>
+        <button class="pill-btn toggle-btn" id="btn-recursive" type="button" aria-pressed="false" title="搜索时递归扫描当前目录及子目录（含超时保护，优先使用本地极速索引）">含子目录</button>
         <button class="icon-btn ui-icon" id="btn-view-mode" type="button" data-icon="grid" aria-pressed="false" title="切换到缩略图网格视图" aria-label="切换到缩略图网格视图"></button>
         <span class="select-wrap">
           <select class="select-sort" id="sel-sort" title="排序方式" aria-label="排序方式">
@@ -134,7 +134,7 @@
     </div>
 
     <div class="hint-strip">
-      <span id="hint-text">双击进入文件夹 · Space 预览 · 右键更多操作</span>
+      <span id="hint-text"></span>
       <span id="count-text">0 项</span>
     </div>
 
@@ -152,23 +152,27 @@
       <span class="batch-count" id="batch-count">已选 0 项</span>
       <div class="batch-actions batch-main-group" role="group" aria-label="已选操作">
         <button class="pill-btn primary" id="btn-batch-attach" type="button" data-icon-start="quote">引用到对话</button>
-        <button class="pill-btn" id="btn-batch-chat" type="button" data-icon-start="chat" style="display:none;">新开对话</button>
         <button class="pill-btn" id="btn-batch-copy-files" type="button" data-icon-start="copy">复制文件</button>
-        <button class="pill-btn" id="btn-batch-cut" type="button" data-icon-start="cut" title="剪切已选项目 (Ctrl+X)">剪切</button>
-        <button class="pill-btn" id="btn-batch-zip" type="button" data-icon-start="archive" title="将已选项目打包为 ZIP">打包 ZIP</button>
-        <button class="pill-btn" id="btn-batch-zip-copy" type="button" data-icon-start="archive" title="将已选项目打包为 ZIP 并复制到剪贴板，可直接 Ctrl+V 发送">打包并复制</button>
-        <button class="pill-btn" id="btn-batch-reveal" type="button" data-icon-start="locate" style="display:none;" title="在资源管理器中同时定位已选项目">在资源管理器中定位</button>
-        <button class="pill-btn" id="btn-batch-compare" type="button" data-icon-start="code" style="display:none;" title="使用外部对比工具对比已选的两个文件">对比文件</button>
-        <button class="pill-btn" id="btn-batch-copy-paths" type="button" data-icon-start="link">复制路径</button>
       </div>
       <span class="batch-sep batch-sep-danger" role="separator" aria-orientation="vertical"></span>
       <div class="batch-actions batch-danger-group" role="group" aria-label="危险操作">
-        <button class="pill-btn danger-btn" id="btn-batch-trash" type="button" data-icon-start="trash">移入回收站</button>
+        <button class="pill-btn danger-btn" id="btn-batch-trash" type="button" data-icon-start="trash" title="移入回收站 (Delete)" aria-label="移入回收站">回收站</button>
       </div>
       <span class="batch-sep" role="separator" aria-orientation="vertical"></span>
-      <div class="batch-actions batch-ctrl-group" role="group" aria-label="选择控制">
-        <button class="pill-btn" id="btn-batch-select-all" type="button">全选</button>
-        <button class="pill-btn" id="btn-batch-clear" type="button">取消选择</button>
+      <div class="batch-actions batch-ctrl-group" role="group" aria-label="更多与选择控制">
+        <button class="pill-btn" id="btn-batch-more" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="batch-more-menu" title="更多批量操作">更多 ⋯</button>
+        <div class="batch-more-menu" id="batch-more-menu" data-liquid-glass="1" popover="auto" role="menu" aria-labelledby="btn-batch-more">
+          <button class="batch-menu-item" id="btn-batch-chat" type="button" role="menuitem" tabindex="-1" data-icon-start="chat" style="display:none;">新开对话</button>
+          <button class="batch-menu-item" id="btn-batch-cut" type="button" role="menuitem" tabindex="-1" data-icon-start="cut" title="剪切已选项目 (Ctrl+X)">剪切</button>
+          <button class="batch-menu-item" id="btn-batch-zip" type="button" role="menuitem" tabindex="-1" data-icon-start="archive" title="将已选项目打包为 ZIP">打包 ZIP</button>
+          <button class="batch-menu-item" id="btn-batch-zip-copy" type="button" role="menuitem" tabindex="-1" data-icon-start="archive" title="将已选项目打包为 ZIP 并复制到剪贴板，可直接 Ctrl+V 发送">打包并复制</button>
+          <button class="batch-menu-item" id="btn-batch-reveal" type="button" role="menuitem" tabindex="-1" data-icon-start="locate" style="display:none;" title="在资源管理器中同时定位已选项目" aria-label="在资源管理器中同时定位已选项目">定位</button>
+          <button class="batch-menu-item" id="btn-batch-compare" type="button" role="menuitem" tabindex="-1" data-icon-start="code" style="display:none;" title="使用外部对比工具对比已选的两个文件">对比文件</button>
+          <button class="batch-menu-item" id="btn-batch-copy-paths" type="button" role="menuitem" tabindex="-1" data-icon-start="link">复制路径</button>
+          <hr class="batch-menu-sep" aria-hidden="true" />
+          <button class="batch-menu-item" id="btn-batch-select-all" type="button" role="menuitem" tabindex="-1" data-icon-start="check">全选</button>
+        </div>
+        <button class="pill-btn" id="btn-batch-clear" type="button" title="取消选择 (Esc)" aria-label="取消选择">取消</button>
       </div>
     </div>
   </div>
@@ -182,11 +186,11 @@
         </div>
         <div class="ql-head-actions">
           <button class="pill-btn" id="btn-ql-ocr" type="button" data-icon-start="ocr" title="离线 OCR 识别图片中的文字" style="display:none;">识别文字</button>
-          <button class="pill-btn" id="btn-ql-copy-image" type="button" data-icon-start="image" title="复制图片像素到剪贴板" style="display:none;">复制图片</button>
+          <button class="pill-btn" id="btn-ql-copy-image" type="button" data-icon-start="image" title="复制图片到剪贴板" style="display:none;">复制图片</button>
           <div class="ql-nav-group" id="ql-nav-group" style="display:none;">
-            <button class="icon-btn ui-icon" id="btn-ql-prev" type="button" data-icon="arrow-l" title="预览上一项 (Alt+↑)" aria-label="预览上一项"></button>
+            <button class="icon-btn ui-icon" id="btn-ql-prev" type="button" data-icon="arrow-l" title="预览上一项 (Alt+[ / PageUp)" aria-label="预览上一项"></button>
             <span class="ql-nav-pos" id="ql-nav-pos"></span>
-            <button class="icon-btn ui-icon" id="btn-ql-next" type="button" data-icon="arrow-r" title="预览下一项 (Alt+↓)" aria-label="预览下一项"></button>
+            <button class="icon-btn ui-icon" id="btn-ql-next" type="button" data-icon="arrow-r" title="预览下一项 (Alt+] / PageDown)" aria-label="预览下一项"></button>
           </div>
           <button class="pill-btn" id="btn-ql-close" type="button" aria-label="关闭快速预览">关闭</button>
         </div>
@@ -195,7 +199,7 @@
       <div class="ql-meta" id="ql-meta"></div>
       <div class="ql-foot win-modal-foot">
         <div class="ql-foot-actions">
-          <button class="pill-btn" id="btn-ql-aux" type="button" data-icon-start="eye" style="display:none;">侧栏预览</button>
+          <button class="pill-btn" id="btn-ql-aux" type="button" data-icon-start="eye" style="display:none;">侧栏打开</button>
           <button class="pill-btn primary" id="btn-ql-reveal" type="button" data-icon-start="locate">定位</button>
           <button class="pill-btn" id="btn-ql-editor" type="button" data-icon-start="code" style="display:none;">编辑器打开</button>
           <button class="pill-btn" id="btn-ql-open" type="button" data-icon-start="external">默认程序打开</button>
@@ -211,13 +215,13 @@
     </div>
     <div class="action-dialog-body win-modal-body">
       <p class="action-dialog-desc" id="action-dialog-desc"></p>
-      <input class="action-dialog-input" id="action-dialog-input" type="text" style="display:none;" aria-label="文件夹名称" autocomplete="off" spellcheck="false" />
+      <input class="action-dialog-input" id="action-dialog-input" type="text" style="display:none;" aria-label="名称" autocomplete="off" spellcheck="false" />
       <div class="action-dialog-error" id="action-dialog-error" role="alert" style="display:none;"></div>
       <ul class="action-dialog-list" id="action-dialog-list" style="display:none;"></ul>
     </div>
     <div class="action-dialog-foot win-modal-foot">
       <button class="pill-btn" id="btn-action-cancel" type="button">取消</button>
-      <button class="pill-btn primary" id="btn-action-confirm" type="button">继续</button>
+      <button class="pill-btn primary" id="btn-action-confirm" type="button">确定</button>
     </div>
   </dialog>
 

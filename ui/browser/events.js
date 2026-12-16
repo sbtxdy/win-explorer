@@ -107,13 +107,14 @@ async function submitActionDialog() {
         });
       }
     } catch (err) {
+      const errText = humanizeErrorMessage(err, '新建文件失败');
       if (isCurrentRequest()) {
         setActionDialogBusy(false);
-        setActionDialogError(err?.message || '新建文件失败');
+        setActionDialogError(errText);
         triggerShake(el.actionDialogInput);
         el.actionDialogInput.focus();
       } else {
-        showToast(`新建文件失败：${err?.message || '未知错误'}`, true);
+        showToast(`新建文件失败：${errText}`, true);
       }
     } finally {
       if (isCurrentRequest()) {
@@ -154,13 +155,14 @@ async function submitActionDialog() {
         });
       }
     } catch (err) {
+      const errText = humanizeErrorMessage(err, '新建文件夹失败');
       if (isCurrentRequest()) {
         setActionDialogBusy(false);
-        setActionDialogError(err?.message || '新建文件夹失败');
+        setActionDialogError(errText);
         triggerShake(el.actionDialogInput);
         el.actionDialogInput.focus();
       } else {
-        showToast(`新建文件夹失败：${err?.message || '未知错误'}`, true);
+        showToast(`新建文件夹失败：${errText}`, true);
       }
     } finally {
       if (isCurrentRequest()) {
@@ -189,8 +191,45 @@ async function submitActionDialog() {
       const sc = res?.structuredContent || {};
       const count = typeof sc.count === 'number' ? sc.count : paths.length;
       const skipped = typeof sc.skipped === 'number' ? sc.skipped : 0;
+      const failed = Array.isArray(sc.failed) ? sc.failed : [];
+      const lockingProcesses = Array.isArray(sc.lockingProcesses) ? sc.lockingProcesses : [];
+      const serverText = Array.isArray(res?.content)
+        ? res.content
+            .map((part) => (part && typeof part.text === 'string' ? part.text.trim() : ''))
+            .filter(Boolean)
+            .join(' ')
+        : '';
+      const formatLockingProcesses = (procs) => {
+        const labels = procs
+          .map((p) => {
+            if (typeof p === 'string') return p.trim();
+            if (!p || typeof p !== 'object') return '';
+            const name = typeof p.name === 'string' ? p.name.trim() : '';
+            const pid = p.pid !== undefined && p.pid !== null ? `PID ${p.pid}` : '';
+            return name && pid ? `${name} (${pid})` : (name || pid);
+          })
+          .filter(Boolean);
+        return labels.length > 0 ? `可能被 ${labels.join('、')} 占用` : '';
+      };
       const skipNote = skipped > 0 ? `（跳过 ${skipped} 个失效路径）` : '';
-      if (count === 0) {
+      if (failed.length > 0) {
+        const lockHint = formatLockingProcesses(lockingProcesses);
+        let errToast = serverText;
+        if (errToast) {
+          if (lockHint && !errToast.includes('占用')) {
+            errToast = `${errToast}（${lockHint}）`;
+          }
+        } else {
+          const baseMsg = count > 0
+            ? `已移入回收站 ${count} 项，另有 ${failed.length} 项失败`
+            : `移入回收站失败（${failed.length} 项失败）`;
+          const details = [];
+          if (skipped > 0) details.push(`跳过 ${skipped} 个失效路径`);
+          if (lockHint) details.push(lockHint);
+          errToast = details.length > 0 ? `${baseMsg}（${details.join('，')}）` : baseMsg;
+        }
+        showToast(errToast, true);
+      } else if (count === 0) {
         showToast(skipped > 0 ? `没有项目被移入回收站${skipNote}` : '没有项目被移入回收站', true);
       } else {
         showToast((count > 1 ? `已将 ${count} 项移入回收站` : '已移入回收站') + skipNote);
@@ -204,7 +243,8 @@ async function submitActionDialog() {
         el.btnActionConfirm.textContent = '移入回收站';
         closeAfterSubmit();
       }
-      showToast(`移入回收站失败：${err.message}`, true);
+      const errText = humanizeErrorMessage(err, '移入回收站失败');
+      showToast(errText.includes('移入回收站') ? errText : `移入回收站失败：${errText}`, true);
       if (isStillInDirectoryView(sourceDir)) {
         await loadDirectory(state.currentPath, { recordHistory: false, preserveQuery: true });
       }
@@ -305,6 +345,15 @@ function bindToolbarEvents() {
     let splitDragStartX = 0;
     let splitDragStartWidth = PREVIEW_PANE_DEFAULT_WIDTH;
     let splitDragWidth = PREVIEW_PANE_DEFAULT_WIDTH;
+    let splitKeySaveTimer = null;
+    let splitKeyPendingWidth = null;
+
+    const cancelSplitKeySave = () => {
+      clearTimeout(splitKeySaveTimer);
+      splitKeySaveTimer = null;
+      splitKeyPendingWidth = null;
+    };
+    rpc.onTeardown(cancelSplitKeySave);
 
     const releaseSplitCapture = (ptrId) => {
       if (ptrId === null || typeof el.previewSplitter.releasePointerCapture !== 'function') return;
@@ -334,6 +383,7 @@ function bindToolbarEvents() {
       }
     };
     cancelActiveSplitDrag = () => {
+      cancelSplitKeySave();
       if (!splitDragActive) return;
       const capturedId = splitDragPointerId;
       splitDragActive = false;
@@ -346,12 +396,15 @@ function bindToolbarEvents() {
     el.previewSplitter.addEventListener('pointerdown', (e) => {
       if (!isSplitPreviewActive()) return;
       if (typeof e.button === 'number' && e.button !== 0) return;
+      cancelSplitKeySave();
       splitDragActive = true;
       splitDragPointerId = typeof e.pointerId === 'number' ? e.pointerId : null;
       splitDragStartX = Number(e.clientX) || 0;
       const renderedW = el.previewPane?.getBoundingClientRect?.()?.width || 0;
+      const maxW = getEffectiveMaxPreviewPaneWidth();
       splitDragStartWidth = clampPreviewPaneWidth(
-        renderedW >= PREVIEW_PANE_MIN_WIDTH ? renderedW : state.prefs.previewPaneWidth
+        renderedW >= PREVIEW_PANE_MIN_WIDTH ? renderedW : state.prefs.previewPaneWidth,
+        maxW
       );
       splitDragWidth = splitDragStartWidth;
       el.previewSplitter.classList.add('is-dragging');
@@ -371,7 +424,7 @@ function bindToolbarEvents() {
       const ptrId = typeof e.pointerId === 'number' ? e.pointerId : null;
       if (splitDragPointerId !== null && ptrId !== null && ptrId !== splitDragPointerId) return;
       const dx = (Number(e.clientX) || 0) - splitDragStartX;
-      splitDragWidth = applyPreviewPaneWidth(splitDragStartWidth - dx);
+      splitDragWidth = applyPreviewPaneWidth(splitDragStartWidth - dx, getEffectiveMaxPreviewPaneWidth());
     });
 
     el.previewSplitter.addEventListener('pointerup', finishSplitDrag);
@@ -383,13 +436,23 @@ function bindToolbarEvents() {
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
       e.preventDefault();
       e.stopPropagation();
-      const cur = clampPreviewPaneWidth(state.prefs.previewPaneWidth);
-      const next = clampPreviewPaneWidth(cur + (e.key === 'ArrowLeft' ? 20 : -20));
+      const maxW = getEffectiveMaxPreviewPaneWidth();
+      const baseW = splitKeyPendingWidth !== null ? splitKeyPendingWidth : state.prefs.previewPaneWidth;
+      const cur = clampPreviewPaneWidth(baseW, maxW);
+      const next = clampPreviewPaneWidth(cur + (e.key === 'ArrowLeft' ? 20 : -20), maxW);
       if (next === cur) return;
-      applyPreviewPaneWidth(next);
-      persistBrowserPref('previewPaneWidth', next, {
-        syncControl: () => applyPreviewPaneWidth(state.prefs.previewPaneWidth),
-      });
+      splitKeyPendingWidth = next;
+      applyPreviewPaneWidth(next, maxW);
+      clearTimeout(splitKeySaveTimer);
+      splitKeySaveTimer = setTimeout(() => {
+        splitKeySaveTimer = null;
+        const targetW = splitKeyPendingWidth;
+        splitKeyPendingWidth = null;
+        if (browserDisposed || targetW === null) return;
+        persistBrowserPref('previewPaneWidth', targetW, {
+          syncControl: () => applyPreviewPaneWidth(state.prefs.previewPaneWidth),
+        });
+      }, 200);
     });
   }
 
@@ -405,7 +468,7 @@ function bindToolbarEvents() {
           const removed = res?.structuredContent?.removedPins ?? 0;
           showToast(`已清理 ${removed} 个失效收藏`);
         } catch (err) {
-          showToast(`清理收藏失败：${err.message}`, true);
+          showToast(`清理收藏失败：${humanizeErrorMessage(err)}`, true);
         }
       });
     } finally {
@@ -463,6 +526,7 @@ function bindToolbarEvents() {
   async function persistBrowserPref(key, nextVal, { syncControl, onSuccess, successToast } = {}) {
     if (!prefBaseline.has(key)) prefBaseline.set(key, state.prefs[key]);
     const seq = ++prefSaveSeq;
+    const startPrefEpoch = prefEpoch;
     prefLatestSeq.set(key, seq);
     state.prefs[key] = nextVal;
     if (syncControl) syncControl();
@@ -476,11 +540,13 @@ function bindToolbarEvents() {
         return;
       }
       prefBaseline.delete(key);
+      prefEpoch += 1;
+      prefKeyEpoch.set(key, prefEpoch);
       if (returned && typeof returned === 'object') {
         for (const [k, v] of Object.entries(returned)) {
-          if (k !== 'pinnedPaths' && k !== 'pinnedConversationIds' && (k === key || !prefBaseline.has(k))) {
-            state.prefs[k] = v;
-          }
+          if (k === 'pinnedPaths' || k === 'pinnedConversationIds') continue;
+          if (k !== key && (prefBaseline.has(k) || (prefKeyEpoch.get(k) || 0) > startPrefEpoch)) continue;
+          state.prefs[k] = v;
         }
       }
       if (syncControl) syncControl();
@@ -491,7 +557,7 @@ function bindToolbarEvents() {
       state.prefs[key] = prefBaseline.get(key);
       prefBaseline.delete(key);
       if (syncControl) syncControl();
-      showToast(`保存偏好失败：${err.message}`, true);
+      showToast(`保存偏好失败：${humanizeErrorMessage(err)}`, true);
     }
   }
 
@@ -540,8 +606,14 @@ function bindToolbarEvents() {
   }
 
   el.chkInternal.addEventListener('change', () => {
-    state.includeInternal = el.chkInternal.checked;
-    loadArtifacts({ preserveQuery: true });
+    state.includeInternal = Boolean(el.chkInternal.checked);
+    loadArtifacts({
+      preserveQuery: true,
+      onError: () => {
+        state.includeInternal = committedIncludeInternal;
+        el.chkInternal.checked = committedIncludeInternal;
+      },
+    });
   });
 
   el.btnBack.addEventListener('click', () => navigateHistory(-1));
@@ -661,13 +733,16 @@ function bindToolbarEvents() {
     applySortChange(by, dir);
   });
 
-  // Floating batch toolbar events.
+  // Floating batch toolbar & overflow popover menu events.
   el.btnBatchAttach.addEventListener('click', () => {
     const selected = getSelectedItems();
-    if (selected.length) actions.attachManyToContext(selected, '文件浏览器');
+    if (selected.length) {
+      actions.attachManyToContext(selected, '文件浏览器', { triggerEl: el.btnBatchAttach });
+    }
   });
   if (el.btnBatchChat) {
     el.btnBatchChat.addEventListener('click', () => {
+      closeBatchMoreMenu();
       const selected = getSelectedItems();
       if (selected.length && typeof actions.startNewConversationMany === 'function') {
         actions.startNewConversationMany(selected, el.btnBatchChat, '文件浏览器');
@@ -683,18 +758,23 @@ function bindToolbarEvents() {
   });
   if (el.btnBatchCut) {
     el.btnBatchCut.addEventListener('click', () => {
+      closeBatchMoreMenu();
       const selected = getSelectedItems();
       if (selected.length) cutBrowserItems(selected);
     });
   }
   if (el.btnBatchZip) {
     el.btnBatchZip.addEventListener('click', () => {
+      if (state.zipBusy) return;
+      closeBatchMoreMenu();
       const selected = getSelectedItems();
       if (selected.length) compressBrowserItemsToZip(selected);
     });
   }
   if (el.btnBatchZipCopy) {
     el.btnBatchZipCopy.addEventListener('click', () => {
+      if (state.zipBusy) return;
+      closeBatchMoreMenu();
       const selected = getSelectedItems();
       if (selected.length) {
         compressBrowserItemsToZip(selected, { copyToClipboard: true, triggerEl: el.btnBatchZipCopy });
@@ -703,6 +783,7 @@ function bindToolbarEvents() {
   }
   if (el.btnBatchReveal) {
     el.btnBatchReveal.addEventListener('click', () => {
+      closeBatchMoreMenu();
       const existing = getSelectedItems().filter((it) => it.exists !== false && !it.isBrokenLink);
       if (existing.length > 1 && typeof actions.revealMany === 'function') {
         actions.revealMany(existing, el.btnBatchReveal);
@@ -711,22 +792,94 @@ function bindToolbarEvents() {
   }
   if (el.btnBatchCompare) {
     el.btnBatchCompare.addEventListener('click', () => {
+      closeBatchMoreMenu();
       const files = getSelectedItems().filter((it) => !it.isDirectory && it.exists !== false && !it.isBrokenLink);
       if (files.length === 2) actions.compareFiles(files[0], files[1]);
     });
   }
   el.btnBatchCopyPaths.addEventListener('click', async () => {
+    closeBatchMoreMenu();
     const selected = getSelectedItems();
     if (!selected.length) return;
     const ok = await actions.copyText(selected.map((it) => it.path).join('\n'), `已复制 ${selected.length} 条完整路径`);
     if (ok) flashButtonCopied(el.btnBatchCopyPaths);
   });
   el.btnBatchTrash.addEventListener('click', () => {
+    closeBatchMoreMenu();
     const selected = getSelectedItems();
     if (selected.length) openTrashConfirmDialog(selected, el.btnBatchTrash);
   });
-  el.btnBatchSelectAll.addEventListener('click', selectAllItems);
-  el.btnBatchClear.addEventListener('click', () => clearSelectionWithUndo());
+  el.btnBatchSelectAll.addEventListener('click', () => {
+    closeBatchMoreMenu();
+    selectAllItems();
+  });
+  el.btnBatchClear.addEventListener('click', () => {
+    closeBatchMoreMenu();
+    clearSelectionWithUndo();
+  });
+  if (el.btnBatchMore && el.batchMoreMenu) {
+    el.btnBatchMore.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleBatchMoreMenu({ focusFirst: e.detail === 0 });
+    });
+    el.btnBatchMore.addEventListener('keydown', (e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.key === 'Tab' && isBatchMoreMenuOpen()) {
+        closeBatchMoreMenu({ restoreFocus: false });
+        return;
+      }
+      if (e.shiftKey) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!isBatchMoreMenuOpen()) {
+          openBatchMoreMenu({ focusFirst: e.key === 'ArrowDown', focusLast: e.key === 'ArrowUp' });
+        } else {
+          const items = getVisibleBatchMenuItems();
+          const target = e.key === 'ArrowUp' ? items[items.length - 1] : items[0];
+          if (target) focusIfAvailable(target);
+        }
+      }
+    });
+    el.batchMoreMenu.addEventListener('toggle', (e) => {
+      const open = e?.newState === 'open' || isBatchMoreMenuOpen();
+      if (!open) el.batchMoreMenu.classList.remove('open');
+      syncBatchMoreExpanded(open);
+    });
+    el.batchMoreMenu.addEventListener('keydown', (e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeBatchMoreMenu({ restoreFocus: true });
+        return;
+      }
+      if (e.key === 'Tab') {
+        closeBatchMoreMenu();
+        return;
+      }
+      const items = getVisibleBatchMenuItems();
+      if (!items.length) return;
+      const cur = items.indexOf(document.activeElement);
+      let next = -1;
+      if (e.key === 'ArrowDown') next = cur < 0 ? 0 : (cur + 1) % items.length;
+      else if (e.key === 'ArrowUp') next = cur <= 0 ? items.length - 1 : cur - 1;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = items.length - 1;
+      if (next < 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      items[next].focus({ preventScroll: true });
+    });
+    const onOutsideBatchMenuPointer = (e) => {
+      if (!isBatchMoreMenuOpen()) return;
+      const t = e.target;
+      if (t && (el.batchMoreMenu.contains(t) || el.btnBatchMore.contains(t))) return;
+      closeBatchMoreMenu();
+    };
+    document.addEventListener('pointerdown', onOutsideBatchMenuPointer);
+    rpc.onTeardown(() => document.removeEventListener('pointerdown', onOutsideBatchMenuPointer));
+  }
   bindBatchToolbarRovingTabindex();
 
   // Quick Look dialog events.
@@ -737,7 +890,7 @@ function bindToolbarEvents() {
       const sessionSeq = quickLookSessionSeq;
       const ocrSeq = ++quickLookOcrReqSeq;
       quickLookOcrInFlight = true;
-      el.btnQlOcr.disabled = true;
+      el.btnQlOcr.setAttribute('aria-disabled', 'true');
       el.btnQlOcr.textContent = '识别中…';
       try {
         const res = await rpc.callServerTool('ocr_image', { path: targetItem.path });
@@ -759,11 +912,11 @@ function bindToolbarEvents() {
         ) {
           return;
         }
-        showToast(`文字识别失败：${err.message}`, true);
+        showToast(`文字识别失败：${humanizeErrorMessage(err)}`, true);
       } finally {
         if (ocrSeq === quickLookOcrReqSeq) {
           quickLookOcrInFlight = false;
-          el.btnQlOcr.disabled = false;
+          el.btnQlOcr.removeAttribute('aria-disabled');
           el.btnQlOcr.textContent = '识别文字';
         }
       }
@@ -795,7 +948,12 @@ function bindToolbarEvents() {
     });
   }
   el.btnQlOpen.addEventListener('click', () => {
-    if (state.quickLookItem) actions.openDefault(state.quickLookItem.path);
+    if (!state.quickLookItem) return;
+    if (state.quickLookItem.isDirectory) {
+      actions.openFolder(state.quickLookItem.path);
+    } else {
+      actions.openDefault(state.quickLookItem.path);
+    }
   });
   el.btnQlCopy.addEventListener('click', async () => {
     if (state.quickLookItem) {
@@ -803,28 +961,42 @@ function bindToolbarEvents() {
       if (ok) flashButtonCopied(el.btnQlCopy);
     }
   });
+  const getQuickLookStepDelta = (e, { allowPageKeys = true } = {}) => {
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      if (e.key === '[' || e.code === 'BracketLeft') return -1;
+      if (e.key === ']' || e.code === 'BracketRight') return 1;
+    }
+    if (allowPageKeys && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      const tag = ((e.target && e.target.tagName) || '').toUpperCase();
+      if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+        if (e.key === 'PageUp') return -1;
+        if (e.key === 'PageDown') return 1;
+      }
+    }
+    return 0;
+  };
   const handleQuickLookSurfaceKeydown = (e, { isModal }) => {
     if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
-      if (focusQuickLookFindInput()) {
+      e.preventDefault();
+      e.stopPropagation();
+      focusQuickLookFindInput();
+      return true;
+    }
+    if (!isModal && e.key === 'Escape' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      const tag = ((e.target && e.target.tagName) || '').toUpperCase();
+      if (tag !== 'INPUT' || !e.target.value) {
+        e.preventDefault();
+        e.stopPropagation();
+        focusIfAvailable(el.listContainer);
+        return true;
+      }
+    }
+    const stepDelta = getQuickLookStepDelta(e, { allowPageKeys: true });
+    if (stepDelta !== 0) {
+      if (stepQuickLookItem(stepDelta) || e.altKey) {
         e.preventDefault();
         e.stopPropagation();
         return true;
-      }
-      return false;
-    }
-    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-      if (e.key === 'ArrowUp') {
-        if (stepQuickLookItem(-1) || !isModal) {
-          e.preventDefault();
-          e.stopPropagation();
-          return true;
-        }
-      } else if (e.key === 'ArrowDown') {
-        if (stepQuickLookItem(1) || !isModal) {
-          e.preventDefault();
-          e.stopPropagation();
-          return true;
-        }
       }
     }
     if (e.key === '0' && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -869,9 +1041,29 @@ function bindToolbarEvents() {
       suppressQuickLookCloseClear = false;
       return;
     }
+    if (isSplitPreviewActive()) {
+      el.quickLookDialog.classList.remove('is-compact');
+      moveQuickLookSurfaceTo(el.previewPane);
+      if (el.btnQlClose) el.btnQlClose.style.display = 'none';
+      activeQuickLookZoomPan?.reset?.(true);
+      const splitTarget = getSplitPreviewTargetItem();
+      if (splitTarget && state.quickLookItem && samePath(state.quickLookItem.path, splitTarget.path)) {
+        syncSplitPreviewPaneContentVisibility();
+        syncQuickLookNav();
+      } else if (splitTarget) {
+        scheduleSplitPreviewForSelection({ immediate: true });
+      } else {
+        clearQuickLookContent({ keepPlaceholder: true });
+      }
+      if (isFocusLost() || document.activeElement === el.quickLookDialog) {
+        focusIfAvailable(el.listContainer);
+      }
+      return;
+    }
     const closeSeq = ++quickLookReqSeq;
     quickLookSessionSeq += 1;
     quickLookInFlight = false;
+    quickLookTextReloading = false;
     quickLookOcrReqSeq += 1;
     quickLookOcrInFlight = false;
     pendingQuickLookDir = null;
@@ -879,10 +1071,11 @@ function bindToolbarEvents() {
     cleanupActiveHtmlPreview();
     cleanupQuickLookZoomPan();
     state.quickLookItem = null;
+    state.quickLookStatus = 'idle';
     if (el.btnQlCopyImage) el.btnQlCopyImage.style.display = 'none';
     if (el.btnQlOcr) {
       el.btnQlOcr.style.display = 'none';
-      el.btnQlOcr.disabled = false;
+      el.btnQlOcr.removeAttribute('aria-disabled');
       el.btnQlOcr.textContent = '识别文字';
     }
     el.quickLookDialog.classList.remove('is-compact');
@@ -947,7 +1140,11 @@ function bindToolbarEvents() {
 
   observeIndicatorResize(el.tabs, () => syncTabsIndicator({ immediate: true }), rpc.onTeardown);
   observeIndicatorResize(el.app, () => syncSplitPreviewLayout(), rpc.onTeardown);
-  const onWindowResize = () => syncSplitPreviewLayout();
+  observeIndicatorResize(el.batchBar, () => syncBatchBarOffset(), rpc.onTeardown);
+  const onWindowResize = () => {
+    syncSplitPreviewLayout();
+    syncBatchBarOffset();
+  };
   window.addEventListener('resize', onWindowResize);
   rpc.onTeardown(() => window.removeEventListener('resize', onWindowResize));
 }
@@ -1057,10 +1254,19 @@ function isAnyModalOpen() {
   return Boolean(el.quickLookDialog.open || el.actionDialog.open);
 }
 
+function isElementHiddenInQuickLook(node) {
+  let cur = node;
+  while (cur && cur !== el.qlBody) {
+    if (cur.style && cur.style.display === 'none') return true;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
 function focusQuickLookFindInput() {
-  const input = el.qlBody && typeof el.qlBody.querySelector === 'function'
-    ? el.qlBody.querySelector('.ql-find-input')
-    : null;
+  if (!el.qlBody || typeof el.qlBody.querySelectorAll !== 'function') return false;
+  const inputs = Array.from(el.qlBody.querySelectorAll('.ql-find-input'));
+  const input = inputs.find((node) => !isElementHiddenInQuickLook(node)) || null;
   if (!input) return false;
   if (!focusIfAvailable(input)) return false;
   if (typeof input.select === 'function') input.select();
@@ -1101,11 +1307,16 @@ function handleGlobalKeydown(e) {
     return;
   }
 
+  if (isBatchMoreMenuOpen() && e.key === 'Escape') {
+    e.preventDefault();
+    closeBatchMoreMenu({ restoreFocus: true });
+    return;
+  }
+
   if (el.quickLookDialog.open && !el.actionDialog.open) {
     if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
-      if (focusQuickLookFindInput()) {
-        e.preventDefault();
-      }
+      e.preventDefault();
+      focusQuickLookFindInput();
       return;
     }
   }
@@ -1135,8 +1346,9 @@ function handleGlobalKeydown(e) {
       ((document.activeElement && el.previewPane.contains(document.activeElement)) ||
         (isFocusLost() && e.target && el.previewPane.contains(e.target)))
     );
-    if (focusInPreviewPane && focusQuickLookFindInput()) {
+    if (focusInPreviewPane) {
       e.preventDefault();
+      focusQuickLookFindInput();
       return;
     }
     e.preventDefault();
@@ -1164,15 +1376,35 @@ function handleGlobalKeydown(e) {
   );
 
   if (inSplitPreviewPane) {
+    if (e.key === 'Escape' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      e.preventDefault();
+      focusIfAvailable(el.listContainer);
+      return;
+    }
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-      if (e.key === 'ArrowUp') {
+      if (e.key === 'ArrowUp' && state.mode === 'directory' && state.parentPath) {
+        e.preventDefault();
+        loadDirectory(state.parentPath, { navDirection: 'back' });
+        return;
+      }
+      if (e.key === '[' || e.code === 'BracketLeft') {
         e.preventDefault();
         stepQuickLookItem(-1);
         return;
       }
-      if (e.key === 'ArrowDown') {
+      if (e.key === ']' || e.code === 'BracketRight') {
         e.preventDefault();
         stepQuickLookItem(1);
+        return;
+      }
+    }
+    if (!e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      if (e.key === 'PageUp' && stepQuickLookItem(-1)) {
+        e.preventDefault();
+        return;
+      }
+      if (e.key === 'PageDown' && stepQuickLookItem(1)) {
+        e.preventDefault();
         return;
       }
     }
@@ -1190,6 +1422,19 @@ function handleGlobalKeydown(e) {
       return;
     }
     return;
+  }
+
+  if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && isSplitPreviewActive() && state.quickLookItem) {
+    if (e.key === '[' || e.code === 'BracketLeft') {
+      e.preventDefault();
+      stepQuickLookItem(-1);
+      return;
+    }
+    if (e.key === ']' || e.code === 'BracketRight') {
+      e.preventDefault();
+      stepQuickLookItem(1);
+      return;
+    }
   }
 
   if (e.altKey && e.key === 'ArrowLeft' && state.mode === 'directory') {
@@ -1350,7 +1595,7 @@ function handleGlobalKeydown(e) {
       actions.showProperties(selectedItem, selectedRow);
       return;
     }
-    openBrowserItemDefault(selectedItem, selectedRow);
+    openBrowserItemDefault(selectedItem, selectedRow, { viaKeyboard: true });
     return;
   }
 
@@ -1358,7 +1603,7 @@ function handleGlobalKeydown(e) {
     if (onInteractiveControl) return;
     e.preventDefault();
     if (touchesSubmittingRename([selectedItem])) return;
-    openQuickLook(selectedItem, selectedRow);
+    openQuickLook(selectedItem, selectedRow, { forceModal: true });
     return;
   }
 
@@ -1459,7 +1704,7 @@ async function connectBrowser() {
     reportBrowserSize();
   } catch (err) {
     if (browserDisposed || seq !== browserConnectSeq || state.hasPayload || state.receivedInitialResult) return;
-    showBrowserErrorState(`与宿主通信失败：${err.message}`, () => {
+    showBrowserErrorState(`与宿主通信失败：${humanizeErrorMessage(err)}`, () => {
       setEmptyMessage(el.listContainer, '正在重新连接文件浏览器服务…', 'empty-state');
       reportBrowserSize();
       connectBrowser();

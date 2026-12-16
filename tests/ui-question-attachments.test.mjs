@@ -187,7 +187,11 @@ test('question lightbox shows inline error on failure without empty src, and req
   );
   assert.equal(q2Textarea.getAttribute('aria-invalid'), 'true');
   assert.equal(q2Textarea.getAttribute('aria-describedby'), q2ErrId);
-  assert.strictEqual(env.sandbox.document.activeElement, q2Textarea, 'Ctrl+Enter keeps caret in active textarea');
+  assert.equal(
+    env.sandbox.document.activeElement === q1OptBtns[0],
+    true,
+    'Ctrl+Enter routes focus to first invalid question control'
+  );
 
   // Typing in q2 clears only q2's invalid state in-place without dropping q1's flag.
   q2Textarea.value = '补充说明';
@@ -654,10 +658,11 @@ test('question card supports Ctrl+V keydown fallback, textarea context menu, ric
   const q1PasteBtn = blocks()[0].querySelector('[data-btn-kind="paste"]');
   const q1PickBtn = blocks()[0].querySelector('[data-btn-kind="pick"]');
   const q2PasteBtn = blocks()[1].querySelector('[data-btn-kind="paste"]');
-  assert.equal(q1PasteBtn.textContent, '粘贴');
-  assert.equal(q1PasteBtn.getAttribute('aria-label'), '粘贴到「部署策略」');
-  assert.equal(q1PickBtn.getAttribute('aria-label'), '选择本地文件到「部署策略」');
-  assert.equal(q2PasteBtn.getAttribute('aria-label'), '粘贴到「补充备注」');
+  assert.equal(q1PasteBtn.textContent, '粘贴附件');
+  assert.equal(q1PasteBtn.getAttribute('aria-label'), '粘贴附件到「部署策略」');
+  assert.equal(q1PickBtn.textContent, '选择文件');
+  assert.equal(q1PickBtn.getAttribute('aria-label'), '选择文件到「部署策略」');
+  assert.equal(q2PasteBtn.getAttribute('aria-label'), '粘贴附件到「补充备注」');
 
   const countClipCalls = () => env.posted.filter((m) => m.params?.name === 'read_clipboard_files').length;
 
@@ -2037,4 +2042,134 @@ test('question #file-quicklook routes footer feedback to #file-ql-status with er
   assert.equal(fqlStatus.classList.contains('is-error'), false);
 
   el('btn-file-ql-close').click();
+});
+
+test('H11, H12, M8 & M9: lightbox hi-res failure banner with cached thumb, cliphist Esc, text_paths revert-to-text, and busy status restoration', async () => {
+  const target = getTarget('question');
+  const env = createPageSandbox(target, { loadScripts: false });
+  const { timers } = installManualTimers(env);
+  for (const rel of target.sharedScripts) env.loadScript(rel);
+  env.loadScriptsTogether(target.pageScripts);
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { message: {}, updateModelContext: {} });
+  await flush();
+
+  emitToolResult(env, {
+    card: {
+      cardId: 'qcard_h11_m8_m9',
+      title: '灯箱降级、路径容错与忙碌恢复',
+      files: [
+        { name: 'a.png', path: 'D:\\imgs\\a.png', exists: true, isDirectory: false, ext: '.png' },
+        { name: 'b.png', path: 'D:\\imgs\\b.png', exists: true, isDirectory: false, ext: '.png' },
+      ],
+      questions: [{ id: 'q1', prompt: '补充说明', type: 'text' }],
+    },
+    submission: null,
+  });
+  const initReq = env.posted.findLast((m) => m.params?.name === 'get_question_state');
+  reply(env, initReq.id, { structuredContent: { submission: null } });
+  await flush();
+
+  // Seed thumb cache for both images.
+  const thumbReqs = env.posted.filter((m) => m.params?.name === 'get_image_preview');
+  for (const req of thumbReqs) {
+    reply(env, req.id, { structuredContent: { dataUrl: `data:image/png;base64,THUMB_${req.id}`, width: 120, height: 80 } });
+  }
+  await flush();
+
+  // 1) H11: single lightbox with cached thumb shows non-blocking error banner + Retry on high-res failure.
+  el('ref-files-list').querySelector('.file-chip-btn').click();
+  const hiRes1 = env.posted.findLast((m) => m.params?.name === 'get_image_preview');
+  reply(env, hiRes1.id, { isError: true, content: [{ type: 'text', text: 'ENOENT: no such file' }] });
+  await flush();
+  assert.equal(el('img-lightbox-img').style.display, 'block', 'cached thumb remains visible');
+  assert.equal(el('img-lightbox-loading').style.display, 'flex');
+  assert.equal(el('img-lightbox-loading').classList.contains('is-banner'), true);
+  assert.match(el('img-lightbox-loading').textContent, /高清加载失败，当前为缩略图预览/);
+  assert.match(el('img-lightbox-loading').textContent, /文件或目录不存在/);
+  const lbRetry = el('img-lightbox-loading').querySelector('button');
+  assert.equal(lbRetry?.textContent, '重试');
+  lbRetry.click();
+  const hiResRetry = env.posted.findLast((m) => m.params?.name === 'get_image_preview');
+  assert.notEqual(hiResRetry.id, hiRes1.id);
+  reply(env, hiResRetry.id, { structuredContent: { dataUrl: 'data:image/png;base64,HIRES_A', width: 1000, height: 800 } });
+  await flush();
+  assert.equal(el('img-lightbox-loading').style.display, 'none');
+
+  // Compare mode: right side fails high-res while its thumb is cached -> non-blocking banner with Retry.
+  el('btn-lightbox-compare').click();
+  const cmpReqs = env.posted.filter((m) => m.params?.name === 'get_image_preview').slice(-2);
+  reply(env, cmpReqs[0].id, { structuredContent: { dataUrl: 'data:image/png;base64,HIRES_A2', width: 1000, height: 800 } });
+  reply(env, cmpReqs[1].id, { isError: true, content: [{ type: 'text', text: '预览超时' }] });
+  await flush();
+  assert.equal(el('img-lightbox-loading').style.display, 'flex');
+  assert.equal(el('img-lightbox-loading').classList.contains('is-banner'), true);
+  assert.match(el('img-lightbox-loading').textContent, /右侧高清加载失败，当前为缩略图预览/);
+  el('btn-lightbox-close').click();
+
+  // 2) H12: .q-cliphist-panel Esc closes panel and focuses trigger button.
+  const clipHistBtn = el('q-body').querySelector('.q-cliphist-btn');
+  clipHistBtn.click();
+  const histReq = env.posted.findLast((m) => m.params?.name === 'get_clipboard_history');
+  reply(env, histReq.id, { structuredContent: { ok: true, items: [{ id: 'h1', kind: 'text', preview: '历史条目' }] } });
+  await flush();
+  const panel = el('q-body').querySelector('.q-cliphist-panel');
+  assert.ok(panel);
+  panel.dispatch('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  assert.equal(el('q-body').querySelector('.q-cliphist-panel'), null);
+  assert.equal(env.sandbox.document.activeElement === clipHistBtn, true);
+
+  // 3) M8: pasting local path text inside textarea attaches chip AND offers 改为粘贴文本 action that reverts chip to text at cursor.
+  const ta = el('q-body').querySelector('.q-textarea');
+  ta.value = '前缀 ';
+  ta.dispatch('input');
+  ta.setSelectionRange(3, 3);
+  ta.focus();
+  ta.dispatch('paste', {
+    target: ta,
+    clipboardData: {
+      files: [],
+      types: ['text/plain'],
+      getData: (t) => (t === 'text/plain' ? 'D:\\repo\\notes.md' : ''),
+    },
+    preventDefault() {},
+  });
+  const clipReq = env.posted.findLast((m) => m.params?.name === 'read_clipboard_files');
+  reply(env, clipReq.id, {
+    structuredContent: {
+      kind: 'text_paths',
+      text: 'D:\\repo\\notes.md',
+      items: [{ name: 'notes.md', path: 'D:\\repo\\notes.md', exists: true, isDirectory: false, ext: '.md' }],
+    },
+  });
+  await flush();
+  assert.equal(el('q-questions').querySelectorAll('.file-chip').length, 1);
+  const revertBtn = el('status-bar').querySelector('.status-bar-action');
+  assert.equal(revertBtn?.textContent, '改为粘贴文本');
+  revertBtn.click();
+  assert.equal(el('q-questions').querySelectorAll('.file-chip').length, 0);
+  assert.equal(el('q-body').querySelector('.q-textarea').value, '前缀 D:\\repo\\notes.md');
+  assert.equal(env.sandbox.document.activeElement === el('q-body').querySelector('.q-textarea'), true);
+
+  // 4) M9: persistent busy status during picking recovers after a transient notice expires.
+  el('btn-pick-global').click();
+  const pickReq = env.posted.findLast((m) => m.params?.name === 'pick_local_files');
+  assert.ok(pickReq);
+  assert.equal(el('status-bar').textContent, '正在等待系统文件选择窗口…');
+  // Trigger a transient status while picking is still in progress.
+  env.emitDocumentEvent('paste', {
+    target: env.elements.get('qcard'),
+    clipboardData: { files: [{ name: 'x.png', type: 'image/png' }], types: ['Files'], getData: () => '' },
+    preventDefault() {},
+  });
+  assert.match(el('status-bar').textContent, /完成后可继续粘贴文件/);
+  const transientTimer = timers.findLast((t) => !t.cleared && t.ms === 2800);
+  assert.ok(transientTimer);
+  transientTimer.fn();
+  assert.equal(el('status-bar').classList.contains('show'), true);
+  assert.equal(el('status-bar').textContent, '正在等待系统文件选择窗口…', 'persistent busy status must recover after transient notice hides');
+  // Completing pick_local_files (cancelled) clears busy status cleanly.
+  reply(env, pickReq.id, { structuredContent: { cancelled: true, items: [] } });
+  await flush();
+  assert.equal(el('status-bar').classList.contains('show'), false);
 });

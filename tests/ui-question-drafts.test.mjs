@@ -1042,3 +1042,45 @@ test('question card ignores late cardMissing response from previous card after s
   reply(env, draftReqs()[1].id, { structuredContent: { ok: true, saved: true } });
   await flush();
 });
+
+test('M9: resource teardown flushes draftSaveDirty even when draftSaveTimer is null and an earlier save is still in-flight', async () => {
+  const { env, timers } = createTimedPageSandbox('question');
+  answerInitialize(env, { message: {} });
+  await flush();
+
+  const card = {
+    cardId: 'qcard_m9_teardown_dirty',
+    title: '卸载草稿保护',
+    questions: [{ id: 'q1', prompt: '说明', type: 'text' }],
+  };
+  emitToolResult(env, { card, submission: null });
+  const initReq = env.posted.findLast((m) => m.params?.name === 'get_question_state');
+  reply(env, initReq.id, { structuredContent: { submission: null } });
+  await flush();
+
+  const draftReqs = () => env.posted.filter((m) => m.params?.name === 'save_question_draft');
+  const fireDraftTimer = () => {
+    const t = timers.filter((item) => !item.cleared && item.ms === 500).at(-1);
+    assert.ok(t);
+    t.cleared = true;
+    t.fn();
+  };
+
+  // 1) First edit starts an in-flight save_question_draft (leave unresolved).
+  const ta = env.elements.get('q-body').querySelector('.q-textarea');
+  ta.value = '第一版';
+  ta.dispatch('input');
+  fireDraftTimer();
+  assert.equal(draftReqs().length, 1);
+
+  // 2) Second edit while 1st save is in-flight: 500ms timer fires -> marks draftSaveDirty=true and clears draftSaveTimer=null.
+  ta.value = '最后一次未落盘修改';
+  ta.dispatch('input');
+  fireDraftTimer();
+  assert.equal(draftReqs().length, 1, 'still serialized while 1st save is in-flight');
+
+  // 3) Teardown triggers before 1st save settles -> flushPendingDraftSave({ force: true }) must immediately emit latest dirty edit.
+  env.emitWindowMessage({ id: 'td-1', method: 'ui/resource-teardown', params: {} });
+  assert.equal(draftReqs().length, 2, 'teardown must flush draftSaveDirty even without an active timer');
+  assert.equal(draftReqs()[1].params.arguments.answers.q1.text, '最后一次未落盘修改');
+});

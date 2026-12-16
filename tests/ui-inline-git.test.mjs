@@ -552,7 +552,8 @@ test('inline UX upgrades: clickable diffstat, Shift+Click range check, collapse/
     items,
   });
 
-  assert.match(el('collapse-bar').textContent, /展开其余 4 项（含 1 处冲突 · 共 7 项）/);
+  assert.match(el('collapse-bar').textContent, /展开其余 4 项（含 1 处冲突）/);
+  assert.equal(el('collapse-bar').textContent.includes('共 7 项'), false, 'collapse bar must omit redundant total count');
 
   // Click .diffstat directly on row 0 -> fetches get_git_diff without hovering for the trailing diff button.
   const diffstatBtn = el('list').querySelector('.row .diffstat');
@@ -1387,4 +1388,239 @@ test('inline switchGitBase avoids superseded rollback race, rolls back confirmed
   await flush();
   assert.equal(baseSel.value, 'bbbb222', 'real error on latest switch must roll back to last confirmed gitBase');
   assert.ok(el('title').textContent.includes('对比 bbbb222'));
+});
+
+test('inline git preload error feedback, atomic switchGitBase preserving open diffs, teardown guard, and 0-byte untracked diff note', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  emitToolResult(env, {
+    title: 'Git 改动：repo@main',
+    sourceDir: 'D:\\repo',
+    sourceMode: 'git',
+    git: { root: 'D:\\repo', scope: 'D:\\repo', branch: 'main' },
+    maxVisible: 5,
+    items: [
+      { name: 'a.js', path: 'D:\\repo\\a.js', exists: true, size: 120, ext: '.js', git: { stage: 'unstaged', added: 2, deleted: 1 } },
+      { name: 'empty.txt', path: 'D:\\repo\\empty.txt', exists: true, size: 0, ext: '.txt', status: { key: 'untracked', label: '未跟踪' }, git: { stage: 'untracked', added: 0, deleted: 0 } },
+    ],
+  });
+  await flush();
+
+  // 1) Git mode preloads recent 10 commits after initial render; failure surfaces placeholder option instead of silent swallow.
+  const preloadReq = env.posted.findLast((m) => m.params?.name === 'list_git_commits');
+  assert.ok(preloadReq, 'git mode must preload list_git_commits after initial render');
+  assert.equal(preloadReq.params.arguments.limit, 10);
+  reply(env, preloadReq.id, { isError: true, content: [{ type: 'text', text: 'git log exited with code 128' }] });
+  await flush();
+  const baseSel = el('git-base-select');
+  const errOpt = baseSel.querySelectorAll('option').find((o) => o.textContent.includes('未能读取最近提交'));
+  assert.ok(errOpt && errOpt.disabled, 'failed preload must render disabled 未能读取最近提交 option');
+
+  // Re-focusing retries commit loading and replaces error placeholder on success.
+  baseSel.dispatch('focus');
+  const retryCommitsReq = env.posted.findLast((m) => m.params?.name === 'list_git_commits');
+  assert.notEqual(retryCommitsReq.id, preloadReq.id);
+  reply(env, retryCommitsReq.id, {
+    structuredContent: { commits: [{ hash: 'deadbeef1234', shortHash: 'deadbee', subject: 'fix: test' }] },
+  });
+  await flush();
+  assert.ok(baseSel.querySelectorAll('option').some((o) => o.value === 'deadbee'));
+  assert.equal(baseSel.querySelectorAll('option').some((o) => o.textContent.includes('未能读取最近提交')), false);
+
+  // 2) Open diffs on both rows: 0-byte untracked file gets accurate empty-file message.
+  const rows = () => el('list').querySelectorAll('.row');
+  rows()[0].querySelector('.mini-btn.diff').click();
+  const diffReq0 = env.posted.findLast((m) => m.params?.name === 'get_git_diff');
+  reply(env, diffReq0.id, {
+    structuredContent: {
+      sections: [{ label: '未暂存', added: 1, deleted: 0, binary: false, hunks: [{ header: '@@ -1 +1 @@', lines: [{ t: '+', o: null, n: 1, s: 'const x = 1;' }] }] }],
+    },
+  });
+  rows()[1].querySelector('.mini-btn.diff').click();
+  const diffReq1 = env.posted.findLast((m) => m.params?.name === 'get_git_diff');
+  reply(env, diffReq1.id, {
+    structuredContent: {
+      sections: [{ label: '未跟踪的新文件', added: 0, deleted: 0, binary: false, truncated: false, hunks: [] }],
+    },
+  });
+  await flush();
+  const emptyPanel = el('list').querySelectorAll('.diff-panel')[1];
+  assert.ok(emptyPanel.textContent.includes('当前为空文件，尚无文本内容'));
+
+  // 3) Atomic switchGitBase: keeps open diffs intact during request and on failure (with humanized error).
+  baseSel.value = 'deadbee';
+  baseSel.dispatch('change');
+  assert.equal(baseSel.disabled, true, 'select must be disabled while switchGitBase is in flight');
+  assert.equal(baseSel.getAttribute('aria-busy'), 'true');
+  assert.equal(el('list').querySelectorAll('.diff-panel').length, 2, 'in-flight switchGitBase must not drop open diffs');
+  const switchReq = env.posted.findLast((m) => m.params?.name === 'refresh_inline_files');
+  reply(env, switchReq.id, { isError: true, content: [{ type: 'text', text: 'git diff exited with code 128' }] });
+  await flush();
+  assert.equal(baseSel.disabled, false);
+  assert.equal(baseSel.value, '');
+  assert.equal(el('list').querySelectorAll('.diff-panel').length, 2, 'failed switchGitBase must preserve previously open diffs');
+  assert.equal(el('status-bar').textContent.includes('exited with code 128'), false, 'raw git error must be humanized');
+
+  // 4) fetchDiffForToken checks !state.disposed: teardown before diff reply causes late reply to be ignored.
+  rows()[0].querySelector('.mini-btn.diff').click(); // close row 0
+  rows()[0].querySelector('.mini-btn.diff').click(); // re-open row 0 -> new in-flight get_git_diff
+  const lateDiffReq = env.posted.findLast((m) => m.params?.name === 'get_git_diff');
+  env.emitWindowMessage({ jsonrpc: '2.0', id: 777, method: 'ui/resource-teardown', params: {} });
+  await flush();
+  const panelsAtTeardown = el('list').querySelectorAll('.diff-panel').length;
+  reply(env, lateDiffReq.id, {
+    structuredContent: { sections: [{ label: '未暂存', added: 9, deleted: 0, binary: false, hunks: [] }] },
+  });
+  await flush();
+  assert.equal(el('list').querySelectorAll('.diff-panel').length, panelsAtTeardown, 'disposed card must ignore late get_git_diff');
+});
+
+test('inline diff-body tabindex, diff-panel/selection shortcut passthrough, D targets focused panel, diff button focus restore, and staging aria-disabled focus handoff', async () => {
+  const env = createPageSandbox(getTarget('inline'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { updateModelContext: {} });
+  await flush();
+
+  emitToolResult(env, {
+    title: 'Diff 焦点与暂存无损交接',
+    sourceDir: 'D:\\repo',
+    sourceMode: 'git',
+    git: { root: 'D:\\repo', scope: 'D:\\repo', branch: 'main' },
+    maxVisible: 5,
+    items: [
+      { name: 'a.js', path: 'D:\\repo\\a.js', exists: true, size: 100, ext: '.js', git: { stage: 'unstaged', added: 2, deleted: 0 } },
+      { name: 'b.js', path: 'D:\\repo\\b.js', exists: true, size: 100, ext: '.js', git: { stage: 'unstaged', added: 3, deleted: 1 } },
+    ],
+  });
+
+  // Open both diffs.
+  const rows = () => el('list').querySelectorAll('.row');
+  rows()[0].querySelector('.mini-btn.diff').click();
+  const d0 = env.posted.findLast((m) => m.params?.name === 'get_git_diff');
+  reply(env, d0.id, {
+    structuredContent: {
+      sections: [{ label: '未暂存', added: 1, deleted: 0, binary: false, hunks: [{ header: '@@ -1 +1 @@', lines: [{ t: '+', o: null, n: 1, s: 'lineA()' }] }] }],
+    },
+  });
+  rows()[1].querySelector('.mini-btn.diff').click();
+  const d1 = env.posted.findLast((m) => m.params?.name === 'get_git_diff');
+  reply(env, d1.id, {
+    structuredContent: {
+      sections: [{ label: '未暂存', added: 1, deleted: 0, binary: false, hunks: [{ header: '@@ -10 +10 @@', lines: [{ t: '+', o: null, n: 10, s: 'lineB()' }] }] }],
+    },
+  });
+  await flush();
+
+  const panels = () => el('list').querySelectorAll('.diff-panel');
+  assert.equal(panels().length, 2);
+  assert.equal(panels()[0].querySelector('.diff-body').tabIndex, -1, '.diff-body must have tabIndex = -1');
+
+  // 1) Ctrl+A / ArrowDown / ArrowUp are passed through when focus or window.getSelection() anchor is inside .diff-panel.
+  const panel0WrapBtn = panels()[0].querySelector('.diff-wrap-btn');
+  panel0WrapBtn.focus();
+  let ctrlAPrevented = false;
+  let arrowPrevented = false;
+  env.emitWindowEvent('keydown', { key: 'a', ctrlKey: true, target: panel0WrapBtn, preventDefault() { ctrlAPrevented = true; } });
+  env.emitWindowEvent('keydown', { key: 'ArrowDown', target: panel0WrapBtn, preventDefault() { arrowPrevented = true; } });
+  assert.equal(ctrlAPrevented, false, 'Ctrl+A inside .diff-panel must not be hijacked');
+  assert.equal(arrowPrevented, false, 'ArrowDown inside .diff-panel must not be hijacked');
+
+  const diffCodeNode = panels()[0].querySelector('.diff-code');
+  el('list').focus();
+  env.sandbox.window.getSelection = () => ({ anchorNode: diffCodeNode, focusNode: diffCodeNode, toString: () => 'lineA()' });
+  let selCtrlAPrevented = false;
+  let selArrowPrevented = false;
+  env.emitWindowEvent('keydown', { key: 'a', ctrlKey: true, target: el('list'), preventDefault() { selCtrlAPrevented = true; } });
+  env.emitWindowEvent('keydown', { key: 'ArrowUp', target: el('list'), preventDefault() { selArrowPrevented = true; } });
+  assert.equal(selCtrlAPrevented, false, 'Ctrl+A with selection anchor in .diff-panel must not be hijacked');
+  assert.equal(selArrowPrevented, false, 'ArrowUp with selection anchor in .diff-panel must not be hijacked');
+  env.sandbox.window.getSelection = () => ({ anchorNode: null, focusNode: null, toString: () => '' });
+
+  // 2) focusedDiffBtn preserves .diff-attach-btn and .diff-hunk-copy across re-renders (e.g., W toggle).
+  const attachBtn0 = panels()[0].querySelector('.diff-attach-btn');
+  assert.ok(attachBtn0);
+  attachBtn0.focus();
+  env.emitWindowEvent('keydown', { key: 'w', target: attachBtn0, preventDefault() {} });
+  assert.strictEqual(env.sandbox.document.activeElement, panels()[0].querySelector('.diff-attach-btn'));
+
+  const hunkCopyBtn0 = panels()[0].querySelector('.diff-hunk-copy');
+  assert.ok(hunkCopyBtn0);
+  hunkCopyBtn0.focus();
+  env.emitWindowEvent('keydown', { key: 'w', target: hunkCopyBtn0, preventDefault() {} });
+  assert.strictEqual(env.sandbox.document.activeElement, panels()[0].querySelector('.diff-hunk-copy'));
+
+  // 3) D key prioritizes focused .diff-panel (row 1) over selected row (row 0).
+  rows()[0].dispatch('click');
+  const panel1Body = panels()[1].querySelector('.diff-body');
+  panel1Body.focus();
+  let dPrevented = false;
+  env.emitWindowEvent('keydown', { key: 'd', target: panel1Body, preventDefault() { dPrevented = true; } });
+  assert.equal(dPrevented, true);
+  assert.equal(panels().length, 1);
+  assert.equal(panels()[0].dataset.diffFor, 'd:\\repo\\a.js', 'D must close focused panel (b.js), leaving a.js open');
+
+  // 4) #btn-stage-selected uses aria-disabled during stagingBusy and hands focus to #btn-unstage-selected after hiding.
+  rows()[0].querySelector('.row-check').checked = true;
+  rows()[0].querySelector('.row-check').dispatch('change');
+  const btnStage = el('btn-stage-selected');
+  const btnUnstage = el('btn-unstage-selected');
+  assert.equal(btnStage.style.display, 'inline-flex');
+  btnStage.focus();
+  btnStage.click();
+  assert.equal(btnStage.disabled, false, 'staging busy must use aria-disabled instead of disabled to keep focus');
+  assert.equal(btnStage.getAttribute('aria-disabled'), 'true');
+  assert.strictEqual(env.sandbox.document.activeElement, btnStage);
+
+  // Double-click while stagingBusy must be blocked by logical lock.
+  const stageCallsDuringBusy = env.posted.filter((m) => m.params?.name === 'git_stage_file').length;
+  btnStage.click();
+  assert.equal(env.posted.filter((m) => m.params?.name === 'git_stage_file').length, stageCallsDuringBusy);
+
+  const stageReq = env.posted.findLast((m) => m.params?.name === 'git_stage_file');
+  reply(env, stageReq.id, { structuredContent: { ok: true } });
+  await flush();
+  const afterStageRefresh = env.posted.findLast((m) => m.params?.name === 'refresh_inline_files');
+  reply(env, afterStageRefresh.id, {
+    structuredContent: {
+      mode: 'git',
+      git: { root: 'D:\\repo', scope: 'D:\\repo', branch: 'main' },
+      items: [
+        { name: 'a.js', path: 'D:\\repo\\a.js', exists: true, size: 100, ext: '.js', git: { stage: 'staged', added: 2, deleted: 0 } },
+        { name: 'b.js', path: 'D:\\repo\\b.js', exists: true, size: 100, ext: '.js', git: { stage: 'unstaged', added: 3, deleted: 1 } },
+      ],
+    },
+  });
+  await flush();
+  assert.equal(btnStage.style.display, 'none');
+  assert.equal(btnUnstage.style.display, 'inline-flex');
+  assert.strictEqual(env.sandbox.document.activeElement, btnUnstage, 'focus must hand off cleanly to #btn-unstage-selected after staging hides #btn-stage-selected');
+
+  // 5) Concurrent refreshFiles (F5 / #btn-refresh) during switchGitBase must be skipped so stale base cannot overwrite new base.
+  const baseSel = el('git-base-select');
+  baseSel.value = 'HEAD~1';
+  baseSel.dispatch('change');
+  const switchReqsBefore = env.posted.filter((m) => m.params?.name === 'refresh_inline_files').length;
+  el('btn-refresh').click();
+  env.emitWindowEvent('keydown', { key: 'F5', preventDefault() {} });
+  assert.equal(
+    env.posted.filter((m) => m.params?.name === 'refresh_inline_files').length,
+    switchReqsBefore,
+    'refreshFiles must skip while gitBaseSwitching is active'
+  );
+  const switchReq = env.posted.findLast((m) => m.params?.name === 'refresh_inline_files');
+  reply(env, switchReq.id, {
+    structuredContent: {
+      mode: 'git',
+      git: { root: 'D:\\repo', scope: 'D:\\repo', branch: 'main', base: 'HEAD~1' },
+      items: [
+        { name: 'a.js', path: 'D:\\repo\\a.js', exists: true, size: 100, ext: '.js', git: { stage: 'unstaged', added: 1, deleted: 0 } },
+      ],
+    },
+  });
+  await flush();
+  assert.equal(el('list').getAttribute('aria-busy'), null, 'switchGitBase completion must clear aria-busy');
+  assert.equal(baseSel.disabled, false);
 });

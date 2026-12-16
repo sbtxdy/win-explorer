@@ -254,10 +254,17 @@ export async function handleSubmitQuestionAnswer(args, { questionStore, shell, r
       return previous.deliveredVia === args.deliveredVia
         ? submissionResult(previous) : errorResult('这次投递已有其他渠道的回执');
     }
+    const resolvedIntent =
+      args.deliveryIntent === 'attach' || args.deliveryIntent === 'send'
+        ? args.deliveryIntent
+        : (previous.deliveryIntent === 'attach' || previous.deliveryIntent === 'send'
+            ? previous.deliveryIntent
+            : undefined);
     const submission = {
       ...previous,
       deliveredVia: args.deliveredVia,
       messageUnconfirmed: Boolean(args.messageUnconfirmed),
+      ...(resolvedIntent ? { deliveryIntent: resolvedIntent } : {}),
       submittedAt: Date.now(),
     };
     const saved = questionStore.saveSubmission(args.cardId, card, submission,
@@ -299,12 +306,17 @@ export async function handleSubmitQuestionAnswer(args, { questionStore, shell, r
     ? formatAnswerMessage(card, validated.answers, validated.extraFiles, { isResubmit: true, changedIds })
     : formatAnswerMessage(card, validated.answers, validated.extraFiles);
 
+  const prepareIntent =
+    args.deliveryIntent === 'attach' || args.deliveryIntent === 'send'
+      ? args.deliveryIntent
+      : undefined;
   const submission = {
     answers: validated.answers,
     extraFiles: validated.extraFiles,
     formattedText,
     deliveryId: randomUUID(),
     deliveredVia: 'pending',
+    ...(prepareIntent ? { deliveryIntent: prepareIntent } : {}),
     submittedAt: Date.now(),
     ...(hadPriorDelivery ? { hadPriorDelivery: true } : {}),
     ...(isResubmit ? { isResubmit: true, changedIds: [...changedIds], baselineAnswers } : {}),
@@ -738,6 +750,7 @@ export const QUESTION_TOOLS = [
           deliveryId: { type: 'string' },
           previousDeliveryId: { type: 'string' },
           deliveredVia: { type: 'string', enum: ['message', 'context', 'clipboard', 'failed'] },
+          deliveryIntent: { type: 'string', enum: ['send', 'attach'] },
           messageUnconfirmed: { type: 'boolean' },
           allowOverwrite: { type: 'boolean' },
           isResubmit: { type: 'boolean', description: '是否为修改重填提交' },

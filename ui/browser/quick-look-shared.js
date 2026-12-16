@@ -70,6 +70,70 @@ function mountZoomableImage(
   return { wrap, img, controller };
 }
 
+function formatEncodingLabel(enc) {
+  switch (enc) {
+    case 'utf-8-bom': return 'UTF-8 BOM';
+    case 'utf-8': return 'UTF-8';
+    case 'gb18030': return 'GB18030';
+    case 'utf-16le': return 'UTF-16LE';
+    case 'utf-16be': return 'UTF-16BE';
+    default: return enc ? String(enc).toUpperCase() : 'UTF-8';
+  }
+}
+
+function createQuickLookEncodingSelect(
+  item,
+  preview,
+  {
+    requestedEncoding = 'auto',
+    mode = 'head',
+    onReload = null,
+    sessionSeq = quickLookSessionSeq,
+    forcePlain = false,
+    initialMode = null,
+  } = {}
+) {
+  if (!item || !item.path) return null;
+  const select = document.createElement('select');
+  select.className = 'ql-encoding-select';
+  select.setAttribute('aria-label', '文本编码');
+  select.title = '切换文本解码编码';
+  const detectedLabel = formatEncodingLabel(preview?.encoding);
+  const opts = [
+    { value: 'auto', label: preview?.encoding ? `自动 (${detectedLabel})` : '自动' },
+    { value: 'utf-8', label: 'UTF-8' },
+    { value: 'gb18030', label: 'GB18030' },
+    { value: 'utf-16le', label: 'UTF-16LE' },
+    { value: 'utf-16be', label: 'UTF-16BE' },
+  ];
+  for (const opt of opts) {
+    const o = document.createElement('option');
+    o.value = opt.value;
+    o.textContent = opt.label;
+    select.appendChild(o);
+  }
+  select.value = requestedEncoding || 'auto';
+  select.addEventListener('change', () => {
+    const nextEncoding = select.value;
+    const reloadOpts = {
+      mode: mode === 'tail' ? 'tail' : 'head',
+      encoding: nextEncoding,
+      forcePlain: Boolean(forcePlain),
+      ...(initialMode ? { initialMode } : {}),
+      focusSelector: '.ql-encoding-select',
+      onError: () => {
+        select.value = requestedEncoding || 'auto';
+      },
+    };
+    if (typeof onReload === 'function') {
+      onReload(reloadOpts);
+    } else {
+      reloadQuickLookText(item, reloadOpts, sessionSeq);
+    }
+  });
+  return select;
+}
+
 function runQuickLookToolCall(item, seq, toolName, args, { onSuccess, errorPrefix, onStale, onRetry } = {}) {
   return rpc.callServerTool(toolName, args)
     .then((res) => {
@@ -78,11 +142,13 @@ function runQuickLookToolCall(item, seq, toolName, args, { onSuccess, errorPrefi
         return;
       }
       quickLookInFlight = false;
+      state.quickLookStatus = 'ready';
       onSuccess(res);
     })
     .catch((err) => {
       if (seq !== quickLookReqSeq || state.quickLookItem !== item) return;
       quickLookInFlight = false;
+      state.quickLookStatus = 'error';
       const retryAction =
         onRetry === false
           ? null
@@ -93,15 +159,18 @@ function runQuickLookToolCall(item, seq, toolName, args, { onSuccess, errorPrefi
                 onClick: () => {
                   if (typeof onRetry === 'function') onRetry();
                   else if (typeof openQuickLook === 'function') {
+                    const inModal = Boolean(el.quickLookDialog && el.quickLookDialog.open);
                     openQuickLook(item, null, {
-                      keepFocus: isSplitPreviewActive(),
-                      inSplitPane: isSplitPreviewActive(),
+                      keepFocus: !inModal && isSplitPreviewActive(),
+                      inSplitPane: !inModal && isSplitPreviewActive(),
+                      forceModal: inModal,
                     });
                   }
                 },
               },
             ];
-      setEmptyMessage(el.qlBody, `${errorPrefix}：${err.message}`, 'ql-placeholder', retryAction, { icon: 'warn' });
+      const errText = typeof humanizeErrorMessage === 'function' ? humanizeErrorMessage(err) : (err?.message || '未知错误');
+      setEmptyMessage(el.qlBody, `${errorPrefix}：${errText}`, 'ql-placeholder', retryAction, { icon: 'warn' });
       if (typeof consumeQuickLookDirEnter === 'function') consumeQuickLookDirEnter();
     });
 }

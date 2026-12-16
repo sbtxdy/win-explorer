@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { answerInitialize, createPageSandbox, emitToolResult, flush, getTarget, installManualTimers, reply } from './helpers/ui-browser-harness.mjs';
+import { answerInitialize, createPageSandbox, createTimedPageSandbox, emitToolResult, flush, getTarget, installManualTimers, reply } from './helpers/ui-browser-harness.mjs';
 
 test('browser action dialog shows inline validation errors, Quick Look promotes popover toast + ariaNotify, and trash toast reflects count/skipped', async () => {
   const env = createPageSandbox(getTarget('browser'));
@@ -780,11 +780,12 @@ test('browser UX upgrades: undoable rename/unpin/batch-clear toasts, dynamic hin
     prefs: { showHidden: false, folderDoubleClick: 'enter', pinnedPaths: ['D:\\repo'], sortBy: 'name', sortDir: 'asc' },
   });
 
-  // 1) Dynamic hint strip adapts to folderDoubleClick pref and selection count.
-  assert.match(el('hint-text').textContent, /双击进入文件夹/);
+  // 1) Concise hint strip hides boilerplate at 0 selection and omits redundant count when multi-selected.
+  assert.equal(el('hint-text').textContent, '');
+  assert.equal(el('hint-text').style.display, 'none');
   el('sel-folder-dbl').value = 'reveal';
   el('sel-folder-dbl').dispatch('change');
-  assert.match(el('hint-text').textContent, /双击定位项目/);
+  assert.equal(el('hint-text').textContent, '');
   const prefReq = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
   reply(env, prefReq.id, { structuredContent: { prefs: { folderDoubleClick: 'reveal' } } });
   await flush();
@@ -794,7 +795,8 @@ test('browser UX upgrades: undoable rename/unpin/batch-clear toasts, dynamic hin
   rows[0].dispatch('click');
   assert.match(el('hint-text').textContent, /F2 重命名/);
   rows[1].dispatch('click', { ctrlKey: true });
-  assert.match(el('hint-text').textContent, /已选 2 项/);
+  assert.equal(el('hint-text').textContent.includes('已选 2 项'), false, 'multi-select hint must not duplicate batch-bar count');
+  assert.match(el('hint-text').textContent, /Delete 回收站/);
   el('btn-batch-clear').click();
   assert.equal(el('batch-bar').style.display, 'none');
   const toastEl = el('toast');
@@ -1092,8 +1094,8 @@ test('browser UX upgrades: pre-block non-recycle trash, folder warning, rename k
   assert.notStrictEqual(env.sandbox.document.activeElement, moreBtn, 'focus must move off hidden EOF load-more button');
   assert.notStrictEqual(env.sandbox.document.activeElement, env.sandbox.document.body, 'EOF focus recovery must stay inside Quick Look');
 
-  // Alt+ArrowDown advances Quick Look to b.pdf (3 / 6) via preview_file_content, with error Retry -> binary fallback.
-  el('quick-look-dialog').dispatch('keydown', { key: 'ArrowDown', altKey: true, preventDefault() {}, stopPropagation() {} });
+  // Alt+] advances Quick Look to b.pdf (3 / 6) via preview_file_content, with error Retry -> binary fallback.
+  el('quick-look-dialog').dispatch('keydown', { key: ']', code: 'BracketRight', altKey: true, preventDefault() {}, stopPropagation() {} });
   assert.equal(el('ql-nav-pos').textContent, '3 / 6');
   const pdfReq1 = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
   assert.equal(pdfReq1.params.arguments.path, file2.path);
@@ -1617,4 +1619,158 @@ test('browser blocks trashing files on optical drives (光驱 / cdrom) while all
   env.emitWindowEvent('keydown', { key: 'Delete', target: el('list-container'), preventDefault() {} });
   assert.equal(el('action-dialog').open, true, 'fixed drive must still allow opening recycle confirmation dialog');
   el('btn-action-cancel').click();
+});
+
+test('browser UX Step 1 fileops: partial trash failure error toast, paste pending feedback + aria-disabled, Enter vs dblclick folder semantics, and neutral action dialog', async () => {
+  const { env, clock } = createTimedPageSandbox('browser');
+  answerInitialize(env, { updateModelContext: {}, message: {} });
+  await flush();
+
+  const el = (id) => env.elements.get(id);
+
+  // 1) M1: static action-dialog defaults are neutral before first open.
+  assert.equal(el('action-dialog-input').getAttribute('aria-label'), '名称');
+  assert.equal(el('btn-action-confirm').textContent.trim(), '确定');
+
+  const dirItem = { name: 'docs', path: 'D:\\repo\\docs', isDirectory: true, exists: true, mtimeMs: 100 };
+  const fileA = { name: 'ok.txt', path: 'D:\\repo\\ok.txt', isDirectory: false, exists: true, size: 10, mtimeMs: 100 };
+  const fileB = { name: 'locked.docx', path: 'D:\\repo\\locked.docx', isDirectory: false, exists: true, size: 20, mtimeMs: 200 };
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: [dirItem, fileA, fileB],
+      totalCount: 3,
+      truncated: false,
+    },
+    roots: [{ label: 'D:', path: 'D:\\', category: 'drive', badge: '磁盘', driveType: 'fixed' }],
+    prefs: { showHidden: false, folderDoubleClick: 'reveal', pinnedPaths: [] },
+  });
+  await flush();
+
+  // 2) M3: in directory mode with folderDoubleClick: 'reveal', Enter still enters folder while mouse dblclick reveals.
+  const rows = el('list-container').querySelectorAll('.file-row');
+  rows[0].dispatch('click');
+  rows[0].dispatch('dblclick');
+  const revealReq = env.posted.findLast((m) => m.params?.name === 'reveal_in_explorer');
+  assert.equal(revealReq?.params?.arguments?.path, dirItem.path);
+  reply(env, revealReq.id, { structuredContent: { ok: true } });
+  await flush();
+
+  const listBeforeEnter = env.posted.filter((m) => m.params?.name === 'list_directory').length;
+  env.emitWindowEvent('keydown', { key: 'Enter', target: el('list-container'), preventDefault() {} });
+  const enterListReqs = env.posted.filter((m) => m.params?.name === 'list_directory').slice(listBeforeEnter);
+  assert.equal(enterListReqs.length, 1, 'Enter on directory must enter folder regardless of folderDoubleClick pref');
+  assert.equal(enterListReqs[0].params.arguments.path, dirItem.path);
+  reply(env, enterListReqs[0].id, { isError: true, content: [{ type: 'text', text: 'EACCES: permission denied' }] });
+  await flush();
+  assert.match(el('toast').textContent, /权限不足/);
+
+  // 3) H1: batch trash partial failure shows ERROR toast with counts & locking processes (never success).
+  rows[1].dispatch('click');
+  rows[2].dispatch('click', { ctrlKey: true });
+  el('btn-batch-trash').click();
+  assert.equal(el('action-dialog').open, true);
+  el('btn-action-confirm').click();
+  const trashReq = env.posted.findLast((m) => m.params?.name === 'trash_entries');
+  reply(env, trashReq.id, {
+    content: [{ type: 'text', text: '已将 1 项移入回收站，另有 1 项失败（可能被 WINWORD.EXE (PID 4321) 占用）' }],
+    structuredContent: {
+      ok: true,
+      count: 1,
+      skipped: 0,
+      failed: [fileB.path],
+      lockingProcesses: [{ name: 'WINWORD.EXE', pid: 4321 }],
+    },
+  });
+  await flush();
+  assert.equal(el('toast').classList.contains('error'), true, 'partial trash failure must display error toast');
+  assert.match(el('toast').textContent, /1 项失败/);
+  assert.match(el('toast').textContent, /WINWORD\.EXE/);
+
+  // Answer the post-trash refresh.
+  const postTrashRefresh = env.posted.findLast((m) => m.params?.name === 'list_directory');
+  reply(env, postTrashRefresh.id, {
+    structuredContent: {
+      mode: 'directory',
+      listing: {
+        currentPath: 'D:\\repo',
+        parentPath: 'D:\\',
+        breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+        entries: [dirItem, fileB],
+        totalCount: 2,
+        truncated: false,
+      },
+    },
+  });
+  await flush();
+
+  // 4) H12 + M2: pasteIntoCurrentDir uses aria-disabled (not disabled), shows 220ms pending toast, and handles busy Ctrl+V.
+  const btnPaste = el('btn-paste');
+  btnPaste.focus();
+  env.emitWindowEvent('keydown', { key: 'v', ctrlKey: true, target: el('list-container'), preventDefault() {} });
+  assert.equal(btnPaste.getAttribute('aria-disabled'), 'true');
+  assert.equal(btnPaste.disabled, false, '#btn-paste must use aria-disabled instead of disabled to preserve focus');
+  const pasteReq = env.posted.findLast((m) => m.params?.name === 'paste_entries');
+  assert.ok(pasteReq);
+
+  const pendingTimer = clock.active().find((t) => t.ms === 220);
+  assert.ok(pendingTimer, 'paste must schedule 220ms pending toast timer');
+  clock.runNext((t) => t.ms === 220);
+  assert.equal(el('toast').textContent, '正在粘贴…');
+
+  // Repeat Ctrl+V while busy must inform user without sending duplicate RPC.
+  const pasteCallsBeforeRepeat = env.posted.filter((m) => m.params?.name === 'paste_entries').length;
+  env.emitWindowEvent('keydown', { key: 'v', ctrlKey: true, target: el('list-container'), preventDefault() {} });
+  assert.equal(env.posted.filter((m) => m.params?.name === 'paste_entries').length, pasteCallsBeforeRepeat);
+  assert.equal(el('toast').textContent, '正在粘贴，请稍候…');
+
+  reply(env, pasteReq.id, { structuredContent: { ok: true, count: 1, mode: 'copy', createdPaths: ['D:\\repo\\new.txt'] } });
+  await flush();
+  const postPasteRefresh = env.posted.findLast((m) => m.params?.name === 'list_directory');
+  reply(env, postPasteRefresh.id, {
+    structuredContent: {
+      mode: 'directory',
+      listing: {
+        currentPath: 'D:\\repo',
+        parentPath: 'D:\\',
+        breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+        entries: [dirItem, fileB, { name: 'new.txt', path: 'D:\\repo\\new.txt', isDirectory: false, exists: true, size: 5, mtimeMs: 300 }],
+        totalCount: 3,
+        truncated: false,
+      },
+    },
+  });
+  await flush();
+  assert.equal(btnPaste.getAttribute('aria-disabled'), null);
+
+  // 5) M2: batch ZIP buttons use aria-disabled="true" while busy (not .disabled).
+  const curRows = el('list-container').querySelectorAll('.file-row');
+  curRows[1].dispatch('click');
+  curRows[2].dispatch('click', { ctrlKey: true });
+  el('btn-batch-zip').click();
+  assert.equal(el('btn-batch-zip').getAttribute('aria-disabled'), 'true');
+  assert.equal(el('btn-batch-zip').disabled, false);
+  assert.equal(el('btn-batch-zip-copy').getAttribute('aria-disabled'), 'true');
+  const zipReq = env.posted.findLast((m) => m.params?.name === 'compress_to_zip');
+  reply(env, zipReq.id, { structuredContent: { ok: true, zipPath: 'D:\\repo\\archive.zip', zipName: 'archive.zip', count: 2 } });
+  await flush();
+  const postZipRefresh = env.posted.findLast((m) => m.params?.name === 'list_directory');
+  reply(env, postZipRefresh.id, {
+    structuredContent: {
+      mode: 'directory',
+      listing: {
+        currentPath: 'D:\\repo',
+        parentPath: 'D:\\',
+        breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+        entries: [dirItem, fileB],
+        totalCount: 2,
+        truncated: false,
+      },
+    },
+  });
+  await flush();
+  assert.equal(el('btn-batch-zip').getAttribute('aria-disabled'), null);
 });

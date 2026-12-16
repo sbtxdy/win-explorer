@@ -734,7 +734,7 @@ export async function readDirectoryEntries(dirPath, options = {}) {
         if (fastRes && fastRes.ok && Array.isArray(fastRes.paths)) {
           searchEngine = typeof fastRes.engine === 'string' && fastRes.engine ? fastRes.engine : 'fast';
           searchTruncated = Boolean(fastRes.truncated);
-          searchTimedOut = Boolean(fastRes.timedOut || fastRes.truncated);
+          searchTimedOut = Boolean(fastRes.timedOut);
           const seenKeys = new Set();
           const candidates = [];
           let droppedHiddenCount = 0;

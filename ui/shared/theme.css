@@ -710,7 +710,7 @@ html[data-host-ready] body {
   }
 
   /* Tactile non-motion press confirmation (theme-aware luminance shift, zero scale) */
-  :where(.mini-btn, .hdr-btn, .ctx-bar-btn, .ctx-item, .status-bar-action):active:not(:disabled) {
+  :where(.mini-btn, .hdr-btn, .ctx-bar-btn, .ctx-item, .status-bar-action):active:not(:disabled):not([aria-disabled="true"]) {
     filter: var(--reduced-press-filter);
   }
 }
@@ -749,7 +749,7 @@ html[data-host-ready] body {
   letter-spacing: var(--ls-caption);
 }
 
-.mini-btn:hover:not(:disabled) {
+.mini-btn:hover:not(:disabled):not([aria-disabled="true"]) {
   color: var(--text-primary);
   background: var(--surface-pill-hover);
 }
@@ -761,7 +761,7 @@ html[data-host-ready] body {
   font-weight: var(--fw-semibold);
 }
 
-.mini-btn.explorer:hover:not(:disabled) {
+.mini-btn.explorer:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--bg-info-hover);
   color: var(--text-info);
 }
@@ -772,7 +772,7 @@ html[data-host-ready] body {
   font-weight: var(--fw-medium);
 }
 
-.mini-btn.preview:hover:not(:disabled) {
+.mini-btn.preview:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--surface-pill-hover);
   color: var(--text-primary);
 }
@@ -782,14 +782,14 @@ html[data-host-ready] body {
   color: var(--text-secondary);
 }
 
-.mini-btn.secondary-action:hover:not(:disabled) {
+.mini-btn.secondary-action:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--surface-pill-hover);
   color: var(--text-primary);
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .mini-btn:active:not(:disabled),
-  .hdr-btn:active:not(:disabled),
+  .mini-btn:active:not(:disabled):not([aria-disabled="true"]),
+  .hdr-btn:active:not(:disabled):not([aria-disabled="true"]),
   .ctx-bar-btn:active {
     transform: scale(0.965);
     transition-duration: var(--motion-dur-press);
@@ -815,7 +815,7 @@ html[data-host-ready] body {
   --icon-style-size: 1.08em;
 }
 
-.hdr-btn:hover:not(:disabled) {
+.hdr-btn:hover:not(:disabled):not([aria-disabled="true"]) {
   color: var(--text-primary);
   background: var(--surface-pill);
 }
@@ -826,7 +826,7 @@ html[data-host-ready] body {
   font-weight: var(--fw-semibold);
 }
 
-.hdr-btn.subtle-fill:hover:not(:disabled) {
+.hdr-btn.subtle-fill:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--bg-info-hover);
   color: var(--text-info);
 }

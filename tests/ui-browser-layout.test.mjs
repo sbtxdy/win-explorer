@@ -100,7 +100,7 @@ test('browser shrinks inline height when moving to a short directory and preserv
   // Scroll down, attach a file via context menu -> sends path statelessly and preserves scrollTop.
   env.elements.get('list-container').scrollTop = 240;
   rows[0].dispatch('contextmenu', { clientX: 10, clientY: 10 });
-  env.elements.get('ctx-menu').querySelectorAll('.ctx-item').find((b) => b.children[0].textContent === '引用到当前对话').click();
+  env.elements.get('ctx-menu').querySelectorAll('.ctx-item').find((b) => b.children[0].textContent === '引用到对话').click();
   const attachReq = env.posted.find((m) => m.method === 'ui/update-model-context');
   assert.ok(attachReq.params.content[0].text.includes('a.txt'));
   reply(env, attachReq.id, {});
@@ -732,17 +732,17 @@ test('browser wide viewport (>=860px) activates split live preview pane with deb
   assert.ok(findInput);
   assert.strictEqual(env.sandbox.document.activeElement, findInput);
 
-  // 4) Shortcut isolation inside #preview-pane: Alt+ArrowUp steps preview item (NOT parent directory); Delete/F2/Enter are skipped.
+  // 4) Shortcut behavior inside #preview-pane: Alt+[ steps preview item, Escape returns focus to list, Alt+ArrowUp goes to parent dir; Delete/F2 are skipped.
   previewPane.focus();
   const listDirCountBefore = env.posted.filter((m) => m.params?.name === 'list_directory').length;
-  env.emitWindowEvent('keydown', { key: 'ArrowUp', altKey: true, target: previewPane });
+  env.emitWindowEvent('keydown', { key: '[', code: 'BracketLeft', altKey: true, target: previewPane });
   assert.equal(
     env.posted.filter((m) => m.params?.name === 'list_directory').length,
     listDirCountBefore,
-    'Alt+ArrowUp inside preview pane must not navigate to parent directory'
+    'Alt+[ inside preview pane must not navigate to parent directory'
   );
   const prevStepReq = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
-  assert.equal(prevStepReq.params.arguments.path, itemA.path, 'Alt+ArrowUp inside preview pane should step to previous item');
+  assert.equal(prevStepReq.params.arguments.path, itemA.path, 'Alt+[ inside preview pane should step to previous item');
   reply(env, prevStepReq.id, {
     structuredContent: {
       ok: true,
@@ -756,7 +756,19 @@ test('browser wide viewport (>=860px) activates split live preview pane with deb
   env.emitWindowEvent('keydown', { key: 'F2', target: previewPane });
   assert.equal(el('list-container').querySelector('.inline-rename-input'), null, 'F2 inside preview pane must not start rename');
 
-  // 5) Splitter pointer drag & keyboard ArrowLeft/ArrowRight update --preview-pane-width and persist previewPaneWidth.
+  // Escape inside #preview-pane returns focus to #list-container (H4).
+  env.emitWindowEvent('keydown', { key: 'Escape', target: previewPane });
+  assert.strictEqual(env.sandbox.document.activeElement, el('list-container'));
+
+  // Alt+ArrowUp inside #preview-pane navigates to parent directory (H5).
+  previewPane.focus();
+  env.emitWindowEvent('keydown', { key: 'ArrowUp', altKey: true, target: previewPane });
+  const parentReq = env.posted.filter((m) => m.params?.name === 'list_directory').at(-1);
+  assert.equal(parentReq.params.arguments.path, 'D:\\', 'Alt+ArrowUp must always navigate to parent directory');
+  reply(env, parentReq.id, { isError: true, content: [{ type: 'text', text: 'cancelled' }] });
+  await flush();
+
+  // 5) Splitter pointer drag & debounced keyboard ArrowLeft/ArrowRight update --preview-pane-width and persist previewPaneWidth.
   splitter.dispatch('pointerdown', { button: 0, pointerId: 1, clientX: 600 });
   splitter.dispatch('pointermove', { pointerId: 1, clientX: 520 });
   assert.equal(appEl.style.getPropertyValue('--preview-pane-width'), '460px');
@@ -766,8 +778,15 @@ test('browser wide viewport (>=860px) activates split live preview pane with deb
   reply(env, widthReq1.id, { structuredContent: { prefs: { previewPaneWidth: 460 } } });
   await flush();
 
+  const prefSavesBeforeKey = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').length;
   splitter.dispatch('keydown', { key: 'ArrowLeft' });
   assert.equal(appEl.style.getPropertyValue('--preview-pane-width'), '480px');
+  assert.equal(
+    env.posted.filter((m) => m.params?.name === 'update_browser_prefs').length,
+    prefSavesBeforeKey,
+    'keyboard splitter resize must debounce pref save by 200ms'
+  );
+  clock.runNext((t) => t.ms === 200);
   const widthReq2 = env.posted.filter((m) => m.params?.name === 'update_browser_prefs').at(-1);
   assert.deepEqual({ ...widthReq2.params.arguments }, { previewPaneWidth: 480 });
   reply(env, widthReq2.id, { structuredContent: { prefs: { previewPaneWidth: 480 } } });
@@ -1018,7 +1037,7 @@ test('browser regressions: null previewPaneWidth fallback, split-pane focus reco
   const target = getTarget('browser');
   const env = createPageSandbox(target, { loadScripts: false });
   const ro = installResizeObserver(env);
-  installManualTimers(env);
+  const clock = installManualTimers(env);
   for (const rel of target.sharedScripts) env.loadScript(rel);
   env.loadScriptsTogether(target.pageScripts);
 
@@ -1062,7 +1081,7 @@ test('browser regressions: null previewPaneWidth fallback, split-pane focus reco
   // 2) Focus inside #preview-pane (#btn-ql-next) that becomes disabled at boundary must recover to #preview-pane.
   const rows = el('list-container').querySelectorAll('.file-row');
   rows[0].dispatch('click');
-  env.emitWindowEvent('keydown', { key: ' ', target: el('list-container') });
+  clock.runNext((t) => t.ms === 120);
   const reqA = env.posted.filter((m) => m.params?.name === 'preview_file_content').at(-1);
   reply(env, reqA.id, {
     structuredContent: {
@@ -1101,6 +1120,15 @@ test('browser regressions: null previewPaneWidth fallback, split-pane focus reco
     previewPane,
     'focus lost inside split #preview-pane must recover to #preview-pane'
   );
+
+  // 4) H4: Space in wide split mode opens full-size modal Quick Look instead of trapping focus in #preview-pane; closing returns surface to split pane.
+  el('list-container').focus();
+  env.emitWindowEvent('keydown', { key: ' ', target: el('list-container') });
+  assert.equal(el('quick-look-dialog').open, true, 'Space in wide split mode must open modal Quick Look');
+  assert.strictEqual(el('ql-surface').parentElement, el('quick-look-dialog'));
+  el('btn-ql-close').click();
+  assert.equal(el('quick-look-dialog').open, false);
+  assert.strictEqual(el('ql-surface').parentElement, previewPane, 'closing modal in split mode must restore surface to #preview-pane');
 });
 
 test('Batch 3 UX tail: >800 listing load-more pagination appends deduped entries, preserves scroll/selection, and drops stale pages', async () => {
@@ -1149,6 +1177,7 @@ test('Batch 3 UX tail: >800 listing load-more pagination appends deduped entries
 
   // Duplicate clicks while in flight issue only ONE list_directory request with offset=3, limit=800.
   const listCountBefore = env.posted.filter((m) => m.params?.name === 'list_directory').length;
+  moreBtn.focus();
   moreBtn.click();
   moreBtn.click();
   const loadMoreReqs = env.posted.filter((m) => m.params?.name === 'list_directory').slice(listCountBefore);
@@ -1156,7 +1185,8 @@ test('Batch 3 UX tail: >800 listing load-more pagination appends deduped entries
   assert.equal(loadMoreReqs[0].params.arguments.path, 'D:\\huge');
   assert.equal(loadMoreReqs[0].params.arguments.offset, 3);
   assert.equal(loadMoreReqs[0].params.arguments.limit, 800);
-  assert.equal(moreBtn.disabled, true);
+  assert.equal(moreBtn.getAttribute('aria-disabled'), 'true');
+  assert.equal(moreBtn.disabled, false);
 
   reply(env, loadMoreReqs[0].id, {
     structuredContent: {
@@ -1178,6 +1208,11 @@ test('Batch 3 UX tail: >800 listing load-more pagination appends deduped entries
   const rowsAfter = listEl.querySelectorAll('.file-row');
   assert.equal(rowsAfter.length, 5, 'load-more must append deduped entries');
   assert.equal(listEl.querySelector('.list-load-more-btn'), null, 'footer button must disappear once hasMore is false');
+  assert.equal(
+    rowsAfter[3].contains(env.sandbox.document.activeElement) || env.sandbox.document.activeElement === listEl,
+    true,
+    'removing focused load-more must move focus to first newly appended row or list container'
+  );
   assert.equal(listEl.scrollTop, 180, 'scrollTop must be preserved on load-more append');
   assert.equal(listEl.querySelector('.file-row.selected')?.dataset.path, 'D:\\huge\\item-2.txt');
   assert.equal(el('count-text').textContent, '5 项');
@@ -1319,7 +1354,7 @@ test('browser Quick Look modal->split migration keeps 读取下一段 working fo
   const target = getTarget('browser');
   const env = createPageSandbox(target, { loadScripts: false });
   const ro = installResizeObserver(env);
-  installManualTimers(env);
+  const clock = installManualTimers(env);
   for (const rel of target.sharedScripts) env.loadScript(rel);
   env.loadScriptsTogether(target.pageScripts);
 
@@ -1462,4 +1497,87 @@ test('browser Quick Look modal->split migration keeps 读取下一段 working fo
 
   assert.ok(el('ql-body').querySelector('.ql-html-source').textContent.includes('<div>PART_B</div>'));
   assert.equal(htmlNextBtn.style.display, 'none');
+});
+
+test('browser UX Step 1 layout: inline preview opens modal Quick Look (H6), artifacts empty state actions & empty split-pane collapse (M5), splitter max cap (M3)', async () => {
+  const target = getTarget('browser');
+  const env = createPageSandbox(target, { loadScripts: false });
+  const ro = installResizeObserver(env);
+  const clock = installManualTimers(env);
+  for (const rel of target.sharedScripts) env.loadScript(rel);
+  env.loadScriptsTogether(target.pageScripts);
+
+  const el = (id) => env.elements.get(id);
+  const appEl = el('app');
+  appEl.clientWidth = 900;
+  answerInitialize(env, { updateModelContext: {}, message: {} });
+  await flush();
+
+  const fileA = {
+    name: 'notes.txt',
+    path: 'D:\\repo\\notes.txt',
+    fileUri: 'file:///D:/repo/notes.txt',
+    isDirectory: false,
+    exists: true,
+    size: 40,
+    mtimeMs: 100,
+    ext: '.txt',
+  };
+  emitToolResult(env, {
+    mode: 'directory',
+    listing: {
+      currentPath: 'D:\\repo',
+      parentPath: 'D:\\',
+      breadcrumbs: [{ name: 'D:\\', path: 'D:\\' }, { name: 'repo', path: 'D:\\repo' }],
+      entries: [fileA],
+      totalCount: 1,
+      truncated: false,
+    },
+    roots: [{ label: 'D:', path: 'D:\\', category: 'drive' }],
+    prefs: { previewPaneOpen: true, previewPaneWidth: 600 },
+  });
+  ro.trigger(appEl);
+  await flush();
+
+  // 1) H6: inline preview button routes to built-in modal Quick Look (not toggle-aux-pane), and labels align.
+  assert.equal(el('btn-toggle-preview-pane').getAttribute('title'), '切换右侧预览窗格');
+  assert.equal(el('btn-ql-aux').textContent.trim(), '侧栏打开');
+  const previewBtn = el('list-container').querySelector('.mini-btn.preview');
+  assert.ok(previewBtn, 'row must render inline preview button');
+  assert.equal(previewBtn.textContent.trim(), '预览');
+  previewBtn.click();
+  assert.equal(el('quick-look-dialog').open, true, 'inline preview button must open modal Quick Look');
+  assert.equal(env.posted.some((m) => m.method === 'ui/open-link'), false);
+  el('btn-ql-close').click();
+
+  // 2) M3: keyboard splitter resize caps at containerWidth - 280 (900 - 280 = 620).
+  el('preview-splitter').dispatch('keydown', { key: 'ArrowLeft' });
+  assert.equal(appEl.style.getPropertyValue('--preview-pane-width'), '620px');
+  el('preview-splitter').dispatch('keydown', { key: 'ArrowLeft' });
+  assert.equal(appEl.style.getPropertyValue('--preview-pane-width'), '620px', 'splitter width must clamp at container - 280');
+  clock.runNext((t) => t.ms === 200);
+  const capPrefReq = env.posted.findLast((m) => m.params?.name === 'update_browser_prefs');
+  assert.equal(capPrefReq.params.arguments.previewPaneWidth, 620);
+  reply(env, capPrefReq.id, { structuredContent: { prefs: { previewPaneWidth: 620 } } });
+  await flush();
+
+  // 3) M5: empty Artifacts list renders 刷新 + 切回目录浏览 buttons AND collapses empty right split preview pane.
+  el('tab-artifacts').click();
+  const artReq = env.posted.findLast((m) => m.params?.name === 'get_recent_artifacts');
+  reply(env, artReq.id, {
+    structuredContent: {
+      mode: 'artifacts',
+      artifacts: { items: [], conversations: [] },
+    },
+  });
+  await flush();
+
+  assert.equal(el('preview-pane').style.display, 'none', 'empty list with no selection must collapse empty right split pane');
+  const emptyBtns = Array.from(el('list-container').querySelectorAll('.empty-actions button')).map((b) => b.textContent);
+  assert.deepEqual(emptyBtns, ['刷新', '切回目录浏览']);
+
+  // Clicking 切回目录浏览 switches back to directory tab.
+  el('list-container').querySelectorAll('.empty-actions button')[1].click();
+  const dirBackReq = env.posted.findLast((m) => m.params?.name === 'list_directory');
+  assert.ok(dirBackReq);
 });

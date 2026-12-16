@@ -1,5 +1,4 @@
 let filterIndicatorEl = null;
-let elBtnRevealSelected = null;
 let elBtnInlineLbCopyImg = null;
 
 function getInlineParentDirKey(item) {
@@ -38,23 +37,7 @@ function getSameDirRevealableItems(items) {
 }
 
 function ensureInlineRevealSelectedBtn() {
-  if (elBtnRevealSelected) return elBtnRevealSelected;
-  const headerActions = elBtnCopyFiles?.parentElement || elCard?.querySelector?.('.header-actions');
-  if (!headerActions) return null;
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'hdr-btn btn-reveal-selected';
-  btn.dataset.iconStart = 'locate';
-  btn.style.display = 'none';
-  btn.title = '在资源管理器中同时定位已选同目录项目';
-  setScopedButtonLabel(btn, '定位', '');
-  if (elBtnCopyFiles && elBtnCopyFiles.parentElement === headerActions) {
-    headerActions.insertBefore(btn, elBtnCopyFiles);
-  } else {
-    headerActions.appendChild(btn);
-  }
-  elBtnRevealSelected = btn;
-  return btn;
+  return elBtnRevealSelected;
 }
 
 function ensureInlineLbCopyImageBtn() {
@@ -66,8 +49,8 @@ function ensureInlineLbCopyImageBtn() {
   btn.className = 'hdr-btn inline-lb-copy-img-btn';
   btn.dataset.iconStart = 'copy';
   btn.textContent = '复制图片';
-  btn.title = '复制图片像素到剪贴板';
-  btn.setAttribute('aria-label', '复制图片像素到剪贴板');
+  btn.title = '复制图片到剪贴板';
+  btn.setAttribute('aria-label', '复制图片到剪贴板');
   if (elBtnInlineLbCopy && elBtnInlineLbCopy.parentElement === actionsWrap) {
     actionsWrap.insertBefore(btn, elBtnInlineLbCopy);
   } else {
@@ -117,9 +100,9 @@ function openInlineItemContextMenu({ item, rowEl, clientX, clientY, options }) {
 
   const exists = item && item.exists !== false;
   const broken = Boolean(item && item.isBrokenLink);
-  if (exists && !broken && isCopyablePixelImage(item) && !entries.some((e) => e && e.label === '复制图片像素')) {
+  if (exists && !broken && isCopyablePixelImage(item) && !entries.some((e) => e && e.label === '复制图片')) {
     const copyImgEntry = {
-      label: '复制图片像素',
+      label: '复制图片',
       icon: 'image',
       action: () => actions.copyImagePixels(item, rowEl),
     };
@@ -133,6 +116,7 @@ function openInlineItemContextMenu({ item, rowEl, clientX, clientY, options }) {
     }
   }
 
+  closeMoreMenu({ restoreFocus: false, immediate: true });
   ctxMenu.open(clientX, clientY, window.WinExplorerItemUi.compactMenuSeparators(entries), options);
 }
 
@@ -161,6 +145,9 @@ function syncFilterIndicator(opts = {}) {
 
 function renderStatusFilters(showFilter) {
   const wasVisible = elStatusFilters.classList.contains('visible');
+  const focusInsideFilters = Boolean(
+    document.activeElement && elStatusFilters.contains(document.activeElement)
+  );
   const { counts, visible: hasFilterableStatuses } = showFilter
     ? getStatusFilterStats()
     : { counts: new Map(), visible: false };
@@ -176,6 +163,9 @@ function renderStatusFilters(showFilter) {
     const indicator = elStatusFilters.querySelector('.filter-indicator');
     for (const child of Array.from(elStatusFilters.children)) {
       if (child !== indicator) child.remove();
+    }
+    if (focusInsideFilters && isFocusLost()) {
+      focusIfAvailable(elFilterInput) || focusIfAvailable(elList) || focusIfAvailable(elBtnRefresh);
     }
     return;
   }
@@ -301,9 +291,10 @@ function renderCollapseBar(hasOverflow, totalAll, limit) {
   const hiddenConflicts = state.collapsed
     ? state.items.slice(limit).filter((it) => it?.status?.key === 'conflict').length
     : 0;
-  const conflictPart = hiddenConflicts > 0 ? `含 ${hiddenConflicts} 处冲突 · ` : '';
   label.textContent = state.collapsed
-    ? `展开其余 ${hiddenCount} ${unit}（${conflictPart}共 ${totalAll} ${totalUnit}）`
+    ? (hiddenConflicts > 0
+        ? `展开其余 ${hiddenCount} ${unit}（含 ${hiddenConflicts} 处冲突）`
+        : `展开其余 ${hiddenCount} ${unit}`)
     : `收起列表（仅显示前 ${limit} ${totalUnit}）`;
 }
 
@@ -327,12 +318,12 @@ function createInlineRow(item, { grouped = false } = {}) {
   const mtimeFull = exists && item.mtimeMs ? `\n修改时间：${formatFullTime(item.mtimeMs)}` : '';
   const sizeLine = !item.isDirectory && exists && !broken ? ` · ${formatSize(item.size)}` : '';
   row.title = !exists
-    ? (canOpenParent ? `${formatItemRef(item)}\n文件不存在 · 双击打开上级目录` : `${formatItemRef(item)}\n文件不存在`)
+    ? `${formatItemRef(item)}\n文件不存在`
     : broken
-      ? `${formatItemRef(item)}${mtimeFull}\n失效符号链接 · 双击在资源管理器定位 · 右键更多操作`
+      ? `${formatItemRef(item)}${mtimeFull}\n失效符号链接`
       : item.isDirectory
-        ? `${formatItemRef(item)}${mtimeFull}\n双击打开目录 · 右键更多操作`
-        : `${formatItemRef(item)}${sizeLine}${mtimeFull}\n双击在资源管理器定位 · 右键更多操作`;
+        ? `${formatItemRef(item)}${mtimeFull}`
+        : `${formatItemRef(item)}${sizeLine}${mtimeFull}`;
 
   const check = document.createElement('input');
   check.type = 'checkbox';
@@ -375,10 +366,10 @@ function createInlineRow(item, { grouped = false } = {}) {
     thumbImg.className = 'row-thumb-img';
     thumbImg.alt = '';
     thumbImg.loading = 'lazy';
-    const normKey = normalizeUiPath(item.path);
+    const thumbKey = inlineThumbCacheKey(item);
     thumbImg.dataset.thumbPath = item.path;
-    thumbImg.dataset.thumbKey = normKey;
-    const cachedUrl = inlineThumbCache.get(normKey);
+    thumbImg.dataset.thumbKey = thumbKey;
+    const cachedUrl = thumbKey ? inlineThumbCache.get(thumbKey) : '';
     if (cachedUrl) {
       thumbImg.src = cachedUrl;
       thumbImg.classList.add('is-loaded');
@@ -389,7 +380,7 @@ function createInlineRow(item, { grouped = false } = {}) {
     thumbBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       ctxMenu.close();
-      openInlineImageLightbox(item);
+      openInlineImageLightbox(item, thumbBtn);
     });
     thumbBtn.addEventListener('dblclick', (e) => e.stopPropagation());
     row.appendChild(thumbBtn);
@@ -428,7 +419,7 @@ function createInlineRow(item, { grouped = false } = {}) {
       const diffOpen = state.diffs.has(diffKey(item));
       stat.className = 'diffstat is-clickable';
       stat.setAttribute('aria-expanded', diffOpen ? 'true' : 'false');
-      stat.setAttribute('aria-label', `${diffOpen ? '收起' : '查看'} ${item.name} 的 git 差异`);
+      stat.setAttribute('aria-label', `${diffOpen ? '收起' : '查看'} ${item.name} 的 Git 差异`);
       stat.addEventListener('click', (e) => {
         e.stopPropagation();
         ctxMenu.close();
@@ -442,7 +433,7 @@ function createInlineRow(item, { grouped = false } = {}) {
     }
     if (git.binary) {
       stat.textContent = '二进制';
-      stat.title = clickableDiff ? 'git：二进制文件有改动（点击展开或收起差异）' : 'git：二进制文件有改动';
+      stat.title = clickableDiff ? 'Git：二进制文件有改动（点击展开或收起差异）' : 'Git：二进制文件有改动';
     } else {
       for (const [cls, text] of [['add', git.added ? `+${git.added}` : ''], ['del', git.deleted ? `−${git.deleted}` : '']]) {
         if (!text) continue;
@@ -452,8 +443,8 @@ function createInlineRow(item, { grouped = false } = {}) {
         stat.appendChild(part);
       }
       stat.title = clickableDiff
-        ? `git：新增 ${git.added || 0} 行，删除 ${git.deleted || 0} 行（点击展开或收起差异）`
-        : `git：新增 ${git.added || 0} 行，删除 ${git.deleted || 0} 行`;
+        ? `Git：新增 ${git.added || 0} 行，删除 ${git.deleted || 0} 行（点击展开或收起差异）`
+        : `Git：新增 ${git.added || 0} 行，删除 ${git.deleted || 0} 行`;
     }
     nameLine.appendChild(stat);
   }
@@ -773,7 +764,7 @@ function createDiffPanel(item, entry) {
   panel.className = state.diffWrap ? 'diff-panel is-wrap' : 'diff-panel';
   panel.dataset.diffFor = panelKey;
   panel.setAttribute('role', 'region');
-  panel.setAttribute('aria-label', `${item.name} 的 git 差异`);
+  panel.setAttribute('aria-label', `${item.name} 的 Git 差异`);
   if (entry.status === 'loading') {
     appendDiffNote(panel, '正在读取差异…');
     syncDiffPanelState(panel, entry);
@@ -801,7 +792,7 @@ function createDiffPanel(item, entry) {
   panel.dataset.diffDataToken = String(entry.dataToken ?? entry.token ?? '');
   const sections = entry.data?.sections || [];
   if (!sections.length) {
-    appendDiffNote(panel, '当前没有 git 改动');
+    appendDiffNote(panel, '当前没有 Git 改动');
     syncDiffPanelState(panel, entry);
     return panel;
   }
@@ -861,8 +852,8 @@ function createDiffPanel(item, entry) {
         attachDiffBtn.className = 'mini-btn diff-attach-btn';
         attachDiffBtn.dataset.iconStart = 'quote';
         attachDiffBtn.textContent = '引用差异';
-        attachDiffBtn.title = '将此文件的 git 差异引用到下一条消息';
-        attachDiffBtn.setAttribute('aria-label', `引用 ${item.name} 的 git 差异到对话`);
+        attachDiffBtn.title = '将此文件的 Git 差异引用到下一条消息';
+        attachDiffBtn.setAttribute('aria-label', `引用 ${item.name} 的 Git 差异到对话`);
         attachDiffBtn.addEventListener('click', () => {
           const currentItem = state.items.find((it) => diffKey(it) === panelKey) || item;
           actions.attachDiffToContext(currentItem, null, '文件卡片');
@@ -887,11 +878,25 @@ function createDiffPanel(item, entry) {
       return;
     }
     if (!section.hunks.length) {
-      appendDiffNote(panel, section.truncated ? '差异过长，已省略' : '没有文本差异（可能仅重命名或权限变更）');
+      const isEmptyUntracked =
+        !section.truncated &&
+        (item?.git?.stage === 'untracked' ||
+          item?.status?.key === 'untracked' ||
+          section.label === '未跟踪的新文件') &&
+        (item?.size === 0 || item?.size == null);
+      appendDiffNote(
+        panel,
+        section.truncated
+          ? '差异过长，已省略'
+          : isEmptyUntracked
+            ? '当前为空文件，尚无文本内容'
+            : '没有文本差异（可能仅重命名或权限变更）'
+      );
       return;
     }
     const body = document.createElement('div');
     body.className = 'diff-body';
+    body.tabIndex = -1;
     const content = document.createElement('div');
     content.className = 'diff-content';
     for (const hunk of section.hunks) {
@@ -1095,20 +1100,25 @@ function syncGitBaseSelect() {
   const show = state.sourceMode === 'git' && Boolean(state.git);
   elGitBaseSelect.style.display = show ? 'inline-block' : 'none';
   if (!show) return;
-  const currentBase = state.git?.base || state.gitBase || '';
-  const options = [{ value: '', label: '工作区 (HEAD)' }];
+  const currentBase = state.gitBaseSwitching && pendingGitBase !== null
+    ? pendingGitBase
+    : (state.git?.base || state.gitBase || '');
+  const options = [{ value: '', label: '工作区 (HEAD)', disabled: false }];
   const seen = new Set(['']);
   for (const c of state.gitCommits || []) {
     const id = c && (c.shortHash || c.hash);
     if (!id || seen.has(id)) continue;
     seen.add(id);
     const subj = c.subject && c.subject.length > 26 ? `${c.subject.slice(0, 25)}…` : (c.subject || '');
-    options.push({ value: id, label: subj ? `${id} · ${subj}` : id });
+    options.push({ value: id, label: subj ? `${id} · ${subj}` : id, disabled: false });
   }
   if (currentBase && !seen.has(currentBase)) {
-    options.splice(1, 0, { value: currentBase, label: `对比 ${currentBase}` });
+    options.splice(1, 0, { value: currentBase, label: `对比 ${currentBase}`, disabled: false });
   }
-  const sig = options.map((o) => `${o.value}=${o.label}`).join('\u0001');
+  if (state.gitCommitsError && (!state.gitCommits || state.gitCommits.length === 0)) {
+    options.push({ value: '__git_commits_error__', label: '未能读取最近提交', disabled: true });
+  }
+  const sig = options.map((o) => `${o.value}=${o.label}=${o.disabled ? 1 : 0}`).join('\u0001');
   if (elGitBaseSelect.dataset.optSig !== sig) {
     elGitBaseSelect.dataset.optSig = sig;
     const frag = document.createDocumentFragment();
@@ -1116,12 +1126,16 @@ function syncGitBaseSelect() {
       const o = document.createElement('option');
       o.value = opt.value;
       o.textContent = opt.label;
+      if (opt.disabled) o.disabled = true;
       frag.appendChild(o);
     }
     elGitBaseSelect.replaceChildren(frag);
   }
   elGitBaseSelect.value = currentBase;
-  elGitBaseSelect.disabled = Boolean(state.stagingBusy);
+  elGitBaseSelect.disabled = Boolean(state.stagingBusy || state.gitBaseSwitching);
+  elGitBaseSelect.title = state.gitCommitsError && (!state.gitCommits || state.gitCommits.length === 0)
+    ? '切换 Git 对比基准（未能读取最近提交，重新打开可重试）'
+    : '切换 Git 对比基准（工作区或最近 10 条提交）';
 }
 
 function syncSelectAllCheckbox(viewState) {
@@ -1369,14 +1383,11 @@ function syncInlineHeaderAndCounts(viewState) {
   const revealSelectedBtn = ensureInlineRevealSelectedBtn();
   const checkedVisibilityChanged = (checkedCount > 0) !== (lastCheckedCount > 0);
   const hdrFlipBtns = [
+    elBtnStageSelected,
+    elBtnUnstageSelected,
     elBtnAttachAll,
-    elBtnChatSelected,
-    revealSelectedBtn,
-    elBtnCopyFiles,
-    elBtnCopyAll,
     elBtnToggleAllDiffs,
-    elBtnGroupDir,
-    elBtnDir,
+    elBtnMoreActions,
     elBtnRefresh,
   ].filter(Boolean);
   const prevHdrRects = checkedVisibilityChanged && window.WinExplorerMotion
@@ -1384,37 +1395,46 @@ function syncInlineHeaderAndCounts(viewState) {
     : null;
   lastCheckedCount = checkedCount;
 
-  const isSingleUnchecked = totalAll === 1 && checkedCount === 0 && !isFiltered;
   const existingUniqueCount = dedupeItemPaths(existingScope).length;
   const sameDirRevealItems = checkedCount >= 2 ? getSameDirRevealableItems(checkedItems) : [];
   elBtnClearCheck.style.display = checkedCount > 0 ? 'inline-flex' : 'none';
   if (elBtnStageSelected) {
     const stageableCount = checkedCount > 0 ? checkedItems.filter(canStageItem).length : 0;
     elBtnStageSelected.style.display = stageableCount > 0 ? 'inline-flex' : 'none';
-    setScopedButtonLabel(elBtnStageSelected, '暂存', stageableCount > 0 ? `（${stageableCount}）` : '');
+    setScopedButtonLabel(elBtnStageSelected, stageableCount > 0 ? `暂存 (${stageableCount})` : '暂存');
   }
   if (elBtnUnstageSelected) {
     const unstageableCount = checkedCount > 0 ? checkedItems.filter(canUnstageItem).length : 0;
     elBtnUnstageSelected.style.display = unstageableCount > 0 ? 'inline-flex' : 'none';
-    setScopedButtonLabel(elBtnUnstageSelected, '取消暂存', unstageableCount > 0 ? `（${unstageableCount}）` : '');
+    setScopedButtonLabel(elBtnUnstageSelected, unstageableCount > 0 ? `取消暂存 (${unstageableCount})` : '取消暂存');
   }
-  setScopedButtonLabel(elBtnAttachAll, '引用', checkedCount > 0 ? `（已选 ${checkedCount}）` : (isSingleUnchecked ? '' : `（${scopeLabel}）`));
+  setScopedButtonLabel(
+    elBtnAttachAll,
+    checkedCount > 0 ? `引用到对话 (${checkedCount})` : (isFiltered ? '引用到对话 (筛选)' : '引用到对话')
+  );
   elBtnAttachAll.classList.toggle('subtle-fill', checkedCount > 0);
   elBtnAttachAll.style.display = Boolean(caps && caps.updateModelContext) && actionScope.length > 0 ? 'inline-flex' : 'none';
   if (elBtnChatSelected) {
-    elBtnChatSelected.style.display = Boolean(caps && caps.message) && checkedCount >= 2 ? 'inline-flex' : 'none';
+    elBtnChatSelected.style.display =
+      Boolean(caps && caps.message) && checkedCount >= 2 && existingUniqueCount >= 2 ? 'inline-flex' : 'none';
   }
   if (revealSelectedBtn) {
     const showBatchReveal = sameDirRevealItems.length >= 2;
-    setScopedButtonLabel(revealSelectedBtn, '定位', showBatchReveal ? `（已选 ${sameDirRevealItems.length}）` : '');
+    setScopedButtonLabel(revealSelectedBtn, showBatchReveal ? `定位 (${sameDirRevealItems.length})` : '定位');
     revealSelectedBtn.style.display = showBatchReveal ? 'inline-flex' : 'none';
     revealSelectedBtn.title = showBatchReveal
       ? `在资源管理器中同时定位并选中这 ${sameDirRevealItems.length} 项`
       : '在资源管理器中同时定位已选同目录项目';
   }
-  setScopedButtonLabel(elBtnCopyFiles, '复制文件', checkedCount > 0 ? `（已选 ${existingUniqueCount}）` : (isSingleUnchecked ? '' : `（${scopeLabel}）`));
+  setScopedButtonLabel(
+    elBtnCopyFiles,
+    checkedCount > 0 ? `复制文件 (${existingUniqueCount})` : (isFiltered ? '复制文件 (筛选)' : '复制文件')
+  );
   elBtnCopyFiles.style.display = existingUniqueCount > 0 ? 'inline-flex' : 'none';
-  setScopedButtonLabel(elBtnCopyAll, '复制路径', checkedCount > 0 ? `（已选 ${checkedCount}）` : (isSingleUnchecked ? '' : `（${scopeLabel}）`));
+  setScopedButtonLabel(
+    elBtnCopyAll,
+    checkedCount > 0 ? `复制路径 (${checkedCount})` : (isFiltered ? '复制路径 (筛选)' : '复制路径')
+  );
   elBtnCopyAll.style.display = actionScope.length > 0 ? 'inline-flex' : 'none';
   if (elBtnToggleAllDiffs) {
     const diffableCount = viewState.renderedItems.filter((it) => canShowDiff(it)).length;
@@ -1424,24 +1444,25 @@ function syncInlineHeaderAndCounts(viewState) {
     elBtnToggleAllDiffs.classList.toggle('is-open', anyOpenDiff);
     setScopedButtonLabel(elBtnToggleAllDiffs, anyOpenDiff ? '收起差异' : '展开差异');
     elBtnToggleAllDiffs.title = anyOpenDiff
-      ? '收起全部已展开的 git 差异'
-      : '展开当前列表中的 git 差异（最多 10 个）';
+      ? '收起全部已展开的 Git 差异'
+      : '展开当前列表中的 Git 差异（最多 10 个）';
   }
   elBtnGroupDir.style.display = hasMultipleDirs ? 'inline-flex' : 'none';
   elBtnGroupDir.setAttribute('aria-pressed', String(grouped));
   elBtnGroupDir.title = grouped ? '当前为按目录分组视图（点击切换为平铺列表，快捷键 G）' : '按目录分组折叠展示文件 (G)';
   elBtnRefresh.style.display = totalAll || canRescanDir || canRescanArtifacts || canRescanGit ? 'inline-flex' : 'none';
   elBtnRefresh.title = canRescanGit
-    ? '重新读取 git 改动列表与行数统计'
+    ? '重新读取 Git 改动列表与行数统计'
     : canRescanDir
     ? '重新扫描当前目录的最新文件列表、大小和修改时间'
     : canRescanArtifacts
       ? '重新扫描最近 Antigravity 产出文件列表、大小和修改时间'
-      : '重新检查文件是否存在、大小、修改时间和 git 状态';
+      : '重新检查文件是否存在、大小、修改时间和 Git 状态';
+  const showSourceDirBar = Boolean(elSourceDirBar && state.sourceDir);
   elBtnDir.title = state.sourceDir || '';
-  elBtnDir.style.display = state.sourceDir ? 'inline-flex' : 'none';
+  elBtnDir.style.display = state.sourceDir && !showSourceDirBar ? 'inline-flex' : 'none';
   if (elSourceDirBar) {
-    if (state.sourceDir) {
+    if (showSourceDirBar) {
       let textSpan = elSourceDirBar.querySelector('.source-dir-text');
       if (!textSpan) {
         textSpan = document.createElement('span');
@@ -1455,6 +1476,19 @@ function syncInlineHeaderAndCounts(viewState) {
     } else {
       elSourceDirBar.style.display = 'none';
       elSourceDirBar.title = '';
+    }
+  }
+  if (elBtnMoreActions) {
+    const moreItemsCount = getVisibleMoreMenuItems().length;
+    const wasMoreFocused =
+      document.activeElement === elBtnMoreActions ||
+      Boolean(elMoreMenu && document.activeElement && elMoreMenu.contains(document.activeElement));
+    elBtnMoreActions.style.display = moreItemsCount > 0 ? 'inline-flex' : 'none';
+    if (moreItemsCount === 0) {
+      closeMoreMenu({ restoreFocus: false, immediate: true });
+      if (wasMoreFocused && isFocusLost()) {
+        focusIfAvailable(elBtnRefresh) || focusIfAvailable(elList);
+      }
     }
   }
   if (prevHdrRects && window.WinExplorerMotion) {
@@ -1503,11 +1537,12 @@ function syncInlineCheckedUi() {
     syncDirGroupCheckboxes(viewState.dirGroups);
   }
   const hasChecked = viewState.visibleCheckedItems.length > 0;
-  syncInlineRowActionTabIndex(hasChecked);
+  elList.classList.toggle('has-checked', hasChecked);
+  syncInlineRowActionTabIndex();
   if (focusedActionRow) {
     const stillVisible =
       !hasChecked &&
-      (typeof activeEl.checkVisibility !== 'function' || activeEl.checkVisibility());
+      (typeof activeEl.checkVisibility !== 'function' || activeEl.checkVisibility({ visibilityProperty: true }));
     if (!stillVisible) {
       const checkEl = focusedActionRow.querySelector('.row-check');
       focusIfAvailable(checkEl) || focusIfAvailable(elList);
@@ -1518,6 +1553,7 @@ function syncInlineCheckedUi() {
 
 function render() {
   ctxMenu.close();
+  closeMoreMenu({ restoreFocus: false, immediate: true });
   const prevScrollTop = typeof elList.scrollTop === 'number' ? elList.scrollTop : 0;
   const activeBeforeRender = document.activeElement;
   const focusedGroupControl =
@@ -1537,8 +1573,14 @@ function render() {
     if (!key) return null;
     if (activeBeforeRender.closest('.diff-wrap-btn')) return { kind: 'diff-btn', key, role: 'wrap' };
     if (activeBeforeRender.closest('.diff-copy-btn')) return { kind: 'diff-btn', key, role: 'copy' };
+    if (activeBeforeRender.closest('.diff-attach-btn')) return { kind: 'diff-btn', key, role: 'attach' };
     if (activeBeforeRender.closest('.diff-close-btn')) return { kind: 'diff-btn', key, role: 'close' };
     if (activeBeforeRender.closest('.diff-retry-btn')) return { kind: 'diff-btn', key, role: 'retry' };
+    const hunkBtn = activeBeforeRender.closest('.diff-hunk-copy');
+    if (hunkBtn) {
+      const allHunkBtns = Array.from(panel.querySelectorAll('.diff-hunk-copy'));
+      return { kind: 'diff-btn', key, role: 'hunk-copy', hunkIdx: Math.max(0, allHunkBtns.indexOf(hunkBtn)) };
+    }
     return null;
   })();
   const diffScrollPositions = new Map();
@@ -1624,7 +1666,7 @@ function render() {
   elFilterBar.style.display = showFilter ? 'flex' : 'none';
   elFilterBar.classList.toggle('visible', showFilter);
   if (!showFilter && focusInFilterBar) {
-    focusIfAvailable(elBtnRefresh) || focusIfAvailable(elBtnCopyAll);
+    focusIfAvailable(elBtnRefresh) || focusIfAvailable(elBtnMoreActions) || focusIfAvailable(elList);
   }
 
   renderStatusFilters(showStatusFilter);
@@ -1648,13 +1690,33 @@ function render() {
   pendingCollapseFlipRects = null;
 
   if (totalAll === 0) {
+    elList.classList.remove('has-checked');
     renderCollapseBar(false, 0, limit);
     const emptyIcon = state.sourceMode === 'git' ? 'check' : 'folder';
     const emptyActions = [];
+    const handleEmptyRescan = async (e) => {
+      const btn = e && e.currentTarget;
+      const idleLabel = canRescanGit ? '重新检查' : '重新扫描';
+      if (btn) {
+        btn.disabled = true;
+        btn.setAttribute('aria-disabled', 'true');
+        btn.textContent = canRescanGit ? '正在检查…' : '正在扫描…';
+      }
+      try {
+        await refreshFiles();
+      } finally {
+        if (btn && btn.isConnected) {
+          btn.disabled = false;
+          btn.removeAttribute('aria-disabled');
+          btn.textContent = idleLabel;
+        }
+        if (isFocusLost()) focusIfAvailable(elList);
+      }
+    };
     if (canRescanGit) {
-      emptyActions.push({ label: '重新检查', className: 'mini-btn', onClick: refreshFiles });
+      emptyActions.push({ label: '重新检查', className: 'mini-btn', onClick: handleEmptyRescan });
     } else if (canRescanDir || canRescanArtifacts) {
-      emptyActions.push({ label: '重新扫描', className: 'mini-btn', onClick: refreshFiles });
+      emptyActions.push({ label: '重新扫描', className: 'mini-btn', onClick: handleEmptyRescan });
     }
     if (state.sourceDir) {
       emptyActions.push({
@@ -1665,7 +1727,7 @@ function render() {
     }
     setEmptyMessage(
       elList,
-      state.sourceMode === 'git' ? '没有 git 改动' : '暂无文件',
+      state.sourceMode === 'git' ? '没有 Git 改动' : '暂无文件',
       'empty',
       emptyActions.length ? emptyActions : null,
       { icon: emptyIcon }
@@ -1676,6 +1738,7 @@ function render() {
   }
 
   if (filtered.length === 0) {
+    elList.classList.toggle('has-checked', checkedCount > 0);
     renderCollapseBar(hasOverflow, totalAll, limit);
     setEmptyMessage(elList, '没有匹配当前筛选条件的文件', 'empty', [
       {
@@ -1742,6 +1805,7 @@ function render() {
   };
 
   elList.classList.toggle('is-grouped', grouped);
+  elList.classList.toggle('has-checked', checkedCount > 0);
   if (grouped) {
     for (const group of dirGroups) {
       const section = createDirGroupSection(group, {
@@ -1754,7 +1818,7 @@ function render() {
   }
   elList.replaceChildren(frag);
   observeInlineImageThumbs();
-  syncInlineRowActionTabIndex(checkedCount > 0);
+  syncInlineRowActionTabIndex();
   elList.scrollTop = prevScrollTop;
 
   if (diffScrollPositions.size > 0) {
@@ -1835,15 +1899,25 @@ function render() {
     const targetPanel = Array.from(elList.querySelectorAll('.diff-panel')).find(
       (p) => (p.dataset?.diffFor || '') === focusedDiffBtn.key
     );
-    const roleSelector =
-      focusedDiffBtn.role === 'wrap'
-        ? '.diff-wrap-btn'
-        : focusedDiffBtn.role === 'copy'
-          ? '.diff-copy-btn'
-          : focusedDiffBtn.role === 'close'
-            ? '.diff-close-btn'
-            : '.diff-retry-btn';
-    const restoreBtn = targetPanel?.querySelector(roleSelector);
+    let restoreBtn = null;
+    if (targetPanel) {
+      if (focusedDiffBtn.role === 'hunk-copy') {
+        const hunkBtns = Array.from(targetPanel.querySelectorAll('.diff-hunk-copy'));
+        restoreBtn = hunkBtns[focusedDiffBtn.hunkIdx] || hunkBtns[0] || null;
+      } else {
+        const roleSelector =
+          focusedDiffBtn.role === 'wrap'
+            ? '.diff-wrap-btn'
+            : focusedDiffBtn.role === 'copy'
+              ? '.diff-copy-btn'
+              : focusedDiffBtn.role === 'attach'
+                ? '.diff-attach-btn'
+                : focusedDiffBtn.role === 'close'
+                  ? '.diff-close-btn'
+                  : '.diff-retry-btn';
+        restoreBtn = targetPanel.querySelector(roleSelector);
+      }
+    }
     if (restoreBtn) focusIfAvailable(restoreBtn);
   }
   restoreListFocus(elList, listFocusSnapshot, {

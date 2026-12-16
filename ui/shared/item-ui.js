@@ -19,6 +19,7 @@ function buildItemContextMenu({
   rowEl,
   mode = 'inline',
   canPreview = true,
+  preferQuickLook = mode === 'browser',
   canAttach = false,
   canStartNewChat = false,
   isPinned = false,
@@ -69,8 +70,10 @@ function buildItemContextMenu({
     } else if (item.parentDir && item.parentExists !== false) {
       entries.push({ label: '打开上级目录', icon: 'folder-up', action: () => actions.openFolder(item.parentDir, rowEl) });
     }
-    if (exists && !broken && canPreview && item.fileUri) {
-      quickActions.push({ label: '预览', title: '在侧栏直接预览', icon: 'eye', tone: 'preview', action: () => actions.previewInAuxPane(item, rowEl) });
+    if (exists && !broken && preferQuickLook && typeof onQuickLook === 'function') {
+      quickActions.push({ label: '预览', title: '快速预览 (Space)', icon: 'eye', tone: 'preview', action: () => onQuickLook(item, rowEl) });
+    } else if (exists && !broken && canPreview && item.fileUri) {
+      quickActions.push({ label: '侧栏打开', title: '在宿主侧栏中打开', icon: 'eye', tone: 'preview', action: () => actions.previewInAuxPane(item, rowEl) });
     } else if (exists && !broken && typeof onQuickLook === 'function') {
       quickActions.push({ label: '预览', title: '快速预览 (Space)', icon: 'eye', tone: 'preview', action: () => onQuickLook(item, rowEl) });
     }
@@ -88,7 +91,24 @@ function buildItemContextMenu({
     entries.push({ type: 'sep' });
   }
 
-  if (exists && !broken && typeof onQuickLook === 'function' && (item.isDirectory || (canPreview && item.fileUri))) {
+  if (exists && !broken && preferQuickLook && typeof onQuickLook === 'function') {
+    if (item.isDirectory) {
+      entries.push({
+        label: '查看属性',
+        icon: 'eye',
+        hint: 'Space',
+        action: () => onQuickLook(item, rowEl),
+      });
+      entries.push({ type: 'sep' });
+    } else if (canPreview && item.fileUri) {
+      entries.push({
+        label: '侧栏打开',
+        icon: 'external',
+        action: () => actions.previewInAuxPane(item, rowEl),
+      });
+      entries.push({ type: 'sep' });
+    }
+  } else if (exists && !broken && typeof onQuickLook === 'function' && (item.isDirectory || (canPreview && item.fileUri))) {
     entries.push({
       label: item.isDirectory ? '查看属性' : '快速预览',
       icon: 'eye',
@@ -101,7 +121,7 @@ function buildItemContextMenu({
   if (typeof onDiff === 'function' || typeof onStage === 'function' || typeof onUnstage === 'function') {
     if (typeof onDiff === 'function') {
       entries.push({
-        label: diffOpen ? '收起 git 差异' : '查看 git 差异',
+        label: diffOpen ? '收起 Git 差异' : '查看 Git 差异',
         icon: 'code',
         hint: 'D',
         action: () => onDiff(item, rowEl),
@@ -109,7 +129,7 @@ function buildItemContextMenu({
     }
     if (typeof onStage === 'function') {
       entries.push({
-        label: '暂存更改 (git add)',
+        label: '暂存更改',
         icon: 'check',
         hint: 'S',
         action: () => onStage(item, rowEl),
@@ -117,7 +137,7 @@ function buildItemContextMenu({
     }
     if (typeof onUnstage === 'function') {
       entries.push({
-        label: '取消暂存 (unstage)',
+        label: '取消暂存',
         icon: 'close',
         hint: 'U',
         action: () => onUnstage(item, rowEl),
@@ -217,7 +237,7 @@ function buildItemContextMenu({
     const sourceLabel = mode === 'browser' ? '文件浏览器' : '文件卡片';
     if (canAttach) {
       entries.push({
-        label: '引用到当前对话',
+        label: '引用到对话',
         icon: 'quote',
         action: () => actions.attachToContext(item, rowEl, sourceLabel),
       });
@@ -309,6 +329,7 @@ function createItemRowActions({
   item,
   rowEl,
   canPreview = true,
+  preferQuickLook = false,
   actions,
   onQuickLook = null,
   className = 'actions',
@@ -348,13 +369,22 @@ function createItemRowActions({
   }
 
   if (!item.isDirectory && exists && !broken) {
-    if (canPreview && item.fileUri) {
+    if (preferQuickLook && typeof onQuickLook === 'function') {
       wrap.appendChild(createActionButton({
         className: 'mini-btn preview',
         rowAction: 'preview',
         label: '预览',
-        title: '在侧栏直接预览此文件',
+        title: '快速预览此文件 (Space)',
         ariaLabel: named('预览'),
+        onClick: () => onQuickLook(item, rowEl),
+      }));
+    } else if (canPreview && item.fileUri) {
+      wrap.appendChild(createActionButton({
+        className: 'mini-btn preview',
+        rowAction: 'preview',
+        label: '侧栏打开',
+        title: '在宿主侧栏打开此文件',
+        ariaLabel: named('侧栏打开'),
         onClick: () => actions.previewInAuxPane(item, rowEl),
       }));
     } else if (typeof onQuickLook === 'function') {
@@ -374,8 +404,8 @@ function createItemRowActions({
       className: 'mini-btn diff',
       rowAction: 'diff',
       label: diffOpen ? '收起' : '差异',
-      title: diffOpen ? '收起 git 差异 (D)' : '在卡片内展开 git 差异 (D)',
-      ariaLabel: targetName ? `${diffOpen ? '收起' : '查看'} ${targetName} 的 git 差异` : '',
+      title: diffOpen ? '收起 Git 差异 (D)' : '在卡片内展开 Git 差异 (D)',
+      ariaLabel: targetName ? `${diffOpen ? '收起' : '查看'} ${targetName} 的 Git 差异` : '',
       onClick: () => onDiff(item, rowEl),
     });
     btnDiff.setAttribute('aria-expanded', diffOpen ? 'true' : 'false');

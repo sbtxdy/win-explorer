@@ -1226,5 +1226,83 @@ test('question card submits on Ctrl+Enter and ignores macOS Meta+Enter', async (
   const prep = env.posted.findLast((m) => m.params?.name === 'submit_question_answer');
   assert.ok(prep);
   assert.equal(prep.params.arguments.phase, 'prepare');
+  assert.equal(prep.params.arguments.deliveryIntent, 'send');
   assert.equal(prep.params.arguments.cardSnapshot?.cardId, 'qcard_ctrl_enter_only');
+});
+
+test('M1 & M9: malformed prepare shows edit-safe error copy, errors are humanized, and persistent unsavedReceipt failures unlock edit-resubmit', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { message: {} });
+  await flush();
+
+  const card = {
+    cardId: 'qcard_m1_m9_unlock',
+    title: '持久化保存失败解锁',
+    questions: [{ id: 'q1', prompt: '处理建议', type: 'text' }],
+  };
+  emitToolResult(env, { card, submission: null });
+  const initStateReq = env.posted.find((m) => m.params?.name === 'get_question_state');
+  if (initStateReq) reply(env, initStateReq.id, { structuredContent: { submission: null } });
+  await flush();
+
+  const ta = el('q-body').querySelector('.q-textarea');
+  ta.value = '保留本地改动';
+  ta.dispatch('input');
+
+  // 1) Malformed prepare response (no deliveryId / formattedText) shows edit-safe error copy without referencing invisible 复制回答.
+  el('btn-submit').click();
+  const badPrep = env.posted.findLast((m) => m.params?.name === 'submit_question_answer');
+  reply(env, badPrep.id, { structuredContent: { ok: true, submission: {} } });
+  await flush();
+  assert.equal(el('status-bar').textContent, '提交服务状态异常，请重试，或手动复制输入框内容后发送');
+
+  // 2) Normal prepare -> ui/message ok -> 1st commit fails with raw ENOENT (humanized) -> btn-edit-answer still locked.
+  el('btn-submit').click();
+  const prep = env.posted.findLast((m) => m.params?.name === 'submit_question_answer');
+  reply(env, prep.id, {
+    structuredContent: {
+      ok: true,
+      alreadySubmitted: false,
+      formattedText: '保留本地改动',
+      submission: {
+        deliveryId: 'd-persist-fail',
+        deliveredVia: 'pending',
+        answers: { q1: { text: '保留本地改动', files: [] } },
+        extraFiles: [],
+        formattedText: '保留本地改动',
+      },
+    },
+  });
+  await flush();
+  const msgReq = env.posted.findLast((m) => m.method === 'ui/message');
+  reply(env, msgReq.id, {});
+  await flush();
+
+  const commit1 = env.posted.findLast((m) => m.params?.name === 'submit_question_answer');
+  assert.equal(commit1.params.arguments.phase, 'commit');
+  assert.equal(commit1.params.arguments.deliveryIntent, 'send');
+  reply(env, commit1.id, { isError: true, content: [{ type: 'text', text: 'ENOENT: no such file or directory, open C:\\store.json' }] });
+  await flush();
+
+  assert.match(el('status-bar').textContent, /文件或目录不存在/);
+  assert.equal(el('btn-edit-answer').disabled, true, '1st transient commit failure keeps edit locked');
+  assert.equal(el('q-questions').querySelector('.q-notice-action'), null);
+
+  // 3) 2nd commit retry fails -> unlocks #btn-edit-answer AND renders explicit 解锁修改重填 button.
+  el('btn-retry-delivery').click();
+  const commit2 = env.posted.findLast((m) => m.params?.name === 'submit_question_answer');
+  reply(env, commit2.id, { isError: true, content: [{ type: 'text', text: 'EBUSY: resource busy or locked' }] });
+  await flush();
+
+  assert.match(el('status-bar').textContent, /文件正被其他程序占用/);
+  assert.equal(el('btn-edit-answer').disabled, false, 'persistent commit failure must unlock #btn-edit-answer');
+  const unlockBtn = el('q-questions').querySelector('.q-notice-action');
+  assert.ok(unlockBtn);
+  assert.equal(unlockBtn.textContent, '解锁修改重填');
+
+  // 4) Clicking 解锁修改重填 clears unsavedReceipt and enters edit-resubmit with preserved user text.
+  unlockBtn.click();
+  assert.equal(el('q-kind-badge').textContent, '修改中');
+  assert.equal(el('q-body').querySelector('.q-textarea').value, '保留本地改动');
 });

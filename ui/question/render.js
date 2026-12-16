@@ -312,6 +312,7 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
     const thumbBtn = document.createElement('button');
     thumbBtn.type = 'button';
     thumbBtn.className = 'file-chip-thumb-btn';
+    thumbBtn.setAttribute('tabindex', '-1');
     thumbBtn.title = '点击放大查看图片';
     thumbBtn.setAttribute('aria-label', `放大预览 ${fileItem.name || '图片'}`);
     const thumbImg = document.createElement('img');
@@ -389,7 +390,7 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
     chip.appendChild(createActionButton({
       className: 'file-chip-btn',
       label: '预览',
-      title: '在侧栏直接预览',
+      title: '在宿主侧栏中打开',
       ariaLabel: named('预览'),
       onClick: () => actions.previewInAuxPane(liveItem(), chip),
     }));
@@ -433,6 +434,20 @@ function createFileChip(fileItem, { removable = false, onRemove = null } = {}) {
 
   if (!chip.querySelector('button')) {
     chip.tabIndex = 0;
+    chip.setAttribute('role', 'button');
+    chip.setAttribute('aria-label', `${targetName || '文件'}（不存在），按回车打开操作菜单`);
+    chip.addEventListener('keydown', (e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.target !== chip) return;
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      e.stopPropagation();
+      const cur = liveItem();
+      openAnchoredMenu(
+        chip,
+        (x, y, options) => openItemContextMenu({ ctxMenu, rpc, actions, item: cur, rowEl: chip, clientX: x, clientY: y, options }),
+        { offsetX: 8, offsetY: 2, scrollOptions: { block: 'nearest', inline: 'nearest' } }
+      );
+    });
   }
 
   chip.addEventListener('contextmenu', (e) => {
@@ -525,6 +540,7 @@ function removeAttachmentWithUndo(target, { questionId = null } = {}) {
       scheduleDraftSave();
       render();
       focusAfterChipRemove({ questionId, removedIdx: insertIdx, scroll: true });
+      focusFallbackAfterStatusAction(questionId);
     },
   });
 }
@@ -709,13 +725,20 @@ function syncInputCharCount(box, value) {
   if (len < warnThreshold) {
     counterEl.style.display = 'none';
     counterEl.textContent = '';
+    counterEl.title = '';
     counterEl.classList.remove('is-over');
     return;
   }
   const over = len > maxLen;
-  counterEl.textContent = `${len} / ${maxLen}`;
+  if (over) {
+    const overNotice = `超出 ${maxLen} 字上限（草稿仅保存前 ${maxLen} 字），请精简或改用附件`;
+    counterEl.textContent = `${len} / ${maxLen} · ${overNotice}`;
+    counterEl.title = overNotice;
+  } else {
+    counterEl.textContent = `${len} / ${maxLen}`;
+    counterEl.title = `还可输入 ${maxLen - len} 字`;
+  }
   counterEl.classList.toggle('is-over', over);
-  counterEl.title = over ? `超出字数上限 ${len - maxLen} 字，请精简后再提交` : `还可输入 ${maxLen - len} 字`;
   counterEl.style.display = 'inline';
 }
 
@@ -804,9 +827,9 @@ function renderInputBox({ questionId, label, promptText, value, placeholder, fil
   btnPaste.dataset.qid = questionId;
   btnPaste.dataset.btnKind = 'paste';
   btnPaste.dataset.iconStart = 'clip';
-  btnPaste.textContent = '粘贴';
+  btnPaste.textContent = '粘贴附件';
   btnPaste.title = '从剪贴板粘贴文字、本地文件或截图（输入框 Ctrl+V 或右键也可粘贴）';
-  if (multiQ && qCtx) btnPaste.setAttribute('aria-label', `粘贴到「${qCtx}」`);
+  if (multiQ && qCtx) btnPaste.setAttribute('aria-label', `粘贴附件到「${qCtx}」`);
   btnPaste.disabled = locked;
   btnPaste.addEventListener('click', () => pasteClipboardFiles({ questionId, textareaEl: ta, parseTextPaths: true }));
   btnGroup.appendChild(btnPaste);
@@ -817,9 +840,9 @@ function renderInputBox({ questionId, label, promptText, value, placeholder, fil
   btnPick.dataset.qid = questionId;
   btnPick.dataset.btnKind = 'pick';
   btnPick.dataset.iconStart = 'folder';
-  btnPick.textContent = '选文件';
+  btnPick.textContent = '选择文件';
   btnPick.title = '选择本地文件附加到此题';
-  if (multiQ && qCtx) btnPick.setAttribute('aria-label', `选择本地文件到「${qCtx}」`);
+  if (multiQ && qCtx) btnPick.setAttribute('aria-label', `选择文件到「${qCtx}」`);
   btnPick.disabled = locked;
   btnPick.addEventListener('click', () => pickLocalFilesForTarget({ questionId }));
   btnGroup.appendChild(btnPick);
@@ -886,15 +909,22 @@ function applyQuestionInvalidState(block, isInvalid, { animate = false, flipSibl
   block.classList.toggle('invalid', isInvalid);
   let errEl = block.querySelector('.q-error-msg');
   if (isInvalid) {
+    const q = (state.card?.questions || []).find((it) => it.id === block.dataset?.qid) || null;
+    const overInfo = getQuestionOverlengthInfo(q);
+    const errorText = overInfo
+      ? `当前 ${overInfo.length} 字，超出 ${overInfo.maxLen} 字上限（草稿仅保存前 ${overInfo.maxLen} 字），请精简或改用附件`
+      : '此题为必填项，请先选择或填写回答';
     if (!errEl) {
       withQuestionBlocksFlip(animate && flipSiblings, { exit: false }, () => {
         errEl = document.createElement('div');
         errEl.className = 'q-error-msg';
         errEl.dataset.iconStart = 'warn';
         if (errId) errEl.id = errId;
-        errEl.textContent = '此题为必填项，请先选择或填写回答';
+        errEl.textContent = errorText;
         block.appendChild(errEl);
       });
+    } else if (errEl.textContent !== errorText) {
+      errEl.textContent = errorText;
     }
   } else if (errEl) {
     withQuestionBlocksFlip(animate && flipSiblings, { exit: true }, () => {
@@ -1101,7 +1131,11 @@ function renderQuestionBlock(q, index) {
       } else {
         curDraft.customOpen = !curDraft.customOpen;
       }
-      state.invalidQuestionIds.delete(q.id);
+      if (curDraft.customOpen && getQuestionOverlengthInfo(q)) {
+        state.invalidQuestionIds.add(q.id);
+      } else {
+        state.invalidQuestionIds.delete(q.id);
+      }
       scheduleDraftSave();
       render();
       if (curDraft.customOpen) {
@@ -1290,7 +1324,7 @@ function renderSettledReceipt() {
     const lbl = document.createElement('div');
     lbl.className = 'q-receipt-q';
     lbl.dataset.iconStart = 'clip';
-    lbl.textContent = '附带参考文件';
+    lbl.textContent = '已添附件';
     extraRow.appendChild(lbl);
     const chips = document.createElement('div');
     chips.className = 'file-chip-list';
@@ -1452,6 +1486,7 @@ function render() {
   const sent = channel === 'message';
   const isUnconfirmed = Boolean(state.submission?.messageUnconfirmed);
   const showUnsaved = Boolean(state.unsavedReceipt && !state.submitting);
+  const isIntentionalAttach = Boolean(settled && isIntentionalAttachReceipt(state.submission));
   const receiptLabels = {
     message: '已发送', context: '已引用到对话 · 待发送', clipboard: '已复制 · 待粘贴发送',
     failed: '未发送', pending: '发送结果待确认',
@@ -1462,6 +1497,8 @@ function render() {
       cardClass = 'qcard receipt-failed';
     } else if (sent && !showUnsaved && !isUnconfirmed) {
       cardClass = 'qcard settled';
+    } else if (isIntentionalAttach && !showUnsaved && !isUnconfirmed) {
+      cardClass = 'qcard receipt-attached';
     } else {
       cardClass = 'qcard receipt-warning';
     }
@@ -1470,7 +1507,9 @@ function render() {
   elKindBadge.textContent = settled
     ? (channel === 'failed' && isUnconfirmed
         ? '发送结果待确认'
-        : (receiptLabels[channel] || '历史回执 · 发送未核实'))
+        : isIntentionalAttach && !showUnsaved && !isUnconfirmed
+          ? '已引用到对话'
+          : (receiptLabels[channel] || '历史回执 · 发送未核实'))
     : (state.isEditingResubmit ? '修改中' : '提问');
   const showCancelEdit = !settled && state.isEditingResubmit && Boolean(state.savedSubmission);
   const showRestoreEdit =
@@ -1479,7 +1518,7 @@ function render() {
     Boolean(state.restorableEditDraft && state.restorableEditDraft.cardId === state.card.cardId);
   const showHeaderActions = settled || showCancelEdit;
   elBtnRetry.style.display = settled && (!sent || showUnsaved) ? 'inline-flex' : 'none';
-  elBtnRetry.textContent = showUnsaved ? '重试保存回执' : '重试发送';
+  elBtnRetry.textContent = showUnsaved ? '重试保存回执' : (isIntentionalAttach ? '直接发送' : '重试发送');
   elTitle.textContent = state.card.title || '方案确认';
   syncQuestionProgressUi();
   elBtnCancelEdit.style.display = showCancelEdit ? 'inline-flex' : 'none';
@@ -1511,13 +1550,13 @@ function render() {
     state.renderedRefKey = refKey;
     if (elRefLabel) {
       if (state.filesOmittedCount > 0) {
-        elRefLabel.textContent = `关联参考文件（已省略 ${state.filesOmittedCount} 项）`;
+        elRefLabel.textContent = `参考文件（已省略 ${state.filesOmittedCount} 项）`;
         elRefLabel.title = `参考文件已达上限，当前展示 ${refFiles.length} 项，另省略 ${state.filesOmittedCount} 项`;
       } else if (state.filesTruncated) {
-        elRefLabel.textContent = '关联参考文件（已截断）';
+        elRefLabel.textContent = '参考文件（已截断）';
         elRefLabel.title = `参考文件过多已截断，当前展示 ${refFiles.length} 项`;
       } else {
-        elRefLabel.textContent = '关联参考文件';
+        elRefLabel.textContent = '参考文件';
         elRefLabel.title = '';
       }
     }
@@ -1539,13 +1578,36 @@ function render() {
       const notice = document.createElement('div');
       notice.className = (channel === 'failed' && !needsUnconfirmedNotice) ? 'q-empty q-notice danger' : 'q-empty q-notice';
       notice.dataset.iconStart = 'warn';
-      if (showUnsaved) {
+      if (showUnsaved && state.unsavedReceiptFailCount >= 2) {
+        const bodyWrap = document.createElement('div');
+        bodyWrap.className = 'q-notice-body';
+        const msgSpan = document.createElement('span');
+        msgSpan.textContent = '投递结果多次保存失败，可继续「重试保存回执」，也可直接「修改重填」解锁重新编辑。';
+        const unlockBtn = document.createElement('button');
+        unlockBtn.type = 'button';
+        unlockBtn.className = 'mini-btn q-notice-action';
+        unlockBtn.textContent = '解锁修改重填';
+        unlockBtn.addEventListener('click', () => {
+          if (typeof unlockUnsavedReceiptForEdit === 'function') {
+            unlockUnsavedReceiptForEdit();
+          }
+        });
+        bodyWrap.appendChild(msgSpan);
+        bodyWrap.appendChild(unlockBtn);
+        notice.appendChild(bodyWrap);
+      } else if (showUnsaved) {
         notice.textContent = '投递结果尚未保存。点击「重试保存回执」可保存这次结果。';
       } else if (needsUnconfirmedNotice) {
         notice.textContent = '宿主未确认是否收到消息。重试发送前请先查看对话记录，或点击「复制回答」手动发送。';
       } else {
         notice.textContent = '未能自动投递回答。可点击上方「重试发送」重试，或点击「复制回答」手动发送。';
       }
+      elQuestions.appendChild(notice);
+    } else if (isIntentionalAttach) {
+      const notice = document.createElement('div');
+      notice.className = 'q-empty q-notice info';
+      notice.dataset.iconStart = 'quote';
+      notice.textContent = '已引用到下一条消息，可在下方输入框补充说明后发送';
       elQuestions.appendChild(notice);
     }
     const receiptEl = renderSettledReceipt();

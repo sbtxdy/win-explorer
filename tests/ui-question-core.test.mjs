@@ -213,7 +213,7 @@ test('question card scrolls and routes focus to first missing required question 
   assert.equal(q1Scrolled?.block, 'nearest');
   assert.strictEqual(env.sandbox.document.activeElement, q1Block.querySelector('.q-opt'));
 
-  // 2) Pressing Ctrl+Enter from q2 textarea while q1 is STILL unanswered scrolls q1 into view but keeps caret in q2 textarea!
+  // 2) Pressing Ctrl+Enter from q2 textarea while q1 is STILL unanswered scrolls q1 into view and routes focus to q1's first option (H10).
   const q2Ta = body.querySelectorAll('.q-item')[1].querySelector('.q-textarea');
   q2Ta.value = '草稿内容';
   q2Ta.dispatch('input');
@@ -224,10 +224,11 @@ test('question card scrolls and routes focus to first missing required question 
   await flush();
   assert.equal(env.posted.filter((m) => m.params?.name === 'submit_question_answer').length, 0);
   assert.equal(q1Scrolled?.block, 'nearest');
-  assert.strictEqual(env.sandbox.document.activeElement, q2Ta);
-  assert.equal(q2Ta.selectionStart, 1);
-  assert.equal(q2Ta.selectionEnd, 3);
-  assert.equal(q2Ta.selectionDirection, 'forward');
+  assert.equal(
+    env.sandbox.document.activeElement === q1Block.querySelector('.q-opt'),
+    true,
+    'Ctrl+Enter invalid submit must route focus to first invalid question control'
+  );
 
   // 3) Opening q1 "其他" (left blank) and clicking submit routes focus straight to q1's open textarea.
   q1Block.querySelectorAll('.q-opt')[2].click();
@@ -648,7 +649,7 @@ test('question card surfaces filesOmittedCount in ref-files-label and measures n
   });
   await flush();
 
-  assert.equal(refLabel.textContent, '关联参考文件（已省略 3 项）');
+  assert.equal(refLabel.textContent, '参考文件（已省略 3 项）');
   assert.match(refLabel.title, /另省略 3 项/);
   const lastSizeUnconstrained = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').at(-1);
   assert.equal(lastSizeUnconstrained.params.height, 798, 'should include 88px narrow ref-files-bar overflow up to 180px cap');
@@ -660,7 +661,7 @@ test('question card surfaces filesOmittedCount in ref-files-label and measures n
   assert.equal(lastSizeConstrained.params.height, 260);
   assert.equal(cardEl.getAttribute('data-height-constrained'), '');
 
-  // Legacy payload without filesTruncated / filesOmittedCount keeps original label.
+  // Legacy payload without filesTruncated / filesOmittedCount keeps unified label.
   emitToolResult(env, {
     card: {
       cardId: 'q-legacy-ref-2',
@@ -671,7 +672,7 @@ test('question card surfaces filesOmittedCount in ref-files-label and measures n
     submission: null,
   });
   await flush();
-  assert.equal(refLabel.textContent, '关联参考文件');
+  assert.equal(refLabel.textContent, '参考文件');
   assert.equal(refLabel.title, '');
 });
 
@@ -953,9 +954,9 @@ test('question UX upgrades: single-text denoise, Home/End options, image preview
   // Progress shows "可提交" when required items are answered and optional remains.
   assert.equal(el('q-count').textContent, '已答 1 / 2 题 · 可提交');
 
-  // Restored draft status offers "恢复默认" restoring recommended option 'a'.
+  // Restored draft status offers "恢复推荐" restoring recommended option 'a'.
   const restoreDefaultBtn = el('status-bar').querySelector('.status-bar-action');
-  assert.equal(restoreDefaultBtn?.textContent, '恢复默认');
+  assert.equal(restoreDefaultBtn?.textContent, '恢复推荐');
   restoreDefaultBtn.click();
   const opts = el('q-body').querySelectorAll('.q-opt');
   assert.equal(opts[0].classList.contains('selected'), true);
@@ -1227,20 +1228,23 @@ test('WP-2B-3: full-recommended submit label, #btn-reset-recommended with undo, 
   assert.strictEqual(scrolledBlock, blocks[2]);
   assert.strictEqual(env.sandbox.document.activeElement, blocks[2].querySelector('.q-textarea'));
 
-  // 3) Modifying text switches submit label to "提交并发送" and shows #btn-reset-recommended; nav pill 3 marks answered.
+  // 3) Modifying non-recommended optional q3 switches submit label to "提交并发送", keeps #btn-reset-recommended hidden (recommended Qs still intact), and nav pill 3 marks answered.
   const q3Ta = blocks[2].querySelector('.q-textarea');
   q3Ta.value = '我的补充';
   q3Ta.dispatch('input');
   assert.equal(el('btn-submit').textContent, '提交并发送');
-  assert.equal(el('btn-reset-recommended').style.display, 'inline-flex');
+  assert.equal(el('btn-reset-recommended').style.display, 'none');
   assert.equal(navBar.querySelectorAll('.q-nav-pill')[2].classList.contains('is-answered'), true);
 
-  // 4) Clicking #btn-reset-recommended restores recommendations, moves focus to .status-bar-action Undo, and supports undo.
+  // 4) Deviating a recommended question (q1 -> 'b') shows #btn-reset-recommended; clicking it restores only recommended Qs while preserving non-recommended q3 text, moves focus to Undo, and supports undo.
+  blocks[0].querySelectorAll('.q-opt')[1].click();
+  assert.equal(el('btn-reset-recommended').style.display, 'inline-flex');
   el('btn-reset-recommended').focus();
   el('btn-reset-recommended').click();
-  assert.equal(el('btn-submit').textContent, '按推荐提交');
+  assert.equal(el('btn-submit').textContent, '提交并发送');
   assert.equal(el('btn-reset-recommended').style.display, 'none');
-  assert.equal(blocks[2].querySelector('.q-textarea').value, '');
+  assert.equal(el('q-questions').querySelectorAll('.q-item')[0].querySelectorAll('.q-opt')[0].classList.contains('selected'), true);
+  assert.equal(el('q-questions').querySelectorAll('.q-item')[2].querySelector('.q-textarea').value, '我的补充');
   assert.match(el('status-bar').textContent, /已恢复推荐选项/);
   const undoBtn = el('status-bar').querySelector('.status-bar-action');
   assert.equal(undoBtn?.textContent, '撤销');
@@ -1250,26 +1254,32 @@ test('WP-2B-3: full-recommended submit label, #btn-reset-recommended with undo, 
     'hiding focused #btn-reset-recommended must move focus to .status-bar-action Undo button'
   );
   undoBtn.click();
-  assert.equal(blocks[2].querySelector('.q-textarea').value, '我的补充');
+  const blocksAfterUndo = el('q-questions').querySelectorAll('.q-item');
+  assert.equal(blocksAfterUndo[0].querySelectorAll('.q-opt')[1].classList.contains('selected'), true);
+  assert.equal(blocksAfterUndo[2].querySelector('.q-textarea').value, '我的补充');
   assert.equal(el('btn-submit').textContent, '提交并发送');
   assert.equal(el('btn-reset-recommended').style.display, 'inline-flex');
+  // Re-select q1 recommended option so step 5 starts with q1='a' as before.
+  blocksAfterUndo[0].querySelectorAll('.q-opt')[0].click();
 
   // 5) Number keys 1-9 quick-select + guards.
   // Focused inside textarea -> digit ignored.
-  q3Ta.focus();
+  const freshBlocks = el('q-questions').querySelectorAll('.q-item');
+  const freshQ3Ta = freshBlocks[2].querySelector('.q-textarea');
+  freshQ3Ta.focus();
   let preventedInTa = false;
-  env.emitWindowEvent('keydown', { key: '2', target: q3Ta, preventDefault() { preventedInTa = true; } });
+  env.emitWindowEvent('keydown', { key: '2', target: freshQ3Ta, preventDefault() { preventedInTa = true; } });
   assert.equal(preventedInTa, false);
-  assert.equal(blocks[0].querySelectorAll('.q-opt')[1].classList.contains('selected'), false);
+  assert.equal(freshBlocks[0].querySelectorAll('.q-opt')[1].classList.contains('selected'), false);
 
   // Focused on Q2 option -> pressing '2' toggles Q2's 2nd preset option (y), NOT Q1.
-  const q2Opts = blocks[1].querySelectorAll('.q-opt');
+  const q2Opts = freshBlocks[1].querySelectorAll('.q-opt');
   q2Opts[0].focus();
   let preventedQ2 = false;
   env.emitWindowEvent('keydown', { key: '2', target: q2Opts[0], preventDefault() { preventedQ2 = true; } });
   assert.equal(preventedQ2, true);
   assert.equal(q2Opts[1].classList.contains('selected'), true);
-  assert.equal(blocks[0].querySelectorAll('.q-opt')[1].classList.contains('selected'), false);
+  assert.equal(freshBlocks[0].querySelectorAll('.q-opt')[1].classList.contains('selected'), false);
 
   // Pressing '3' on 2-preset Q2 (where 3rd button is "其他") must NOT open "其他".
   let preventedCustom = false;
@@ -1285,10 +1295,299 @@ test('WP-2B-3: full-recommended submit label, #btn-reset-recommended with undo, 
   assert.equal(preventedMod, false);
   assert.equal(q2Opts[0].classList.contains('selected'), true, 'guarded keys must not toggle Q2 option 1');
 
-  // Body focused with all choice Qs answered -> picks first choice Q (q1) and selects preset 2.
+  // Body focused with all choice Qs answered -> picks first choice Q (q1), selects preset 2, and moves focus onto it (M8).
   env.sandbox.document.activeElement = env.sandbox.document.body;
   let preventedBody = false;
   env.emitWindowEvent('keydown', { key: '2', target: env.sandbox.document.body, preventDefault() { preventedBody = true; } });
   assert.equal(preventedBody, true);
-  assert.equal(blocks[0].querySelectorAll('.q-opt')[1].classList.contains('selected'), true);
+  const q1Opt2 = freshBlocks[0].querySelectorAll('.q-opt')[1];
+  assert.equal(q1Opt2.classList.contains('selected'), true);
+  assert.equal(env.sandbox.document.activeElement === q1Opt2, true);
+});
+
+test('H3: reset-recommended preserves non-recommended answers, per-question files, extraFiles, hides in edit-resubmit, and restores focus on undo', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { message: {}, updateModelContext: {} });
+  await flush();
+
+  const card = {
+    cardId: 'qcard_h3_selective_reset',
+    title: '选择性恢复推荐',
+    questions: [
+      { id: 'q1', prompt: '部署方式', type: 'single', recommended: 'a', options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }] },
+      { id: 'q2', prompt: '带推荐文本', type: 'text', recommended: '默认文本' },
+      { id: 'q3', prompt: '无推荐文本', type: 'text', optional: true },
+    ],
+  };
+  emitToolResult(env, { card, submission: null });
+  const initReq = env.posted.findLast((m) => m.params?.name === 'get_question_state');
+  reply(env, initReq.id, {
+    structuredContent: {
+      submission: null,
+      draft: {
+        answers: {
+          q1: { selected: ['b'], custom: '', files: [] },
+          q2: { text: '改动后的文本', files: [{ name: 'q2.log', path: 'D:\\tmp\\q2.log', exists: true, size: 12, ext: '.log' }] },
+          q3: { text: '手填保留内容', files: [] },
+        },
+        extraFiles: [{ name: 'extra.md', path: 'D:\\tmp\\extra.md', exists: true, size: 20, ext: '.md' }],
+      },
+    },
+  });
+  await flush();
+
+  // Draft restore notice shows 恢复推荐 and #btn-reset-recommended is visible.
+  assert.equal(el('status-bar').querySelector('.status-bar-action')?.textContent, '恢复推荐');
+  assert.equal(el('btn-reset-recommended').style.display, 'inline-flex');
+
+  // Click #btn-reset-recommended -> resets ONLY q1 & q2 text, preserves q2 file, q3 text, and extraFiles, then hides button (no loop).
+  el('btn-reset-recommended').click();
+  const blocksAfterReset = el('q-questions').querySelectorAll('.q-item');
+  assert.equal(blocksAfterReset[0].querySelectorAll('.q-opt')[0].classList.contains('selected'), true);
+  assert.equal(blocksAfterReset[1].querySelector('.q-textarea').value, '默认文本');
+  assert.equal(blocksAfterReset[1].querySelectorAll('.file-chip').length, 1, 'q2 attached file must be preserved');
+  assert.equal(blocksAfterReset[2].querySelector('.q-textarea').value, '手填保留内容', 'non-recommended q3 text must be preserved');
+  assert.equal(el('extra-files-list').querySelectorAll('.file-chip').length, 1, 'extraFiles must be preserved');
+  assert.equal(el('btn-reset-recommended').style.display, 'none', 'reset button must hide once all recommended Qs match recommended');
+
+  // Clicking Undo with lost focus restores snapshot AND recovers focus off document.body (H12).
+  const undoBtn = el('status-bar').querySelector('.status-bar-action');
+  assert.equal(undoBtn?.textContent, '撤销');
+  env.sandbox.document.activeElement = env.sandbox.document.body;
+  undoBtn.click();
+  const blocksAfterUndo = el('q-questions').querySelectorAll('.q-item');
+  assert.equal(blocksAfterUndo[0].querySelectorAll('.q-opt')[1].classList.contains('selected'), true);
+  assert.equal(blocksAfterUndo[1].querySelector('.q-textarea').value, '改动后的文本');
+  assert.equal(blocksAfterUndo[1].querySelectorAll('.file-chip').length, 1);
+  assert.equal(blocksAfterUndo[2].querySelector('.q-textarea').value, '手填保留内容');
+  assert.equal(el('extra-files-list').querySelectorAll('.file-chip').length, 1);
+  assert.equal(env.sandbox.document.activeElement !== env.sandbox.document.body, true, 'undo must restore focus when focus is lost');
+
+  // In edit-resubmit mode, #btn-reset-recommended stays hidden even when deviating from recommended.
+  emitToolResult(env, {
+    card: { ...card, cardId: 'qcard_h3_edit_resubmit' },
+    submission: {
+      deliveryId: 'd-h3-edit',
+      deliveredVia: 'message',
+      answers: { q1: { selected: ['b'], files: [] }, q2: { text: '已提交文本', files: [] }, q3: { text: '备注', files: [] } },
+      extraFiles: [],
+      formattedText: '已提交',
+    },
+  });
+  el('btn-edit-answer').click();
+  assert.equal(el('btn-reset-recommended').style.display, 'none', 'reset button must stay hidden in edit-resubmit mode');
+  el('q-questions').querySelectorAll('.q-item')[0].querySelectorAll('.q-opt')[0].click();
+  el('q-questions').querySelectorAll('.q-item')[0].querySelectorAll('.q-opt')[1].click();
+  assert.equal(el('btn-reset-recommended').style.display, 'none');
+});
+
+test('H10: overlength text immediately flags invalid block + nav pill + truncation counter and Ctrl+Enter routes focus to overlength textarea', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { message: {} });
+  await flush();
+
+  emitToolResult(env, {
+    card: {
+      cardId: 'qcard_h10_overlength',
+      title: '超字数内联警示',
+      limits: { maxAnswerLen: 10 },
+      questions: [
+        { id: 'q1', prompt: '单选题', type: 'single', recommended: 'a', options: [{ value: 'a', label: 'A' }] },
+        { id: 'q2', prompt: '简短说明', type: 'text' },
+      ],
+    },
+    submission: null,
+  });
+  const initReq = env.posted.findLast((m) => m.params?.name === 'get_question_state');
+  reply(env, initReq.id, { structuredContent: { submission: null } });
+  await flush();
+
+  const blocks = el('q-questions').querySelectorAll('.q-item');
+  const q1Opt = blocks[0].querySelector('.q-opt');
+  const q2Ta = blocks[1].querySelector('.q-textarea');
+  q2Ta.value = '123456789012';
+  q2Ta.dispatch('input');
+
+  assert.equal(blocks[1].classList.contains('invalid'), true);
+  assert.match(blocks[1].querySelector('.q-error-msg')?.textContent || '', /超出 10 字上限（草稿仅保存前 10 字）/);
+  const counter = blocks[1].querySelector('.q-char-count');
+  assert.equal(counter.classList.contains('is-over'), true);
+  assert.match(counter.textContent, /12 \/ 10 · 超出 10 字上限（草稿仅保存前 10 字），请精简或改用附件/);
+  assert.equal(el('q-nav-bar').querySelectorAll('.q-nav-pill')[1].classList.contains('is-invalid'), true);
+
+  // Ctrl+Enter while focused on q1 blocks submit and moves focus to q2 overlength textarea.
+  q1Opt.focus();
+  env.emitWindowEvent('keydown', { key: 'Enter', ctrlKey: true, target: q1Opt });
+  await flush();
+  assert.equal(env.posted.filter((m) => m.params?.name === 'submit_question_answer').length, 0);
+  assert.equal(env.sandbox.document.activeElement === q2Ta, true);
+
+  // Trimming back within limit clears invalid state, inline error, and nav pill immediately.
+  q2Ta.value = '1234567890';
+  q2Ta.dispatch('input');
+  assert.equal(blocks[1].classList.contains('invalid'), false);
+  assert.equal(blocks[1].querySelector('.q-error-msg'), null);
+  assert.equal(el('q-nav-bar').querySelectorAll('.q-nav-pill')[1].classList.contains('is-invalid'), false);
+});
+
+test('H11, H12 & M1: file-quicklook TabList keyboard/retry/truncated/shortcut, chip symmetry, modal reset guard, and unified terminology', async () => {
+  const env = createPageSandbox(getTarget('question'));
+  const el = (id) => env.elements.get(id);
+  answerInitialize(env, { message: {}, preview: {} });
+  await flush();
+
+  // M1 static template checks: no footer hint, unified button labels & shortcut titles.
+  assert.equal(el('q-footer').querySelector('.q-footer-hint'), null);
+  assert.equal(el('btn-paste-global').textContent, '粘贴附件');
+  assert.match(el('btn-paste-global').title, /Ctrl\+V/);
+  assert.equal(el('btn-pick-global').textContent, '选择文件');
+  assert.match(el('btn-submit').title, /Ctrl\+Enter/);
+  assert.equal(el('btn-lightbox-preview').textContent, '侧栏打开');
+  assert.equal(el('btn-file-ql-preview').textContent, '侧栏打开');
+  assert.equal(el('extra-files-bar').querySelector('.extra-files-label')?.textContent, '已添附件');
+
+  emitToolResult(env, {
+    card: {
+      cardId: 'qcard_h11_h12_ql',
+      title: '快览与键盘对称',
+      files: [
+        { name: 'shot.png', path: 'D:\\repo\\shot.png', exists: true, size: 512, ext: '.png', fileUri: 'file:///D:/repo/shot.png' },
+        { name: 'big.js', path: 'D:\\repo\\big.js', exists: true, size: 9000, ext: '.js', location: 'L50-L60', gitBase: 'HEAD', fileUri: 'file:///D:/repo/big.js' },
+        { name: 'tool.lnk', path: 'D:\\repo\\tool.lnk', exists: true, size: 400, ext: '.lnk' },
+        { name: 'gone.txt', path: 'D:\\repo\\gone.txt', exists: false, isDirectory: false, ext: '.txt' },
+      ],
+      questions: [{ id: 'q1', prompt: '说明', type: 'text' }],
+    },
+    submission: null,
+  });
+  const initReq = env.posted.findLast((m) => m.params?.name === 'get_question_state');
+  reply(env, initReq.id, { structuredContent: { submission: null } });
+  await flush();
+
+  const chips = el('ref-files-list').querySelectorAll('.file-chip');
+  // H12: image chip removes duplicate Tab stop on thumbBtn while keeping 预览 button tabbable.
+  assert.equal(chips[0].querySelector('.file-chip-thumb-btn')?.getAttribute('tabindex'), '-1');
+  assert.equal(chips[0].querySelector('.file-chip-btn')?.textContent, '预览');
+
+  // H12: Shift+F10 on non-image chip includes 快览 (onQuickLook) symmetrically with right-click.
+  const nonImgChip = chips[1];
+  const nonImgBtn = nonImgChip.querySelector('.file-chip-btn');
+  nonImgBtn.focus();
+  env.emitWindowEvent('keydown', { key: 'F10', shiftKey: true, target: nonImgBtn });
+  const ctxTexts = el('ctx-menu').querySelectorAll('.ctx-item').map((b) => b.textContent);
+  assert.ok(ctxTexts.some((t) => t.includes('快速预览')), 'Shift+F10 on non-image chip must include 快速预览');
+  el('ctx-menu').dispatch('keydown', { key: 'Escape' });
+
+  // H12: buttonless missing chip carries role="button" and responds to Enter.
+  const missingChip = chips[3];
+  assert.equal(missingChip.tabIndex, 0);
+  assert.equal(missingChip.getAttribute('role'), 'button');
+  missingChip.dispatch('keydown', { key: 'Enter', target: missingChip, preventDefault() {}, stopPropagation() {} });
+  assert.equal(el('ctx-menu').classList.contains('open'), true);
+  env.emitWindowEvent('keydown', { key: 'Escape' });
+
+  // H11: open #file-quicklook on big.js -> verify TabList ARIA, roving tabindex, ArrowRight/Home/End, retry on failure, active-tab re-click, and truncated + out-of-range banners.
+  nonImgChip.querySelector('.file-chip-btn.quicklook').click();
+  await flush();
+  assert.equal(el('file-quicklook').open, true);
+  const tabContent = el('btn-file-ql-tab-content');
+  const tabDiff = el('btn-file-ql-tab-diff');
+  const qlBody = el('file-ql-body');
+  assert.equal(qlBody.getAttribute('role'), 'tabpanel');
+  assert.equal(qlBody.getAttribute('aria-labelledby'), 'btn-file-ql-tab-diff');
+  assert.equal(tabDiff.getAttribute('tabindex'), '0');
+  assert.equal(tabContent.getAttribute('tabindex'), '-1');
+
+  // Fail initial diff request with raw ENOENT -> humanized error + 重试 button; re-clicking active diff tab retries too.
+  const diffReq1 = env.posted.findLast((m) => m.params?.name === 'get_git_diff');
+  reply(env, diffReq1.id, { isError: true, content: [{ type: 'text', text: 'ENOENT: no such file' }] });
+  await flush();
+  assert.match(qlBody.textContent, /文件或目录不存在/);
+  const retryBtn = qlBody.querySelector('.file-ql-retry-btn');
+  assert.equal(retryBtn?.textContent, '重试');
+  tabDiff.click();
+  const diffReq2 = env.posted.findLast((m) => m.params?.name === 'get_git_diff');
+  assert.notEqual(diffReq2.id, diffReq1.id, 'clicking active failed tab must retry loading');
+  reply(env, diffReq2.id, { isError: true, content: [{ type: 'text', text: 'git diff 超时' }] });
+  await flush();
+  qlBody.querySelector('.file-ql-retry-btn').click();
+  const diffReq3 = env.posted.findLast((m) => m.params?.name === 'get_git_diff');
+  assert.notEqual(diffReq3.id, diffReq2.id, 'clicking retry button must re-issue request');
+  reply(env, diffReq3.id, { structuredContent: { sections: [] } });
+  await flush();
+
+  // Keyboard ArrowLeft / Home on tabDiff switches to content tab and updates roving tabindex & aria-labelledby.
+  tabDiff.focus();
+  el('file-ql-tabs').dispatch('keydown', { key: 'ArrowLeft', target: tabDiff, preventDefault() {}, stopPropagation() {} });
+  assert.equal(tabContent.getAttribute('tabindex'), '0');
+  assert.equal(tabDiff.getAttribute('tabindex'), '-1');
+  assert.equal(qlBody.getAttribute('aria-labelledby'), 'btn-file-ql-tab-content');
+  const prevReq = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  reply(env, prevReq.id, {
+    structuredContent: { ok: true, preview: { kind: 'text', text: 'line1\nline2', truncated: true } },
+  });
+  await flush();
+  const banners = qlBody.querySelectorAll('.file-ql-banner');
+  assert.equal(banners.length, 2, 'must render both out-of-range location banner and truncated banner');
+  assert.match(banners[0].textContent, /#L50-L60/);
+  assert.match(banners[1].textContent, /已截断/);
+
+  // H12: closing #file-quicklook waits for running exit animation before resetting height.
+  let resolveExitAnim;
+  const fakeExitAnim = { playState: 'running', finished: new Promise((r) => { resolveExitAnim = r; }) };
+  el('file-quicklook').getAnimations = () => [fakeExitAnim];
+  const sizeCountBeforeClose = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').length;
+  el('btn-file-ql-close').click();
+  await flush();
+  assert.equal(
+    env.posted.filter((m) => m.method === 'ui/notifications/size-changed').length,
+    sizeCountBeforeClose,
+    'closing #file-quicklook with running exit animation must defer resetMenuHeight'
+  );
+  resolveExitAnim();
+  await flush();
+  assert.ok(
+    env.posted.filter((m) => m.method === 'ui/notifications/size-changed').length > sizeCountBeforeClose,
+    'resetMenuHeight must run after exit animation finishes'
+  );
+  el('file-quicklook').getAnimations = () => [];
+
+  // H11: .lnk shortcut preview renders target details & actions.
+  chips[2].querySelector('.file-chip-btn.quicklook').click();
+  const lnkReq = env.posted.findLast((m) => m.params?.name === 'preview_file_content');
+  reply(env, lnkReq.id, {
+    structuredContent: {
+      ok: true,
+      preview: {
+        kind: 'shortcut',
+        name: 'tool.lnk',
+        targetPath: 'D:\\bin\\tool.exe',
+        targetExists: true,
+        targetIsDirectory: false,
+        arguments: '--serve',
+        workingDirectory: 'D:\\bin',
+        description: '本地服务快捷方式',
+      },
+    },
+  });
+  await flush();
+  assert.ok(qlBody.querySelector('.file-ql-shortcut'));
+  assert.match(qlBody.textContent, /Windows 快捷方式：tool\.lnk/);
+  assert.match(qlBody.textContent, /目标存在/);
+  assert.match(qlBody.textContent, /D:\\bin\\tool\.exe/);
+  assert.match(qlBody.textContent, /--serve/);
+
+  // H12: closing lightbox while #file-quicklook is still open must NOT call resetMenuHeight.
+  el('img-lightbox').open = true;
+  const sizeBeforeLbClose = env.posted.filter((m) => m.method === 'ui/notifications/size-changed').length;
+  el('img-lightbox').close();
+  await flush();
+  assert.equal(
+    env.posted.filter((m) => m.method === 'ui/notifications/size-changed').length,
+    sizeBeforeLbClose,
+    'closing lightbox while #file-quicklook is open must not reset iframe height'
+  );
+  el('btn-file-ql-close').click();
 });
