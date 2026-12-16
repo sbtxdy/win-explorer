@@ -9,6 +9,7 @@ import {
   REPO_ROOT,
   VALID_CARDS,
   VALID_THEMES,
+  buildChromiumLaunchArgs,
   buildHarnessHtml,
   buildMockPayloads,
   createCdpClient,
@@ -406,6 +407,23 @@ test('waitForDevToolsUrl detaches listeners and drains stderr, and terminateProc
   // Verify launchChromiumCdp ignores stdout so an unconsumed stdout pipe can never deadlock Edge on Windows.
   const smokeSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'browser-smoke.mjs'), 'utf8');
   assert.match(smokeSrc, /stdio:\s*\[\s*'ignore'\s*,\s*'ignore'\s*,\s*'pipe'\s*\]/);
+});
+
+test('buildChromiumLaunchArgs disables Edge WindowTabManager on Windows to prevent Task View ghost tabs', () => {
+  const winArgs = buildChromiumLaunchArgs({ userDataDir: 'C:\\tmp\\smoke-win', platform: 'win32' });
+  assert.ok(winArgs.includes('--headless=new'));
+  assert.ok(winArgs.includes('--user-data-dir=C:\\tmp\\smoke-win'));
+  assert.ok(winArgs.includes('--disable-extensions'));
+  assert.ok(winArgs.includes('--disable-background-mode'));
+  assert.ok(winArgs.includes('--disable-features=msWindowTabManagerPublic'));
+  assert.equal(winArgs.at(-1), 'about:blank');
+
+  const linuxArgs = buildChromiumLaunchArgs({ userDataDir: '/tmp/smoke-linux', platform: 'linux' });
+  assert.ok(linuxArgs.includes('--headless=new'));
+  assert.ok(linuxArgs.includes('--disable-extensions'));
+  assert.ok(linuxArgs.includes('--disable-background-mode'));
+  assert.ok(!linuxArgs.some((arg) => arg.includes('msWindowTabManagerPublic')));
+  assert.equal(linuxArgs.at(-1), 'about:blank');
 });
 
 test('real Chromium smoke test runs all 3 cards across dark and light themes cleanly when browser is available', async (t) => {

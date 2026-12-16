@@ -1644,11 +1644,7 @@ export function createCdpClient(ws) {
   return { send, on, failPending, dispose };
 }
 
-async function launchChromiumCdp(browserBinary, { launchTimeoutMs = 15000 } = {}) {
-  if (typeof globalThis.WebSocket !== 'function') {
-    throw new Error('Node native WebSocket is required (Node >= 22)');
-  }
-  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-smoke-'));
+export function buildChromiumLaunchArgs({ userDataDir, platform = process.platform } = {}) {
   const args = [
     '--headless=new',
     '--disable-gpu',
@@ -1656,9 +1652,25 @@ async function launchChromiumCdp(browserBinary, { launchTimeoutMs = 15000 } = {}
     `--user-data-dir=${userDataDir}`,
     '--no-first-run',
     '--no-default-browser-check',
-    '--window-size=1280,900',
-    'about:blank',
+    '--disable-extensions',
+    '--disable-background-mode',
   ];
+  if (platform === 'win32') {
+    // Prevent headless Microsoft Edge from registering ephemeral smoke tabs
+    // with Windows 11 Alt+Tab / Task View via Windows.UI.Shell.WindowTabManager,
+    // which otherwise leaves unclickable ghost entries in explorer.exe after exit.
+    args.push('--disable-features=msWindowTabManagerPublic');
+  }
+  args.push('--window-size=1280,900', 'about:blank');
+  return args;
+}
+
+async function launchChromiumCdp(browserBinary, { launchTimeoutMs = 15000 } = {}) {
+  if (typeof globalThis.WebSocket !== 'function') {
+    throw new Error('Node native WebSocket is required (Node >= 22)');
+  }
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'win-explorer-smoke-'));
+  const args = buildChromiumLaunchArgs({ userDataDir });
 
   let child = null;
   let ws = null;
