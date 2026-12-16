@@ -157,7 +157,6 @@ export function createToolHarness(
   };
 
   const resourceLinkStore = createResourceLinkStore();
-  const browserTargetState = { target: null, seq: 0 };
   const handle = createToolHandler({
     stateStore,
     questionStore,
@@ -165,7 +164,6 @@ export function createToolHarness(
     shell,
     browserService,
     resourceLinkStore,
-    browserTargetState,
   });
   return {
     stateStore,
@@ -173,7 +171,6 @@ export function createToolHarness(
     pastedImagesDir,
     browserService,
     resourceLinkStore,
-    browserTargetState,
     shell,
     handle,
     calls,

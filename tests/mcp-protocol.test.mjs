@@ -107,11 +107,13 @@ test('MCP stdio server handles handshake, tools, resources, validation, and drai
       'read_archive_entry',
       'prepare_media_stream',
       'revoke_media_stream',
+      'set_browser_target',
+      'consume_browser_target',
     ]) {
       assert.equal(
         toolNames.includes(removedTool),
         false,
-        `removed heavy-preview tool "${removedTool}" must not be exposed in tools/list`
+        `removed tool "${removedTool}" must not be exposed in tools/list`
       );
     }
 

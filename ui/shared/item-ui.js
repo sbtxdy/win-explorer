@@ -98,16 +98,6 @@ function buildItemContextMenu({
     entries.push({ type: 'sep' });
   }
 
-  if (exists && mode !== 'browser' && actions && typeof actions.openInBrowser === 'function') {
-    entries.push({
-      label: '在文件浏览器中定位',
-      icon: 'folder',
-      hint: '侧栏面板',
-      action: () => actions.openInBrowser(item, rowEl),
-    });
-    entries.push({ type: 'sep' });
-  }
-
   if (typeof onDiff === 'function' || typeof onStage === 'function' || typeof onUnstage === 'function') {
     if (typeof onDiff === 'function') {
       entries.push({

@@ -1123,16 +1123,12 @@ test('Batch 3B question card: non-image ref file Quick Look (content + diff tabs
   assert.equal(targetLines.length, 1);
   assert.equal(targetLines[0].textContent, 'line2');
 
-  el('btn-file-ql-browser').click();
-  const targetReq = env.posted.findLast((m) => m.params?.name === 'set_browser_target');
-  assert.equal(targetReq.params.arguments.path, 'D:\\repo\\app.js');
-  reply(env, targetReq.id, { structuredContent: { ok: true } });
-  await flush();
+  assert.equal(el('btn-file-ql-browser'), undefined, 'removed browser target button must be absent');
 
   el('btn-file-ql-close').click();
   assert.equal(el('file-quicklook').open, false);
 
-  // Submitting answer forwards resourceLinks from prepare into ui/message content.
+  // Direct submit sends text-only ui/message (Antigravity ui/message rejects resource_link blocks).
   el('q-questions').querySelector('.q-opt').click();
   el('btn-submit').click();
   const prep = env.posted.findLast((m) => m.params?.name === 'submit_question_answer');
@@ -1154,8 +1150,49 @@ test('Batch 3B question card: non-image ref file Quick Look (content + diff tabs
   });
   await flush();
   const msgReq = env.posted.findLast((m) => m.method === 'ui/message');
-  assert.equal(msgReq.params.content.length, 2);
-  assert.deepEqual(msgReq.params.content[1], sampleLink);
+  assert.equal(msgReq.params.content.length, 1);
+  assert.equal(msgReq.params.content[0].type, 'text');
+  assert.equal(msgReq.params.content[0].text, '回答：通过');
+  reply(env, msgReq.id, {});
+  await flush();
+  const commitMsg = env.posted.findLast((m) => m.params?.name === 'submit_question_answer');
+  assert.equal(commitMsg.params.arguments.deliveredVia, 'message');
+  reply(env, commitMsg.id, {
+    structuredContent: {
+      submission: {
+        deliveryId: 'd-rl-1',
+        deliveredVia: 'message',
+        answers: { q1: { selected: ['ok'] } },
+        extraFiles: [],
+        formattedText: '回答：通过',
+      },
+    },
+  });
+  await flush();
+
+  // Explicit attach mode ("引用到对话") forwards resourceLinks into ui/update-model-context.
+  el('btn-edit-answer').click();
+  el('btn-attach').click();
+  const prepAttach = env.posted.findLast((m) => m.params?.name === 'submit_question_answer');
+  reply(env, prepAttach.id, {
+    structuredContent: {
+      ok: true,
+      alreadySubmitted: false,
+      formattedText: '回答：通过',
+      resourceLinks: [sampleLink],
+      submission: {
+        deliveryId: 'd-rl-2',
+        deliveredVia: 'pending',
+        answers: { q1: { selected: ['ok'] } },
+        extraFiles: [],
+        formattedText: '回答：通过',
+      },
+    },
+  });
+  await flush();
+  const ctxReq = env.posted.findLast((m) => m.method === 'ui/update-model-context');
+  assert.equal(ctxReq.params.content.length, 2);
+  assert.deepEqual(ctxReq.params.content[1], sampleLink);
 });
 
 test('question card submits on Ctrl+Enter and ignores macOS Meta+Enter', async () => {

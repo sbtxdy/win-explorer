@@ -159,7 +159,6 @@ const elBtnFileQlClose = document.getElementById('btn-file-ql-close');
 const elFileQlBody = document.getElementById('file-ql-body');
 const elFileQlStatus = document.getElementById('file-ql-status');
 const elBtnFileQlPreview = document.getElementById('btn-file-ql-preview');
-const elBtnFileQlBrowser = document.getElementById('btn-file-ql-browser');
 const elBtnFileQlReveal = document.getElementById('btn-file-ql-reveal');
 const elBtnFileQlOpen = document.getElementById('btn-file-ql-open');
 const elBtnFileQlCopy = document.getElementById('btn-file-ql-copy');

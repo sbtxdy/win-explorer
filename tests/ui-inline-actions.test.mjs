@@ -1495,7 +1495,7 @@ test('inline image lightbox routes success and error feedback to #inline-lb-stat
   assert.equal(lbStatus.textContent, '');
 });
 
-test('inline context menu 在文件浏览器中定位 shows 侧栏面板 hint, distinguishes delivered vs closed panel, and wires 唤起面板 / 资源管理器定位 actions', async () => {
+test('inline context menu omits removed 在文件浏览器中定位 entry', async () => {
   const env = createPageSandbox(getTarget('inline'));
   const el = (id) => env.elements.get(id);
   answerInitialize(env, { message: {}, updateModelContext: {} });
@@ -1522,83 +1522,12 @@ test('inline context menu 在文件浏览器中定位 shows 侧栏面板 hint, d
   });
   await flush();
 
-  const openMenuAndFindBrowserBtn = () => {
-    const row = el('list').querySelector('.row');
-    row.dispatch('contextmenu', { clientX: 12, clientY: 12 });
-    const items = Array.from(el('ctx-menu').querySelectorAll('.ctx-item'));
-    return items.find((btn) => btn.textContent.includes('在文件浏览器中定位'));
-  };
-
-  // 1) Menu entry clarifies 侧栏面板; delivered=true confirms directly without sending toggle-aux-pane.
-  const browserItem1 = openMenuAndFindBrowserBtn();
-  assert.ok(browserItem1, 'context menu must include 在文件浏览器中定位');
-  assert.match(browserItem1.textContent, /侧栏面板/);
-  browserItem1.click();
-
-  const setReq1 = env.posted.findLast((m) => m.params?.name === 'set_browser_target');
-  assert.equal(setReq1?.params?.arguments?.path, 'D:\\repo\\app.mjs');
-  reply(env, setReq1.id, { structuredContent: { ok: true, delivered: true } });
-  await flush();
-
+  const row = el('list').querySelector('.row');
+  row.dispatch('contextmenu', { clientX: 12, clientY: 12 });
+  const items = Array.from(el('ctx-menu').querySelectorAll('.ctx-item'));
   assert.equal(
-    env.posted.some((m) => m.method === 'com.google.antigravity/toggle-aux-pane'),
+    items.some((btn) => btn.textContent.includes('在文件浏览器中定位')),
     false,
-    'openInBrowser must never send unsupported pluginView toggle-aux-pane'
+    'context menu must not expose removed 在文件浏览器中定位 entry'
   );
-  const statusBar = el('status-bar');
-  assert.match(statusBar.textContent, /已在文件浏览器中定位：app\.mjs/);
-  assert.equal(statusBar.querySelectorAll('.status-bar-action').length, 0);
-
-  // 2) delivered=false shows clear guidance + 唤起面板 + 资源管理器定位 buttons.
-  openMenuAndFindBrowserBtn().click();
-  const setReq2 = env.posted.findLast((m) => m.params?.name === 'set_browser_target');
-  reply(env, setReq2.id, { structuredContent: { ok: true, delivered: false } });
-  await flush();
-
-  assert.match(statusBar.textContent, /已设文件浏览器定位目标：app\.mjs/);
-  const actionBtns = Array.from(statusBar.querySelectorAll('.status-bar-action'));
-  assert.deepEqual(actionBtns.map((b) => b.textContent), ['唤起面板', '资源管理器定位']);
-
-  // Clicking 唤起面板 re-checks set_browser_target and sends ui/message when still closed.
-  actionBtns[0].click();
-  const recheckReq = env.posted.findLast((m) => m.params?.name === 'set_browser_target');
-  assert.ok(recheckReq && recheckReq.id !== setReq2.id);
-  reply(env, recheckReq.id, { structuredContent: { ok: true, delivered: false } });
-  await flush();
-  const summonMsg = env.posted.findLast((m) => m.method === 'ui/message');
-  assert.ok(summonMsg, 'clicking 唤起面板 must send ui/message to open browser panel');
-  assert.equal(summonMsg.params?._meta, undefined, 'summon message must target current conversation');
-  assert.match(summonMsg.params?.content?.[0]?.text || '', /open_explorer_browser.*D:\\repo\\app\.mjs/);
-  reply(env, summonMsg.id, {});
-  await flush();
-  assert.match(statusBar.textContent, /已请求助手打开文件浏览器：app\.mjs/);
-
-  // 3) Clicking 唤起面板 skips ui/message if panel opened before click (recheck returns delivered: true).
-  openMenuAndFindBrowserBtn().click();
-  const setReq3 = env.posted.findLast((m) => m.params?.name === 'set_browser_target');
-  reply(env, setReq3.id, { structuredContent: { ok: true, delivered: false } });
-  await flush();
-  const msgCountBefore = env.posted.filter((m) => m.method === 'ui/message').length;
-  statusBar.querySelectorAll('.status-bar-action')[0].click();
-  const recheckReq2 = env.posted.findLast((m) => m.params?.name === 'set_browser_target');
-  reply(env, recheckReq2.id, { structuredContent: { ok: true, delivered: true } });
-  await flush();
-  assert.equal(
-    env.posted.filter((m) => m.method === 'ui/message').length,
-    msgCountBefore,
-    'summon must skip ui/message when recheck already delivered to an open panel'
-  );
-  assert.match(statusBar.textContent, /已在文件浏览器中定位：app\.mjs/);
-
-  // 4) Clicking 资源管理器定位 triggers reveal_in_explorer directly.
-  openMenuAndFindBrowserBtn().click();
-  const setReq4 = env.posted.findLast((m) => m.params?.name === 'set_browser_target');
-  reply(env, setReq4.id, { structuredContent: { ok: true, delivered: false } });
-  await flush();
-  statusBar.querySelectorAll('.status-bar-action')[1].click();
-  const revealReq = env.posted.findLast((m) => m.params?.name === 'reveal_in_explorer');
-  assert.equal(revealReq?.params?.arguments?.path, 'D:\\repo\\app.mjs');
-  reply(env, revealReq.id, { structuredContent: { ok: true } });
-  await flush();
-  assert.match(statusBar.textContent, /已在资源管理器中定位：app\.mjs/);
 });

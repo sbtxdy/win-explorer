@@ -1955,38 +1955,21 @@ test('question #file-quicklook routes footer feedback to #file-ql-status with er
   assert.equal(metaEl.title, expectedMeta);
   assert.equal(fqlStatus.textContent, '');
 
-  // 1a) Un-delivered browser target routes guidance + action buttons to #file-ql-status (8000ms) without toggle-aux-pane.
-  el('btn-file-ql-browser').click();
-  const browserReq = env.posted.findLast((m) => m.params?.name === 'set_browser_target');
-  assert.ok(browserReq);
-  reply(env, browserReq.id, { structuredContent: { ok: true, delivered: false } });
+  // 1) Removed browser-target button stays absent; reveal confirmation routes to #file-ql-status (3200ms).
+  assert.equal(el('btn-file-ql-browser'), undefined, '#file-quicklook must not include removed browser target button');
+  el('btn-file-ql-reveal').click();
+  const revealReq = env.posted.findLast((m) => m.params?.name === 'reveal_in_explorer');
+  assert.ok(revealReq);
+  reply(env, revealReq.id, { structuredContent: { ok: true } });
   await flush();
-  const auxReq = env.posted.findLast((m) => m.method === 'com.google.antigravity/toggle-aux-pane');
-  assert.equal(auxReq, undefined, 'openInBrowser must not call unsupported pluginView toggle-aux-pane');
 
   assert.equal(metaEl.textContent, expectedMeta, 'footer action feedback must NOT overwrite #file-ql-meta');
-  assert.match(fqlStatus.textContent, /已设文件浏览器定位目标：server\.mjs/);
-  const qlActionLabels = Array.from(fqlStatus.querySelectorAll('.status-bar-action')).map((b) => b.textContent);
-  assert.deepEqual(qlActionLabels, ['唤起面板', '资源管理器定位']);
+  assert.match(fqlStatus.textContent, /已在资源管理器中定位：server\.mjs/);
   assert.equal(fqlStatus.classList.contains('is-error'), false);
   assert.equal(fqlStatus.getAttribute('aria-live'), 'off');
   assert.equal(ariaNotes.at(-1)?.priority, 'normal');
   assert.equal(statusBar.classList.contains('show'), false);
 
-  const actionTimer = timers.findLast((t) => t.ms === 8000 && !t.cleared);
-  assert.ok(actionTimer, 'undelivered browser target #file-ql-status must auto-clear after 8000ms');
-  actionTimer.fn();
-  assert.equal(fqlStatus.textContent, '');
-  assert.equal(metaEl.textContent, expectedMeta);
-
-  // 1b) Delivered browser target shows plain confirmation in #file-ql-status and auto-clears after 3200ms.
-  el('btn-file-ql-browser').click();
-  const deliveredReq = env.posted.findLast((m) => m.params?.name === 'set_browser_target');
-  assert.ok(deliveredReq && deliveredReq.id !== browserReq.id);
-  reply(env, deliveredReq.id, { structuredContent: { ok: true, delivered: true } });
-  await flush();
-  assert.match(fqlStatus.textContent, /已在文件浏览器中定位：server\.mjs/);
-  assert.equal(fqlStatus.querySelectorAll('.status-bar-action').length, 0);
   const okTimer = timers.findLast((t) => t.ms === 3200 && !t.cleared);
   assert.ok(okTimer, 'normal #file-ql-status must auto-clear after 3200ms');
   okTimer.fn();

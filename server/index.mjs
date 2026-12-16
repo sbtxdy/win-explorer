@@ -95,7 +95,6 @@ const browserService = createBrowserService({
 });
 
 const resourceLinkStore = createResourceLinkStore();
-const browserTargetState = { target: null, seq: 0 };
 
 const shellApi = {
   warmUp: () => winShell.warmUp(),
@@ -137,7 +136,6 @@ const handleToolCall = createToolHandler({
   shell: shellApi,
   browserService,
   resourceLinkStore,
-  browserTargetState,
 });
 
 const RESOURCE_CATALOG = [

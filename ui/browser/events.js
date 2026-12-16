@@ -1430,28 +1430,13 @@ function announceBrowserRowSelection(item, index, total) {
 
 let browserConnectSeq = 0;
 let browserDisposed = false;
-const handleBrowserFocusCheck = () => {
-  checkPendingBrowserTarget();
-  ensureBrowserTargetWatch();
-};
-const handleBrowserVisibilityCheck = () => {
-  if (document.visibilityState === 'visible') {
-    checkPendingBrowserTarget();
-    ensureBrowserTargetWatch();
-  } else {
-    stopBrowserTargetWatch();
-  }
-};
 
 rpc.onTeardown(() => {
   browserDisposed = true;
   browserConnectSeq += 1;
-  stopBrowserTargetWatch();
   if (typeof cancelActiveSplitDrag === 'function') cancelActiveSplitDrag();
   clearQuickLookSyntaxHighlights();
   window.removeEventListener('keydown', handleGlobalKeydown);
-  window.removeEventListener('focus', handleBrowserFocusCheck);
-  document.removeEventListener('visibilitychange', handleBrowserVisibilityCheck);
 });
 
 async function connectBrowser() {
@@ -1468,7 +1453,6 @@ async function connectBrowser() {
         if (state.mode === 'directory' && !state.editingPath) renderBreadcrumbs();
         if (!state.renamingPath) renderList();
       }
-      ensureBrowserTargetWatch();
     } else if (!state.receivedInitialResult && !state.receivedToolInput) {
       recovery.schedule(1200);
     }
@@ -1488,8 +1472,6 @@ function init() {
   bindListEvents();
   syncSplitPreviewLayout();
   window.addEventListener('keydown', handleGlobalKeydown);
-  window.addEventListener('focus', handleBrowserFocusCheck);
-  document.addEventListener('visibilitychange', handleBrowserVisibilityCheck);
   connectBrowser();
 }
 

@@ -1179,10 +1179,6 @@ export function buildHarnessHtml({ card, theme, payloads }) {
           };
         }
 
-        if (name === 'consume_browser_target') {
-          return { content: [{ type: 'text', text: 'no target' }], structuredContent: { hasTarget: false } };
-        }
-
         if (name === 'manage_pasted_cache') {
           return {
             content: [{ type: 'text', text: 'cache stats' }],

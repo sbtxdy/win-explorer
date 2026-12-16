@@ -357,11 +357,14 @@ async function deliverAnswer(mode, formattedText, resourceLinks = []) {
   const validLinks = Array.isArray(resourceLinks)
     ? resourceLinks.filter((rl) => rl && rl.type === 'resource_link' && typeof rl.uri === 'string' && rl.uri)
     : [];
-  const content = [{ type: 'text', text: formattedText }, ...validLinks];
   let messageUnconfirmed = false;
   if (mode === 'send' && caps.message) {
     try {
-      const response = await rpc.sendRequest('ui/message', { role: 'user', content });
+      // Antigravity ui/message accepts text content only; attachment paths are already embedded in formattedText.
+      const response = await rpc.sendRequest('ui/message', {
+        role: 'user',
+        content: [{ type: 'text', text: formattedText }],
+      });
       if (!response?.isError) return { deliveredVia: 'message' };
     } catch (err) {
       // A lost acknowledgement is different from an explicit host rejection.
@@ -964,11 +967,6 @@ if (elBtnFileQlTabDiff) {
 if (elBtnFileQlPreview) {
   elBtnFileQlPreview.addEventListener('click', () => {
     if (state.fileQuickLookItem) actions.previewInAuxPane(state.fileQuickLookItem);
-  });
-}
-if (elBtnFileQlBrowser) {
-  elBtnFileQlBrowser.addEventListener('click', () => {
-    if (state.fileQuickLookItem) actions.openInBrowser(state.fileQuickLookItem);
   });
 }
 if (elBtnFileQlReveal) {

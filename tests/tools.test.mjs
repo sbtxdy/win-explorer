@@ -57,7 +57,6 @@ const TOOL_PATH_POLICY = {
   get_git_diff: { pathMode: 'literal-only', remoteMode: 'direct' },
   git_stage_file: { pathMode: 'literal-only', remoteMode: 'direct' },
   list_git_commits: { pathMode: 'literal-only', remoteMode: 'direct' },
-  set_browser_target: { pathMode: 'literal-only', remoteMode: 'direct' },
   create_context_resource_links: { pathMode: 'literal-only', remoteMode: 'direct' },
   open_folder_in_explorer: { pathMode: 'literal-only', remoteMode: 'direct' },
   open_in_system: { pathMode: 'literal-only', remoteMode: 'direct' },
@@ -78,7 +77,6 @@ const TOOL_PATH_POLICY = {
 
   // Non-path tools (no filesystem path parameters)
   get_recent_artifacts: { pathMode: 'no-path', remoteMode: 'none' },
-  consume_browser_target: { pathMode: 'no-path', remoteMode: 'none' },
   manage_pasted_cache: { pathMode: 'no-path', remoteMode: 'none' },
   copy_text_to_clipboard: { pathMode: 'no-path', remoteMode: 'none' },
   capture_screen_clip: { pathMode: 'no-path', remoteMode: 'none' },
@@ -985,13 +983,6 @@ test('CF_HDROP clipboard files and all TOOLS path-probing tools stay async and b
         assert.equal(res.structuredContent.items.length, 2);
         assert.equal(res.structuredContent.items[0].exists, false);
         assert.equal(res.structuredContent.items[1].exists, false);
-      },
-    },
-    {
-      tool: 'set_browser_target',
-      run: () => h.handle('set_browser_target', { path: 'Z:\\offline\\target.txt' }),
-      check: (res) => {
-        assert.equal(res.isError, true);
       },
     },
     {
@@ -2085,7 +2076,6 @@ test('all TOOLS enforce their classified literalOnly vs suffix-stripping path co
     ['copy_file_to_clipboard', (s) => ({ paths: [`${siblingFile}${s}`] })],
     ['copy_image_to_clipboard', (s) => ({ path: `${siblingPng}${s}` })],
     ['get_image_preview', (s) => ({ path: `${siblingPng}${s}`, maxDim: 160 })],
-    ['set_browser_target', (s) => ({ path: `${siblingFile}${s}` })],
     ['git_stage_file', (s) => ({ paths: [`${siblingFile}${s}`], action: 'stage' })],
     ['list_git_commits', (s) => ({ path: `${siblingDir}${s}` })],
     ['create_file', (s) => ({ parentDir: `${siblingDir}${s}`, name: 'new.txt' })],
@@ -2769,30 +2759,13 @@ test('read_clipboard_files parseTextPaths allows /mnt/<drive> and WSL2 UNC lexic
   lstatMock.mock.restore();
 });
 
-test('Batch 3B tools: browser target handoff, pinned conversations, dynamic resource links, git stage & commits', async (t) => {
+test('Batch 3B tools: pinned conversations, dynamic resource links, git stage & commits', async (t) => {
   const tmpDir = useTempDir(t);
   const h = createToolHarness(tmpDir, { drives: SAMPLE_DRIVES });
   const sampleFile = path.join(tmpDir, 'notes.txt');
   fs.writeFileSync(sampleFile, 'line1\nline2\nline3\n', 'utf8');
 
-  // 1) set_browser_target + consume_browser_target + open_explorer_browser auto-consume
-  const setRes = await h.handle('set_browser_target', { path: sampleFile });
-  assert.equal(setRes.isError, undefined);
-  assert.equal(setRes.structuredContent.ok, true);
-  assert.equal(setRes.structuredContent.target.highlightPath.toLowerCase(), sampleFile.toLowerCase());
-  const firstSeq = setRes.structuredContent.target.seq;
-
-  const peekRes = await h.handle('consume_browser_target', { afterSeq: 0, consume: false });
-  assert.equal(peekRes.structuredContent.hasTarget, true);
-  assert.equal(peekRes.structuredContent.target.seq, firstSeq);
-
-  const openRes = await h.handle('open_explorer_browser', {});
-  assert.equal(openRes.isError, undefined);
-  assert.equal(openRes.structuredContent.highlightPath.toLowerCase(), sampleFile.toLowerCase());
-  const afterOpenConsume = await h.handle('consume_browser_target', { afterSeq: 0 });
-  assert.equal(afterOpenConsume.structuredContent.hasTarget, false);
-
-  // 2) update_browser_prefs pinConversationId / unpinConversationId
+  // 1) update_browser_prefs pinConversationId / unpinConversationId
   const pin1 = await h.handle('update_browser_prefs', { pinConversationId: 'conv-alpha' });
   assert.deepEqual(pin1.structuredContent.prefs.pinnedConversationIds, ['conv-alpha']);
   const pin2 = await h.handle('update_browser_prefs', { pinConversationId: 'conv-beta' });
@@ -3401,55 +3374,4 @@ test('copy_image_to_clipboard and ocr_image resolve symlinks before cloud placeh
   assert.equal(ocrUnc.isError, undefined);
   assert.equal(cloudChecked.length, cloudCountBeforeUnc);
   assert.equal(samePath(ocrCalls[1], uncTarget), true);
-});
-
-test('set_browser_target wakes waiting consume_browser_target immediately, reports delivered state, and honors abort', async (t) => {
-  const tmpDir = useTempDir(t);
-  const h = createToolHarness(tmpDir, { drives: SAMPLE_DRIVES });
-  const fileA = path.join(tmpDir, 'alpha.txt');
-  const fileB = path.join(tmpDir, 'beta.txt');
-  fs.writeFileSync(fileA, 'a\n', 'utf8');
-  fs.writeFileSync(fileB, 'b\n', 'utf8');
-
-  // 1) No active browser panel listener -> delivered: false, target stays queued.
-  const noListenerRes = await h.handle('set_browser_target', { path: fileA });
-  assert.equal(noListenerRes.isError, undefined);
-  assert.equal(noListenerRes.structuredContent.ok, true);
-  assert.equal(noListenerRes.structuredContent.delivered, false);
-  const consumedQueued = await h.handle('consume_browser_target', { afterSeq: 0 });
-  assert.equal(consumedQueued.structuredContent.hasTarget, true);
-  const seqAfterFirst = consumedQueued.structuredContent.target.seq;
-
-  // 2) Active long-poll waiter -> set_browser_target wakes it immediately and reports delivered: true.
-  const waitPromise = h.handle('consume_browser_target', { afterSeq: seqAfterFirst, waitMs: 5000 });
-  const liveSetRes = await h.handle('set_browser_target', { path: fileB });
-  const wokenRes = await waitPromise;
-  assert.equal(liveSetRes.structuredContent.delivered, true);
-  assert.match(liveSetRes.content[0].text, /已在文件浏览器中定位/);
-  assert.equal(wokenRes.structuredContent.hasTarget, true);
-  assert.equal(samePath(wokenRes.structuredContent.target.highlightPath, fileB), true);
-  const afterWake = await h.handle('consume_browser_target', { afterSeq: 0 });
-  assert.equal(afterWake.structuredContent.hasTarget, false);
-
-  // 3) Reconnect grace window between long-poll cycles delivers when next consume arrives within 250ms.
-  const seqAfterSecond = wokenRes.structuredContent.target.seq;
-  const graceSetPromise = h.handle('set_browser_target', { path: fileA });
-  await new Promise((r) => setTimeout(r, 20));
-  const graceConsumeRes = await h.handle('consume_browser_target', { afterSeq: seqAfterSecond, waitMs: 5000 });
-  const graceSetRes = await graceSetPromise;
-  assert.equal(graceSetRes.structuredContent.delivered, true);
-  assert.equal(graceConsumeRes.structuredContent.hasTarget, true);
-  assert.equal(samePath(graceConsumeRes.structuredContent.target.highlightPath, fileA), true);
-
-  // 4) AbortSignal cancels an active long-poll cleanly without leaking listeners.
-  const ac = new AbortController();
-  const abortedPromise = h.handle(
-    'consume_browser_target',
-    { afterSeq: graceConsumeRes.structuredContent.target.seq, waitMs: 5000 },
-    { signal: ac.signal }
-  );
-  ac.abort();
-  const abortedRes = await abortedPromise;
-  assert.equal(abortedRes.structuredContent.hasTarget, false);
-  assert.equal(abortedRes.structuredContent.target, null);
 });

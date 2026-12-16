@@ -869,87 +869,6 @@ function createActions({ rpc, notify }) {
     );
   }
 
-  function summonBrowserPanel(targetPath, rowEl) {
-    if (!targetPath) return Promise.resolve(false);
-    const caps = rpc && typeof rpc.getHostCapabilities === 'function' ? rpc.getHostCapabilities() : null;
-    if (!caps || !caps.message) {
-      notify('当前视图不支持唤起面板，请点击右侧「+ → 文件浏览器」打开', true);
-      return Promise.resolve(false);
-    }
-    const key = `summonBrowser:${normalizeUiPath(targetPath).toLowerCase()}`;
-    const name = getBaseName(targetPath) || targetPath;
-    return runTrackedAction(key, '正在唤起文件浏览器面板…', async (emit) => {
-      try {
-        const setRes = await rpc.callServerTool('set_browser_target', { path: targetPath, mode: 'directory' });
-        if (setRes?.structuredContent?.delivered) {
-          emit(`已在文件浏览器中定位：${name}`);
-          flashRow(rowEl);
-          return true;
-        }
-        const msgRes = await rpc.sendRequest('ui/message', {
-          role: 'user',
-          content: [
-            {
-              type: 'text',
-              text: `请调用 open_explorer_browser 打开文件浏览器并定位到：${targetPath}`,
-            },
-          ],
-        });
-        if (msgRes && msgRes.isError) {
-          emit('唤起文件浏览器失败：宿主拒绝发送消息', true);
-          return false;
-        }
-        emit(`已请求助手打开文件浏览器：${name}`);
-        flashRow(rowEl);
-        return true;
-      } catch (err) {
-        emit(`唤起文件浏览器失败：${err.message}`, true);
-        return false;
-      }
-    }, false);
-  }
-
-  function openInBrowser(itemOrPath, rowEl) {
-    const targetPath = typeof itemOrPath === 'string' ? itemOrPath : itemOrPath?.path;
-    if (!targetPath) return Promise.resolve(false);
-    const key = `openInBrowser:${normalizeUiPath(targetPath).toLowerCase()}`;
-    return runTrackedAction(key, '正在定位到文件浏览器…', async (emit) => {
-      try {
-        const res = await rpc.callServerTool('set_browser_target', { path: targetPath, mode: 'directory' });
-        const delivered = Boolean(res?.structuredContent?.delivered);
-        const name = getBaseName(targetPath) || targetPath;
-        if (delivered) {
-          emit(`已在文件浏览器中定位：${name}`);
-          flashRow(rowEl);
-          return true;
-        }
-        const caps = rpc && typeof rpc.getHostCapabilities === 'function' ? rpc.getHostCapabilities() : null;
-        const statusActions = [];
-        if (caps && caps.message) {
-          statusActions.push({
-            label: '唤起面板',
-            primary: true,
-            onClick: () => summonBrowserPanel(targetPath, rowEl),
-          });
-        }
-        statusActions.push({
-          label: '资源管理器定位',
-          onClick: () => reveal(targetPath, rowEl),
-        });
-        emit(
-          `已设文件浏览器定位目标：${name}（面板未打开，可点右侧「+ → 文件浏览器」打开）`,
-          false,
-          { actions: statusActions, duration: 8000 }
-        );
-        flashRow(rowEl);
-        return true;
-      } catch (err) {
-        emit(`跳转文件浏览器失败：${err.message}`, true);
-        return false;
-      }
-    }, false);
-  }
-
   function reveal(targetPath, rowEl) {
     const key = `reveal:${normalizeUiPath(targetPath).toLowerCase()}`;
     return runTrackedAction(key, '正在资源管理器中定位…', async (emit) => {
@@ -1433,7 +1352,6 @@ function createActions({ rpc, notify }) {
     attachToContext,
     attachManyToContext,
     attachDiffToContext,
-    openInBrowser,
     startNewConversation,
     startNewConversationMany,
   };
