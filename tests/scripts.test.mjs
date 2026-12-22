@@ -31,10 +31,10 @@ test('doctor checkConfigAndRulesConsistency validates real repo and catches typo
   const realRes = checkConfigAndRulesConsistency();
   assert.deepEqual(realRes.issues, []);
   assert.equal(realRes.toolCount, TOOLS.length);
-  assert.equal(realRes.modelVisibleCount, 4);
+  assert.equal(realRes.modelVisibleCount, 5);
 
   const typoRes = checkConfigAndRulesConsistency({
-    rulesText: '使用 `show_files_inline`、`ask_card`、`open_explorer_browser`、`reveal_in_explorer` 以及错误名 `show_file_typo`。',
+    rulesText: '使用 `show_files_inline`、`ask_card`、`show_card`、`open_explorer_browser`、`reveal_in_explorer` 以及错误名 `show_file_typo`。',
   });
   assert.ok(typoRes.issues.some((msg) => msg.includes('show_file_typo')));
 
@@ -429,7 +429,7 @@ test('smokeTestStagedServer verifies real staged MCP startup and catches missing
   const realSmoke = smokeTestStagedServer(PLUGIN_ROOT);
   assert.equal(realSmoke.serverInfo.name, 'win-explorer');
   assert.ok(realSmoke.toolCount > 0);
-  assert.equal(realSmoke.resourceCount, 3);
+  assert.equal(realSmoke.resourceCount, 4);
 
   const tmpRoot = useTempDir(t, 'win-explorer-smoke-fail-');
   const missingDepStage = path.join(tmpRoot, 'missing-dep');
@@ -458,6 +458,7 @@ test('syncDistToInstalledPlugin atomically copies dist/*.html and rejects unsafe
   fs.writeFileSync(path.join(fakeRepo, 'dist', 'inline.html'), '<html>inline-v2</html>\n', 'utf8');
   fs.writeFileSync(path.join(fakeRepo, 'dist', 'app.html'), '<html>app-v2</html>\n', 'utf8');
   fs.writeFileSync(path.join(fakeRepo, 'dist', 'question.html'), '<html>question-v2</html>\n', 'utf8');
+  fs.writeFileSync(path.join(fakeRepo, 'dist', 'card.html'), '<html>card-v2</html>\n', 'utf8');
 
   // Missing destination dir is rejected.
   assert.throws(
@@ -479,6 +480,7 @@ test('syncDistToInstalledPlugin atomically copies dist/*.html and rejects unsafe
   assert.equal(fs.readFileSync(path.join(installed, 'dist', 'inline.html'), 'utf8'), '<html>inline-v2</html>\n');
   assert.equal(fs.readFileSync(path.join(installed, 'dist', 'app.html'), 'utf8'), '<html>app-v2</html>\n');
   assert.equal(fs.readFileSync(path.join(installed, 'dist', 'question.html'), 'utf8'), '<html>question-v2</html>\n');
+  assert.equal(fs.readFileSync(path.join(installed, 'dist', 'card.html'), 'utf8'), '<html>card-v2</html>\n');
   assert.equal(fs.readFileSync(path.join(installed, 'server', 'index.mjs'), 'utf8'), '// untouched server\n');
 
   // Symlink / junction destination must be rejected.

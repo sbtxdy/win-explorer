@@ -81,6 +81,7 @@ const TOOL_PATH_POLICY = {
   copy_text_to_clipboard: { pathMode: 'no-path', remoteMode: 'none' },
   capture_screen_clip: { pathMode: 'no-path', remoteMode: 'none' },
   get_clipboard_history: { pathMode: 'no-path', remoteMode: 'none' },
+  show_card: { pathMode: 'no-path', remoteMode: 'none' },
 };
 
 const PATH_LIKE_PROP_NAMES = new Set([
@@ -2911,12 +2912,12 @@ test('Batch 3 UX tail tools: multi-path reveal_in_explorer, copy_image_to_clipbo
       : { engine: 'sh_select' };
   };
 
-  // 0) Visibility invariant: model-visible tool count stays 4; copy_image_to_clipboard is app-only
+  // 0) Visibility invariant: model-visible tool count stays 5; copy_image_to_clipboard is app-only
   const modelVisibleTools = TOOLS.filter((tool) => {
     const vis = tool._meta?.ui?.visibility;
     return vis === undefined || vis.includes('model');
   });
-  assert.equal(modelVisibleTools.length, 4);
+  assert.equal(modelVisibleTools.length, 5);
   const copyImgSchema = TOOLS.find((tool) => tool.name === 'copy_image_to_clipboard');
   assert.deepEqual(copyImgSchema?._meta?.ui?.visibility, ['app']);
   const revealSchema = TOOLS.find((tool) => tool.name === 'reveal_in_explorer');
@@ -3039,12 +3040,12 @@ test('Batch 4C: ocr_image, capture_screen_clip, get_clipboard_history, and lock-
 
   const h = createToolHarness(tmpDir, { drives: SAMPLE_DRIVES });
 
-  // 0) Visibility invariant: model-visible remains 4 and all 3 new tools are app-only.
+  // 0) Visibility invariant: model-visible remains 5 and all 3 new tools are app-only.
   const modelVisibleTools = TOOLS.filter((tool) => {
     const vis = tool._meta?.ui?.visibility;
     return vis === undefined || vis.includes('model');
   });
-  assert.equal(modelVisibleTools.length, 4);
+  assert.equal(modelVisibleTools.length, 5);
   for (const name of ['ocr_image', 'capture_screen_clip', 'get_clipboard_history']) {
     const schema = TOOLS.find((tool) => tool.name === name);
     assert.ok(schema, `${name} must be registered in TOOLS`);

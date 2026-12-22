@@ -13,6 +13,7 @@ export const IS_WIN = process.platform === 'win32';
 export const APP_URI = 'ui://win-explorer/app.html';
 export const INLINE_URI = 'ui://win-explorer/inline.html';
 export const QUESTION_URI = 'ui://win-explorer/question.html';
+export const CARD_URI = 'ui://win-explorer/card.html';
 export const APP_MIME_TYPE = 'text/html;profile=mcp-app';
 
 const WIN_HIDDEN_EXACT = new Set([

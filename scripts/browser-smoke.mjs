@@ -12,19 +12,21 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 export const REPO_ROOT = path.resolve(__dirname, '..');
 
-export const VALID_CARDS = ['inline', 'browser', 'question'];
+export const VALID_CARDS = ['inline', 'browser', 'question', 'card'];
 export const VALID_THEMES = ['dark', 'light'];
 
 export const CARD_DIST_FILES = {
   inline: 'dist/inline.html',
   browser: 'dist/app.html',
   question: 'dist/question.html',
+  card: 'dist/card.html',
 };
 
 const CARD_FRAME_SPECS = {
   inline: { width: 680, initialHeight: 540, minHeight: 240, maxHeight: 820 },
   browser: { width: 980, initialHeight: 620, minHeight: 540, maxHeight: 740 },
   question: { width: 680, initialHeight: 720, minHeight: 300, maxHeight: 980 },
+  card: { width: 680, initialHeight: 620, minHeight: 240, maxHeight: 920 },
 };
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -940,6 +942,174 @@ export function buildMockPayloads({ theme = 'dark', nowMs = Date.now() } = {}) {
         structuredContent: questionStructuredContent,
       },
     },
+    card: {
+      toolInput: { title: '部署资源估算与方案对比' },
+      toolResult: {
+        content: [{ type: 'text', text: '已在消息中展示声明式卡片「部署资源估算与方案对比」' }],
+        structuredContent: {
+          card: {
+            title: '部署资源估算与方案对比',
+            subtitle: '拖动节点数或切换方案实时查看月度预算与吞吐预估',
+            badge: { label: '实时估算', tone: 'info' },
+            state: {
+              nodes: 4,
+              ha: false,
+              plan: 'pro',
+              tab: 'overview',
+              doneSteps: 1,
+            },
+            blocks: [
+              {
+                type: 'grid',
+                columns: 2,
+                blocks: [
+                  {
+                    type: 'slider',
+                    bind: 'nodes',
+                    label: '计算节点数',
+                    min: 1,
+                    max: 12,
+                    step: 1,
+                    unit: '台',
+                    showValue: true,
+                  },
+                  {
+                    type: 'segmented',
+                    bind: 'plan',
+                    label: '实例规格',
+                    options: [
+                      { value: 'std', label: '标准版' },
+                      { value: 'pro', label: '专业版' },
+                    ],
+                  },
+                ],
+              },
+              {
+                type: 'toggle',
+                bind: 'ha',
+                label: '开启跨区双活容灾',
+                hint: '开启后预算按 1.5 倍冗余计算，SLA 提升至 99.99%',
+              },
+              {
+                type: 'grid',
+                columns: 3,
+                blocks: [
+                  {
+                    type: 'metric',
+                    label: '预估月费',
+                    value: '{{fmt(round(nodes * (plan == "pro" ? 320 : 180) * (ha ? 1.5 : 1)))}}',
+                    unit: '元/月',
+                    tone: 'info',
+                    delta: '{{ha ? "双活 +50%" : "单区基线"}}',
+                  },
+                  {
+                    type: 'metric',
+                    label: '峰值 QPS',
+                    value: '{{fmt(nodes * (plan == "pro" ? 1200 : 700))}}',
+                    unit: 'req/s',
+                    tone: 'success',
+                  },
+                  {
+                    type: 'metric',
+                    label: '检查项进度',
+                    value: '{{pct(doneSteps, 2)}}',
+                    progress: '{{round(doneSteps / 2 * 100)}}',
+                    tone: 'neutral',
+                    hint: '已完成 {{doneSteps}} / 2 项',
+                  },
+                ],
+              },
+              {
+                type: 'callout',
+                when: 'ha',
+                tone: 'success',
+                title: '已开启跨区双活',
+                text: '当前 **{{nodes}} 台** 节点将跨可用区分布，支持单机房故障秒级切换。',
+              },
+              {
+                type: 'tabs',
+                bind: 'tab',
+                items: [
+                  {
+                    value: 'overview',
+                    label: '成本分布',
+                    blocks: [
+                      {
+                        type: 'bar',
+                        label: '月度开销拆分',
+                        unit: '元',
+                        items: [
+                          {
+                            label: '计算资源',
+                            value: '{{round(nodes * (plan == "pro" ? 260 : 140) * (ha ? 1.5 : 1))}}',
+                            tone: 'info',
+                          },
+                          {
+                            label: '网络与日志',
+                            value: '{{round(nodes * (plan == "pro" ? 60 : 40) * (ha ? 1.5 : 1))}}',
+                            tone: 'success',
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                  {
+                    value: 'compare',
+                    label: '方案对比',
+                    blocks: [
+                      {
+                        type: 'table',
+                        columns: ['规格', '单节点 QPS', '当前 {{nodes}} 节点月费'],
+                        rows: [
+                          ['专业版（推荐）', '1,200', '{{fmt(round(nodes * 320 * (ha ? 1.5 : 1)))}} 元'],
+                          ['入门版', '400', '{{fmt(round(nodes * 110 * (ha ? 1.5 : 1)))}} 元'],
+                          ['标准版', '700', '{{fmt(round(nodes * 180 * (ha ? 1.5 : 1)))}} 元'],
+                        ],
+                        highlightColumn: 2,
+                        sortable: true,
+                      },
+                    ],
+                  },
+                ],
+              },
+              {
+                type: 'checklist',
+                id: 'deploy_checks',
+                bind: 'doneSteps',
+                label: '上线前核对',
+                items: [
+                  { id: 'c1', label: '确认告警阈值与自动扩容策略', checked: true },
+                  { id: 'c2', label: '完成预发环境压测与回滚演练', checked: false },
+                ],
+              },
+              {
+                type: 'timeline',
+                label: '发布阶段',
+                items: [
+                  { label: '资源容量评估', status: 'done', time: '已完成', detail: '当前按 **{{nodes}} 节点** 预留配额' },
+                  { label: '上线前核对', status: '{{doneSteps >= 2 ? "done" : "active"}}', time: '{{doneSteps}}/2', detail: '勾选完上方核对清单后自动转绿' },
+                  { label: '灰度切流上线', status: 'pending', time: '待执行' },
+                ],
+              },
+            ],
+            actions: [
+              { type: 'reset', label: '恢复默认' },
+              {
+                type: 'copy',
+                label: '复制配置',
+                template: '方案={{plan}}, 节点={{nodes}}, 双活={{ha}}',
+              },
+              {
+                type: 'send',
+                label: '按此方案推进',
+                primary: true,
+                template: '请按 {{plan}} 规格、{{nodes}} 节点（双活={{ha}}）生成部署清单。',
+              },
+            ],
+          },
+        },
+      },
+    },
     sharedMocks: {
       pngThumb,
       pngLarge,
@@ -1354,8 +1524,8 @@ async function startHarnessServer({ rootDir = REPO_ROOT, distHtmlCache }) {
       return;
     }
 
-    const cardMatch = /^\/card\/(inline|browser|question)$/.exec(url.pathname);
-    if (cardMatch) {
+    const cardMatch = /^\/card\/([a-z]+)$/.exec(url.pathname);
+    if (cardMatch && VALID_CARDS.includes(cardMatch[1])) {
       const cardName = cardMatch[1];
       let html = distHtmlCache.get(cardName);
       if (!html) {
@@ -2055,6 +2225,107 @@ async function runCardChecks(cdp, sessionId, { card, theme, screenshots }) {
       throw new Error(`Question progress update mismatch: ${JSON.stringify(progressAfterClick)}`);
     }
     checks.push('clickOption(1->2->3/3)');
+  } else if (card === 'card') {
+    await waitForCondition(
+      cdp,
+      sessionId,
+      `(() => {
+        const doc = document.getElementById('card-frame').contentDocument;
+        const title = (doc.getElementById('d-title')?.textContent || '').trim();
+        const metrics = doc.querySelectorAll('.d-metric-value');
+        const calloutHidden = doc.querySelector('.d-block[data-block-type="callout"]')?.hidden === true;
+        return (
+          title === '部署资源估算与方案对比' &&
+          metrics.length === 3 &&
+          metrics[0].textContent.trim() === '1,280' &&
+          calloutHidden
+        );
+      })()`,
+      { label: 'card initial render + formula evaluation' }
+    );
+    checks.push('initialMetrics(1,280)+whenHidden');
+
+    const reactiveResult = await evaluateInSession(
+      cdp,
+      sessionId,
+      `(() => {
+        const doc = document.getElementById('card-frame').contentDocument;
+        const range = doc.querySelector('.d-range');
+        range.value = '8';
+        range.dispatchEvent(new Event('input', { bubbles: true }));
+        const afterSlider = doc.querySelectorAll('.d-metric-value')[0].textContent.trim();
+
+        const sw = doc.querySelector('.d-switch');
+        sw.click();
+        const afterToggle = doc.querySelectorAll('.d-metric-value')[0].textContent.trim();
+        const calloutVisible = doc.querySelector('.d-block[data-block-type="callout"]')?.hidden === false;
+
+        const tabBtns = doc.querySelectorAll('.d-tabs .d-seg-btn');
+        tabBtns[1].click();
+        const tableHighlight = doc.querySelectorAll('.d-table th.is-highlight').length;
+        const thBtns = doc.querySelectorAll('.d-table .d-th-btn');
+        thBtns[1].click();
+        const firstSortedRow = doc.querySelector('.d-table tbody tr td')?.textContent?.trim() || '';
+
+        const valBtn = doc.querySelector('.d-slider-val');
+        valBtn.click();
+        const editInput = doc.querySelector('.d-slider-edit');
+        editInput.value = '3*2';
+        editInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        const afterInlineEdit = doc.querySelector('.d-slider-val')?.textContent?.trim() || '';
+
+        const sliderDot = doc.querySelector('.d-control-card .d-reset-dot');
+        const dotVisible = sliderDot?.hidden === false;
+        sliderDot.click();
+        const afterSingleReset = doc.querySelector('.d-slider-val')?.textContent?.trim() || '';
+
+        const checkRows = doc.querySelectorAll('.d-check-row');
+        checkRows[1].click();
+        const progressMetric = doc.querySelectorAll('.d-metric-value')[2].textContent.trim();
+        const tlStatusDone = doc.querySelectorAll('.d-tl-item')[1]?.dataset?.status || '';
+        const ringOffsetZero = Number(doc.querySelector('.d-ring-fg')?.getAttribute('stroke-dashoffset') || '99');
+
+        const resetBtn = doc.querySelector('button[data-action-type="reset"]');
+        resetBtn.click();
+        const afterReset = doc.querySelectorAll('.d-metric-value')[0].textContent.trim();
+        const calloutHiddenAgain = doc.querySelector('.d-block[data-block-type="callout"]')?.hidden === true;
+
+        return {
+          afterSlider,
+          afterToggle,
+          calloutVisible,
+          tableHighlight,
+          firstSortedRow,
+          afterInlineEdit,
+          dotVisible,
+          afterSingleReset,
+          progressMetric,
+          tlStatusDone,
+          ringOffsetZero,
+          afterReset,
+          calloutHiddenAgain,
+        };
+      })()`
+    );
+    if (
+      reactiveResult.afterSlider !== '2,560' ||
+      reactiveResult.afterToggle !== '3,840' ||
+      !reactiveResult.calloutVisible ||
+      reactiveResult.tableHighlight !== 1 ||
+      reactiveResult.firstSortedRow !== '入门版' ||
+      reactiveResult.afterInlineEdit !== '6 台' ||
+      !reactiveResult.dotVisible ||
+      reactiveResult.afterSingleReset !== '4 台' ||
+      reactiveResult.progressMetric !== '100%' ||
+      reactiveResult.tlStatusDone !== 'done' ||
+      reactiveResult.ringOffsetZero !== 0 ||
+      reactiveResult.afterReset !== '1,280' ||
+      !reactiveResult.calloutHiddenAgain
+    ) {
+      throw new Error(`Declarative card reactive check mismatch: ${JSON.stringify(reactiveResult)}`);
+    }
+    checks.push('slider+toggle+when+tabs+checklist+reset');
+    checks.push('ring+timeline+sort+inlineEdit+resetDot');
   }
 
   // Wait for animations and size-changed notifications to settle
@@ -2290,7 +2561,7 @@ function printUsage() {
       'Options:',
       '  --screenshots          Capture preview-<card>-<theme>.png screenshots',
       '  --out-dir <dir>        Output directory for screenshots (default: docs/)',
-      '  --card <list>          Filter cards (inline|browser|question, comma-separated or repeatable)',
+      '  --card <list>          Filter cards (inline|browser|question|card, comma-separated or repeatable)',
       '  --theme <list>         Filter themes (dark|light, comma-separated or repeatable)',
       '  --build                Run buildAll() before launching smoke checks',
       '  --browser <path>       Explicit Chromium/Edge executable path',

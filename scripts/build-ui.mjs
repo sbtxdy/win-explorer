@@ -25,6 +25,12 @@ const SHARED_SCRIPTS_WITH_ZOOM = [
   'ui/shared/zoom-pan.js',
 ];
 
+const SHARED_SCRIPTS_CARD = [
+  'ui/shared/motion.js',
+  'ui/shared/rpc.js',
+  'ui/shared/actions.js',
+];
+
 export const TARGETS = [
   {
     name: 'inline',
@@ -65,6 +71,19 @@ export const TARGETS = [
       'ui/question/state.js',
       'ui/question/render.js',
       'ui/question/events.js',
+    ],
+  },
+  {
+    name: 'card',
+    outPath: 'dist/card.html',
+    template: 'ui/card/template.html',
+    sharedCss: ['ui/shared/theme.css'],
+    pageCss: 'ui/card/card.css',
+    sharedScripts: SHARED_SCRIPTS_CARD,
+    pageScripts: [
+      'ui/card/expr.js',
+      'ui/card/blocks.js',
+      'ui/card/card.js',
     ],
   },
 ];

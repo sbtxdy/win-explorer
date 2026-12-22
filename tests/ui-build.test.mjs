@@ -33,7 +33,7 @@ function walkJsFiles(dir) {
 
 test('dist HTML artifacts match ui/ sources, carry generated banner and synced version, and UI uses no emoji icons', () => {
   const results = buildAll({ checkOnly: true });
-  assert.equal(results.length, 3);
+  assert.equal(results.length, 4);
 
   const version = getSyncedVersion();
   assert.equal(version, readPluginVersion());
@@ -41,13 +41,16 @@ test('dist HTML artifacts match ui/ sources, carry generated banner and synced v
   const inlineHtml = fs.readFileSync(path.join(PLUGIN_ROOT, 'dist', 'inline.html'), 'utf8');
   const appHtml = fs.readFileSync(path.join(PLUGIN_ROOT, 'dist', 'app.html'), 'utf8');
   const questionHtml = fs.readFileSync(path.join(PLUGIN_ROOT, 'dist', 'question.html'), 'utf8');
+  const cardHtml = fs.readFileSync(path.join(PLUGIN_ROOT, 'dist', 'card.html'), 'utf8');
 
   assert.ok(inlineHtml.includes('GENERATED FILE: DO NOT EDIT'));
   assert.ok(appHtml.includes('GENERATED FILE: DO NOT EDIT'));
   assert.ok(questionHtml.includes('GENERATED FILE: DO NOT EDIT'));
+  assert.ok(cardHtml.includes('GENERATED FILE: DO NOT EDIT'));
   assert.ok(inlineHtml.includes(`appVersion: '${version}'`));
   assert.ok(appHtml.includes(`appVersion: '${version}'`));
   assert.ok(questionHtml.includes(`appVersion: '${version}'`));
+  assert.ok(cardHtml.includes(`appVersion: '${version}'`));
 
 
   const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
@@ -58,6 +61,10 @@ test('dist HTML artifacts match ui/ sources, carry generated banner and synced v
     'ui/question/render.js',
     'ui/browser/template.html',
     'ui/browser/render.js',
+    'ui/card/template.html',
+    'ui/card/expr.js',
+    'ui/card/blocks.js',
+    'ui/card/card.js',
     'ui/shared/context-menu.js',
     'ui/shared/item-ui.js',
   ]) {

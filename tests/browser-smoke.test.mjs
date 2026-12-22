@@ -426,7 +426,7 @@ test('buildChromiumLaunchArgs disables Edge WindowTabManager on Windows to preve
   assert.equal(linuxArgs.at(-1), 'about:blank');
 });
 
-test('real Chromium smoke test runs all 3 cards across dark and light themes cleanly when browser is available', async (t) => {
+test('real Chromium smoke test runs all 4 cards across dark and light themes cleanly when browser is available', async (t) => {
   if (process.env.WIN_EXPLORER_FAST === '1') {
     t.skip('Skipped under WIN_EXPLORER_FAST=1');
     return;
@@ -476,6 +476,10 @@ test('real Chromium smoke test runs all 3 cards across dark and light themes cle
       } else if (card === 'question') {
         assert.ok(res.checks.includes('questions(3)+refFiles(2)+thumb'), `${card}/${theme} missing question render checks`);
         assert.ok(res.checks.includes('clickOption(1->2->3/3)'), `${card}/${theme} missing question option checks`);
+      } else if (card === 'card') {
+        assert.ok(res.checks.includes('initialMetrics(1,280)+whenHidden'), `${card}/${theme} missing card initial checks`);
+        assert.ok(res.checks.includes('slider+toggle+when+tabs+checklist+reset'), `${card}/${theme} missing card reactive checks`);
+        assert.ok(res.checks.includes('ring+timeline+sort+inlineEdit+resetDot'), `${card}/${theme} missing card upgraded micro-interaction checks`);
       }
     }
   }

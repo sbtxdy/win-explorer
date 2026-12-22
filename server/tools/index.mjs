@@ -1,4 +1,5 @@
 import { BROWSER_TOOLS } from './browser-tools.mjs';
+import { CARD_TOOLS } from './card-tools.mjs';
 import { errorResult } from './common.mjs';
 import { INLINE_TOOLS } from './inline-tools.mjs';
 import { QUESTION_TOOLS } from './question-tools.mjs';
@@ -9,6 +10,7 @@ const TOOL_DEFINITIONS = [
   ...INLINE_TOOLS,
   ...SHELL_TOOLS,
   ...QUESTION_TOOLS,
+  ...CARD_TOOLS,
 ];
 
 export const TOOLS = TOOL_DEFINITIONS.map((def) => def.schema);

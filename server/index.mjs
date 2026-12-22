@@ -6,6 +6,7 @@ import readline from 'node:readline';
 import {
   APP_MIME_TYPE,
   APP_URI,
+  CARD_URI,
   INLINE_URI,
   PLUGIN_ROOT,
   QUESTION_URI,
@@ -164,6 +165,15 @@ const RESOURCE_CATALOG = [
     mimeType: APP_MIME_TYPE,
     envVar: 'WIN_EXPLORER_QUESTION_HTML',
     distFile: 'question.html',
+    prefersBorder: true,
+  },
+  {
+    uri: CARD_URI,
+    name: '消息内嵌声明式卡片',
+    description: '轻量声明式展示与微交互卡片，支持网格、标签页、指标卡、对比表、条形图、滑块/开关/分段/待办与安全公式联动',
+    mimeType: APP_MIME_TYPE,
+    envVar: 'WIN_EXPLORER_CARD_HTML',
+    distFile: 'card.html',
     prefersBorder: true,
   },
 ];

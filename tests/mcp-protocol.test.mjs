@@ -118,14 +118,18 @@ test('MCP stdio server handles handshake, tools, resources, validation, and drai
     }
 
     const resList = await srv.request('resources/list');
-    assert.equal(resList.result.resources.length, 3);
+    assert.equal(resList.result.resources.length, 4);
     const appResource = resList.result.resources.find((r) => r.uri === 'ui://win-explorer/app.html');
     assert.ok(appResource);
     assert.equal(appResource._meta.ui.prefersBorder, false);
     assert.deepEqual(appResource._meta.ui.csp, { resourceDomains: ['https://www.gstatic.com'] });
     assert.equal(appResource._meta.ui.csp.frameDomains, undefined);
     assert.equal(JSON.stringify(appResource._meta.ui.csp).includes('127.0.0.1'), false);
-    for (const otherUri of ['ui://win-explorer/inline.html', 'ui://win-explorer/question.html']) {
+    for (const otherUri of [
+      'ui://win-explorer/inline.html',
+      'ui://win-explorer/question.html',
+      'ui://win-explorer/card.html',
+    ]) {
       const otherRes = resList.result.resources.find((r) => r.uri === otherUri);
       assert.ok(otherRes);
       assert.equal(otherRes._meta.ui.csp, undefined);
@@ -148,6 +152,12 @@ test('MCP stdio server handles handshake, tools, resources, validation, and drai
     const questionHtml = await srv.request('resources/read', { uri: 'ui://win-explorer/question.html' });
     assert.equal(questionHtml.result.contents[0].mimeType, 'text/html;profile=mcp-app');
     assert.equal(questionHtml.result.contents[0]._meta.ui.prefersBorder, true);
+
+    const cardHtml = await srv.request('resources/read', { uri: 'ui://win-explorer/card.html' });
+    assert.equal(cardHtml.result.contents[0].mimeType, 'text/html;profile=mcp-app');
+    assert.equal(cardHtml.result.contents[0]._meta.ui.prefersBorder, true);
+    assert.equal(cardHtml.result.contents[0]._meta.ui.csp, undefined);
+    assert.ok(cardHtml.result.contents[0].text.includes('WinExplorerRpc'));
     assert.equal(questionHtml.result.contents[0]._meta.ui.csp, undefined);
     assert.ok(questionHtml.result.contents[0].text.includes('Win Explorer Question Card'));
 

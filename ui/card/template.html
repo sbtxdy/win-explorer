@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <title>声明式交互卡片</title>
+  <style>
+/*__SHARED_CSS__*/
+/*__PAGE_CSS__*/
+  </style>
+</head>
+<body>
+  <div class="dcard" id="dcard">
+    <header class="d-header" id="d-header">
+      <div class="d-title-wrap">
+        <span class="d-badge" id="d-badge" data-tone="info" hidden></span>
+        <h1 class="d-title" id="d-title">正在加载卡片…</h1>
+      </div>
+    </header>
+    <div class="d-subtitle" id="d-subtitle" hidden></div>
+
+    <div class="d-body" id="d-body">
+      <div class="d-blocks" id="d-blocks">
+        <div class="d-empty" id="d-empty">正在加载卡片内容…</div>
+      </div>
+    </div>
+
+    <footer class="d-footer" id="d-footer" hidden>
+      <div class="d-footer-meta" id="d-footer-meta"></div>
+      <div class="d-footer-actions" id="d-footer-actions"></div>
+    </footer>
+
+    <div class="status-bar" id="status-bar" role="status" aria-live="polite" aria-atomic="true"></div>
+  </div>
+
+  <script>
+/*__SHARED_JS__*/
+/*__PAGE_JS__*/
+  </script>
+</body>
+</html>
