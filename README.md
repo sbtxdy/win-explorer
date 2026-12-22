@@ -8,9 +8,10 @@
 
 零外部 npm 依赖、专为 Windows 深度适配的 **Antigravity MCP App 插件**（改编自 `jinxingtaire/finder-explorer`）。
 
-为 Antigravity 补齐三张原生风格交互卡片：
+为 Antigravity 补齐四张原生风格交互卡片：
 - **消息流内嵌文件卡片（`show_files_inline`）**：双击置顶定位、右键菜单、批量复制文件本体（`CF_HDROP`）、行内词级 Git Diff 与暂存/提交切换、目录分组持久化与多文件引用
 - **交互式提问卡片（`ask_card`）**：非阻塞 1～8 题单选/多选（2～12 选项）/文本混排、轻量 Markdown 渲染、题号导航与数字键快选、`Ctrl+V` / 系统截图 / 剪贴板历史附件、Quick Look 与 Lightbox（2-up 对比与离线 OCR）
+- **声明式交互卡片（`show_card`）**：零手写 HTML，12 种 Apple HIG 预置积木（多指标进度环、可排序表格、条形图、时间线、标签页、滑块、开关、分段器、待办清单等）、零 `eval` 安全公式与条件实时联动、单项复位与触觉微调
 - **侧边栏 / 全局文件浏览器（`open_explorer_browser`）**：无阻塞盘符/目录与 WSL2 路径浏览、`IFileOperation` 跨目录复制剪切粘贴、宽屏双栏常驻实时预览、图片缩略图网格视图、升级版 Quick Look 与最近 Antigravity 产出浏览
 
 ## 界面预览
@@ -31,6 +32,14 @@
   <source media="(prefers-color-scheme: dark)" srcset="./docs/preview-question-dark.png" />
   <source media="(prefers-color-scheme: light)" srcset="./docs/preview-question-light.png" />
   <img alt="交互式提问卡片与剪贴板截图粘贴" src="./docs/preview-question-light.png" width="680" />
+</picture>
+
+### 声明式交互卡片（`show_card`）
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/preview-card-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="./docs/preview-card-light.png" />
+  <img alt="声明式交互卡片与多积木实时公式联动" src="./docs/preview-card-light.png" width="680" />
 </picture>
 
 ### 侧边栏 / 全局文件浏览器（`open_explorer_browser`）
@@ -96,6 +105,11 @@ npm run deploy:test
   - 顶部支持可选 `files`「关联参考文件」栏（侧栏一键预览、图片自动加载缩略图并支持 Lightbox 放大预览、**多图前后翻页（`←`/`→`）、2-up 双图并排对比**、**离线 `Windows.Media.Ocr` 文字识别**与**复制图片像素（`PNG + DIB`）**；**非图片参考文件支持卡片内 Quick Look 内容与 Git 差异双标签切换及 `#L` 目标行高亮**，缺失路径自动显示「不存在」徽标与「上级目录」按钮并提醒模型）。
   - 支持**瘦身防抖自动草稿保存**（常规暂存省略 `cardSnapshot`，仅服务端缺失时回补）与跨重开恢复（严格保持单选题互斥，不恢复已放弃的「其他」内容）；每道选择题内置「其他：写下我的想法」输入框，支持**`Ctrl+V` 粘贴文件（`CF_HDROP`）/路径文本/截图**、**原生系统文件选择器多选本地文件**、**唤起 Windows 屏幕截图（`ms-screenclip:`）**与 **WinRT 系统剪贴板历史选择器**，移除附件提供可悬停暂停倒计时的「撤销」保护，**会话级已粘贴/捕获截图受保护免受自动清理误删**。
   - 「提交并发送」经纯文本 `ui/message` 直发（附带文件与截图路径内嵌于回答文本）并收到宿主确认后显示绿色回执；「引用到对话」或上下文回退带附件时自动签发短期受保护的 **`win-explorer://` `resource_link`** 一并投递上下文。「已引用到对话 · 待发送」「已复制 · 待粘贴发送」和投递失败各有对应提示，可重试发送。消息已发出但保存回执失败时，可单独重试保存。回执与草稿保存在 `${PLUGIN_DATA}/question-answers.json`，支持修改重填；取消修改一步生效且在回执头部持久化保留「恢复修改」入口。
+- **声明式交互卡片（`show_card`）**：
+  - 面向对比表、多指标看板、参数估算器、标签页与待办清单等高频场景的轻量声明式 MCP App 卡片（`ui://win-explorer/card.html`），无需手写 HTML，原生继承 Apple HIG 浅/深色主题与高对比度样式。
+  - 内置 **12 种预置积木**（最多 24 块、3 层嵌套）：布局容器 `grid` / `tabs`、内容展示 `callout` / `markdown` / `metric`（支持可选进度环与数值变化过渡）/ `table`（点击表头升/降序排序）/ `bar` / `timeline`，以及交互控件 `slider` / `toggle` / `segmented` / `checklist`。
+  - **零 `eval` 安全表达式与条件联动**：通过 `state`、`bind`、`{{安全公式}}` 与 `when` 条件表达式在卡片内实现纯客户端实时计算与显隐联动；服务端同步校验参数、容错常见别名（如 `badge.text`、`actions[].text`、`actions[].tone="primary"`）并拦截非法公式与原型污染键。
+  - **触觉微交互细节**：控件偏离默认值时显示单项复位点；滑块带有默认刻度线、游标精细拖拽与可点击/左右搓动微调的数字徽章（点击可直接输入数值或安全公式）；底部支持最多 3 个 `copy`（复制结果）/ `send`（发回当前对话）/ `reset`（一键恢复默认状态）操作按钮。
 - **快捷命令（零常驻开销）**：
   - 内置插件 Skill `/changes [gitBase]`：快速调用 `show_files_inline` 展示当前工作区或指定提交基准（如 `HEAD~3`、`main...HEAD`）的 Git 改动卡片。
   - 内置插件 Skill `/explore [path | artifacts]`：快速调用 `open_explorer_browser` 打开指定本地/WSL2 目录（默认当前工作区）或最近 Antigravity 产出面板。
@@ -140,6 +154,12 @@ npm run deploy:test
 - `Ctrl + V`：粘贴剪贴板文件（`CF_HDROP`）、本地路径文本或截图为附件
 - `←` / `→`（图片 Lightbox 内）：多图前后翻页
 
+### 声明式交互卡片
+
+- `←` / `→` / `Home` / `End`：在标签页（`tabs`）与分段器（`segmented`）内切换选项
+- 点击滑块读数徽章：就地输入精确数值或安全公式（`Enter` 确认，`Esc` 取消）
+- 左右拖动滑块读数徽章：搓动微调数值（按住 `Shift` 以 10× 步长调整）
+
 ---
 
 ## 维护与开发
@@ -147,8 +167,8 @@ npm run deploy:test
 开发约定和验证流程以仓库根目录的 [`AGENTS.md`](./AGENTS.md) 为准，目录结构与常用入口如下。
 
 ```text
-server/   MCP stdio 入口与路径、存储、预览、Git、Shell 等服务模块；tools/ 下按功能拆分 MCP 工具
-ui/       三张卡片的源码：shared/ 为公共代码，inline/、question/、browser/ 各自包含模板、样式与脚本
+server/   MCP stdio 入口与路径、存储、预览、Git、Shell、声明式卡片等服务模块；tools/ 下按功能拆分 MCP 工具
+ui/       四张卡片的源码：shared/ 为公共代码，inline/、question/、card/、browser/ 各自包含模板、样式与脚本
 rules/    宿主侧模型调用规范（AGENTS.md）
 skills/   插件快捷命令 Skill（changes/、explore/）
 scripts/  构建、测试、浏览器冒烟、体检、同步检查与部署脚本
@@ -167,7 +187,7 @@ npm run doctor                        # 运行完整体检（构建、规则/Sch
 npm run test:fast -- ui-question      # 按文件名快速跑相关测试
 node scripts/run-tests.mjs --grep 关键词 # 按测试名过滤运行
 npm test                              # 完整测试（含 Windows PowerShell Helper 实测）
-npm run smoke                         # 启动无头 Chromium CDP 对三张卡片做前端冒烟校验（需 Node >= 22 或 --experimental-websocket）
+npm run smoke                         # 启动无头 Chromium CDP 对四张卡片做前端冒烟校验（需 Node >= 22 或 --experimental-websocket）
 npm run check:all                     # 构建 + 完整测试 + doctor 体检
 npm run deploy:ui                     # 仅更新构建后的 UI 到已安装插件目录
 npm run deploy:test                   # 构建、测试、校验临时副本后安装到本机并请求热刷新
@@ -178,6 +198,7 @@ npm run deploy:test                   # 构建、测试、校验临时副本后�
 - `WIN_EXPLORER_APP_HTML`：覆盖 `dist/app.html` 读取路径
 - `WIN_EXPLORER_INLINE_HTML`：覆盖 `dist/inline.html` 读取路径
 - `WIN_EXPLORER_QUESTION_HTML`：覆盖 `dist/question.html` 读取路径
+- `WIN_EXPLORER_CARD_HTML`：覆盖 `dist/card.html` 读取路径
 - `ANTIGRAVITY_APP_DATA_DIR`：覆盖默认 `~/.gemini/antigravity` 数据目录
 - `WIN_EXPLORER_BROWSER`：为 `npm run smoke` 指定 Chromium / Edge 可执行文件路径
 - `ANTIGRAVITY_CSRF_TOKEN` / `ANTIGRAVITY_LS_ADDRESS`：`deploy` 触发 Antigravity MCP 热刷新使用（宿主终端自动注入）

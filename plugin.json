@@ -2,8 +2,8 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "win-explorer",
   "displayName": "文件浏览器",
-  "description": "专为 Windows 深度适配的 Antigravity 文件浏览器与交互卡片插件：支持消息流内嵌文件卡片（Git 行内 Diff/暂存、目录分组、双击定位与批量复制）、交互式提问卡片（单多选+文本、参考文件 Quick Look/Lightbox/OCR、Ctrl+V 粘贴文件与截图）以及侧边栏文件浏览器（双栏预览、缩略图网格、Quick Look、IFileOperation 文件管理与 /changes /explore 快捷命令）。",
-  "version": "4.1.0",
+  "description": "专为 Windows 深度适配的 Antigravity 文件浏览器与交互卡片插件：支持消息流内嵌文件卡片（Git 行内 Diff/暂存、目录分组、双击定位与批量复制）、交互式提问卡片（单多选+文本、参考文件 Quick Look/Lightbox/OCR、Ctrl+V 粘贴文件与截图）、声明式交互卡片（12 种 Apple HIG 积木、零 eval 公式实时联动与触觉控件微调）以及侧边栏文件浏览器（双栏预览、缩略图网格、Quick Look、IFileOperation 文件管理与 /changes /explore 快捷命令）。",
+  "version": "4.2.0",
   "author": "sbtxdy",
   "homepage": "https://github.com/sbtxdy/win-explorer#readme",
   "repository": "https://github.com/sbtxdy/win-explorer",
@@ -11,6 +11,7 @@
   "suggestedPrompts": [
     "在消息里展示最近生成的 Antigravity 产出文件卡片",
     "打开文件浏览器面板，查看工作区和最近产出文件",
-    "用交互提问卡片让我确认下一步的实现方案"
+    "用交互提问卡片让我确认下一步的实现方案",
+    "用声明式交互卡片做一个带滑块估算与对比表的方案测算面板"
   ]
 }
